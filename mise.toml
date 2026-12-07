@@ -24,6 +24,31 @@ run = [
   "actionlint",
 ]
 
+[tasks."web:install"]
+description = "Install the web app dependencies"
+dir = "web"
+run = "pnpm install --frozen-lockfile"
+
+[tasks."web:build"]
+description = "Type check and build the web app into web/dist"
+dir = "web"
+depends = ["web:install"]
+run = "pnpm build"
+
+[tasks."web:test"]
+description = "Run the web app tests"
+dir = "web"
+depends = ["web:install"]
+run = "pnpm test"
+
+[tasks.build]
+description = "Build the server with the embedded web app, and the runner, into bin/"
+depends = ["web:build"]
+run = [
+  "go build -trimpath -o bin/argus-server ./cmd/argus-server",
+  "go build -trimpath -o bin/argus-runner ./cmd/argus-runner",
+]
+
 [tasks.check]
 description = "Everything CI runs"
-depends = ["vet", "test", "lint"]
+depends = ["vet", "test", "lint", "web:test", "web:build"]

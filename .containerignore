@@ -1,0 +1,9 @@
+.git
+.claude
+bin
+web/node_modules
+web/dist
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
