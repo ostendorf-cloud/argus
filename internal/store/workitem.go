@@ -32,6 +32,11 @@ func scanWorkItem(row pgx.Row) (core.WorkItem, error) {
 	w.Phase = core.Phase(phase)
 	w.Next = core.StepType(next)
 	w.CardReason = core.CardReason(cardReason)
+	w.CreatedAt = w.CreatedAt.UTC()
+	if w.StartedAt != nil {
+		t := w.StartedAt.UTC()
+		w.StartedAt = &t
+	}
 	return w, err
 }
 
@@ -109,26 +114,44 @@ func (s *Store) ListOpenWorkItems(ctx context.Context) ([]core.WorkItem, error) 
 	return out, rows.Err()
 }
 
-// SaveDecision stores the result of scheduler.Apply for event e in one transaction.
-// It updates the work item, appends to the audit log and opens a card for every
-// ActionOpenCard. It returns the ids of the cards it opened.
+// Decide feeds event e to the scheduler for one work item in a single transaction.
+// It locks the row, loads the current state, runs scheduler.Apply on it, writes the item,
+// appends to the audit log and opens a card for every ActionOpenCard. Every change made
+// while the row was locked elsewhere, such as a pause, is therefore part of the input.
+// An error from Apply rolls everything back and is returned unchanged.
 // The audit rows carry the SHA of the event and of each action. The event time is the
 // audit time, a zero time means now. The other actions are logged and left to the caller.
-func (s *Store) SaveDecision(ctx context.Context, e scheduler.Event, d scheduler.Decision) ([]string, error) {
+func (s *Store) Decide(ctx context.Context, id string, e scheduler.Event) (scheduler.Decision, error) {
+	var d scheduler.Decision
+	var applyErr error
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		w, err := scanWorkItem(tx.QueryRow(ctx, `SELECT `+workItemColumns+`
+			FROM work_item WHERE id = $1 AND workspace_id = $2 FOR UPDATE`, id, s.workspaceID))
+		if err != nil {
+			return notFound(err)
+		}
+		d, applyErr = scheduler.Apply(w, e)
+		if applyErr != nil {
+			return applyErr
+		}
+		return s.saveDecision(ctx, tx, e, d)
+	})
+	if applyErr != nil {
+		return scheduler.Decision{}, applyErr
+	}
+	if err != nil {
+		return scheduler.Decision{}, fmt.Errorf("decide %s for %s: %w", e.Kind, id, err)
+	}
+	return d, nil
+}
+
+func (s *Store) saveDecision(ctx context.Context, tx pgx.Tx, e scheduler.Event, d scheduler.Decision) error {
 	w := d.Item
 	paths := w.PlannedPaths
 	if paths == nil {
 		paths = []string{}
 	}
-	var cardIDs []string
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		// Lock the row so two decisions for one item cannot interleave.
-		var locked string
-		if err := tx.QueryRow(ctx, `SELECT id FROM work_item WHERE id = $1 AND workspace_id = $2 FOR UPDATE`,
-			w.ID, s.workspaceID).Scan(&locked); err != nil {
-			return notFound(err)
-		}
-		if _, err := tx.Exec(ctx, `UPDATE work_item SET
+	if _, err := tx.Exec(ctx, `UPDATE work_item SET
 				title = $2, priority = $3, phase = $4, next_step = $5, planned_paths = $6,
 				rework_rounds = $7, attempts = $8, ci_reruns = $9, paused = $10,
 				started_at = COALESCE($11, started_at),
@@ -136,40 +159,33 @@ func (s *Store) SaveDecision(ctx context.Context, e scheduler.Event, d scheduler
 				max_attempts = $15, max_ci_reruns = $16,
 				ci_unavailable = $17, ready = $18, head_sha = $19, approved_sha = $20, card_reason = $21
 			WHERE id = $1`,
-			w.ID, w.Title, int(w.Priority), string(w.Phase), string(w.Next), paths,
-			w.ReworkRounds, w.Attempts, w.CIReruns, w.Paused, w.StartedAt,
-			w.Limits.MaxChangedLines, w.Limits.MaxContextTokens, w.Limits.MaxReworkRounds,
-			w.Limits.MaxAttempts, w.Limits.MaxCIReruns,
-			w.CIUnavailable, w.Ready, w.HeadSHA, w.ApprovedSHA, string(w.CardReason)); err != nil {
-			return err
-		}
-		var at any
-		if !e.Time.IsZero() {
-			at = e.Time
-		}
-		if err := appendAudit(ctx, tx, s.workspaceID, w.ID, string(e.Kind), e.SHA, d.Reason, at); err != nil {
-			return err
-		}
-		for _, a := range d.Actions {
-			if a.Kind != scheduler.ActionOpenCard {
-				if err := appendAudit(ctx, tx, s.workspaceID, w.ID, "action:"+string(a.Kind), a.SHA, a.Reason, at); err != nil {
-					return err
-				}
-				continue
-			}
-			var id string
-			if err := tx.QueryRow(ctx, `INSERT INTO card (workspace_id, work_item_id, reason, question)
-				VALUES ($1, $2, $3, $4) RETURNING id`, s.workspaceID, w.ID, d.Reason, a.Reason).Scan(&id); err != nil {
+		w.ID, w.Title, int(w.Priority), string(w.Phase), string(w.Next), paths,
+		w.ReworkRounds, w.Attempts, w.CIReruns, w.Paused, w.StartedAt,
+		w.Limits.MaxChangedLines, w.Limits.MaxContextTokens, w.Limits.MaxReworkRounds,
+		w.Limits.MaxAttempts, w.Limits.MaxCIReruns,
+		w.CIUnavailable, w.Ready, w.HeadSHA, w.ApprovedSHA, string(w.CardReason)); err != nil {
+		return err
+	}
+	var at any
+	if !e.Time.IsZero() {
+		at = e.Time
+	}
+	if err := appendAudit(ctx, tx, s.workspaceID, w.ID, string(e.Kind), e.SHA, d.Reason, at); err != nil {
+		return err
+	}
+	for _, a := range d.Actions {
+		if a.Kind != scheduler.ActionOpenCard {
+			if err := appendAudit(ctx, tx, s.workspaceID, w.ID, "action:"+string(a.Kind), a.SHA, a.Reason, at); err != nil {
 				return err
 			}
-			cardIDs = append(cardIDs, id)
+			continue
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("save decision for %s: %w", w.ID, err)
+		if _, err := tx.Exec(ctx, `INSERT INTO card (workspace_id, work_item_id, reason, question)
+				VALUES ($1, $2, $3, $4)`, s.workspaceID, w.ID, string(w.CardReason), a.Reason); err != nil {
+			return err
+		}
 	}
-	return cardIDs, nil
+	return nil
 }
 
 // appendAudit writes one audit row. A nil at lets the database set the time.

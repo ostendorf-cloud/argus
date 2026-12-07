@@ -5,9 +5,11 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ostendorf-cloud/argus/internal/core"
@@ -24,8 +26,16 @@ func newTestStore(t *testing.T) *Store {
 	if url == "" {
 		t.Skipf("%s is not set, skipping the PostgreSQL integration tests", envURL)
 	}
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(cfg.ConnConfig.Database, "_test") {
+		t.Fatalf("%s names database %q, the tests drop the schema and need a name ending in _test",
+			envURL, cfg.ConnConfig.Database)
+	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, url)
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,47 +143,55 @@ func TestWorkItemRoundTripAllFields(t *testing.T) {
 		assertWorkItem(t, g, in)
 	}
 
-	// SaveDecision writes every scheduler-owned field back.
-	next := got
-	next.Phase = core.PhaseReady
-	next.Ready = false
-	next.CIUnavailable = 0
-	next.HeadSHA = "3333333333333333333333333333333333333333"
-	next.ApprovedSHA = ""
-	next.CardReason = ""
-	next.Attempts = 0
-	ev := scheduler.Event{Kind: scheduler.EventHeadMoved, SHA: next.HeadSHA, Time: created.Add(2 * time.Hour)}
-	d := scheduler.Decision{Item: next, Reason: "head moved", Actions: []scheduler.Action{
-		{Kind: scheduler.ActionRunPrechecks, SHA: next.HeadSHA, Reason: "new head"},
-	}}
-	if _, err := s.SaveDecision(ctx, ev, d); err != nil {
+	// Decide writes every scheduler-owned field back. The expected state comes from Apply.
+	ev := scheduler.Event{Kind: scheduler.EventOwnerAnswered, SHA: in.HeadSHA, Time: created.Add(2 * time.Hour)}
+	want, err := scheduler.Apply(got, ev)
+	if err != nil {
 		t.Fatal(err)
 	}
+	d, err := s.Decide(ctx, "wi-1", ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertWorkItem(t, d.Item, want.Item)
 	saved, err := s.GetWorkItem(ctx, "wi-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertWorkItem(t, saved, next)
+	assertWorkItem(t, saved, want.Item)
+	if saved.CardReason != "" || saved.Ready != true || saved.Attempts != 0 {
+		t.Errorf("the answer must clear the card reason and keep ready: %+v", saved)
+	}
+	var event, sha string
+	var at time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT event, sha, at FROM audit_log WHERE work_item_id = 'wi-1'`).Scan(&event, &sha, &at); err != nil {
+		t.Fatal(err)
+	}
+	if event != "owner_answered" || sha != ev.SHA || !at.Equal(ev.Time) {
+		t.Errorf("audit row = %s %q %v", event, sha, at)
+	}
+}
 
-	rows, err := s.pool.Query(ctx, `SELECT event, sha, at FROM audit_log WHERE work_item_id = 'wi-1' ORDER BY id`)
+func TestDecideLogsActionsWithSHA(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	repo, _, _ := fixture(t, s)
+	w, err := s.CreateWorkItem(ctx, core.WorkItem{
+		RepositoryID: repo, Title: "ci", Phase: core.PhaseWaitingCI, Next: core.StepPrecheck, HeadSHA: "abc",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
-	var events []string
-	for rows.Next() {
-		var event, sha string
-		var at time.Time
-		if err := rows.Scan(&event, &sha, &at); err != nil {
-			t.Fatal(err)
-		}
-		if sha != next.HeadSHA || !at.Equal(ev.Time) {
-			t.Errorf("audit %s: sha = %q at = %v", event, sha, at)
-		}
-		events = append(events, event)
+	d, err := s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventCI, Gate: core.GateGreen, SHA: "abc"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(events) != 2 || events[0] != "head_moved" || events[1] != "action:run_prechecks" {
-		t.Fatalf("audit events = %v", events)
+	if len(d.Actions) != 1 || d.Actions[0].Kind != scheduler.ActionRunPrechecks || d.Actions[0].SHA != "abc" {
+		t.Fatalf("actions = %+v", d.Actions)
+	}
+	var sha string
+	if err := s.pool.QueryRow(ctx, `SELECT sha FROM audit_log WHERE work_item_id = $1 AND event = 'action:run_prechecks'`, w.ID).Scan(&sha); err != nil || sha != "abc" {
+		t.Fatalf("action audit sha = %q, err = %v", sha, err)
 	}
 }
 
@@ -193,57 +211,150 @@ func assertWorkItem(t *testing.T, got, want core.WorkItem) {
 	if strings.Join(got.PlannedPaths, ",") != strings.Join(want.PlannedPaths, ",") {
 		t.Errorf("planned paths = %v, want %v", got.PlannedPaths, want.PlannedPaths)
 	}
-	if !got.CreatedAt.Equal(want.CreatedAt) {
-		t.Errorf("created at = %v, want %v", got.CreatedAt, want.CreatedAt)
+	if !got.CreatedAt.Equal(want.CreatedAt) || got.CreatedAt.Location() != time.UTC {
+		t.Errorf("created at = %v, want %v in UTC", got.CreatedAt, want.CreatedAt)
 	}
 	if (got.StartedAt == nil) != (want.StartedAt == nil) || got.StartedAt != nil && !got.StartedAt.Equal(*want.StartedAt) {
 		t.Errorf("started at = %v, want %v", got.StartedAt, want.StartedAt)
 	}
 }
 
-func TestSaveDecisionIsOneTransaction(t *testing.T) {
+func TestDecideWritesItemCardAndAudit(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 	_, _, w := fixture(t, s)
 
-	ev := scheduler.Event{Kind: scheduler.EventAsked, Reason: "which database?"}
-	d, err := scheduler.Apply(w, ev)
+	d, err := s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventAsked, Reason: "which database?"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids, err := s.SaveDecision(ctx, ev, d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ids) != 1 {
-		t.Fatalf("opened %d cards, want 1", len(ids))
+	if d.Item.Phase != core.PhaseWaitingOwner {
+		t.Fatalf("decision phase = %s", d.Item.Phase)
 	}
 	got, _ := s.GetWorkItem(ctx, w.ID)
-	if got.Phase != core.PhaseWaitingOwner {
-		t.Fatalf("phase = %s, want waiting_owner", got.Phase)
+	if got.Phase != core.PhaseWaitingOwner || got.CardReason != core.CardQuestion {
+		t.Fatalf("stored item = %+v", got)
 	}
-	var question string
-	if err := s.pool.QueryRow(ctx, `SELECT question FROM card WHERE id = $1`, ids[0]).Scan(&question); err != nil {
+	var reason, question string
+	if err := s.pool.QueryRow(ctx, `SELECT reason, question FROM card WHERE work_item_id = $1`, w.ID).Scan(&reason, &question); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(question, "which database?") {
-		t.Fatalf("question = %q", question)
+	if reason != string(core.CardQuestion) || !strings.Contains(question, "which database?") {
+		t.Fatalf("card reason = %q, question = %q", reason, question)
 	}
 	var audit int
 	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE work_item_id = $1 AND event = 'asked'`, w.ID).Scan(&audit); err != nil || audit != 1 {
 		t.Fatalf("audit rows = %d, err = %v", audit, err)
 	}
-
-	// A decision for an unknown item must leave nothing behind.
-	bad := d
-	bad.Item.ID = "missing"
-	if _, err := s.SaveDecision(ctx, ev, bad); !errors.Is(err, ErrNotFound) {
+	if _, err := s.Decide(ctx, "missing", scheduler.Event{Kind: scheduler.EventAsked}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("want ErrNotFound, got %v", err)
 	}
-	var cards int
+}
+
+func TestDecideReturnsApplyErrorUnchangedAndWritesNothing(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	_, _, w := fixture(t, s)
+
+	// A running item cannot be triaged.
+	ev := scheduler.Event{Kind: scheduler.EventTriaged}
+	_, want := scheduler.Apply(w, ev)
+	if want == nil {
+		t.Fatal("test premise: Apply must reject the event")
+	}
+	_, err := s.Decide(ctx, w.ID, ev)
+	if err == nil || err.Error() != want.Error() {
+		t.Fatalf("err = %v, want %v", err, want)
+	}
+	var audit int
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_log`).Scan(&audit)
+	if audit != 0 {
+		t.Fatalf("audit rows = %d, want 0", audit)
+	}
+}
+
+func TestDecideRollsBackAfterRealWrites(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	_, _, w := fixture(t, s)
+
+	// An open card exists already, so the card insert at the end of Decide violates the
+	// unique index. The item update and the audit row before it must disappear.
+	if _, err := s.pool.Exec(ctx, `INSERT INTO card (workspace_id, work_item_id, reason, question)
+		VALUES ('default', $1, 'question', 'old')`, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventAsked, Reason: "new"}); err == nil {
+		t.Fatal("want an error for a second open card")
+	}
+	got, _ := s.GetWorkItem(ctx, w.ID)
+	if got.Phase != w.Phase || got.CardReason != "" {
+		t.Fatalf("item changed despite the rollback: %+v", got)
+	}
+	var audit, cards int
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_log`).Scan(&audit)
 	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM card`).Scan(&cards)
-	if cards != 1 {
-		t.Fatalf("cards = %d, want 1", cards)
+	if audit != 0 || cards != 1 {
+		t.Fatalf("audit rows = %d, cards = %d, want 0 and 1", audit, cards)
+	}
+}
+
+func TestDecideLosesNoConcurrentUpdate(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	repo, _, _ := fixture(t, s)
+
+	for i := 0; i < 25; i++ {
+		w, err := s.CreateWorkItem(ctx, core.WorkItem{RepositoryID: repo, Title: "race", Phase: core.PhaseRunning, Next: core.StepImplement})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			errs[0] = s.SetWorkItemPause(ctx, w.ID, true)
+		}()
+		go func() {
+			defer wg.Done()
+			_, errs[1] = s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventAsked, Reason: "q"})
+		}()
+		wg.Wait()
+		if errs[0] != nil || errs[1] != nil {
+			t.Fatalf("round %d: pause err = %v, decide err = %v", i, errs[0], errs[1])
+		}
+		got, _ := s.GetWorkItem(ctx, w.ID)
+		if !got.Paused || got.Phase != core.PhaseWaitingOwner {
+			t.Fatalf("round %d: lost update, paused = %v, phase = %s", i, got.Paused, got.Phase)
+		}
+	}
+
+	// Two decisions on one item apply one after the other: the second sees the first.
+	w, err := s.CreateWorkItem(ctx, core.WorkItem{RepositoryID: repo, Title: "two", Phase: core.PhaseRunning, Next: core.StepImplement})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, errs[0] = s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventAsked, Reason: "q"})
+	}()
+	go func() {
+		defer wg.Done()
+		_, errs[1] = s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventCancelled})
+	}()
+	wg.Wait()
+	got, _ := s.GetWorkItem(ctx, w.ID)
+	if errs[1] != nil && errs[0] != nil {
+		t.Fatalf("both decisions failed: %v, %v", errs[0], errs[1])
+	}
+	// Cancel is always valid, so it always wins: either it ran last, or it ran first and
+	// the question was rejected on the cancelled item.
+	if got.Phase != core.PhaseCancelled {
+		t.Fatalf("phase = %s, want cancelled (errors %v, %v)", got.Phase, errs[0], errs[1])
 	}
 }
 
@@ -251,14 +362,19 @@ func TestAuditLogIsAppendOnly(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 	_, _, w := fixture(t, s)
-	if _, err := s.SaveDecision(ctx, scheduler.Event{Kind: scheduler.EventCI}, scheduler.Decision{Item: w, Reason: "x"}); err != nil {
+	if _, err := s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventAsked, Reason: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE audit_log SET reason = 'changed'`); err == nil {
-		t.Fatal("update of audit_log must fail")
+	for _, stmt := range []string{`UPDATE audit_log SET reason = 'changed'`, `DELETE FROM audit_log`, `TRUNCATE audit_log`} {
+		_, err := s.pool.Exec(ctx, stmt)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Message != "audit_log is append only" {
+			t.Errorf("%s: want the append only trigger error, got %v", stmt, err)
+		}
 	}
-	if _, err := s.pool.Exec(ctx, `DELETE FROM audit_log`); err == nil {
-		t.Fatal("delete from audit_log must fail")
+	var n int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_log`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("audit rows = %d, err = %v, want 1", n, err)
 	}
 }
 
@@ -267,14 +383,13 @@ func TestRunLeaseHeartbeatAndFinish(t *testing.T) {
 	ctx := context.Background()
 	_, device, w := fixture(t, s)
 
-	base := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-	s.now = func() time.Time { return base }
 	run, err := s.CreateRun(ctx, w.ID, core.StepImplement, device, "sess-1", time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !run.StartedAt.Equal(base) {
-		t.Fatalf("run started_at = %v, want %v", run.StartedAt, base)
+	if run.StartedAt.Location() != time.UTC || run.LeaseExpiresAt.Sub(run.StartedAt) < 59*time.Second ||
+		run.LeaseExpiresAt.Sub(run.StartedAt) > 61*time.Second {
+		t.Fatalf("run times = %v, lease until %v", run.StartedAt, run.LeaseExpiresAt)
 	}
 	// The scheduler owns the work item: CreateRun leaves StartedAt and the phase alone.
 	if got, _ := s.GetWorkItem(ctx, w.ID); got.StartedAt != nil || got.Phase != w.Phase {
@@ -284,20 +399,38 @@ func TestRunLeaseHeartbeatAndFinish(t *testing.T) {
 		t.Fatalf("want ErrNotFound for an unknown work item, got %v", err)
 	}
 
-	expired, _ := s.ExpiredRuns(ctx, base.Add(30*time.Second))
-	if len(expired) != 0 {
-		t.Fatalf("expired too early: %+v", expired)
+	expired, err := s.ExpiredRuns(ctx)
+	if err != nil || len(expired) != 0 {
+		t.Fatalf("expired too early: %+v, err = %v", expired, err)
 	}
-	expired, _ = s.ExpiredRuns(ctx, base.Add(2*time.Minute))
+	// Write the expiry directly instead of moving a clock.
+	setExpiry := func(interval string) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, `UPDATE run SET lease_expires_at = now() + $2::interval WHERE id = $1`, run.ID, interval); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setExpiry("-1 minute")
+	expired, _ = s.ExpiredRuns(ctx)
 	if len(expired) != 1 || expired[0].ID != run.ID {
 		t.Fatalf("expired = %+v, want run %s", expired, run.ID)
 	}
 
-	s.now = func() time.Time { return base.Add(90 * time.Second) }
-	if err := s.Heartbeat(ctx, run.ID, "", time.Minute); err != nil {
+	// An expired run is not revived, and another device cannot extend a lease.
+	if err := s.Heartbeat(ctx, run.ID, device, "", time.Minute); !errors.Is(err, ErrNotRunning) {
+		t.Fatalf("heartbeat of an expired run: want ErrNotRunning, got %v", err)
+	}
+	setExpiry("10 seconds")
+	if err := s.Heartbeat(ctx, run.ID, "other-device", "", time.Minute); !errors.Is(err, ErrNotRunning) {
+		t.Fatalf("heartbeat of another device: want ErrNotRunning, got %v", err)
+	}
+	if err := s.Heartbeat(ctx, run.ID, device, "sess-2", time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	expired, _ = s.ExpiredRuns(ctx, base.Add(2*time.Minute))
+	if got, _ := s.GetRun(ctx, run.ID); got.SessionID != "sess-2" || got.LeaseExpiresAt.Before(time.Now().Add(50*time.Minute)) {
+		t.Fatalf("heartbeat did not extend the lease: %+v", got)
+	}
+	expired, _ = s.ExpiredRuns(ctx)
 	if len(expired) != 0 {
 		t.Fatalf("heartbeat did not extend the lease: %+v", expired)
 	}
@@ -307,7 +440,7 @@ func TestRunLeaseHeartbeatAndFinish(t *testing.T) {
 	if err := s.TouchDevice(ctx, device); err != nil {
 		t.Fatal(err)
 	}
-	devs, err := s.ListDevices(ctx, base.Add(2*time.Minute))
+	devs, err := s.ListDevices(ctx, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,12 +462,87 @@ func TestRunLeaseHeartbeatAndFinish(t *testing.T) {
 	if err := s.FinishRun(ctx, run.ID, RunFailed, Usage{}); !errors.Is(err, ErrNotRunning) {
 		t.Fatalf("second finish: want ErrNotRunning, got %v", err)
 	}
-	if err := s.Heartbeat(ctx, run.ID, "", time.Minute); !errors.Is(err, ErrNotRunning) {
+	if err := s.Heartbeat(ctx, run.ID, device, "", time.Minute); !errors.Is(err, ErrNotRunning) {
 		t.Fatalf("heartbeat after finish: want ErrNotRunning, got %v", err)
 	}
-	devs, _ = s.ListDevices(ctx, base.Add(2*time.Minute))
+	devs, _ = s.ListDevices(ctx, time.Now())
 	if devs[0].Busy != 0 {
 		t.Fatalf("busy = %d after finish, want 0", devs[0].Busy)
+	}
+}
+
+func TestCreateRunEnforcesOneRunAndFreeSlots(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	repo, device, w := fixture(t, s) // the device has 2 slots
+	other, err := s.CreateWorkItem(ctx, core.WorkItem{RepositoryID: repo, Title: "b", Phase: core.PhaseReady})
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := s.CreateWorkItem(ctx, core.WorkItem{RepositoryID: repo, Title: "c", Phase: core.PhaseReady})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := s.CreateRun(ctx, w.ID, core.StepImplement, device, "", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateRun(ctx, w.ID, core.StepImplement, device, "", time.Minute); !errors.Is(err, ErrRunExists) {
+		t.Fatalf("second run of one item: want ErrRunExists, got %v", err)
+	}
+	if _, err := s.CreateRun(ctx, other.ID, core.StepImplement, device, "", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateRun(ctx, third.ID, core.StepImplement, device, "", time.Minute); !errors.Is(err, ErrNoFreeSlot) {
+		t.Fatalf("third run on two slots: want ErrNoFreeSlot, got %v", err)
+	}
+	if _, err := s.CreateRun(ctx, third.ID, core.StepImplement, "missing", "", time.Minute); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown device: want ErrNotFound, got %v", err)
+	}
+	// A finished run frees both the slot and the item.
+	if err := s.FinishRun(ctx, first.ID, RunFailed, Usage{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateRun(ctx, third.ID, core.StepImplement, device, "", time.Minute); err != nil {
+		t.Fatalf("after finish: %v", err)
+	}
+}
+
+func TestCreateRunConcurrentSlots(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	repo, device, _ := fixture(t, s) // 2 slots
+	const n = 6
+	items := make([]string, n)
+	for i := range items {
+		w, err := s.CreateWorkItem(ctx, core.WorkItem{RepositoryID: repo, Title: "c", Phase: core.PhaseReady})
+		if err != nil {
+			t.Fatal(err)
+		}
+		items[i] = w.ID
+	}
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range items {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = s.CreateRun(ctx, items[i], core.StepImplement, device, "", time.Minute)
+		}()
+	}
+	wg.Wait()
+	ok := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case !errors.Is(err, ErrNoFreeSlot):
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if ok != 2 {
+		t.Fatalf("%d runs started on a device with 2 slots", ok)
 	}
 }
 
@@ -369,12 +577,15 @@ func TestAnswerCardStoresDecision(t *testing.T) {
 	ctx := context.Background()
 	_, _, w := fixture(t, s)
 
-	ev := scheduler.Event{Kind: scheduler.EventAsked, Reason: "use pgx?"}
-	d, _ := scheduler.Apply(w, ev)
-	ids, err := s.SaveDecision(ctx, ev, d)
-	if err != nil {
+	if _, err := s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventAsked, Reason: "use pgx?"}); err != nil {
 		t.Fatal(err)
 	}
+	var ids []string
+	var cardID string
+	if err := s.pool.QueryRow(ctx, `SELECT id FROM card WHERE work_item_id = $1`, w.ID).Scan(&cardID); err != nil {
+		t.Fatal(err)
+	}
+	ids = append(ids, cardID)
 	res, err := s.AnswerCard(ctx, ids[0], "yes, pgx v5")
 	if err != nil {
 		t.Fatal(err)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/ostendorf-cloud/argus/internal/core"
 )
@@ -69,16 +70,33 @@ func scanRun(row pgx.Row) (Run, error) {
 		&r.Usage.CacheReadTokens, &r.Usage.CacheCreationTokens, &r.Usage.EstimatedCostUSD, &r.Usage.WallSeconds)
 	r.Step = core.StepType(step)
 	r.Status = RunStatus(status)
+	r.LeaseExpiresAt = r.LeaseExpiresAt.UTC()
+	r.HeartbeatAt = r.HeartbeatAt.UTC()
+	r.StartedAt = r.StartedAt.UTC()
+	if r.FinishedAt != nil {
+		t := r.FinishedAt.UTC()
+		r.FinishedAt = &t
+	}
 	return r, err
 }
 
-// CreateRun starts a run with a lease of the given length. It leaves the work item alone:
-// the scheduler sets StartedAt and the phase through EventStepStarted and SaveDecision.
+// leaseSeconds converts a lease to the seconds the SQL clock arithmetic takes.
+func leaseSeconds(lease time.Duration) float64 { return lease.Seconds() }
+
+// isConstraint reports whether err is a unique violation of the named constraint or index.
+func isConstraint(err error, name string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == name
+}
+
+// CreateRun starts a run with a lease of the given length, measured on the database clock.
+// It locks the device row and refuses the run when no slot is free (ErrNoFreeSlot).
+// A work item with a running run gets ErrRunExists. It leaves the work item alone:
+// the scheduler sets StartedAt and the phase through EventStepStarted and Decide.
 func (s *Store) CreateRun(ctx context.Context, workItemID string, step core.StepType, deviceID, sessionID string, lease time.Duration) (Run, error) {
 	if lease <= 0 {
 		return Run{}, errors.New("create run: lease must be positive")
 	}
-	now := s.now()
 	var run Run
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		var exists bool
@@ -89,11 +107,28 @@ func (s *Store) CreateRun(ctx context.Context, workItemID string, step core.Step
 		if !exists {
 			return ErrNotFound
 		}
+		// The device lock serialises the slot check of concurrent runs on one device.
+		var slots, busy int
+		if err := tx.QueryRow(ctx, `SELECT slots FROM device WHERE id = $1 AND workspace_id = $2 FOR UPDATE`,
+			deviceID, s.workspaceID).Scan(&slots); err != nil {
+			return notFound(err)
+		}
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM run WHERE device_id = $1 AND status = 'running'`,
+			deviceID).Scan(&busy); err != nil {
+			return err
+		}
+		if busy >= slots {
+			return ErrNoFreeSlot
+		}
 		var err error
 		run, err = scanRun(tx.QueryRow(ctx, `INSERT INTO run (workspace_id, work_item_id, step_type, device_id,
 				session_id, lease_expires_at, heartbeat_at, started_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $7) RETURNING `+runColumns,
-			s.workspaceID, workItemID, string(step), deviceID, sessionID, now.Add(lease), now))
+			VALUES ($1, $2, $3, $4, $5, clock_timestamp() + make_interval(secs => $6::float8),
+				clock_timestamp(), clock_timestamp()) RETURNING `+runColumns,
+			s.workspaceID, workItemID, string(step), deviceID, sessionID, leaseSeconds(lease)))
+		if isConstraint(err, "run_one_running_per_work_item") {
+			return ErrRunExists
+		}
 		return err
 	})
 	if err != nil {
@@ -102,14 +137,17 @@ func (s *Store) CreateRun(ctx context.Context, workItemID string, step core.Step
 	return run, nil
 }
 
-// Heartbeat extends the lease of a running run. It optionally records the session id,
-// which the runner learns only after the session has started.
-func (s *Store) Heartbeat(ctx context.Context, runID, sessionID string, lease time.Duration) error {
-	now := s.now()
-	tag, err := s.pool.Exec(ctx, `UPDATE run SET heartbeat_at = $3, lease_expires_at = $4,
+// Heartbeat extends the lease of a running run of the given device. It optionally records
+// the session id, which the runner learns only after the session has started.
+// It fails with ErrNotRunning when the run is unknown, finished, belongs to another device
+// or its lease has already expired. An expired run is not revived, the scheduler handles it.
+func (s *Store) Heartbeat(ctx context.Context, runID, deviceID, sessionID string, lease time.Duration) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE run SET heartbeat_at = clock_timestamp(),
+			lease_expires_at = clock_timestamp() + make_interval(secs => $4::float8),
 			session_id = CASE WHEN $5 = '' THEN session_id ELSE $5 END
-		WHERE id = $1 AND workspace_id = $2 AND status = 'running'`,
-		runID, s.workspaceID, now, now.Add(lease), sessionID)
+		WHERE id = $1 AND workspace_id = $2 AND device_id = $3 AND status = 'running'
+			AND lease_expires_at > clock_timestamp()`,
+		runID, s.workspaceID, deviceID, leaseSeconds(lease), sessionID)
 	if err != nil {
 		return fmt.Errorf("heartbeat %s: %w", runID, err)
 	}
@@ -124,11 +162,11 @@ func (s *Store) FinishRun(ctx context.Context, runID string, status RunStatus, u
 	if !status.Finished() {
 		return fmt.Errorf("finish run %s: status %q does not end a run", runID, status)
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE run SET status = $3, finished_at = $4,
-			input_tokens = $5, output_tokens = $6, cache_read_tokens = $7, cache_creation_tokens = $8,
-			estimated_cost_usd = $9::float8, wall_seconds = $10
+	tag, err := s.pool.Exec(ctx, `UPDATE run SET status = $3, finished_at = clock_timestamp(),
+			input_tokens = $4, output_tokens = $5, cache_read_tokens = $6, cache_creation_tokens = $7,
+			estimated_cost_usd = $8::float8, wall_seconds = $9
 		WHERE id = $1 AND workspace_id = $2 AND status = 'running'`,
-		runID, s.workspaceID, string(status), s.now(),
+		runID, s.workspaceID, string(status),
 		u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheCreationTokens, u.EstimatedCostUSD, u.WallSeconds)
 	if err != nil {
 		return fmt.Errorf("finish run %s: %w", runID, err)
@@ -139,11 +177,11 @@ func (s *Store) FinishRun(ctx context.Context, runID string, status RunStatus, u
 	return nil
 }
 
-// ExpiredRuns returns the running runs whose lease ended before now.
-func (s *Store) ExpiredRuns(ctx context.Context, now time.Time) ([]Run, error) {
+// ExpiredRuns returns the running runs whose lease ended before now on the database clock.
+func (s *Store) ExpiredRuns(ctx context.Context) ([]Run, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+runColumns+` FROM run
-		WHERE workspace_id = $1 AND status = 'running' AND lease_expires_at < $2
-		ORDER BY lease_expires_at, id`, s.workspaceID, now)
+		WHERE workspace_id = $1 AND status = 'running' AND lease_expires_at < clock_timestamp()
+		ORDER BY lease_expires_at, id`, s.workspaceID)
 	if err != nil {
 		return nil, fmt.Errorf("expired runs: %w", err)
 	}

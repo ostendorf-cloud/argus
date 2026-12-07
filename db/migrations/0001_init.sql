@@ -137,12 +137,16 @@ CREATE TABLE run (
 CREATE INDEX run_running_lease_idx ON run (lease_expires_at) WHERE status = 'running';
 CREATE INDEX run_running_device_idx ON run (device_id) WHERE status = 'running';
 CREATE INDEX run_work_item_idx ON run (work_item_id, started_at);
+-- One running run per work item, enforced for every server.
+CREATE UNIQUE INDEX run_one_running_per_work_item ON run (work_item_id) WHERE status = 'running';
 
 CREATE TABLE card (
     id            text PRIMARY KEY DEFAULT gen_random_uuid()::text,
     workspace_id  text NOT NULL REFERENCES workspace (id),
     work_item_id  text NOT NULL REFERENCES work_item (id),
-    reason        text NOT NULL,
+    -- A core.CardReason.
+    reason        text NOT NULL CHECK (reason IN
+        ('question', 'budget', 'attempts', 'rework_cap', 'unavailable')),
     question      text NOT NULL,
     answer        text,
     opened_at     timestamptz NOT NULL DEFAULT now(),
@@ -153,6 +157,8 @@ CREATE TABLE card (
 -- The inbox lists open cards. Answered cards live on as decisions.
 CREATE INDEX card_open_idx ON card (workspace_id, opened_at) WHERE answered_at IS NULL;
 CREATE INDEX card_work_item_idx ON card (work_item_id);
+-- One open card per work item.
+CREATE UNIQUE INDEX card_one_open_per_work_item ON card (work_item_id) WHERE answered_at IS NULL;
 
 CREATE TABLE decision (
     id            text PRIMARY KEY DEFAULT gen_random_uuid()::text,

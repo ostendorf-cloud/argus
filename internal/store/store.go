@@ -22,6 +22,10 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrNotRunning means the run is unknown or no longer running.
 	ErrNotRunning = errors.New("run is not running")
+	// ErrNoFreeSlot means the device already runs as many sessions as it has slots.
+	ErrNoFreeSlot = errors.New("device has no free slot")
+	// ErrRunExists means the work item already has a running run.
+	ErrRunExists = errors.New("work item already has a running run")
 	// ErrAlreadyAnswered means the card has an answer.
 	ErrAlreadyAnswered = errors.New("card is already answered")
 )
