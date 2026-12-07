@@ -1,0 +1,163 @@
+// Package core holds the domain types of Argus. It has no dependencies and no I/O.
+package core
+
+import "time"
+
+// Priority orders work items in the queue. A higher value runs first.
+type Priority int
+
+const (
+	PriorityLow Priority = iota
+	PriorityNormal
+	PriorityHigh
+)
+
+// StepType names one kind of pipeline step.
+type StepType string
+
+const (
+	StepImplement StepType = "implement"
+	StepPrecheck  StepType = "precheck"
+	StepReview    StepType = "review"
+	StepRework    StepType = "rework"
+	StepMerge     StepType = "merge"
+)
+
+// NeedsSession reports whether a step runs as an agent session on a device.
+// Precheck and merge are done by the scheduler itself.
+func (t StepType) NeedsSession() bool {
+	return t == StepImplement || t == StepReview || t == StepRework
+}
+
+// Phase is the state of a work item.
+type Phase string
+
+const (
+	// PhaseTriage holds a work item that came from outside and waits for the owner.
+	PhaseTriage Phase = "triage"
+	// PhaseReady means the next step may start.
+	PhaseReady Phase = "ready"
+	// PhaseRunning means a step is in progress.
+	PhaseRunning Phase = "running"
+	// PhaseWaitingCI means the scheduler waits for CI on the head commit.
+	PhaseWaitingCI Phase = "waiting_ci"
+	// PhaseWaitingOwner means an inbox card is open.
+	PhaseWaitingOwner Phase = "waiting_owner"
+	// PhaseDone means the change is merged.
+	PhaseDone Phase = "done"
+	// PhaseCancelled means the owner stopped the work item.
+	PhaseCancelled Phase = "cancelled"
+)
+
+// Gate is the result of a check. Unavailable is neither a pass nor a failure.
+type Gate string
+
+const (
+	GateGreen       Gate = "green"
+	GateRed         Gate = "red"
+	GateUnavailable Gate = "unavailable"
+)
+
+// Limits are the thresholds of a work item. They are settings, not constants.
+type Limits struct {
+	// MaxChangedLines is the largest diff of one pull request, without generated files.
+	MaxChangedLines int
+	// MaxContextTokens is the largest context of one session.
+	MaxContextTokens int
+	// MaxReworkRounds is the number of rework rounds before the owner is called.
+	MaxReworkRounds int
+	// MaxAttempts is how often one step is retried after a lost or failed run.
+	MaxAttempts int
+	// MaxCIReruns is how often a failed CI run is started again before an agent fixes the code.
+	MaxCIReruns int
+}
+
+// DefaultLimits are the start values the owner chose on 2026-12-07.
+func DefaultLimits() Limits {
+	return Limits{
+		MaxChangedLines:  5000,
+		MaxContextTokens: 150000,
+		MaxReworkRounds:  5,
+		MaxAttempts:      3,
+		MaxCIReruns:      1,
+	}
+}
+
+// WorkItem is one unit of intent: a feature, a fix, a dependency update.
+type WorkItem struct {
+	ID           string
+	WorkspaceID  string
+	RepositoryID string
+	Title        string
+	Priority     Priority
+	Phase        Phase
+	// Next is the step that starts when the phase is ready, and the step in progress otherwise.
+	Next StepType
+	// PlannedPaths are the paths the plan expects to change. Empty means unknown.
+	PlannedPaths []string
+	ReworkRounds int
+	// Attempts counts failed tries of the current step: lost or failed runs, failed actions
+	// and unavailable results.
+	Attempts int
+	// CIReruns counts reruns of CI on the current head commit.
+	CIReruns int
+	// CIUnavailable counts consecutive unavailable CI results. It is separate from Attempts,
+	// so a green CI between two steps neither hides nor adds to the failures of a step.
+	CIUnavailable int
+	// Ready is true when the pull request is marked ready for the current head commit.
+	Ready bool
+	// HeadSHA is the head commit of the pull request. Every gate result is bound to it.
+	HeadSHA string
+	// ApprovedSHA is the commit a review approved. A merge needs ApprovedSHA == HeadSHA.
+	ApprovedSHA string
+	// CardReason is why the open card was opened. It is empty when no card is open.
+	CardReason CardReason
+	Paused     bool
+	CreatedAt  time.Time
+	// StartedAt is set when the first step started.
+	StartedAt *time.Time
+	Limits    Limits
+}
+
+// CardReason names why a work item waits for the owner.
+type CardReason string
+
+const (
+	CardQuestion    CardReason = "question"
+	CardBudget      CardReason = "budget"
+	CardAttempts    CardReason = "attempts"
+	CardReworkCap   CardReason = "rework_cap"
+	CardUnavailable CardReason = "unavailable"
+)
+
+// Started reports whether any step of the work item has run.
+func (w WorkItem) Started() bool { return w.StartedAt != nil }
+
+// Device is a registered runner.
+type Device struct {
+	ID string
+	// Slots is the number of sessions the device may run at once.
+	Slots int
+	// Busy is the number of sessions running now.
+	Busy int
+	// Repositories lists the repositories the device can work on.
+	Repositories map[string]bool
+	Online       bool
+	Revoked      bool
+}
+
+// DefaultSlots is the default number of parallel sessions: half the CPU cores, at least one.
+func DefaultSlots(cpuCores int) int {
+	if cpuCores < 2 {
+		return 1
+	}
+	return cpuCores / 2
+}
+
+// Free is the number of sessions the device can still take.
+func (d Device) Free() int {
+	if !d.Online || d.Revoked || d.Busy >= d.Slots {
+		return 0
+	}
+	return d.Slots - d.Busy
+}
