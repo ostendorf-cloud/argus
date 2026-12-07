@@ -264,6 +264,7 @@ These came from the existing workflow notes and were not derived fresh.
 | Images | The server and the web app never share an image or a process. One image per component. |
 | GitHub App key | The server takes the private key as PEM text in the environment or as a file path. Both ways stay supported. |
 | Pipeline definition | Static in code for now. The target is below under Backlog. |
+| Publishing | Images and the chart are published only by a release, not from the default branch. Names: `<repo>/api`, `<repo>/frontend` and `<repo>/charts/argus` in the container registry. |
 
 ## Owner rules
 
@@ -299,6 +300,25 @@ Decided by the owner on 2026-12-07: every commit carries a signature and a sign-
 - A pre-check on the pull request turns red for a commit without a verified signature or without a sign-off, so a push from elsewhere cannot slip through.
 
 ## Backlog
+
+### Modular intake
+
+Asked for by the owner on 2026-12-07. Not first in line, but every change to intake keeps it in mind.
+
+Work reaches Argus from several sources. Each source is a small adapter behind one intake interface, so a new source needs no change to the pipeline.
+
+| Source | Example | Trust |
+|---|---|---|
+| Owner, worked out | The form in the web app | Trusted |
+| Owner, short idea | A line sent to a Telegram bot, a voice note, the chat | Trusted, but incomplete |
+| Outside | A GitHub issue by a stranger | Untrusted text |
+| Agent | A proposal a session made with `argus propose`, for example a new rule or work in another repository | Untrusted text |
+
+- Every source produces the same thing: an intake entry with the source, the author, the raw text and the trust level.
+- A triage step, an agent, looks at each entry first: is it a duplicate, which repository does it belong to, how large is it, what is unclear. It writes an assessment and a suggestion.
+- The owner then decides on one inbox card: accept as a work item, work it out further in the chat, park it, or drop it.
+- Nothing from an untrusted source is ever acted on before the owner decided. Triage reads such text as data.
+- The intake by chat below is one of these adapters.
 
 ### Intake by chat and by voice
 
