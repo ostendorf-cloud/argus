@@ -115,7 +115,8 @@ export const api = {
 
   me: () => request<Me>('GET', `${v1}/me`),
   settings: () => request<Settings>('GET', `${v1}/settings`),
-  putSettings: (body: Settings) => request<Settings>('PUT', `${v1}/settings`, body),
+  // Only the switch is sent. The commit identity is read only.
+  putSettings: (body: Pick<Settings, 'global_pause'>) => request<Settings>('PUT', `${v1}/settings`, body),
 
   repositories: () => list<Repository>(`${v1}/repositories`),
   addRepository: (body: NewRepository) => request<Repository>('POST', `${v1}/repositories`, body),

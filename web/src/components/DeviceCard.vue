@@ -5,7 +5,7 @@ import { api, ApiError } from '../api/client'
 import type { Device } from '../api/types'
 import { t, tn } from '../i18n'
 import { formatDateTime, formatRelative } from '../lib/format'
-import { deviceChecks, deviceState, requirementsMissing } from '../lib/status'
+import { deviceChecks, deviceState, requirementsMissing, signingFailed } from '../lib/status'
 import { reportError } from '../state'
 import AppIcon from './AppIcon.vue'
 
@@ -19,9 +19,23 @@ const missing = computed(() => !props.device.revoked && requirementsMissing(prop
 const platform = computed(() => {
   const inventory = props.device.inventory
   const parts = [inventory.os, inventory.arch].filter((part) => part !== '')
-  if (inventory.cpu_cores > 0) parts.push(tn('device.cores', inventory.cpu_cores))
+  if (inventory.cpu_cores > 0) parts.push(tn('count.cores', inventory.cpu_cores))
   return parts.join(', ') || t('device.platformUnknown')
 })
+
+// ---- signing key ----
+const signingKey = computed(() => (props.device.inventory.signing_key ?? '').trim())
+const signingOpen = computed(() => signingFailed(props.device))
+const keyCopied = ref(false)
+
+async function copyKey(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(signingKey.value)
+    keyCopied.value = true
+  } catch {
+    reportError(new Error(t('device.signingCopyFailed')))
+  }
+}
 
 // ---- rename ----
 const renaming = ref(false)
@@ -226,6 +240,24 @@ async function revoke(): Promise<void> {
       </ul>
     </section>
 
+    <!-- Closed by default, so the card stays calm. Open when the signing check failed. -->
+    <details v-if="signingKey" class="signing" :open="signingOpen" data-test="signing">
+      <summary>{{ t('device.signingKey') }}</summary>
+      <div class="signing-body">
+        <pre class="codeblock key" tabindex="0" data-test="signing-key">{{ signingKey }}</pre>
+        <div class="row">
+          <button type="button" class="btn small" data-test="signing-copy" @click="copyKey">
+            <AppIcon name="copy" :size="16" />
+            {{ t('device.signingCopy') }}
+          </button>
+          <span v-if="keyCopied" class="small" role="status">{{ t('device.copied') }}</span>
+        </div>
+        <p class="muted small">{{ t('device.signingUse') }}</p>
+        <p class="muted small">{{ t('device.signingRegister') }}</p>
+        <p class="muted small">{{ t('device.signingWithout') }}</p>
+      </div>
+    </details>
+
     <footer v-if="!device.revoked" class="foot">
       <div class="slots">
         <label :for="`slots-${device.id}`">{{ t('device.slots') }}</label>
@@ -414,6 +446,23 @@ async function revoke(): Promise<void> {
   color: var(--muted);
   font-size: 0.9rem;
   overflow-wrap: anywhere;
+}
+
+.signing summary {
+  font-size: 0.9rem;
+}
+
+.signing-body {
+  display: grid;
+  gap: var(--s3);
+}
+
+/* One long line without spaces: it wraps anywhere and never widens the card. */
+.key {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  user-select: all;
 }
 
 .foot {

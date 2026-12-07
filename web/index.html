@@ -6,6 +6,17 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)" />
+    <!-- A private tool: search engines stay out. -->
+    <meta name="robots" content="noindex, nofollow" />
+    <!--
+      A link preview that reveals nothing about the installation. There is no og:url on
+      purpose: the page does not know where it is deployed, and no address is hard coded.
+    -->
+    <meta name="description" content="Sign in to continue." />
+    <meta property="og:title" content="Argus" />
+    <meta property="og:description" content="Sign in to continue." />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="/icon-512.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icon-192.png" />

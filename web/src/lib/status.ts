@@ -135,6 +135,7 @@ const checkKeys: Record<string, MessageKey> = {
   claude: 'check.claude',
   claude_login: 'check.claude_login',
   sandbox: 'check.sandbox',
+  signing: 'check.signing',
   mise: 'check.mise',
   container_runtime: 'check.container_runtime',
 }
@@ -178,6 +179,11 @@ export function deviceChecks(device: Pick<Device, 'inventory'>): { rows: CheckRo
 /** True when a required check of the device failed. Only reported checks count. */
 export function requirementsMissing(device: Pick<Device, 'inventory'>): boolean {
   return (device.inventory.checks ?? []).some((check) => check.required && !check.ok)
+}
+
+/** True when the device reported the commit signing check and it failed. */
+export function signingFailed(device: Pick<Device, 'inventory'>): boolean {
+  return (device.inventory.checks ?? []).some((check) => check.id === 'signing' && !check.ok)
 }
 
 export function priorityLabel(priority: number): string {

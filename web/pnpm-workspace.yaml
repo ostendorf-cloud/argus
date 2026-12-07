@@ -1,0 +1,7 @@
+# Settings of pnpm for the web app. There is one package, this directory.
+#
+# esbuild comes in through the vue-i18n vite plugin and has an install script. pnpm stops
+# an install until every such script is decided on. It is not run: the binary of esbuild
+# arrives as a package of its own, and the build works without the script.
+allowBuilds:
+  esbuild: false

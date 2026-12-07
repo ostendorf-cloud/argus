@@ -9,7 +9,7 @@ import { dismissError, errors } from '../state'
       <!-- The message is server text and stays as it came. -->
       <p class="prewrap">
         <strong>{{ t('error.prefix') }}</strong> {{ notice.message }}
-        <span v-if="notice.count > 1" class="num">({{ tn('error.times', notice.count) }})</span>
+        <span v-if="notice.count > 1" class="num">({{ tn('count.errorTimes', notice.count) }})</span>
       </p>
       <button type="button" class="btn small" @click="dismissError(notice.id)">
         {{ t('action.dismiss') }}

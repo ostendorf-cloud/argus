@@ -7,6 +7,12 @@ export interface Me {
   email: string
 }
 
+/** What the app needs before anyone is logged in. GET /api/v1/config, without a session. */
+export interface PublicConfig {
+  /** A BCP 47 tag such as "en-US". The server reads it from ARGUS_DEFAULT_LOCALE. */
+  default_locale: string
+}
+
 export interface AuthConfig {
   oidc: boolean
   token: boolean
@@ -18,6 +24,14 @@ export interface TokenLogin {
 
 export interface Settings {
   global_pause: boolean
+  /** Read only: it comes from the configuration of the server, and a PUT ignores it. */
+  git_identity: GitIdentity
+}
+
+/** The author and committer of the commits Argus makes, and the name in their sign-off. */
+export interface GitIdentity {
+  name: string
+  email: string
 }
 
 export interface Repository {
@@ -190,10 +204,12 @@ export interface Inventory {
   mise_version: string
   /** The result of `argus-runner doctor`, in display order. An older runner sends none. */
   checks?: Check[] | null
+  /** The public key the runner signs commits with, as one OpenSSH line. Empty when none. */
+  signing_key?: string
 }
 
 export interface Check {
-  /** git, claude, claude_login, sandbox, mise, container_runtime, or a newer id. */
+  /** git, claude, claude_login, sandbox, signing, mise, container_runtime, or a newer id. */
   id: string
   required: boolean
   ok: boolean

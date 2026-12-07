@@ -134,5 +134,6 @@ export function appendDictated(existing: string, dictated: string): string {
  */
 export function dictationLanguage(uiLocale: string): string {
   const browser = typeof navigator === 'undefined' ? '' : (navigator.language ?? '')
-  return browser.toLowerCase().split('-')[0] === uiLocale ? browser : uiLocale
+  const primary = (tag: string): string => tag.toLowerCase().split('-')[0] ?? ''
+  return browser !== '' && primary(browser) === primary(uiLocale) ? browser : uiLocale
 }

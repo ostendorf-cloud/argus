@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, type Router } from 'vue-router'
 import App from './App.vue'
 import type { Card, Concept, Repository } from './api/types'
-import { LOCALE_KEY, setLocale } from './i18n'
+import { DEFAULT_LOCALE, LOCALE_KEY, setDefaultLocale, setLocale } from './i18n'
 import type { Recognition } from './lib/dictation'
 import { INSTALL_SCRIPT_URL } from './lib/project'
 import { theme, THEME_KEY } from './lib/theme'
@@ -35,11 +35,13 @@ let wrapper: VueWrapper | null = null
 let router: Router
 let requests: Recorded[] = []
 let globalPause = false
+let identity = { name: 'Ada Lovelace', email: 'ada@example.org' }
 let concepts: Record<string, Concept> = {}
 
 /** A server that knows every endpoint the shell and the plain views call. */
 function server(): void {
   globalPause = false
+  identity = { name: 'Ada Lovelace', email: 'ada@example.org' }
   concepts = {
     r1: { text: conceptText, updated_at: '2026-12-05T10:00:00Z' },
     r2: { text: '', updated_at: null },
@@ -60,10 +62,10 @@ function server(): void {
       case 'GET /api/v1/cards':
         return { body: [card('c1'), card('c2')] }
       case 'GET /api/v1/settings':
-        return { body: { global_pause: globalPause } }
+        return { body: { global_pause: globalPause, git_identity: identity } }
       case 'PUT /api/v1/settings':
         globalPause = (request.body as { global_pause: boolean }).global_pause
-        return { body: { global_pause: globalPause } }
+        return { body: { global_pause: globalPause, git_identity: identity } }
       case 'GET /api/v1/me':
         return { body: { subject: 's', name: 'Ada Lovelace', email: 'ada@example.org' } }
       case 'GET /api/v1/repositories':
@@ -122,7 +124,8 @@ beforeEach(() => {
   window.localStorage.clear()
   document.documentElement.removeAttribute('data-theme')
   theme.value = 'system'
-  setLocale('en')
+  setDefaultLocale(DEFAULT_LOCALE)
+  setLocale('en-US')
   resetSession()
   server()
   screen(false)
@@ -139,66 +142,141 @@ afterEach(() => {
 
 describe('language in the path', () => {
   it('redirects a path without a language to the stored choice', async () => {
-    window.localStorage.setItem(LOCALE_KEY, 'de')
+    window.localStorage.setItem(LOCALE_KEY, 'de-DE')
     const app = await start('/inbox')
-    expect(path()).toBe('/de/inbox')
-    expect(document.documentElement.lang).toBe('de')
+    expect(path()).toBe('/de-DE/inbox')
+    expect(document.documentElement.lang).toBe('de-DE')
     expect(app.find('h1').text()).toBe('Posteingang')
   })
 
   it('redirects to the best match of the browser languages when nothing is stored', async () => {
     browserLanguages(['fr-FR', 'de-CH', 'en'])
     await start('/devices')
-    expect(path()).toBe('/de/devices')
+    expect(path()).toBe('/de-DE/devices')
   })
 
   it('falls back to English', async () => {
     browserLanguages(['fr-FR'])
     await start('/devices')
-    expect(path()).toBe('/en/devices')
-    expect(document.documentElement.lang).toBe('en')
+    expect(path()).toBe('/en-US/devices')
+    expect(document.documentElement.lang).toBe('en-US')
   })
 
   it('keeps a deep link, its query and its hash', async () => {
-    window.localStorage.setItem(LOCALE_KEY, 'de')
+    window.localStorage.setItem(LOCALE_KEY, 'de-DE')
     await start('/work/42?from=push#doc-goal')
-    expect(path()).toBe('/de/work/42?from=push#doc-goal')
+    expect(path()).toBe('/de-DE/work/42?from=push#doc-goal')
     expect(router.currentRoute.value.name).toBe('work-item')
     expect(router.currentRoute.value.params.id).toBe('42')
   })
 
   it('sends the root to the inbox of the language', async () => {
-    window.localStorage.setItem(LOCALE_KEY, 'de')
+    window.localStorage.setItem(LOCALE_KEY, 'de-DE')
     await start('/')
-    expect(path()).toBe('/de/inbox')
-    await go('/en')
-    expect(path()).toBe('/en/inbox')
+    expect(path()).toBe('/de-DE/inbox')
+    await go('/en-US')
+    expect(path()).toBe('/en-US/inbox')
+    await go('/en-US/')
+    expect(path()).toBe('/en-US/inbox')
+  })
+
+  it.each([
+    ['a bare language', '/de/inbox', '/de-DE/inbox'],
+    ['lower case', '/de-de/inbox', '/de-DE/inbox'],
+    ['mixed case', '/DE-de/work/42', '/de-DE/work/42'],
+    ['an underscore', '/de_DE/inbox', '/de-DE/inbox'],
+    ['a region the app does not have', '/de-AT/devices', '/de-DE/devices'],
+    ['a bare language without a page', '/en', '/en-US/inbox'],
+    ['English in lower case', '/en-us/settings', '/en-US/settings'],
+    ['British English', '/en-GB/usage', '/en-US/usage'],
+  ])('redirects %s to the canonical locale', async (_name, from, to) => {
+    // The stored choice is the other language, so the path decides and not the store.
+    window.localStorage.setItem(LOCALE_KEY, from.toLowerCase().startsWith('/de') ? 'en-US' : 'de-DE')
+    await start(from)
+    expect(path()).toBe(to)
+  })
+
+  it('keeps query and hash when it corrects the spelling', async () => {
+    await start('/de_de/repositories/r1/concept?x=1#doc-goal')
+    expect(path()).toBe('/de-DE/repositories/r1/concept?x=1#doc-goal')
+    expect(router.currentRoute.value.name).toBe('concept')
+    expect(document.documentElement.lang).toBe('de-DE')
+  })
+
+  it('maps an old stored value without a region', async () => {
+    window.localStorage.setItem(LOCALE_KEY, 'de')
+    await start('/inbox')
+    expect(path()).toBe('/de-DE/inbox')
+  })
+
+  it('prefers an exact tag of the browser over one that only shares the language', async () => {
+    browserLanguages(['en-GB', 'de-DE', 'en-US'])
+    await start('/inbox')
+    expect(path()).toBe('/de-DE/inbox')
+  })
+
+  // The whole order: the locale of the path when the app has it, else the stored choice,
+  // else the languages of the browser, else the default of the server.
+  it.each([
+    ['a supported path wins over everything', '/de-DE/inbox', 'en-US', ['en-US'], 'en-US', '/de-DE/inbox'],
+    ['a supported language in the path wins too', '/de-AT/inbox', 'en-US', ['en-US'], 'en-US', '/de-DE/inbox'],
+    ['an unsupported path gives way to the store', '/fr-FR/inbox', 'de-DE', ['en-US'], 'en-US', '/de-DE/inbox'],
+    ['no locale in the path: the store', '/inbox', 'de-DE', ['en-US'], 'en-US', '/de-DE/inbox'],
+    ['no store: the browser', '/fr-FR/inbox', null, ['fr-FR', 'de-CH'], 'en-US', '/de-DE/inbox'],
+    ['no store and no locale: the browser', '/inbox', null, ['de-DE'], 'en-US', '/de-DE/inbox'],
+    ['nothing fits: the default of the server', '/fr/inbox', null, ['fr-FR'], 'de-DE', '/de-DE/inbox'],
+    ['nothing fits and no path: the default', '/', null, ['ja'], 'de-DE', '/de-DE/inbox'],
+    ['the default is en-US when the server names none', '/fr-FR/inbox', null, ['fr-FR'], 'en-US', '/en-US/inbox'],
+    ['the browser wins over the default', '/it/devices', null, ['en-GB'], 'de-DE', '/en-US/devices'],
+  ])('%s', async (_name, from, stored, browser, serverDefault, to) => {
+    if (stored) window.localStorage.setItem(LOCALE_KEY, stored)
+    browserLanguages(browser)
+    setDefaultLocale(serverDefault)
+    await start(from)
+    expect(path()).toBe(to)
+  })
+
+  it('drops an unsupported language from the path and keeps the rest of it', async () => {
+    browserLanguages(['de-DE'])
+    await start('/fr-FR/work/42?from=push#doc-goal')
+    expect(path()).toBe('/de-DE/work/42?from=push#doc-goal')
+    expect(router.currentRoute.value.name).toBe('work-item')
+
+    await go('/pt_BR/repositories/r1/concept')
+    expect(path()).toBe('/de-DE/repositories/r1/concept')
+  })
+
+  it('does not take a page name for a locale', async () => {
+    browserLanguages(['de-DE'])
+    await start('/usage')
+    expect(router.currentRoute.value.name).toBe('usage')
+    expect(path()).toBe('/de-DE/usage')
   })
 
   it('sends an unknown page to the inbox and keeps the language of the path', async () => {
-    await start('/de/nowhere/at/all')
-    expect(path()).toBe('/de/inbox')
+    await start('/de-DE/nowhere/at/all')
+    expect(path()).toBe('/de-DE/inbox')
     await go('/xx/inbox')
-    expect(path()).toBe('/en/inbox')
+    expect(path()).toBe('/en-US/inbox')
   })
 
   it('follows the language of the path, not the stored one', async () => {
-    window.localStorage.setItem(LOCALE_KEY, 'de')
-    const app = await start('/en/work')
-    expect(document.documentElement.lang).toBe('en')
+    window.localStorage.setItem(LOCALE_KEY, 'de-DE')
+    const app = await start('/en-US/work')
+    expect(document.documentElement.lang).toBe('en-US')
     expect(app.find('h1').text()).toBe('Work')
     expect(document.title).toBe('Work · Argus')
   })
 
   it('renders the navigation in German with German links', async () => {
-    const app = await start('/de/work')
+    const app = await start('/de-DE/work')
     expect(mainNav(app).map((link) => link.attributes('href'))).toEqual([
-      '/de/inbox',
-      '/de/work',
-      '/de/repositories',
-      '/de/devices',
-      '/de/usage',
-      '/de/decisions',
+      '/de-DE/inbox',
+      '/de-DE/work',
+      '/de-DE/repositories',
+      '/de-DE/devices',
+      '/de-DE/usage',
+      '/de-DE/decisions',
     ])
     expect(mainNav(app).map((link) => link.find('span').text())).toEqual([
       'Posteingang',
@@ -210,103 +288,103 @@ describe('language in the path', () => {
     ])
     expect(app.find('[data-test="settings-link"]').text()).toBe('Einstellungen')
     expect(document.title).toBe('Aufgaben · Argus')
-    expect(navLink(app, '/de/inbox')?.text()).toContain('2 offene Karten')
+    expect(navLink(app, '/de-DE/inbox')?.text()).toContain('2 offene Karten')
   })
 
   it('switches the language on the settings page, keeps the route and stores the choice', async () => {
-    const app = await start('/en/settings')
+    const app = await start('/en-US/settings')
     const choice = app.find('[data-test="settings-language"]')
-    expect(choice.find('[data-locale-option="en"]').attributes('aria-checked')).toBe('true')
+    expect(choice.find('[data-locale-option="en-US"]').attributes('aria-checked')).toBe('true')
 
-    await choice.find('[data-locale-option="de"]').trigger('click')
+    await choice.find('[data-locale-option="de-DE"]').trigger('click')
     await flushPromises()
 
-    expect(path()).toBe('/de/settings')
-    expect(document.documentElement.lang).toBe('de')
-    expect(window.localStorage.getItem(LOCALE_KEY)).toBe('de')
+    expect(path()).toBe('/de-DE/settings')
+    expect(document.documentElement.lang).toBe('de-DE')
+    expect(window.localStorage.getItem(LOCALE_KEY)).toBe('de-DE')
     expect(app.find('h1').text()).toBe('Einstellungen')
-    expect(app.find('[data-test="settings-language"] [data-locale-option="de"]').attributes('aria-checked')).toBe('true')
-    expect(app.find('[data-test="settings-link"]').attributes('href')).toBe('/de/settings')
+    expect(app.find('[data-test="settings-language"] [data-locale-option="de-DE"]').attributes('aria-checked')).toBe('true')
+    expect(app.find('[data-test="settings-link"]').attributes('href')).toBe('/de-DE/settings')
   })
 
   it('switches the language in the account menu on a deep route and keeps the menu open', async () => {
-    const app = await start('/en/work/42?x=1')
+    const app = await start('/en-US/work/42?x=1')
     await app.find('.account-trigger').trigger('click')
     await flushPromises()
-    await app.find('#account-panel [data-locale-option="de"]').trigger('click')
+    await app.find('#account-panel [data-locale-option="de-DE"]').trigger('click')
     await flushPromises()
 
-    expect(path()).toBe('/de/work/42?x=1')
+    expect(path()).toBe('/de-DE/work/42?x=1')
     expect(app.find('#account-panel').exists()).toBe(true)
     expect(app.find('#account-panel').text()).toContain('Abmelden')
-    expect(navLink(app, '/de/work')?.classes()).toContain('active')
+    expect(navLink(app, '/de-DE/work')?.classes()).toContain('active')
   })
 
   it('offers the language on the login page and logs in to the same language', async () => {
-    const app = await start('/de/login')
+    const app = await start('/de-DE/login')
     expect(app.find('label[for="login-token"]').text()).toBe('Zugangstoken')
-    await app.find('[data-locale-option="en"]').trigger('click')
+    await app.find('[data-locale-option="en-US"]').trigger('click')
     await flushPromises()
-    expect(path()).toBe('/en/login')
+    expect(path()).toBe('/en-US/login')
     expect(app.find('label[for="login-token"]').text()).toBe('Access token')
   })
 })
 
 describe('sidebar navigation', () => {
   it('lists every section with a link', async () => {
-    const app = await start('/en/inbox')
+    const app = await start('/en-US/inbox')
     expect(mainNav(app).map((link) => link.attributes('href'))).toEqual([
-      '/en/inbox',
-      '/en/work',
-      '/en/repositories',
-      '/en/devices',
-      '/en/usage',
-      '/en/decisions',
+      '/en-US/inbox',
+      '/en-US/work',
+      '/en-US/repositories',
+      '/en-US/devices',
+      '/en-US/usage',
+      '/en-US/decisions',
     ])
-    expect(app.find('[data-test="settings-link"]').attributes('href')).toBe('/en/settings')
+    expect(app.find('[data-test="settings-link"]').attributes('href')).toBe('/en-US/settings')
   })
 
   it('marks the entry of the current route and only that one', async () => {
-    const app = await start('/en/work')
-    expect(navLink(app, '/en/work')?.attributes('aria-current')).toBe('page')
-    expect(navLink(app, '/en/work')?.classes()).toContain('active')
-    expect(navLink(app, '/en/inbox')?.attributes('aria-current')).toBeUndefined()
+    const app = await start('/en-US/work')
+    expect(navLink(app, '/en-US/work')?.attributes('aria-current')).toBe('page')
+    expect(navLink(app, '/en-US/work')?.classes()).toContain('active')
+    expect(navLink(app, '/en-US/inbox')?.attributes('aria-current')).toBeUndefined()
     expect(app.findAll('[data-test="main-nav"] a.active')).toHaveLength(1)
 
-    await go('/en/devices')
-    expect(navLink(app, '/en/devices')?.attributes('aria-current')).toBe('page')
-    expect(navLink(app, '/en/work')?.classes()).not.toContain('active')
+    await go('/en-US/devices')
+    expect(navLink(app, '/en-US/devices')?.attributes('aria-current')).toBe('page')
+    expect(navLink(app, '/en-US/work')?.classes()).not.toContain('active')
   })
 
   it('keeps the section marked on a sub page', async () => {
-    const app = await start('/en/work/42')
-    expect(navLink(app, '/en/work')?.classes()).toContain('active')
-    await go('/en/repositories/r1/concept')
-    expect(navLink(app, '/en/repositories')?.classes()).toContain('active')
+    const app = await start('/en-US/work/42')
+    expect(navLink(app, '/en-US/work')?.classes()).toContain('active')
+    await go('/en-US/repositories/r1/concept')
+    expect(navLink(app, '/en-US/repositories')?.classes()).toContain('active')
   })
 
   it('shows the open card count on the inbox entry', async () => {
-    const app = await start('/en/work')
-    const inbox = navLink(app, '/en/inbox')
+    const app = await start('/en-US/work')
+    const inbox = navLink(app, '/en-US/inbox')
     expect(inbox?.find('.count').text()).toContain('2')
     expect(inbox?.text()).toContain('2 open cards')
   })
 
   it('collapses to icons, keeps the names and remembers the state', async () => {
-    const app = await start('/en/work')
+    const app = await start('/en-US/work')
     expect(app.find('.shell').classes()).not.toContain('collapsed')
-    expect(navLink(app, '/en/work')?.attributes('title')).toBeUndefined()
+    expect(navLink(app, '/en-US/work')?.attributes('title')).toBeUndefined()
 
     await app.find('[data-test="collapse"]').trigger('click')
     expect(app.find('.shell').classes()).toContain('collapsed')
     expect(window.localStorage.getItem('argus.sidebar')).toBe('collapsed')
-    const work = navLink(app, '/en/work')
+    const work = navLink(app, '/en-US/work')
     expect(work?.attributes('title')).toBe('Work')
     expect(work?.find('.sr-only').text()).toBe('Work')
     expect(app.find('[data-test="collapse"]').attributes('aria-pressed')).toBe('true')
 
     app.unmount()
-    const again = await start('/en/work')
+    const again = await start('/en-US/work')
     expect(again.find('.shell').classes()).toContain('collapsed')
 
     await again.find('[data-test="collapse"]').trigger('click')
@@ -315,7 +393,7 @@ describe('sidebar navigation', () => {
   })
 
   it('has no shell on the login page', async () => {
-    const app = await start('/en/login')
+    const app = await start('/en-US/login')
     expect(app.find('.shell').exists()).toBe(false)
     expect(app.find('nav').exists()).toBe(false)
     expect(app.find('#login-token').exists()).toBe(true)
@@ -327,7 +405,7 @@ describe('drawer on a narrow screen', () => {
   beforeEach(() => screen(true))
 
   it('replaces the sidebar with a top bar that shows the page title', async () => {
-    const app = await start('/en/devices')
+    const app = await start('/en-US/devices')
     expect(app.find('aside').exists()).toBe(false)
     expect(app.find('.topbar-title').text()).toBe('Devices')
     expect(drawer(app).attributes('open')).toBeUndefined()
@@ -335,13 +413,13 @@ describe('drawer on a narrow screen', () => {
   })
 
   it('shows the title in the language of the path', async () => {
-    const app = await start('/de/devices')
+    const app = await start('/de-DE/devices')
     expect(app.find('.topbar-title').text()).toBe('Geräte')
     expect(app.find('[data-test="menu"]').attributes('aria-label')).toBe('Navigation öffnen')
   })
 
   it('opens from the menu button and closes on Escape', async () => {
-    const app = await start('/en/devices')
+    const app = await start('/en-US/devices')
     await app.find('[data-test="menu"]').trigger('click')
     await flushPromises()
     expect(drawer(app).attributes('open')).toBeDefined()
@@ -355,7 +433,7 @@ describe('drawer on a narrow screen', () => {
   })
 
   it('closes on its close button', async () => {
-    const app = await start('/en/devices')
+    const app = await start('/en-US/devices')
     await app.find('[data-test="menu"]').trigger('click')
     await flushPromises()
     await app.find('[data-test="drawer-close"]').trigger('click')
@@ -364,7 +442,7 @@ describe('drawer on a narrow screen', () => {
   })
 
   it('closes on a click on the backdrop but not on a click inside', async () => {
-    const app = await start('/en/devices')
+    const app = await start('/en-US/devices')
     await app.find('[data-test="menu"]').trigger('click')
     await flushPromises()
 
@@ -379,11 +457,11 @@ describe('drawer on a narrow screen', () => {
   })
 
   it('closes on navigation', async () => {
-    const app = await start('/en/devices')
+    const app = await start('/en-US/devices')
     await app.find('[data-test="menu"]').trigger('click')
     await flushPromises()
 
-    await go('/en/decisions')
+    await go('/en-US/decisions')
     expect(drawer(app).attributes('open')).toBeUndefined()
     expect(app.find('.topbar-title').text()).toBe('Decisions')
   })
@@ -391,7 +469,7 @@ describe('drawer on a narrow screen', () => {
 
 describe('account menu', () => {
   it('shows name, email and initials of the owner', async () => {
-    const app = await start('/en/work')
+    const app = await start('/en-US/work')
     const trigger = app.find('.account-trigger')
     expect(trigger.text()).toContain('Ada Lovelace')
     expect(trigger.text()).toContain('ada@example.org')
@@ -401,7 +479,7 @@ describe('account menu', () => {
   })
 
   it('opens with notifications, theme, language and settings, and closes on Escape', async () => {
-    const app = await start('/en/work')
+    const app = await start('/en-US/work')
     await app.find('.account-trigger').trigger('click')
     await flushPromises()
     const panel = app.find('#account-panel')
@@ -410,14 +488,14 @@ describe('account menu', () => {
     expect(panel.find('[role="radiogroup"][aria-label="Theme"]').exists()).toBe(true)
     expect(panel.find('[role="radiogroup"][aria-label="Language"]').exists()).toBe(true)
     expect(panel.text()).toContain('Notifications')
-    expect(panel.find('a[href="/en/settings"]').exists()).toBe(true)
+    expect(panel.find('a[href="/en-US/settings"]').exists()).toBe(true)
 
     await panel.trigger('keydown', { key: 'Escape' })
     expect(app.find('#account-panel').exists()).toBe(false)
   })
 
   it('closes on a press outside', async () => {
-    const app = await start('/en/work')
+    const app = await start('/en-US/work')
     await app.find('.account-trigger').trigger('click')
     await flushPromises()
     document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
@@ -426,7 +504,7 @@ describe('account menu', () => {
   })
 
   it('changes the theme, applies it and stores it', async () => {
-    const app = await start('/en/work')
+    const app = await start('/en-US/work')
     await app.find('.account-trigger').trigger('click')
     await flushPromises()
 
@@ -443,7 +521,7 @@ describe('account menu', () => {
   })
 
   it('logs out and leaves the shell, in the language of the page', async () => {
-    const app = await start('/de/work')
+    const app = await start('/de-DE/work')
     await app.find('.account-trigger').trigger('click')
     await flushPromises()
     await app.find('[data-test="logout"]').trigger('click')
@@ -452,14 +530,14 @@ describe('account menu', () => {
     const logout = requests.find((request) => request.url === '/auth/logout')
     expect(logout?.method).toBe('POST')
     expect(logout?.headers['X-Argus-CSRF']).toBe('1')
-    expect(path()).toBe('/de/login')
+    expect(path()).toBe('/de-DE/login')
     expect(app.find('.shell').exists()).toBe(false)
   })
 })
 
 describe('settings and the global pause', () => {
   it('reaches the settings from the sidebar entry', async () => {
-    const app = await start('/en/work')
+    const app = await start('/en-US/work')
     await app.find('[data-test="settings-link"]').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.name).toBe('settings')
@@ -469,7 +547,7 @@ describe('settings and the global pause', () => {
   })
 
   it('holds the pause switch, the notification control, the theme and the language', async () => {
-    const app = await start('/en/settings')
+    const app = await start('/en-US/settings')
     const content = app.find('#content')
     expect(content.find('[data-test="global-pause"]').exists()).toBe(true)
     expect(content.find('[role="radiogroup"][aria-label="Theme"]').exists()).toBe(true)
@@ -479,7 +557,7 @@ describe('settings and the global pause', () => {
   })
 
   it('switches the pause on, shows the banner everywhere and resumes from it', async () => {
-    const app = await start('/en/settings')
+    const app = await start('/en-US/settings')
     expect(app.find('[data-test="pause-banner"]').exists()).toBe(false)
 
     await app.find('[data-test="global-pause"]').setValue(true)
@@ -491,7 +569,7 @@ describe('settings and the global pause', () => {
     expect(put[0]?.headers['X-Argus-CSRF']).toBe('1')
     expect(app.find('[data-test="pause-banner"]').text()).toContain('Global pause is on')
 
-    await go('/en/devices')
+    await go('/en-US/devices')
     expect(app.find('[data-test="pause-banner"]').exists()).toBe(true)
 
     await app.find('[data-test="resume"]').trigger('click')
@@ -501,16 +579,48 @@ describe('settings and the global pause', () => {
     expect(errors).toHaveLength(0)
   })
 
+  it('shows the commit identity of the server, read only', async () => {
+    const app = await start('/en-US/settings')
+    const section = app.find('[data-test="settings-identity"]')
+    expect(section.find('h2').text()).toBe('Commit identity')
+    expect(section.find('[data-test="identity-name"]').text()).toBe('Ada Lovelace')
+    expect(section.find('[data-test="identity-email"]').text()).toBe('ada@example.org')
+    expect(section.text()).toContain('ARGUS_GIT_AUTHOR_NAME')
+    expect(section.text()).toContain('ARGUS_GIT_AUTHOR_EMAIL')
+    expect(section.text()).toContain('sign-off')
+    expect(section.find('input, button, textarea, select').exists()).toBe(false)
+  })
+
+  it('shows the commit identity in German and keeps it when the pause changes', async () => {
+    const app = await start('/de-DE/settings')
+    const section = app.find('[data-test="settings-identity"]')
+    expect(section.find('h2').text()).toBe('Commit-Identität')
+    expect(section.text()).toContain('Sign-off')
+
+    await app.find('[data-test="global-pause"]').setValue(true)
+    await flushPromises()
+    // Only the switch is sent. The identity is not the app's to change.
+    expect(requests.find((request) => request.method === 'PUT')?.body).toEqual({ global_pause: true })
+    expect(app.find('[data-test="identity-name"]').text()).toBe('Ada Lovelace')
+  })
+
+  it('says so when the server has no commit identity', async () => {
+    identity = { name: '', email: '' }
+    const app = await start('/en-US/settings')
+    expect(app.find('[data-test="identity-name"]').text()).toBe('Not configured')
+    expect(app.find('[data-test="identity-email"]').text()).toBe('Not configured')
+  })
+
   it('shows the banner when the server says the pause is on', async () => {
     globalPause = true
-    const app = await start('/de/inbox')
+    const app = await start('/de-DE/inbox')
     expect(app.find('[data-test="pause-banner"]').text()).toContain('Die globale Pause ist an.')
   })
 })
 
 describe('concept document', () => {
   it('shows the document with a table of contents that links to its headings', async () => {
-    const app = await start('/en/repositories/r1/concept')
+    const app = await start('/en-US/repositories/r1/concept')
     expect(app.find('h1').text()).toBe('acme/app')
 
     const links = app.findAll('[data-test="toc"] a')
@@ -536,14 +646,14 @@ describe('concept document', () => {
   })
 
   it('puts the heading into the address when a link of the contents is used', async () => {
-    const app = await start('/en/repositories/r1/concept')
+    const app = await start('/en-US/repositories/r1/concept')
     await app.findAll('[data-test="toc"] a')[1]?.trigger('click')
     await flushPromises()
-    expect(path()).toBe('/en/repositories/r1/concept#doc-goal')
+    expect(path()).toBe('/en-US/repositories/r1/concept#doc-goal')
   })
 
   it('invites to write a concept that is empty', async () => {
-    const app = await start('/en/repositories/r2/concept')
+    const app = await start('/en-US/repositories/r2/concept')
     const empty = app.find('[data-test="concept-empty"]')
     expect(empty.text()).toContain('No concept document yet')
     expect(empty.text()).toContain('what this repository is for')
@@ -554,7 +664,7 @@ describe('concept document', () => {
   })
 
   it('switches to the editor with a live preview and saves', async () => {
-    const app = await start('/en/repositories/r1/concept')
+    const app = await start('/en-US/repositories/r1/concept')
     await app.find('[data-test="concept-edit"]').trigger('click')
 
     const source = app.find('textarea#concept-r1')
@@ -575,7 +685,7 @@ describe('concept document', () => {
 
   it('asks before it throws unsaved text away', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
-    const app = await start('/en/repositories/r1/concept')
+    const app = await start('/en-US/repositories/r1/concept')
     await app.find('[data-test="concept-edit"]').trigger('click')
     await app.find('textarea#concept-r1').setValue('changed')
     await flushPromises()
@@ -591,17 +701,17 @@ describe('concept document', () => {
   })
 
   it('says so when the repository does not exist', async () => {
-    const app = await start('/en/repositories/nope/concept')
+    const app = await start('/en-US/repositories/nope/concept')
     expect(app.text()).toContain('This repository does not exist')
     expect(errors).toHaveLength(0)
   })
 
   it('links from the repository list to the concept', async () => {
-    const app = await start('/de/repositories')
+    const app = await start('/de-DE/repositories')
     const links = app.findAll('table.data tbody a')
     expect(links.map((link) => link.attributes('href'))).toEqual([
-      '/de/repositories/r1/concept',
-      '/de/repositories/r2/concept',
+      '/de-DE/repositories/r1/concept',
+      '/de-DE/repositories/r2/concept',
     ])
     expect(links.map((link) => link.text())).toEqual(['Konzept lesen', 'Konzept schreiben'])
   })
@@ -609,7 +719,7 @@ describe('concept document', () => {
 
 describe('create dialogs', () => {
   it('opens the work item form as a centred modal dialog', async () => {
-    const app = await start('/en/work')
+    const app = await start('/en-US/work')
     const dialog = app.find('dialog[aria-label="Add work item"]')
     expect(dialog.attributes('open')).toBeUndefined()
 
@@ -625,7 +735,7 @@ describe('create dialogs', () => {
   })
 
   it('uses the same dialog for a repository', async () => {
-    const app = await start('/en/repositories')
+    const app = await start('/en-US/repositories')
     await app.find('[data-test="add-repository"]').trigger('click')
     await flushPromises()
     const dialog = app.find('dialog[aria-label="Add repository"]')
@@ -634,7 +744,7 @@ describe('create dialogs', () => {
   })
 
   it('explains both ways to add a device and builds the commands from this server', async () => {
-    const app = await start('/en/devices')
+    const app = await start('/en-US/devices')
     await app.find('[data-test="add-device"]').trigger('click')
     await flushPromises()
 
@@ -652,7 +762,7 @@ describe('create dialogs', () => {
   })
 
   it('adds the chosen device name to both commands', async () => {
-    const app = await start('/en/devices')
+    const app = await start('/en-US/devices')
     await app.find('[data-test="add-device"]').trigger('click')
     await flushPromises()
     const dialog = app.find('dialog[aria-label="Add device"]')
@@ -694,14 +804,14 @@ describe('dictation', () => {
   }
 
   it('renders no button where the browser has no speech recognition', async () => {
-    const app = await start('/en/work')
+    const app = await start('/en-US/work')
     await openForm(app)
     expect(app.find('[data-test="dictate"]').exists()).toBe(false)
   })
 
   it('dictates into the plan in the language of the page and shows the recording state', async () => {
     vi.stubGlobal('webkitSpeechRecognition', FakeRecognition)
-    const app = await start('/de/work')
+    const app = await start('/de-DE/work')
     await openForm(app)
 
     const button = app.find('.field:has(#wi-body) [data-test="dictate"]')
@@ -711,7 +821,7 @@ describe('dictation', () => {
 
     await app.find('#wi-body').setValue('Ziel:')
     await button.trigger('click')
-    expect(FakeRecognition.last?.lang).toBe('de')
+    expect(FakeRecognition.last?.lang).toBe('de-DE')
     expect(button.attributes('aria-pressed')).toBe('true')
     expect(button.text()).toBe('Diktat beenden')
     expect(button.classes()).toContain('recording')
@@ -733,7 +843,7 @@ describe('dictation', () => {
 
   it('stops on Escape without closing the dialog around it', async () => {
     vi.stubGlobal('webkitSpeechRecognition', FakeRecognition)
-    const app = await start('/en/work')
+    const app = await start('/en-US/work')
     const dialog = await openForm(app)
     const button = app.find('.field:has(#wi-body) [data-test="dictate"]')
     await button.trigger('click')
@@ -747,7 +857,7 @@ describe('dictation', () => {
 
   it('offers dictation on the answer of a card', async () => {
     vi.stubGlobal('webkitSpeechRecognition', FakeRecognition)
-    const app = await start('/en/inbox')
+    const app = await start('/en-US/inbox')
     expect(app.findAll('article [data-test="dictate"]')).toHaveLength(2)
   })
 })

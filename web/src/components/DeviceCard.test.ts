@@ -181,6 +181,108 @@ describe('DeviceCard states', () => {
   })
 })
 
+describe('DeviceCard signing key', () => {
+  const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample argus-runner@studio'
+
+  function withKey(checks: Check[], key = KEY): Device {
+    const value = device({}, checks)
+    value.inventory.signing_key = key
+    return value
+  }
+
+  const signingOk: Check[] = [...healthy, { id: 'signing', required: true, ok: true, version: 'ssh-ed25519' }]
+  const signingBad: Check[] = [
+    ...healthy,
+    { id: 'signing', required: true, ok: false, detail: 'git could not sign a test commit.' },
+  ]
+
+  it('labels the signing check in both languages', async () => {
+    const card = mountCard(withKey(signingOk))
+    expect(row(card, 'signing').find('strong').text()).toBe('Commit signing')
+    setLocale('de-DE')
+    await flushPromises()
+    expect(row(card, 'signing').find('strong').text()).toBe('Commit-Signatur')
+  })
+
+  it('shows the key behind a closed disclosure, with the explanation', () => {
+    const card = mountCard(withKey(signingOk))
+    const section = card.find('[data-test="signing"]')
+    expect(section.element.tagName).toBe('DETAILS')
+    expect((section.element as HTMLDetailsElement).open).toBe(false)
+    expect(section.find('summary').text()).toBe('Signing key')
+    expect(section.find('[data-test="signing-key"]').text()).toBe(KEY)
+
+    const text = section.text()
+    expect(text).toContain('The runner signs every commit with this key.')
+    expect(text).toContain('"SSH and GPG keys"')
+    expect(text).toContain('"New SSH key"')
+    expect(text).toContain('"Signing Key"')
+    expect(text).toContain('the account that owns the commit email')
+    expect(text).toContain('unverified')
+    expect(text).toContain('Argus will not merge them')
+  })
+
+  it('explains it in German', () => {
+    setLocale('de-DE')
+    const card = mountCard(withKey(signingOk))
+    const section = card.find('[data-test="signing"]')
+    expect(section.find('summary').text()).toBe('Signaturschlüssel')
+    expect(section.text()).toContain('Der Runner signiert jeden Commit mit diesem Schlüssel.')
+    expect(section.text()).toContain('„Signing Key“')
+    expect(section.text()).toContain('nicht verifiziert')
+  })
+
+  it('is open when the signing check failed', () => {
+    const card = mountCard(withKey(signingBad))
+    expect((card.find('[data-test="signing"]').element as HTMLDetailsElement).open).toBe(true)
+    expect(row(card, 'signing').classes()).toContain('failed')
+    expect(card.find('[data-test="requirements-missing"]').exists()).toBe(true)
+  })
+
+  it('stays closed when another check failed', () => {
+    const checks: Check[] = [...signingOk, { id: 'claude_login', required: true, ok: false, detail: 'x' }]
+    const card = mountCard(withKey(checks))
+    expect((card.find('[data-test="signing"]').element as HTMLDetailsElement).open).toBe(false)
+  })
+
+  it('copies the key', async () => {
+    const writeText = vi.fn(async () => undefined)
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText }, language: 'en-US' })
+    const card = mountCard(withKey(signingOk))
+
+    await card.find('[data-test="signing-copy"]').trigger('click')
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledWith(KEY)
+    expect(card.find('[data-test="signing"] [role="status"]').text()).toBe('Copied.')
+    expect(errors).toHaveLength(0)
+  })
+
+  it('says so when copying fails', async () => {
+    const writeText = vi.fn(async () => {
+      throw new Error('denied')
+    })
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText }, language: 'en-US' })
+    const card = mountCard(withKey(signingOk))
+
+    await card.find('[data-test="signing-copy"]').trigger('click')
+    await flushPromises()
+    expect(card.find('[data-test="signing"] [role="status"]').exists()).toBe(false)
+    expect(errors.map((notice) => notice.message)).toEqual(['Copying failed. Select the key and copy it by hand.'])
+  })
+
+  it('shows no section for a device without a key, also when the check failed', () => {
+    expect(mountCard(device({}, signingOk)).find('[data-test="signing"]').exists()).toBe(false)
+    wrapper?.unmount()
+    expect(mountCard(withKey(signingBad, '   ')).find('[data-test="signing"]').exists()).toBe(false)
+  })
+
+  it('shows the key as text, never as markup', () => {
+    const card = mountCard(withKey(signingOk, 'ssh-ed25519 AAAA <img src=x onerror=alert(1)>'))
+    expect(card.find('[data-test="signing-key"] img').exists()).toBe(false)
+    expect(card.find('[data-test="signing-key"]').text()).toContain('<img src=x')
+  })
+})
+
 describe('DeviceCard rename', () => {
   async function openRename(card: VueWrapper): Promise<void> {
     await card.find('[data-test="rename"]').trigger('click')
