@@ -261,13 +261,36 @@ These came from the existing workflow notes and were not derived fresh.
 | Research and plan | One step in one session |
 | MCP server | Dropped |
 | Failed CI | Shown in Argus. A failure outside the change gets one rerun. Any other failure goes to an agent that fixes the code. The rework cap calls the owner. |
+| Images | The server and the web app never share an image or a process. One image per component. |
+| GitHub App key | The server takes the private key as PEM text in the environment or as a file path. Both ways stay supported. |
+| Pipeline definition | Static in code for now. The target is below under Backlog. |
+
+## Backlog
+
+### Pipeline definition from a configuration repository
+
+Decided by the owner on 2026-12-07. Not built yet.
+
+- Argus becomes the generic executor. It no longer knows a fixed pipeline.
+- One configuration repository is the source for all repositories. It holds the definition as YAML.
+- An agent edits the definition there, pushes and releases it. Argus loads a release, never a moving branch.
+- The web app shows the active version. It does not edit the definition.
+- Every run stores the version it ran with, so cost and rework rate are comparable per version.
+- The guarantees stay in code and no definition can switch them off: merge only with an approve verdict and green CI on the head commit, budgets, repository scope.
+
+Order of work:
+
+1. Step definitions from the repository: brief template, model, token budget and allowed tools per step type. The order of the steps stays fixed. This replaces `ARGUS_MODEL_IMPLEMENT`, `ARGUS_MODEL_REVIEW` and the briefs in code.
+2. Steps and transitions from the repository. This rebuilds the scheduler.
+
+Step 1 starts after the first real run of the static pipeline.
 
 ## Open points
 
 1. Whether rework continues the implement session or starts a fresh one. This needs measurement.
-2. How a headless session runs without permission prompts. `scripts/probe-headless.sh` tests it.
-3. Whether a headless session exposes the weekly limit. The same probe tests it.
-4. Cache lifetime after a pause. The same probe tests it.
+2. Answered by `scripts/probe-headless.sh` on 2026-12-07: a headless session never hangs on a prompt. Project `permissions.allow` rules are ignored in a folder nobody trusted, deny rules and the sandbox still apply. The runner passes all settings with `--settings` and the flags `--permission-mode acceptEdits --permission-prompts none`, with the sandbox enabled and `git push` denied. Not verified yet: the sandbox behaviour in a real runner session.
+3. Answered by the same probe: the weekly limit is in the stream as `rate_limit_event`, field `rate_limit_info.unifiedWindows.seven_day.utilization` with `resetsAt`. The runner does not read it yet.
+4. Answered by the same probe: cache writes live 1 hour. A fresh session loads about 19,000 tokens.
 5. Backup and restore of the database, because knowledge lives only in Argus.
 6. The claims Argus trusts from Keycloak and how the single owner account is bound.
 
