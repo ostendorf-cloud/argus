@@ -36,7 +36,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build
-        run: docker build --file "$BUILD_FILE" --tag "$IMAGE:sha-$GITHUB_SHA" --tag "$IMAGE:main" "$BUILD_CONTEXT"
+        # The source label links the package to this repository. Without the link the job
+        # token may not push a package whose name differs from the repository name.
+        run: >-
+          docker build --file "$BUILD_FILE"
+          --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          --label "org.opencontainers.image.revision=$GITHUB_SHA"
+          --tag "$IMAGE:sha-$GITHUB_SHA" --tag "$IMAGE:main" "$BUILD_CONTEXT"
       - name: Log in
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
