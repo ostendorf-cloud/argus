@@ -278,6 +278,9 @@ type Device struct {
 // DevicePatch changes the fields that are set.
 type DevicePatch struct {
 	Slots *int `json:"slots"`
+	// Name renames the device: 1 to 64 characters, unique in the workspace. A taken name
+	// answers 409.
+	Name *string `json:"name"`
 }
 
 // EnrolmentToken is shown once. Command is the full line to run on the device.
@@ -339,6 +342,24 @@ type Inventory struct {
 	ClaudeVersion string `json:"claude_version"`
 	GitVersion    string `json:"git_version"`
 	MiseVersion   string `json:"mise_version"`
+	// Checks is the full result of `argus-runner doctor`, in display order. A runner that
+	// predates the field sends none.
+	Checks []Check `json:"checks,omitempty"`
+}
+
+// Check is one requirement of a device, as `argus-runner doctor` found it.
+type Check struct {
+	// ID is a stable key: git, claude, claude_login, sandbox, mise, container_runtime.
+	// The web app translates the label from it and falls back to the ID for an unknown one.
+	ID string `json:"id"`
+	// Required is false for an optional capability such as a container runtime.
+	Required bool `json:"required"`
+	// OK is false when the requirement is missing or unusable.
+	OK bool `json:"ok"`
+	// Version is what was found. Empty when it has no version or was not found.
+	Version string `json:"version,omitempty"`
+	// Detail says in one English sentence what is wrong or how to fix it. Empty when OK.
+	Detail string `json:"detail,omitempty"`
 }
 
 // EnrolRequest registers a device. PublicKey is the ed25519 public key, 32 bytes.

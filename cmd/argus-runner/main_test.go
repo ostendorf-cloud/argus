@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -66,6 +67,11 @@ func TestEnrolCommand(t *testing.T) {
 	defer srv.Close()
 	home := filepath.Join(t.TempDir(), "argus")
 	t.Setenv("ARGUS_HOME", home)
+	// An empty PATH: no tool of this machine is asked, and every check of doctor fails.
+	t.Setenv("PATH", t.TempDir())
+	userHome := t.TempDir()
+	t.Setenv("HOME", userHome)
+	t.Setenv("ARGUS_ENROL_TOKEN", "")
 
 	code, stdout, stderr := invoke("argus-runner", "enrol", "--server", srv.URL, "--token", "tok", "--name", "laptop", "--slots", "2")
 	if code != 0 || !strings.Contains(stdout, "argus-runner run") || !strings.Contains(stdout, "dev-7") {
@@ -81,5 +87,56 @@ func TestEnrolCommand(t *testing.T) {
 	}
 	if code, _, stderr := invoke("argus-runner", "enrol", "--server", srv.URL, "--token", "tok"); code != 1 || !strings.Contains(stderr, "--force") {
 		t.Fatalf("second enrol: code %d, stderr %q", code, stderr)
+	}
+
+	// The token may come from the environment, so it stays out of the process list.
+	if code, _, stderr := invoke("argus-runner", "enrol", "--server", srv.URL, "--force"); code != 1 || !strings.Contains(stderr, "ARGUS_ENROL_TOKEN") {
+		t.Fatalf("enrol without a token: code %d, stderr %q", code, stderr)
+	}
+	t.Setenv("ARGUS_ENROL_TOKEN", "env-tok")
+	if code, _, stderr := invoke("argus-runner", "enrol", "--server", srv.URL, "--force"); code != 0 || got.Token != "env-tok" {
+		t.Fatalf("enrol with the token in the environment: code %d, stderr %q, token %q", code, stderr, got.Token)
+	}
+	if len(got.Inventory.Checks) != 6 {
+		t.Fatalf("inventory checks = %+v", got.Inventory.Checks)
+	}
+
+	// doctor prints a table and fails. run refuses to start and says how to go on.
+	code, stdout, _ = invoke("argus-runner", "doctor")
+	if code != 1 || !strings.Contains(stdout, "CHECK") || !strings.Contains(stdout, "FAILED") || !strings.Contains(stdout, "missing, optional") || !strings.Contains(stdout, "claude.ai/install.sh") {
+		t.Fatalf("doctor: code %d\n%s", code, stdout)
+	}
+	code, _, stderr = invoke("argus-runner", "run")
+	if code != 1 || !strings.Contains(stderr, "--skip-checks") || !strings.Contains(stderr, "FAILED") {
+		t.Fatalf("run with failed checks: code %d\n%s", code, stderr)
+	}
+
+	// The service file lands in the home directory of the test, and nothing is started.
+	code, stdout, stderr = invoke("argus-runner", "service", "install", "--no-start")
+	var file string
+	switch runtime.GOOS {
+	case "darwin":
+		file = filepath.Join(userHome, "Library", "LaunchAgents", "io.argus.runner.plist")
+	case "linux":
+		file = filepath.Join(userHome, ".config", "systemd", "user", "argus-runner.service")
+	default:
+		t.Skip("no service support on " + runtime.GOOS)
+	}
+	text, err := os.ReadFile(file)
+	if code != 0 || err != nil || !strings.Contains(string(text), home) || !strings.Contains(stdout, "Not started") {
+		t.Fatalf("service install: code %d, %v, stdout %q, stderr %q", code, err, stdout, stderr)
+	}
+	if code, stdout, _ := invoke("argus-runner", "service", "uninstall", "--no-start"); code != 0 || !strings.Contains(stdout, "Removed") {
+		t.Fatalf("service uninstall: code %d, stdout %q", code, stdout)
+	}
+	if code, _, stderr := invoke("argus-runner", "service", "restart"); code != 1 || !strings.Contains(stderr, "install, uninstall or status") {
+		t.Fatalf("unknown service command: code %d, stderr %q", code, stderr)
+	}
+}
+
+func TestRunNeedsAnEnrolment(t *testing.T) {
+	t.Setenv("ARGUS_HOME", filepath.Join(t.TempDir(), "argus"))
+	if code, _, stderr := invoke("argus-runner", "run"); code != 1 || !strings.Contains(stderr, "argus-runner enrol") {
+		t.Fatalf("run without enrolment: code %d, stderr %q", code, stderr)
 	}
 }

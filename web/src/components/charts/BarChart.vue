@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Vertical bars, stacked when an item has more than one value. One y axis from zero.
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { t } from '../../i18n'
 import { bands, labelIndexes, linear, niceMax, niceTicks, stack } from '../../lib/scale'
 
 export interface BarSeries {
@@ -55,7 +56,17 @@ onMounted(() => {
 
 onBeforeUnmount(() => observer?.disconnect())
 
-const margin = computed(() => ({ top: 14, right: 6, bottom: props.showLabels ? 20 : 6, left: 46 }))
+const tickText = computed(() => props.formatTick ?? props.formatValue)
+const totals = computed(() => props.items.map((item) => stack(item.values).at(-1)?.end ?? 0))
+const yMax = computed(() => niceMax(Math.max(0, ...totals.value, props.limit?.value ?? 0)))
+const yTicks = computed(() => niceTicks(yMax.value))
+
+// The axis gets the room its longest label needs: "25M" is short, "150.000" is not.
+const leftMargin = computed(() => {
+  const longest = Math.max(0, ...yTicks.value.map((tick) => tickText.value(tick).length))
+  return Math.max(36, Math.round(longest * 6.6) + 12)
+})
+const margin = computed(() => ({ top: 14, right: 6, bottom: props.showLabels ? 20 : 6, left: leftMargin.value }))
 const plot = computed(() => ({
   left: margin.value.left,
   right: width.value - margin.value.right,
@@ -63,11 +74,7 @@ const plot = computed(() => ({
   bottom: props.height - margin.value.bottom,
 }))
 
-const totals = computed(() => props.items.map((item) => stack(item.values).at(-1)?.end ?? 0))
-const yMax = computed(() => niceMax(Math.max(0, ...totals.value, props.limit?.value ?? 0)))
 const y = computed(() => linear(yMax.value, plot.value.bottom, plot.value.top))
-const yTicks = computed(() => niceTicks(yMax.value))
-const tickText = computed(() => props.formatTick ?? props.formatValue)
 
 const slots = computed(() => bands(props.items.length, plot.value.left, plot.value.right, 0))
 
@@ -119,7 +126,7 @@ const activeTotal = computed(() => (active.value === null ? 0 : (totals.value[ac
 
 <template>
   <div ref="root" class="chart">
-    <p v-if="items.length === 0" class="muted small none">No data in this range.</p>
+    <p v-if="items.length === 0" class="muted small none">{{ t('chart.noData') }}</p>
     <template v-else>
       <svg
         :width="width"
@@ -184,12 +191,12 @@ const activeTotal = computed(() => (active.value === null ? 0 : (totals.value[ac
               <span class="swatch" :class="`s${index + 1}`"></span>
               {{ entry.name }} <span class="num">{{ formatValue(activeItem.values[index] ?? 0) }}</span>
             </span>
-            <span class="pair">total <span class="num">{{ formatValue(activeTotal) }}</span></span>
+            <span class="pair">{{ t('chart.total') }} <span class="num">{{ formatValue(activeTotal) }}</span></span>
           </template>
           <span v-else class="num">{{ formatValue(activeTotal) }}</span>
           <span v-if="activeItem.note">{{ activeItem.note }}</span>
         </template>
-        <span v-else class="muted">Point at a bar or tap it for the values.</span>
+        <span v-else class="muted">{{ t('chart.readoutHint') }}</span>
       </p>
     </template>
   </div>

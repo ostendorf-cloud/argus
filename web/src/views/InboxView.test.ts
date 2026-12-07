@@ -76,7 +76,7 @@ describe('InboxView', () => {
     expect(articles).toHaveLength(2)
     const first = articles[0]!
     expect(first.text()).toContain('acme/app')
-    expect(view.findAllComponents(RouterLinkStub)[0]?.props('to')).toBe('/work/wi-c1')
+    expect(view.findAllComponents(RouterLinkStub)[0]?.props('to')).toBe('/en/work/wi-c1')
     expect(first.find('h2 a').text()).toBe('Title of c1')
     expect(first.find('.badge').text()).toBe('Question')
     expect(first.find('.question').text()).toBe('Question of c1\n  second line')

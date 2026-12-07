@@ -5,6 +5,7 @@ import type { Decision } from '../api/types'
 import EmptyState from '../components/EmptyState.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
+import { lp, t } from '../i18n'
 import { formatDateTime } from '../lib/format'
 import { usePolling } from '../lib/poll'
 import { reportError } from '../state'
@@ -43,32 +44,32 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <PageHeader title="Decisions" description="Every answer you gave, newest first." />
+  <PageHeader :title="t('nav.decisions')" :description="t('decisions.description')" width="narrow" />
 
   <div class="page narrow">
     <form class="field" role="search" @submit.prevent="searchNow">
-      <label for="decision-q">Search questions and answers</label>
+      <label for="decision-q">{{ t('decisions.searchLabel') }}</label>
       <input id="decision-q" v-model="q" type="search" autocomplete="off" />
     </form>
 
-    <SkeletonList v-if="decisions === null" :rows="4" label="Loading decisions" />
+    <SkeletonList v-if="decisions === null" :rows="4" :label="t('decisions.loading')" />
 
     <EmptyState
       v-else-if="decisions.length === 0 && q.trim() !== ''"
       icon="decisions"
-      title="No decision matches the search"
-      hint="Try fewer or other words."
+      :title="t('decisions.noMatchTitle')"
+      :hint="t('decisions.noMatchHint')"
     >
-      <button type="button" class="btn" @click="q = ''">Clear the search</button>
+      <button type="button" class="btn" @click="q = ''">{{ t('decisions.clearSearch') }}</button>
     </EmptyState>
 
     <EmptyState
       v-else-if="decisions.length === 0"
       icon="decisions"
-      title="No decision is recorded yet"
-      hint="An answer to a card in the inbox becomes a decision."
+      :title="t('decisions.emptyTitle')"
+      :hint="t('decisions.emptyHint')"
     >
-      <RouterLink class="btn" to="/inbox">Open the inbox</RouterLink>
+      <RouterLink class="btn" :to="lp('/inbox')">{{ t('decisions.openInbox') }}</RouterLink>
     </EmptyState>
 
     <ul v-else class="rows">
@@ -76,16 +77,16 @@ onBeforeUnmount(() => {
         <div class="meta">
           <span>{{ decision.repository_name }}</span>
           <time :datetime="decision.decided_at">{{ formatDateTime(decision.decided_at) }}</time>
-          <RouterLink v-if="decision.work_item_id" :to="`/work/${decision.work_item_id}`">Work item</RouterLink>
+          <RouterLink v-if="decision.work_item_id" :to="lp(`/work/${decision.work_item_id}`)">{{
+            t('nav.workItem')
+          }}</RouterLink>
         </div>
         <p class="prewrap question">{{ decision.question }}</p>
         <p class="prewrap answer">{{ decision.answer }}</p>
       </li>
     </ul>
 
-    <p v-if="decisions && decisions.length >= 100" class="muted small">
-      The list shows the newest 100 matches.
-    </p>
+    <p v-if="decisions && decisions.length >= 100" class="muted small">{{ t('decisions.capNote') }}</p>
   </div>
 </template>
 
@@ -95,7 +96,7 @@ onBeforeUnmount(() => {
 }
 
 .answer {
-  padding-left: 12px;
+  padding-left: var(--s3);
   border-left: 3px solid var(--border-strong);
 }
 </style>

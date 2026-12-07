@@ -70,11 +70,15 @@ var (
 )
 
 // sessionBaseEnv is the environment a session starts from.
-func (r *Runner) sessionBaseEnv() []string {
+func (r *Runner) sessionBaseEnv() []string { return sessionEnv(r.passEnv) }
+
+// sessionEnv filters the environment of the runner down to what a session may see. extra
+// names more variables to keep.
+func sessionEnv(extra []string) []string {
 	env := []string{}
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		keep := slices.Contains(sessionEnvNames, name) || slices.Contains(r.passEnv, name)
+		keep := slices.Contains(sessionEnvNames, name) || slices.Contains(extra, name)
 		for _, prefix := range sessionEnvPrefixes {
 			// mise takes tokens for GitHub and other hosts from its own variables.
 			keep = keep || strings.HasPrefix(name, prefix) && !strings.Contains(name, "TOKEN")

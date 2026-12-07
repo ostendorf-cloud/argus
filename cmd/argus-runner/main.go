@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,19 +14,32 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 
+	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/runner"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
+// tokenEnv carries the enrolment token when it should not show in the process list.
+const tokenEnv = "ARGUS_ENROL_TOKEN"
+
 const usage = `usage:
-  argus-runner enrol --server <url> --token <token> [--name <device name>] [--slots <n>] [--force]
-  argus-runner run
+  argus-runner enrol --server <url> [--token <token>] [--name <device name>] [--slots <n>] [--force]
+      Registers this device. Without --token the token is read from $ARGUS_ENROL_TOKEN.
+  argus-runner run [--skip-checks]
+      Polls the server and runs sessions. Refuses to start when a required check fails.
   argus-runner doctor
+      Checks what the device needs: git, claude and its login, the sandbox, mise, containers.
+  argus-runner service install|uninstall|status [--no-start]
+      Runs the runner at every login: a launchd agent on macOS, a systemd user unit on Linux.
   argus-runner version
-  argus-runner agent ask|report ...`
+  argus-runner agent ask|report ...
+      The agent CLI of a session, also reachable as ` + "`argus`" + `.
+
+The state directory is $ARGUS_HOME, or "argus" in the configuration directory of the user.`
 
 func main() {
 	os.Exit(run(os.Args, os.Stdout, os.Stderr))
@@ -53,9 +65,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "enrol":
 		err = enrol(ctx, args[1:], stdout)
 	case "run":
-		err = serve(ctx, stderr)
+		err = serve(ctx, args[1:], stderr)
 	case "doctor":
 		err = doctor(ctx, stdout)
+	case "service":
+		err = service(args[1:], stdout)
 	case "version":
 		_, _ = fmt.Fprintln(stdout, version)
 	default:
@@ -73,12 +87,19 @@ func enrol(ctx context.Context, args []string, stdout io.Writer) error {
 	var o runner.EnrolOptions
 	fs := flag.NewFlagSet("enrol", flag.ContinueOnError)
 	fs.StringVar(&o.Server, "server", "", "URL of the Argus server")
-	fs.StringVar(&o.Token, "token", "", "one time enrolment token")
+	fs.StringVar(&o.Token, "token", "", "one time enrolment token, default is $"+tokenEnv)
 	fs.StringVar(&o.Name, "name", "", "device name, default is the hostname")
 	fs.IntVar(&o.Slots, "slots", 0, "parallel sessions, default is half the CPU cores")
 	fs.BoolVar(&o.Force, "force", false, "replace an existing enrolment")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	// The environment keeps the token out of the process list.
+	if o.Token == "" {
+		o.Token = os.Getenv(tokenEnv)
+	}
+	if o.Server == "" || o.Token == "" {
+		return errors.New("enrol needs --server and a token, as --token or in $" + tokenEnv + ". The web app shows both under Devices")
 	}
 	dir, err := runner.StateDir()
 	if err != nil {
@@ -90,19 +111,30 @@ func enrol(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(stdout, "Enrolled as device %s with %d slots. State is in %s.\n", cfg.DeviceID, cfg.Slots, dir)
-	_, _ = fmt.Fprintln(stdout, "No service is installed. Start the runner with:")
-	_, _ = fmt.Fprintln(stdout, "  argus-runner run")
+	_, _ = fmt.Fprintln(stdout, "Start the runner now with `argus-runner run`, or at every login with `argus-runner service install`.")
 	return nil
 }
 
-func serve(ctx context.Context, stderr io.Writer) error {
+func serve(ctx context.Context, args []string, stderr io.Writer) error {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	skipChecks := fs.Bool("skip-checks", false, "start although a required check of `doctor` fails")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 	dir, err := runner.StateDir()
 	if err != nil {
 		return err
 	}
 	cfg, key, err := runner.LoadState(dir)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w. Enrol it first with `argus-runner enrol`", err)
+	}
+	if !*skipChecks {
+		checks := runner.Doctor(ctx, "")
+		if len(runner.RequiredFailures(checks)) > 0 {
+			printChecks(stderr, checks)
+			return errors.New("a required check failed, so sessions would fail too. Fix it, or start with --skip-checks")
+		}
 	}
 	r, err := runner.New(runner.Options{
 		Dir:     dir,
@@ -117,29 +149,63 @@ func serve(ctx context.Context, stderr io.Writer) error {
 	return r.Run(ctx)
 }
 
-// doctor prints the inventory and fails when a tool every session needs is missing.
+// doctor prints what the device has and fails when a required check fails.
 func doctor(ctx context.Context, stdout io.Writer) error {
 	inv := runner.CollectInventory(ctx, version, "")
-	b, err := json.MarshalIndent(inv, "", "  ")
+	_, _ = fmt.Fprintf(stdout, "argus-runner %s on %s/%s, %d CPU cores\n\n", inv.RunnerVersion, inv.OS, inv.Arch, inv.CPUCores)
+	printChecks(stdout, inv.Checks)
+	if failed := runner.RequiredFailures(inv.Checks); len(failed) > 0 {
+		return fmt.Errorf("%d required check(s) failed", len(failed))
+	}
+	_, _ = fmt.Fprintln(stdout, "\nThis device can run sessions.")
+	return nil
+}
+
+// printChecks writes the checks as a table.
+func printChecks(w io.Writer, checks []api.Check) {
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "CHECK\tRESULT\tFOUND\tWHAT TO DO")
+	for _, c := range checks {
+		result := "ok"
+		switch {
+		case c.OK && c.Detail != "":
+			result = "unknown"
+		case !c.OK && c.Required:
+			result = "FAILED"
+		case !c.OK:
+			result = "missing, optional"
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", c.ID, result, c.Version, c.Detail)
+	}
+	_ = tw.Flush()
+}
+
+// service installs, removes or shows the autostart service of the user.
+func service(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("service", flag.ContinueOnError)
+	noStart := fs.Bool("no-start", false, "write or remove the service file without telling the service manager")
+	if len(args) == 0 {
+		return errors.New("service needs install, uninstall or status")
+	}
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	dir, err := runner.StateDir()
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintln(stdout, string(b))
-	var missing []string
-	for _, tool := range []struct{ name, version string }{
-		{"git", inv.GitVersion}, {"claude", inv.ClaudeVersion}, {"mise", inv.MiseVersion},
-	} {
-		state := "found"
-		if tool.version == "" {
-			state = "missing"
-			if tool.name != "mise" {
-				missing = append(missing, tool.name)
-			}
-		}
-		_, _ = fmt.Fprintf(stdout, "%-7s %s\n", tool.name, state)
+	s, err := runner.NewService(dir, stdout)
+	if err != nil {
+		return err
 	}
-	if len(missing) > 0 {
-		return errors.New("missing: " + strings.Join(missing, ", "))
+	s.NoStart = *noStart
+	switch args[0] {
+	case "install":
+		return s.Install()
+	case "uninstall":
+		return s.Uninstall()
+	case "status":
+		return s.Status()
 	}
-	return nil
+	return fmt.Errorf("unknown service command %q, want install, uninstall or status", args[0])
 }

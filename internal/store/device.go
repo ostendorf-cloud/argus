@@ -131,6 +131,19 @@ func (s *Store) SetDeviceSlots(ctx context.Context, id string, slots int) error 
 	return s.deviceUpdate(ctx, id, `slots = $3`, slots)
 }
 
+// UpdateDevice renames the device, changes its slots, or both in one statement. A nil
+// field stays as it is. A name another device of the workspace has gets ErrExists.
+func (s *Store) UpdateDevice(ctx context.Context, id string, name *string, slots *int) error {
+	if slots != nil && *slots <= 0 {
+		return fmt.Errorf("update device %s: slots must be positive", id)
+	}
+	err := s.deviceUpdate(ctx, id, `name = COALESCE($3, name), slots = COALESCE($4, slots)`, name, slots)
+	if isUnique(err) {
+		return fmt.Errorf("update device %s: %w", id, ErrExists)
+	}
+	return err
+}
+
 // CreateEnrolmentToken stores the hash of a new enrolment token.
 func (s *Store) CreateEnrolmentToken(ctx context.Context, hash []byte, expiresAt time.Time) error {
 	_, err := s.pool.Exec(ctx, `INSERT INTO enrolment_token (workspace_id, token_hash, expires_at)

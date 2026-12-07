@@ -497,7 +497,8 @@ func TestEnrolDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	host, _ := os.Hostname()
-	if server.enrols[0].Name != host || cfg.Slots < 1 || server.enrols[0].Slots != cfg.Slots {
+	// The default name is the hostname without the Bonjour suffix of macOS.
+	if server.enrols[0].Name != strings.TrimSuffix(host, ".local") || strings.HasSuffix(server.enrols[0].Name, ".local") || cfg.Slots < 1 || server.enrols[0].Slots != cfg.Slots {
 		t.Fatalf("name = %q, slots = %d", server.enrols[0].Name, cfg.Slots)
 	}
 }

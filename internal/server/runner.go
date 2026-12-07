@@ -116,13 +116,14 @@ func (s *Server) enrol(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	req.Name = strings.TrimSpace(req.Name)
+	name, nameOK := deviceName(req.Name)
+	req.Name = name
 	switch {
 	case req.Token == "":
 		writeError(w, http.StatusBadRequest, "token must not be empty")
 		return
-	case req.Name == "" || len(req.Name) > 100:
-		writeError(w, http.StatusBadRequest, "name must have 1 to 100 characters")
+	case !nameOK:
+		writeError(w, http.StatusBadRequest, "name must have 1 to 64 characters and no control characters")
 		return
 	case len(req.PublicKey) != ed25519.PublicKeySize:
 		writeError(w, http.StatusBadRequest, "public_key must be an ed25519 public key")
@@ -131,7 +132,7 @@ func (s *Server) enrol(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "slots are out of range")
 		return
 	}
-	inventory, err := json.Marshal(req.Inventory)
+	inventory, err := json.Marshal(boundInventory(req.Inventory))
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -157,7 +158,7 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request, dev store.DeviceIn
 		return
 	}
 	ctx := r.Context()
-	inventory, err := json.Marshal(req.Inventory)
+	inventory, err := json.Marshal(boundInventory(req.Inventory))
 	if err == nil {
 		err = s.store.SeenDevice(ctx, dev.ID, inventory)
 	}

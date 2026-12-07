@@ -84,14 +84,69 @@ let counter = 100
 const nextId = (prefix: string): string => `${prefix}_${(counter++).toString(36)}`
 
 const repositories: Repository[] = [
-  { id: 'repo_argus', name: 'ostendorf-cloud/argus', default_branch: 'main', paused: false, concept_updated_at: ago(2 * DAY), created_at: ago(20 * DAY) },
-  { id: 'repo_infra', name: 'ostendorf-cloud/infrastructure', default_branch: 'main', paused: true, concept_updated_at: ago(9 * DAY), created_at: ago(18 * DAY) },
+  { id: 'repo_argus', name: 'acme/argus', default_branch: 'main', paused: false, concept_updated_at: ago(2 * DAY), created_at: ago(20 * DAY) },
+  { id: 'repo_infra', name: 'acme/infrastructure', default_branch: 'main', paused: true, concept_updated_at: ago(9 * DAY), created_at: ago(18 * DAY) },
   { id: 'repo_site', name: 'example-org/website', default_branch: 'trunk', paused: false, concept_updated_at: null, created_at: ago(5 * DAY) },
 ]
 
 const concepts: Record<string, Concept> = {
   repo_argus: {
-    text: '# Argus concept\n\nArgus runs many AI development tasks in parallel with little attention from the owner.\n\n## Principles\n\n1. The scheduler is code.\n2. State lives in the database.\n3. One step, one fresh session, one small brief.\n\n| Step | Actor |\n|---|---|\n| Implement | Agent |\n| Review | Agent |\n| Merge | Scheduler |\n\n```sh\nmise run check\n```\n',
+    text: [
+      '# Argus concept',
+      '',
+      'Argus runs many AI development tasks in parallel with little attention from the owner. The owner drops in an idea. Argus asks, researches, plans, builds, reviews and merges.',
+      '',
+      '> The owner is called only for decisions that need a human.',
+      '',
+      '## Goal',
+      '',
+      'An LLM session should never hold the state of the work. Argus moves that state into a database, so a step can start fresh and end before its context grows large.',
+      '',
+      '## Principles',
+      '',
+      '1. The scheduler is code. No agent decides order, merge, repository scope or budget.',
+      '2. State lives in the database. A session never has to remember anything across steps.',
+      '3. One step, one fresh session, one small brief.',
+      '4. A question to the owner is a card in the inbox, never text in a chat.',
+      '',
+      '## Pipeline',
+      '',
+      'Every work item walks through the same steps.',
+      '',
+      '| Step | Actor | Owner is called |',
+      '|---|---|---|',
+      '| Implement | Agent | Only on a blocker |',
+      '| Pre-checks | Code | No |',
+      '| Review | Agent | No |',
+      '| Merge | Scheduler | No |',
+      '',
+      '### Pre-checks in code',
+      '',
+      'These run before a review agent starts. A failure goes back to implement without a review.',
+      '',
+      '- CI is green on the head commit.',
+      '- The diff touches test files when it touches code.',
+      '- The diff stays inside the paths named by the plan.',
+      '',
+      '### Review mandate',
+      '',
+      'The verdict is structured: `approve` or `rework` with a list of findings.',
+      '',
+      '## Usage and budget',
+      '',
+      'Each run stores its tokens and an estimated cost. Cost figures on a subscription are estimates, not invoices.',
+      '',
+      '```sh',
+      'mise run check',
+      '```',
+      '',
+      '## Pipeline',
+      '',
+      'A second heading with the same text, to show that the anchors stay apart.',
+      '',
+      '<script>alert("this must not run")</script>',
+      '',
+    ].join('\n'),
     updated_at: ago(2 * DAY),
   },
   repo_infra: { text: '# Infrastructure\n\nEverything is OpenTofu. Nothing is changed by hand.\n', updated_at: ago(9 * DAY) },
@@ -101,9 +156,37 @@ const concepts: Record<string, Concept> = {
 const devices: Device[] = [
   {
     id: 'dev_studio', name: 'studio', slots: 4, busy: 2, online: true, revoked: false, last_seen_at: ago(20_000), created_at: ago(19 * DAY),
-    inventory: { os: 'darwin', arch: 'arm64', cpu_cores: 12, runner_version: '0.1.0', claude_version: '2.1.332', git_version: '2.52.0', mise_version: '2026.12.0' },
+    // A healthy device: every check passed, the optional one too.
+    inventory: {
+      os: 'darwin', arch: 'arm64', cpu_cores: 12, runner_version: '0.2.0', claude_version: '2.1.332', git_version: '2.52.0', mise_version: '2026.12.0',
+      checks: [
+        { id: 'git', required: true, ok: true, version: '2.52.0' },
+        { id: 'claude', required: true, ok: true, version: '2.1.332' },
+        { id: 'claude_login', required: true, ok: true },
+        { id: 'sandbox', required: true, ok: true, version: 'seatbelt' },
+        { id: 'mise', required: true, ok: true, version: '2026.12.0' },
+        { id: 'container_runtime', required: false, ok: true, version: 'podman 5.6.1' },
+      ],
+    },
   },
   {
+    // A required check failed, an optional one is absent, and one id is newer than the app.
+    id: 'dev_mini', name: 'mini-office', slots: 2, busy: 0, online: true, revoked: false, last_seen_at: ago(40_000), created_at: ago(3 * DAY),
+    inventory: {
+      os: 'linux', arch: 'arm64', cpu_cores: 4, runner_version: '0.2.0', claude_version: '2.1.330', git_version: '2.47.1', mise_version: '2026.11.4',
+      checks: [
+        { id: 'git', required: true, ok: true, version: '2.47.1' },
+        { id: 'claude', required: true, ok: true, version: '2.1.330' },
+        { id: 'claude_login', required: true, ok: false, detail: 'Claude Code is not logged in. Run `claude` once on the device and log in.' },
+        { id: 'sandbox', required: true, ok: true, version: 'bubblewrap 0.11.0' },
+        { id: 'mise', required: true, ok: true, version: '2026.11.4' },
+        { id: 'container_runtime', required: false, ok: false, detail: 'Neither podman nor docker was found on the PATH.' },
+        { id: 'disk_space', required: false, ok: true, version: '212 GB free' },
+      ],
+    },
+  },
+  {
+    // An older runner: it sends versions only, no checks.
     id: 'dev_nuc', name: 'nuc-basement', slots: 2, busy: 0, online: false, revoked: false, last_seen_at: ago(7 * HOUR), created_at: ago(12 * DAY),
     inventory: { os: 'linux', arch: 'amd64', cpu_cores: 8, runner_version: '0.1.0', claude_version: '2.1.330', git_version: '2.47.1', mise_version: '' },
   },
@@ -182,7 +265,7 @@ const sha = (): string => Array.from({ length: 40 }, () => '0123456789abcdef'[be
 const items: Stored[] = [
   makeItem({
     id: 'wi_push', repository_id: 'repo_argus', title: 'Send a web push when a card opens', phase: 'running', next_step: 'review',
-    rework_rounds: 1, branch: 'argus/wi-push', head_sha: sha(), pr_number: 12, pr_url: 'https://github.com/ostendorf-cloud/argus/pull/12',
+    rework_rounds: 1, branch: 'argus/wi-push', head_sha: sha(), pr_number: 12, pr_url: 'https://github.com/acme/argus/pull/12',
     created_at: ago(9 * HOUR), started_at: ago(8 * HOUR), priority: 2,
     body: '## Goal\n\nThe owner gets a **web push** when a card opens.\n\n## Steps\n\n1. Store subscriptions per browser.\n2. Sign the push with the VAPID key.\n3. Send `api.PushMessage` as JSON.\n\n## Not in scope\n\n- No e-mail fallback.\n- No grouping of notifications.\n\n```go\ntype PushMessage struct {\n    Title string `json:"title"`\n}\n```\n\n<script>alert("this must not run")</script>\n',
     planned_paths: ['internal/push/', 'internal/server/push.go', 'db/migrations/'],
@@ -200,13 +283,13 @@ const items: Stored[] = [
   }),
   makeItem({
     id: 'wi_ci', repository_id: 'repo_argus', title: 'Pre-check: the diff stays inside the planned paths', phase: 'waiting_ci', next_step: 'precheck',
-    branch: 'argus/wi-paths', head_sha: sha(), pr_number: 11, pr_url: 'https://github.com/ostendorf-cloud/argus/pull/11',
+    branch: 'argus/wi-paths', head_sha: sha(), pr_number: 11, pr_url: 'https://github.com/acme/argus/pull/11',
     created_at: ago(5 * HOUR), started_at: ago(4 * HOUR),
   }),
   makeItem({
     id: 'wi_rework', repository_id: 'repo_argus', title: 'Runner: resume a lost session from the database', phase: 'waiting_owner', next_step: 'rework',
     card_reason: 'rework_cap', rework_rounds: 5, attempts: 1, branch: 'argus/wi-resume', head_sha: sha(), pr_number: 9,
-    pr_url: 'https://github.com/ostendorf-cloud/argus/pull/9', created_at: ago(3 * DAY), started_at: ago(3 * DAY - HOUR),
+    pr_url: 'https://github.com/acme/argus/pull/9', created_at: ago(3 * DAY), started_at: ago(3 * DAY - HOUR),
   }),
   makeItem({
     id: 'wi_ready', repository_id: 'repo_infra', title: 'Add the ruleset for release branches', phase: 'ready', next_step: 'implement',
@@ -219,7 +302,7 @@ const items: Stored[] = [
   }),
   makeItem({
     id: 'wi_done', repository_id: 'repo_argus', title: 'Add the PostgreSQL store', phase: 'done', next_step: 'merge',
-    rework_rounds: 2, branch: 'argus/wi-store', head_sha: sha(), pr_number: 5, pr_url: 'https://github.com/ostendorf-cloud/argus/pull/5',
+    rework_rounds: 2, branch: 'argus/wi-store', head_sha: sha(), pr_number: 5, pr_url: 'https://github.com/acme/argus/pull/5',
     created_at: ago(4 * DAY), started_at: ago(4 * DAY - HOUR),
   }),
   makeItem({
@@ -321,9 +404,9 @@ card('card_5', items[7] as Stored, 'question', 'Should the store keep soft delet
 card('card_6', items[0] as Stored, 'attempts', 'The step "rework" failed 2 times: git push failed.', 6 * HOUR, 'Continue', 5.95 * HOUR)
 
 const decisions: Decision[] = [
-  { id: 'dec_1', repository_name: 'ostendorf-cloud/argus', work_item_id: 'wi_done', question: 'Should the store keep soft deleted work items?', answer: 'No. Delete them, the audit log is enough.', decided_at: ago(4 * DAY - 2.5 * HOUR) },
-  { id: 'dec_2', repository_name: 'ostendorf-cloud/argus', work_item_id: 'wi_cancelled', question: 'Is a terminal UI in scope for stage 1?', answer: 'No. The web app is installable as a PWA, that covers the phone.', decided_at: ago(6 * DAY) },
-  { id: 'dec_3', repository_name: 'ostendorf-cloud/infrastructure', work_item_id: '', question: 'Which region hosts the database?', answer: 'eu-central. Backups stay in the same jurisdiction.', decided_at: ago(10 * DAY) },
+  { id: 'dec_1', repository_name: 'acme/argus', work_item_id: 'wi_done', question: 'Should the store keep soft deleted work items?', answer: 'No. Delete them, the audit log is enough.', decided_at: ago(4 * DAY - 2.5 * HOUR) },
+  { id: 'dec_2', repository_name: 'acme/argus', work_item_id: 'wi_cancelled', question: 'Is a terminal UI in scope for stage 1?', answer: 'No. The web app is installable as a PWA, that covers the phone.', decided_at: ago(6 * DAY) },
+  { id: 'dec_3', repository_name: 'acme/infrastructure', work_item_id: '', question: 'Which region hosts the database?', answer: 'eu-central. Backups stay in the same jurisdiction.', decided_at: ago(10 * DAY) },
   { id: 'dec_4', repository_name: 'example-org/website', work_item_id: 'wi_question', question: 'May the site load fonts from a CDN?', answer: 'No. Everything is served from the own origin.', decided_at: ago(3 * DAY) },
 ]
 
@@ -550,6 +633,12 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       if (typeof body.slots === 'number') {
         if (body.slots > 16) return fail(400, 'slots must be at most 16')
         device.slots = body.slots
+      }
+      if (typeof body.name === 'string') {
+        const name = body.name.trim()
+        if (name.length < 1 || name.length > 64) return fail(400, 'name must have 1 to 64 characters')
+        if (devices.some((d) => d.id !== device.id && d.name === name)) return fail(409, `the name ${name} is taken`)
+        device.name = name
       }
       return ok(device)
     }

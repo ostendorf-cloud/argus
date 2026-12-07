@@ -2,13 +2,13 @@
 {{- .Release.Name | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
-{{/* The names of the two components. 56 characters leave room for the suffix. */}}
-{{- define "argus.serverName" -}}
-{{- .Release.Name | trunc 56 | trimSuffix "-" }}-server
+{{/* The names of the two components. 54 characters leave room for the longer suffix. */}}
+{{- define "argus.apiName" -}}
+{{- .Release.Name | trunc 54 | trimSuffix "-" }}-api
 {{- end -}}
 
-{{- define "argus.webName" -}}
-{{- .Release.Name | trunc 56 | trimSuffix "-" }}-web
+{{- define "argus.frontendName" -}}
+{{- .Release.Name | trunc 54 | trimSuffix "-" }}-frontend
 {{- end -}}
 
 {{- define "argus.labels" -}}
@@ -26,10 +26,11 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{/*
 The image and its pull policy. Call with (dict "root" $ "image" .Values.<component>.image).
 The tag is the one of the component, then imageTag, then the appVersion of the chart.
-Without a tag the image is the moving tag of the chart, which must be pulled every time.
+The appVersion is the version of the release the chart came with. That tag never moves,
+so it needs no other pull policy than a set tag.
 */}}
 {{- define "argus.image" -}}
-{{- $tag := .image.tag | default .root.Values.imageTag -}}
-image: "{{ .image.repository }}:{{ $tag | default .root.Chart.AppVersion }}"
-imagePullPolicy: {{ if $tag }}{{ .image.pullPolicy }}{{ else }}Always{{ end }}
+{{- $tag := .image.tag | default .root.Values.imageTag | default .root.Chart.AppVersion -}}
+image: "{{ .image.repository }}:{{ $tag }}"
+imagePullPolicy: {{ .image.pullPolicy }}
 {{- end -}}

@@ -1,25 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { t, type MessageKey } from '../i18n'
 import { disablePush, enablePush, pushState, type PushState } from '../lib/push'
 import { reportError } from '../state'
 
 const state = ref<PushState | 'loading'>('loading')
 const busy = ref(false)
 
-const text = computed(() => {
-  switch (state.value) {
-    case 'loading':
-      return 'Checking notifications.'
-    case 'unsupported':
-      return 'This browser does not support push notifications. On iOS, install the app to the home screen first.'
-    case 'blocked':
-      return 'Notifications are blocked for this site. Allow them in the browser settings.'
-    case 'on':
-      return 'Notifications are on for this browser.'
-    default:
-      return 'Notifications are off for this browser.'
-  }
-})
+const textKeys: Record<PushState | 'loading', MessageKey> = {
+  loading: 'push.checking',
+  unsupported: 'push.unsupported',
+  blocked: 'push.blocked',
+  on: 'push.on',
+  off: 'push.off',
+}
+const text = computed(() => t(textKeys[state.value]))
 
 onMounted(async () => {
   try {
@@ -53,17 +48,21 @@ async function toggle(): Promise<void> {
       :disabled="busy"
       @click="toggle"
     >
-      {{ state === 'on' ? 'Disable notifications' : 'Enable notifications' }}
+      {{ state === 'on' ? t('push.disable') : t('push.enable') }}
     </button>
   </div>
 </template>
 
 <style scoped>
 .push {
-  gap: 8px;
+  gap: var(--s2);
 }
 
+/* The label is long in some languages. In a narrow panel it may take two lines. */
 .push .btn {
   justify-self: start;
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
 }
 </style>

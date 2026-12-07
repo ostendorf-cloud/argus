@@ -49,12 +49,45 @@
   --chart-limit: #b3261e;
 
   --shadow-lg: 0 10px 38px rgb(15 20 30 / 0.16), 0 2px 8px rgb(15 20 30 / 0.08);
-  --radius: 10px;
-  --radius-sm: 7px;
-  --gap: 12px;
-  --bar-height: 56px;
+
+  /* Spacing scale. Every gap and padding of the app is one of these steps. */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 20px;
+  --s6: 24px;
+  --s7: 32px;
+  --s8: 48px;
+
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 16px;
+  --bar-height: 68px;
+  /* The side padding of a page, and the least height of something to press. */
+  --page-x: var(--s7);
+  --target: 40px;
+  /* The width of the content column, by kind of view. */
+  --w-narrow: 800px;
+  --w-normal: 1120px;
+  --w-wide: 1600px;
+
   --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+}
+
+/* A finger needs more room than a mouse pointer. */
+@media (pointer: coarse) {
+  :root {
+    --target: 44px;
+  }
+}
+
+@media (max-width: 899px) {
+  :root {
+    --page-x: var(--s4);
+    --bar-height: 60px;
+  }
 }
 
 @media (prefers-color-scheme: dark) {
@@ -170,8 +203,8 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font);
-  font-size: 14.5px;
-  line-height: 1.45;
+  font-size: 15.5px;
+  line-height: 1.6;
 }
 
 #app {
@@ -182,22 +215,23 @@ h1,
 h2,
 h3 {
   margin: 0;
-  line-height: 1.25;
+  line-height: 1.3;
   text-wrap: balance;
 }
 
 h1 {
-  font-size: 1.05rem;
+  font-size: 1.2rem;
   font-weight: 650;
 }
 
 h2 {
-  font-size: 1rem;
+  font-size: 1.06rem;
   font-weight: 650;
 }
 
 h3 {
-  font-size: 0.92rem;
+  font-size: 0.95rem;
+  font-weight: 650;
 }
 
 p {
@@ -206,7 +240,7 @@ p {
 
 a {
   color: var(--accent);
-  text-underline-offset: 2px;
+  text-underline-offset: 3px;
 }
 
 a:hover {
@@ -235,7 +269,7 @@ pre,
 }
 
 .small {
-  font-size: 0.87rem;
+  font-size: 0.88rem;
 }
 
 .sr-only {
@@ -254,26 +288,43 @@ pre,
   flex: none;
 }
 
-/* Page: a header bar and a body. The body has a width that fits its kind of content. */
+/*
+ * Page: a header bar and a body. Both put their content into one centred column, whose
+ * width fits the kind of view: narrow for text and forms, wide for tables and charts.
+ */
 
 .page-header {
   position: sticky;
   top: 0;
   z-index: 5;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
-  min-height: var(--bar-height);
-  padding: 8px 24px;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
 
+.ph-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3) var(--s5);
+  width: 100%;
+  max-width: calc(var(--w-normal) + 2 * var(--page-x));
+  min-height: var(--bar-height);
+  margin: 0 auto;
+  padding: var(--s3) var(--page-x);
+}
+
+.ph-inner.narrow {
+  max-width: calc(var(--w-narrow) + 2 * var(--page-x));
+}
+
+.ph-inner.wide {
+  max-width: calc(var(--w-wide) + 2 * var(--page-x));
+}
+
 .page-header .ph-text {
   min-width: 0;
-  flex: 1 1 200px;
+  flex: 1 1 240px;
 }
 
 .page-header h1 {
@@ -282,20 +333,23 @@ pre,
 
 .page-header .ph-description {
   color: var(--muted);
-  font-size: 0.87rem;
+  font-size: 0.9rem;
 }
 
 .page-header .ph-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
 }
 
 /* In the drawer layout the top bar already shows the title. */
 .shell.narrow .page-header {
   position: static;
-  padding: 8px 16px;
+}
+
+.shell.narrow .ph-inner {
+  min-height: 0;
 }
 
 .shell.narrow .page-header:not(.keep-title) h1 {
@@ -313,37 +367,32 @@ pre,
 
 .page {
   width: 100%;
-  max-width: 1040px;
-  /* Left aligned, so the content starts under the title of the header. */
-  margin: 0;
-  padding: 20px 24px 56px;
+  max-width: calc(var(--w-normal) + 2 * var(--page-x));
+  margin: 0 auto;
+  padding: var(--s6) var(--page-x) var(--s8);
   display: grid;
-  gap: 16px;
+  gap: var(--s6);
   align-content: start;
 }
 
-.page.wide {
-  max-width: 1320px;
-}
-
 .page.narrow {
-  max-width: 760px;
+  max-width: calc(var(--w-narrow) + 2 * var(--page-x));
 }
 
-.shell.narrow .page {
-  padding: 16px 16px 48px;
+.page.wide {
+  max-width: calc(var(--w-wide) + 2 * var(--page-x));
 }
 
 .row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
 }
 
 .stack {
   display: grid;
-  gap: var(--gap);
+  gap: var(--s4);
 }
 
 .spread {
@@ -355,19 +404,24 @@ pre,
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
+  gap: var(--s2) var(--s4);
+}
+
+.section {
+  gap: var(--s4);
+}
+
+.section-title {
+  font-size: 1.12rem;
+  margin-top: var(--s2);
 }
 
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 16px;
+  padding: var(--s6);
   min-width: 0;
-}
-
-.card > .card-title {
-  margin-bottom: 2px;
 }
 
 /* Lists of things: one block per entry. */
@@ -382,9 +436,9 @@ pre,
 }
 
 .rows > li {
-  padding: 12px 16px;
+  padding: var(--s5) var(--s6);
   display: grid;
-  gap: 4px;
+  gap: var(--s2);
   min-width: 0;
 }
 
@@ -395,9 +449,9 @@ pre,
 .meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 14px;
+  gap: var(--s1) var(--s4);
   color: var(--muted);
-  font-size: 0.87rem;
+  font-size: 0.88rem;
 }
 
 .meta > * {
@@ -415,7 +469,8 @@ pre,
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  overflow: hidden;
+  /* A table that does not fit scrolls sideways. Nothing is ever cut off. */
+  overflow-x: auto;
 }
 
 table.data {
@@ -425,15 +480,17 @@ table.data {
 
 table.data th,
 table.data td {
-  padding: 10px 16px;
+  padding: var(--s4);
   text-align: left;
   vertical-align: middle;
 }
 
 table.data thead th {
+  padding-top: var(--s3);
+  padding-bottom: var(--s3);
   background: var(--surface-2);
   color: var(--muted);
-  font-size: 0.8rem;
+  font-size: 0.82rem;
   font-weight: 600;
   white-space: nowrap;
   border-bottom: 1px solid var(--border);
@@ -445,6 +502,15 @@ table.data tbody tr + tr > * {
 
 table.data tbody th {
   font-weight: 400;
+}
+
+/* The outer cells line up with the padding of a card. */
+table.data tr > :first-child {
+  padding-left: var(--s6);
+}
+
+table.data tr > :last-child {
+  padding-right: var(--s6);
 }
 
 /* The first column names the row and gets the room. The others take what they need. */
@@ -472,12 +538,19 @@ table.data .primary {
 table.data .sub {
   display: block;
   color: var(--muted);
-  font-size: 0.85rem;
+  font-size: 0.88rem;
   font-weight: 400;
   overflow-wrap: anywhere;
 }
 
-@container (max-width: 760px) {
+/* Between a full table and the stacked form, the least needed column steps aside. */
+@container (min-width: 821px) and (max-width: 1100px) {
+  table.data .extra {
+    display: none;
+  }
+}
+
+@container (max-width: 820px) {
   table.data,
   table.data tbody,
   table.data tr,
@@ -495,9 +568,9 @@ table.data .sub {
   }
 
   table.data tbody tr {
-    padding: 12px 16px;
+    padding: var(--s5);
     display: grid;
-    gap: 6px;
+    gap: var(--s2);
   }
 
   table.data tbody tr + tr {
@@ -509,8 +582,14 @@ table.data .sub {
   }
 
   table.data th,
-  table.data td {
+  table.data td,
+  table.data tr > :first-child,
+  table.data tr > :last-child {
     padding: 0;
+  }
+
+  table.data tbody tr > th {
+    padding-bottom: var(--s1);
   }
 
   table.data .right {
@@ -521,15 +600,15 @@ table.data .sub {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px 10px;
+    gap: var(--s1) var(--s3);
   }
 
   table.data td[data-label]::before {
     content: attr(data-label);
     flex: none;
-    width: 104px;
+    width: 132px;
     color: var(--muted);
-    font-size: 0.82rem;
+    font-size: 0.85rem;
   }
 }
 
@@ -538,10 +617,10 @@ table.data .sub {
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 9px 2px 8px;
+  gap: var(--s2);
+  padding: 3px 11px 3px 9px;
   border-radius: 999px;
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   font-weight: 600;
   line-height: 1.5;
   white-space: nowrap;
@@ -552,8 +631,8 @@ table.data .sub {
 .badge::before {
   content: '';
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--neutral-dot);
 }
@@ -594,7 +673,7 @@ table.data .sub {
   background: var(--active-dot);
 }
 
-/* Controls */
+/* Controls. Nothing to press is lower than --target. */
 
 button,
 input,
@@ -608,15 +687,16 @@ textarea {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 34px;
-  padding: 5px 12px;
+  gap: var(--s2);
+  min-height: var(--target);
+  padding: var(--s2) var(--s4);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--text);
   font-weight: 600;
-  font-size: 0.92rem;
+  font-size: 0.95rem;
+  line-height: 1.3;
   cursor: pointer;
   text-decoration: none;
   white-space: nowrap;
@@ -654,10 +734,11 @@ textarea {
   border-color: var(--danger-hover);
 }
 
+/* Smaller in type and padding, not in height below the least target. */
 .btn.small {
-  min-height: 30px;
-  padding: 3px 9px;
-  font-size: 0.87rem;
+  min-height: max(36px, var(--target) - 4px);
+  padding: var(--s1) var(--s3);
+  font-size: 0.9rem;
 }
 
 .btn.ghost {
@@ -668,8 +749,8 @@ textarea {
 .icon-btn {
   display: inline-grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  width: var(--target);
+  height: var(--target);
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
@@ -685,18 +766,18 @@ textarea {
 
 .field {
   display: grid;
-  gap: 4px;
+  gap: var(--s2);
   min-width: 0;
 }
 
 .field > label,
 .field > .label {
-  font-size: 0.87rem;
+  font-size: 0.9rem;
   font-weight: 600;
 }
 
 .field .hint {
-  font-size: 0.82rem;
+  font-size: 0.85rem;
   color: var(--muted);
 }
 
@@ -707,8 +788,8 @@ input[type='number'],
 select,
 textarea {
   width: 100%;
-  min-height: 36px;
-  padding: 6px 10px;
+  min-height: var(--target);
+  padding: var(--s2) var(--s3);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface);
@@ -716,26 +797,50 @@ textarea {
 }
 
 textarea {
-  min-height: 84px;
+  min-height: 96px;
   resize: vertical;
-  line-height: 1.4;
+  line-height: 1.5;
 }
 
 textarea.code {
   font-family: var(--mono);
-  font-size: 0.88rem;
+  font-size: 0.9rem;
+}
+
+.check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: var(--target);
+  cursor: pointer;
+  font-size: 0.92rem;
+}
+
+.check-label input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+
+.form {
+  gap: var(--s5);
 }
 
 .form-grid {
   display: grid;
-  gap: var(--gap);
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: var(--s5);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+
+.form-actions {
+  padding-top: var(--s2);
+  gap: var(--s3);
 }
 
 .form-error {
   color: var(--bad-text);
   background: var(--bad-bg);
-  padding: 8px 10px;
+  padding: var(--s3) var(--s4);
   border-radius: var(--radius-sm);
 }
 
@@ -750,14 +855,15 @@ textarea.code {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 4px 12px;
+  gap: var(--s2);
+  min-height: calc(var(--target) - 2px);
+  padding: var(--s1) var(--s4);
   border: 0;
   background: var(--surface);
   cursor: pointer;
   font-weight: 600;
-  font-size: 0.9rem;
+  font-size: 0.92rem;
+  white-space: nowrap;
 }
 
 .segmented button + button {
@@ -780,7 +886,7 @@ textarea.code {
 
 .segmented.fill button {
   flex: 1 1 auto;
-  padding: 4px 8px;
+  padding: var(--s1) var(--s2);
 }
 
 /* A switch is a checkbox with the switch role. */
@@ -788,10 +894,11 @@ textarea.code {
 .switch {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s3);
+  min-height: var(--target);
   cursor: pointer;
   font-weight: 600;
-  font-size: 0.9rem;
+  font-size: 0.92rem;
 }
 
 .switch input {
@@ -799,8 +906,8 @@ textarea.code {
   -webkit-appearance: none;
   position: relative;
   flex: none;
-  width: 38px;
-  height: 22px;
+  width: 44px;
+  height: 26px;
   margin: 0;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
@@ -812,10 +919,10 @@ textarea.code {
 .switch input::after {
   content: '';
   position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 16px;
-  height: 16px;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background: var(--muted);
   transition: transform 0.12s;
@@ -827,7 +934,7 @@ textarea.code {
 }
 
 .switch input:checked::after {
-  transform: translateX(16px);
+  transform: translateX(18px);
   background: var(--warn-bg);
 }
 
@@ -852,13 +959,16 @@ textarea.code {
 
 .codeblock {
   margin: 0;
-  padding: 10px 12px;
+  padding: var(--s3) var(--s4);
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  line-height: 1.55;
 }
+
+/* Rendered Markdown. The plain form is for short texts such as a plan. */
 
 .markdown {
   overflow-wrap: anywhere;
@@ -877,12 +987,17 @@ textarea.code {
 .markdown h2,
 .markdown h3,
 .markdown h4 {
-  margin: 1.1em 0 0.4em;
-  font-size: 1rem;
+  margin: 1.4em 0 0.5em;
+  font-size: 1.02rem;
+  line-height: 1.3;
 }
 
 .markdown h1 {
-  font-size: 1.15rem;
+  font-size: 1.2rem;
+}
+
+.markdown h2 {
+  font-size: 1.1rem;
 }
 
 .markdown p,
@@ -891,25 +1006,31 @@ textarea.code {
 .markdown pre,
 .markdown table,
 .markdown blockquote {
-  margin: 0.6em 0;
+  margin: 0.8em 0;
 }
 
 .markdown ul,
 .markdown ol {
-  padding-left: 1.4em;
+  padding-left: 1.5em;
+}
+
+.markdown li + li {
+  margin-top: 0.25em;
 }
 
 .markdown pre {
-  padding: 10px 12px;
+  padding: var(--s3) var(--s4);
   background: var(--surface-2);
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   overflow-x: auto;
+  line-height: 1.55;
 }
 
 .markdown code {
   background: var(--surface-2);
-  padding: 1px 4px;
-  border-radius: 4px;
+  padding: 2px 5px;
+  border-radius: 5px;
 }
 
 .markdown pre code {
@@ -918,30 +1039,108 @@ textarea.code {
 }
 
 .markdown blockquote {
-  padding-left: 12px;
+  padding: var(--s1) 0 var(--s1) var(--s4);
   border-left: 3px solid var(--border-strong);
   color: var(--muted);
 }
 
+.markdown hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 2em 0;
+}
+
+/* A wide table scrolls sideways. Its words stay whole. */
 .markdown table {
   display: block;
   overflow-x: auto;
   border-collapse: collapse;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .markdown th,
 .markdown td {
   border: 1px solid var(--border);
-  padding: 4px 8px;
+  padding: var(--s2) var(--s3);
   text-align: left;
+  vertical-align: top;
+}
+
+.markdown th {
+  background: var(--surface-2);
+  font-weight: 600;
+}
+
+/* The reading form: a document someone sits down with. */
+
+.markdown.prose {
+  font-size: 1.04rem;
+  line-height: 1.75;
+}
+
+.markdown.prose h1,
+.markdown.prose h2,
+.markdown.prose h3,
+.markdown.prose h4 {
+  /* A jump from the contents lands below the sticky header, not under it. */
+  scroll-margin-top: calc(var(--bar-height) + var(--s5));
+  text-wrap: balance;
+}
+
+.markdown.prose h1 {
+  font-size: 1.85rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  margin: 0 0 0.6em;
+}
+
+.markdown.prose h2 {
+  font-size: 1.4rem;
+  margin: 2em 0 0.6em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--border);
+}
+
+.markdown.prose h3 {
+  font-size: 1.15rem;
+  margin: 1.7em 0 0.5em;
+}
+
+.markdown.prose h4 {
+  font-size: 1.02rem;
+  margin: 1.5em 0 0.4em;
+  color: var(--muted);
+}
+
+.markdown.prose p,
+.markdown.prose ul,
+.markdown.prose ol,
+.markdown.prose pre,
+.markdown.prose table,
+.markdown.prose blockquote {
+  margin: 1em 0;
+}
+
+.markdown.prose li + li {
+  margin-top: 0.4em;
+}
+
+.markdown.prose blockquote {
+  font-size: 1.02em;
+}
+
+.markdown.prose table {
+  font-size: 0.95em;
+  line-height: 1.5;
 }
 
 /* Key and value pairs */
 
 .facts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr));
-  gap: 12px 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
+  gap: var(--s4) var(--s5);
   margin: 0;
 }
 
@@ -950,12 +1149,12 @@ textarea.code {
 }
 
 .facts dt {
-  font-size: 0.8rem;
+  font-size: 0.82rem;
   color: var(--muted);
 }
 
 .facts dd {
-  margin: 0;
+  margin: 2px 0 0;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -963,10 +1162,11 @@ textarea.code {
 details > summary {
   cursor: pointer;
   font-weight: 600;
+  min-height: 28px;
 }
 
 details[open] > summary {
-  margin-bottom: 10px;
+  margin-bottom: var(--s3);
 }
 
 /* Chart swatches: a class per series, because the page allows no inline style. */

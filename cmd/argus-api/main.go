@@ -1,4 +1,4 @@
-// Command argus-server is the Argus server: owner API, runner protocol and scheduler loop.
+// Command argus-api is the Argus server: owner API, runner protocol and scheduler loop.
 // The web app is its own image. It is configured by environment variables, see loadConfig.
 package main
 

@@ -4,6 +4,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api/client'
+import { t } from '../i18n'
 import { NARROW_QUERY, useMediaQuery } from '../lib/media'
 import { usePolling } from '../lib/poll'
 import { readPref, writePref } from '../lib/prefs'
@@ -22,7 +23,7 @@ const drawerOpen = ref(false)
 const scroller = ref<HTMLElement | null>(null)
 const menuButton = ref<HTMLButtonElement | null>(null)
 
-const title = computed(() => (typeof route.meta.title === 'string' ? route.meta.title : 'Argus'))
+const title = computed(() => (route.meta.titleKey ? t(route.meta.titleKey) : 'Argus'))
 
 usePolling(async () => {
   // Both calls are tried, and each reports its own error.
@@ -48,9 +49,10 @@ async function closeDrawer(): Promise<void> {
   if (document.activeElement === document.body) menuButton.value?.focus()
 }
 
-// A new page starts at its top, and the drawer has done its job.
+// A new page starts at its top, and the drawer has done its job. A new language or a
+// jump to a heading is the same page: neither scrolls it back.
 watch(
-  () => route.fullPath,
+  () => `${String(route.name)}|${String(route.params.id ?? '')}`,
   () => {
     void closeDrawer()
     if (scroller.value) scroller.value.scrollTop = 0
@@ -65,17 +67,17 @@ watch(narrow, (isNarrow) => {
 
 <template>
   <div class="shell" :class="{ narrow, collapsed: collapsed && !narrow }">
-    <a class="skip" href="#content">Skip to the content</a>
+    <a class="skip" href="#content">{{ t('shell.skip') }}</a>
 
-    <aside v-if="!narrow" class="sidebar" aria-label="Sidebar">
+    <aside v-if="!narrow" class="sidebar" :aria-label="t('shell.sidebar')">
       <SidebarContent :collapsed="collapsed" :in-drawer="false" @toggle-collapse="toggleCollapse" />
     </aside>
 
     <ModalDialog
       v-else
       :open="drawerOpen"
-      label="Navigation"
-      side="left"
+      :label="t('shell.navigation')"
+      placement="left"
       :titled="false"
       data-test="drawer"
       @close="closeDrawer"
@@ -89,7 +91,7 @@ watch(narrow, (isNarrow) => {
           ref="menuButton"
           type="button"
           class="icon-btn"
-          aria-label="Open navigation"
+          :aria-label="t('shell.openNavigation')"
           aria-haspopup="dialog"
           :aria-expanded="drawerOpen"
           data-test="menu"
@@ -103,7 +105,9 @@ watch(narrow, (isNarrow) => {
 
       <div v-if="settings?.global_pause" class="pause-banner" role="status" data-test="pause-banner">
         <AppIcon name="pause" :size="18" />
-        <p><strong>Global pause is on.</strong> No new step starts.</p>
+        <p>
+          <strong>{{ t('pause.bannerTitle') }}</strong> {{ t('pause.bannerText') }}
+        </p>
         <button
           type="button"
           class="btn small"
@@ -111,7 +115,7 @@ watch(narrow, (isNarrow) => {
           data-test="resume"
           @click="setGlobalPause(false)"
         >
-          Resume
+          {{ t('action.resume') }}
         </button>
       </div>
 
@@ -135,12 +139,12 @@ watch(narrow, (isNarrow) => {
   position: relative;
   z-index: 10;
   flex: none;
-  width: 252px;
+  width: 260px;
   border-right: 1px solid var(--border);
 }
 
 .collapsed .sidebar {
-  width: 60px;
+  width: 68px;
 }
 
 .main {
@@ -165,9 +169,9 @@ watch(narrow, (isNarrow) => {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 52px;
-  padding: 0 10px;
+  gap: var(--s2);
+  min-height: 56px;
+  padding: 0 var(--s3);
   border-bottom: 1px solid var(--border);
   background: var(--bg-side);
 }
@@ -178,8 +182,8 @@ watch(narrow, (isNarrow) => {
 
 .menu-dot {
   position: absolute;
-  top: 6px;
-  right: 5px;
+  top: 8px;
+  right: 7px;
   width: 8px;
   height: 8px;
   border-radius: 50%;
@@ -189,7 +193,7 @@ watch(narrow, (isNarrow) => {
 
 .topbar-title {
   font-weight: 650;
-  font-size: 1.02rem;
+  font-size: 1.08rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -199,8 +203,8 @@ watch(narrow, (isNarrow) => {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 24px;
+  gap: var(--s3);
+  padding: var(--s2) var(--page-x);
   background: var(--warn-bg);
   color: var(--warn-text);
   border-bottom: 1px solid var(--border);
@@ -215,16 +219,12 @@ watch(narrow, (isNarrow) => {
   flex: none;
 }
 
-.narrow .pause-banner {
-  padding: 6px 16px;
-}
-
 .skip {
   position: absolute;
   left: 8px;
-  top: -48px;
+  top: -64px;
   z-index: 50;
-  padding: 8px 12px;
+  padding: var(--s2) var(--s3);
   border-radius: var(--radius-sm);
   background: var(--accent);
   color: var(--on-accent);

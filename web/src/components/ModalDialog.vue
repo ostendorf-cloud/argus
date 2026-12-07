@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // A modal on the native dialog element: the browser traps the focus, closes on Escape and
-// gives the focus back to the control that opened it. It slides in from one side.
+// gives the focus back to the control that opened it. "center" is the dialog for a form,
+// a full screen sheet at phone width. "left" is the navigation drawer.
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { t } from '../i18n'
 import AppIcon from './AppIcon.vue'
 
 const props = withDefaults(
@@ -9,12 +11,11 @@ const props = withDefaults(
     open: boolean
     /** The accessible name. With a title it is also the visible heading. */
     label: string
-    side?: 'left' | 'right'
+    placement?: 'center' | 'left'
     /** Shows a header with the label and a close button. */
     titled?: boolean
-    wide?: boolean
   }>(),
-  { side: 'right', titled: true, wide: false },
+  { placement: 'center', titled: true },
 )
 const emit = defineEmits<{ close: [] }>()
 
@@ -69,7 +70,7 @@ function onNativeClose(): void {
   <dialog
     ref="dialog"
     class="modal"
-    :class="[side, { wide }]"
+    :class="placement"
     :aria-label="label"
     @click="onClick"
     @cancel="onCancel"
@@ -79,7 +80,7 @@ function onNativeClose(): void {
     <div class="modal-box">
       <header v-if="titled" class="modal-head">
         <h2>{{ label }}</h2>
-        <button type="button" class="icon-btn" aria-label="Close" @click="emit('close')">
+        <button type="button" class="icon-btn" :aria-label="t('action.close')" @click="emit('close')">
           <AppIcon name="close" />
         </button>
       </header>
@@ -92,13 +93,6 @@ function onNativeClose(): void {
 
 <style scoped>
 .modal {
-  position: fixed;
-  inset: 0;
-  width: min(100vw, 520px);
-  max-width: none;
-  height: 100dvh;
-  max-height: none;
-  margin: 0;
   padding: 0;
   border: 0;
   background: var(--surface);
@@ -110,29 +104,42 @@ function onNativeClose(): void {
   display: none;
 }
 
-.modal.right {
-  left: auto;
-  border-left: 1px solid var(--border);
+.modal::backdrop {
+  background: rgb(10 12 16 / 0.5);
+}
+
+/* The browser centres a modal dialog by itself. */
+.modal.center {
+  width: min(calc(100vw - 2 * var(--s6)), 640px);
+  max-width: none;
+  max-height: min(calc(100dvh - 2 * var(--s6)), 860px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.modal.center .modal-box {
+  max-height: inherit;
 }
 
 .modal.left {
-  right: auto;
-  width: min(86vw, 288px);
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: min(86vw, 300px);
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
   border-right: 1px solid var(--border);
 }
 
-.modal.wide {
-  width: min(100vw, 1040px);
-}
-
-.modal::backdrop {
-  background: rgb(10 12 16 / 0.5);
+.modal.left .modal-box {
+  height: 100%;
 }
 
 .modal-box {
   display: flex;
   flex-direction: column;
-  height: 100%;
   min-height: 0;
 }
 
@@ -141,9 +148,9 @@ function onNativeClose(): void {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--s3);
   min-height: var(--bar-height);
-  padding: 0 12px 0 20px;
+  padding: 0 var(--s3) 0 var(--s6);
   border-bottom: 1px solid var(--border);
 }
 
@@ -154,12 +161,39 @@ function onNativeClose(): void {
 }
 
 .modal-body.padded {
-  padding: 20px;
+  padding: var(--s6);
+}
+
+/* Phone: the form dialog is a full screen sheet. */
+@media (max-width: 640px) {
+  .modal.center {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .modal.center .modal-box {
+    height: 100%;
+    max-height: none;
+  }
+
+  .modal-head {
+    padding-left: var(--s4);
+  }
+
+  .modal-body.padded {
+    padding: var(--s4);
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .modal.right[open] {
-    animation: slide-right 0.16s ease-out;
+  .modal.center[open] {
+    animation: rise 0.14s ease-out;
   }
 
   .modal.left[open] {
@@ -167,9 +201,9 @@ function onNativeClose(): void {
   }
 }
 
-@keyframes slide-right {
+@keyframes rise {
   from {
-    transform: translateX(24px);
+    transform: translateY(10px);
     opacity: 0;
   }
 }

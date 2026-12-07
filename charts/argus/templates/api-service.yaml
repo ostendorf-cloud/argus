@@ -1,16 +1,16 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "argus.webName" . }}
+  name: {{ include "argus.apiName" . }}
   labels:
     {{- include "argus.labels" . | nindent 4 }}
-    app.kubernetes.io/component: web
+    app.kubernetes.io/component: api
 spec:
-  type: {{ .Values.web.service.type }}
+  type: {{ .Values.api.service.type }}
   selector:
     {{- include "argus.selectorLabels" . | nindent 4 }}
-    app.kubernetes.io/component: web
+    app.kubernetes.io/component: api
   ports:
     - name: http
-      port: {{ .Values.web.service.port }}
+      port: {{ .Values.api.service.port }}
       targetPort: http

@@ -6,6 +6,7 @@ import EmptyState from '../components/EmptyState.vue'
 import InboxCard from '../components/InboxCard.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
+import { lp, t } from '../i18n'
 import { usePolling } from '../lib/poll'
 import { openCardCount, reportError } from '../state'
 
@@ -50,45 +51,35 @@ function onAnswered(updated: Card): void {
 </script>
 
 <template>
-  <PageHeader title="Inbox" description="Questions and notices that wait for you, oldest first.">
+  <PageHeader :title="t('nav.inbox')" :description="t('inbox.description')" width="narrow">
     <template #actions>
-      <label class="row small toggle">
+      <label class="check-label">
         <input v-model="showAnswered" type="checkbox" />
-        Show answered cards
+        {{ t('inbox.showAnswered') }}
       </label>
     </template>
   </PageHeader>
 
   <div class="page narrow">
-    <SkeletonList v-if="cards === null" :rows="3" tall label="Loading the inbox" />
+    <SkeletonList v-if="cards === null" :rows="3" tall :label="t('inbox.loading')" />
 
     <template v-else>
       <EmptyState
         v-if="openCards.length === 0"
         icon="inbox"
-        title="The inbox is empty"
-        hint="Nothing waits for you. A card shows up here when a step needs a decision."
+        :title="t('inbox.emptyTitle')"
+        :hint="t('inbox.emptyHint')"
         data-test="empty"
       >
-        <RouterLink class="btn" to="/work">Look at the work</RouterLink>
+        <RouterLink class="btn" :to="lp('/work')">{{ t('inbox.emptyAction') }}</RouterLink>
       </EmptyState>
       <InboxCard v-for="card in openCards" :key="card.id" :card="card" @answered="onAnswered" />
 
       <template v-if="showAnswered">
-        <h2 class="section">Answered and withdrawn</h2>
-        <p v-if="closedCards.length === 0" class="muted">No answered cards yet.</p>
+        <h2 class="section-title">{{ t('inbox.closedHeading') }}</h2>
+        <p v-if="closedCards.length === 0" class="muted">{{ t('inbox.closedEmpty') }}</p>
         <InboxCard v-for="card in closedCards" :key="card.id" :card="card" />
       </template>
     </template>
   </div>
 </template>
-
-<style scoped>
-.toggle {
-  cursor: pointer;
-}
-
-.section {
-  margin-top: 8px;
-}
-</style>

@@ -8,6 +8,7 @@ import InboxCard from '../components/InboxCard.vue'
 import MarkdownText from '../components/MarkdownText.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
+import { lp, t } from '../i18n'
 import {
   formatCost,
   formatDateTime,
@@ -17,7 +18,16 @@ import {
   totalTokens,
 } from '../lib/format'
 import { usePolling } from '../lib/poll'
-import { isFinished, phaseTone, priorityLabel, runTone, statusText, stepLabel } from '../lib/status'
+import {
+  isFinished,
+  phaseTone,
+  priorityLabel,
+  runLabel,
+  runTone,
+  statusText,
+  stepLabel,
+  verdictLabel,
+} from '../lib/status'
 import { mergeTimeline } from '../lib/timeline'
 import { reportError } from '../state'
 
@@ -36,7 +46,7 @@ async function load(): Promise<void> {
     missing.value = false
   } catch (cause) {
     if (cause instanceof ApiError && cause.status === 404) missing.value = true
-    reportError(cause)
+    else reportError(cause)
   }
 }
 
@@ -53,6 +63,7 @@ watch(
 const timeline = computed(() => mergeTimeline(item.value?.runs, item.value?.audit))
 const cards = computed<Card[]>(() => item.value?.cards ?? [])
 const finished = computed(() => (item.value ? isFinished(item.value.phase) : true))
+const title = computed(() => item.value?.title ?? (missing.value ? t('workItem.missingTitle') : t('nav.workItem')))
 
 function runSeconds(startedAt: string, finishedAt: string | null, wallSeconds: number): number {
   if (wallSeconds > 0) return wallSeconds
@@ -74,7 +85,7 @@ async function setPaused(paused: boolean): Promise<void> {
 
 async function cancel(): Promise<void> {
   if (!item.value) return
-  if (!window.confirm(`Cancel "${item.value.title}"? A running step is stopped.`)) return
+  if (!window.confirm(t('workItem.cancelConfirm', { title: item.value.title }))) return
   busy.value = true
   try {
     await api.cancelWorkItem(props.id)
@@ -88,101 +99,101 @@ async function cancel(): Promise<void> {
 </script>
 
 <template>
-  <PageHeader :title="item?.title ?? (missing ? 'Not found' : 'Work item')" keep-title>
+  <PageHeader :title="title" keep-title>
     <template #above>
       <p class="crumbs small">
-        <RouterLink to="/work">Work</RouterLink>
+        <RouterLink :to="lp('/work')">{{ t('nav.work') }}</RouterLink>
         <span v-if="item" class="muted"> / {{ item.repository_name }}</span>
       </p>
     </template>
     <template v-if="item && !finished" #actions>
       <button type="button" class="btn" :disabled="busy" @click="setPaused(!item.paused)">
         <AppIcon :name="item.paused ? 'play' : 'pause'" :size="18" />
-        {{ item.paused ? 'Resume' : 'Pause' }}
+        {{ item.paused ? t('action.resume') : t('action.pause') }}
       </button>
-      <button type="button" class="btn danger" :disabled="busy" @click="cancel">Cancel</button>
+      <button type="button" class="btn danger" :disabled="busy" @click="cancel">
+        {{ t('workItem.cancel') }}
+      </button>
     </template>
   </PageHeader>
 
   <div class="page">
-    <EmptyState
-      v-if="missing"
-      icon="work"
-      title="This work item does not exist"
-      hint="Check the link, or pick the item from the list."
-    >
-      <RouterLink class="btn" to="/work">Back to the work</RouterLink>
+    <EmptyState v-if="missing" icon="work" :title="t('workItem.missingTitle')" :hint="t('workItem.missingHint')">
+      <RouterLink class="btn" :to="lp('/work')">{{ t('workItem.backToWork') }}</RouterLink>
     </EmptyState>
-    <SkeletonList v-else-if="item === null" :rows="5" label="Loading the work item" />
+    <SkeletonList v-else-if="item === null" :rows="5" :label="t('workItem.loading')" />
 
     <template v-else>
-
-      <section class="card stack" aria-label="Status">
+      <section class="card stack" :aria-label="t('workItem.status')">
         <div class="row">
           <span class="badge" :class="phaseTone(item.phase)">{{ statusText(item) }}</span>
-          <span v-if="item.paused" class="badge warn">Paused</span>
+          <span v-if="item.paused" class="badge warn">{{ t('state.paused') }}</span>
         </div>
         <dl class="facts">
           <div>
-            <dt>Pull request</dt>
+            <dt>{{ t('work.colPullRequest') }}</dt>
             <dd>
               <a v-if="item.pr_url" :href="item.pr_url" target="_blank" rel="noopener noreferrer"
                 >#{{ item.pr_number }}</a
               >
-              <template v-else>None yet</template>
+              <template v-else>{{ t('work.noPullRequest') }}</template>
             </dd>
           </div>
           <div>
-            <dt>Branch</dt>
+            <dt>{{ t('workItem.branch') }}</dt>
             <dd class="mono">{{ item.branch || '-' }}</dd>
           </div>
           <div>
-            <dt>Head commit</dt>
+            <dt>{{ t('workItem.headCommit') }}</dt>
             <dd class="mono">{{ item.head_sha ? item.head_sha.slice(0, 10) : '-' }}</dd>
           </div>
           <div>
-            <dt>Priority</dt>
+            <dt>{{ t('workForm.priority') }}</dt>
             <dd>{{ priorityLabel(item.priority) }}</dd>
           </div>
           <div>
-            <dt>Rework rounds</dt>
+            <dt>{{ t('work.colReworkLong') }}</dt>
             <dd class="num">
-              {{ item.rework_rounds }}<span v-if="item.limits.max_rework_rounds" class="muted">
-                of {{ item.limits.max_rework_rounds }}</span
-              >
+              {{
+                item.limits.max_rework_rounds
+                  ? t('workItem.countOf', { count: item.rework_rounds, max: item.limits.max_rework_rounds })
+                  : item.rework_rounds
+              }}
             </dd>
           </div>
           <div>
-            <dt>Attempts</dt>
+            <dt>{{ t('limit.attempts') }}</dt>
             <dd class="num">
-              {{ item.attempts }}<span v-if="item.limits.max_attempts" class="muted">
-                of {{ item.limits.max_attempts }}</span
-              >
+              {{
+                item.limits.max_attempts
+                  ? t('workItem.countOf', { count: item.attempts, max: item.limits.max_attempts })
+                  : item.attempts
+              }}
             </dd>
           </div>
           <div>
-            <dt>Cost</dt>
+            <dt>{{ t('work.colCost') }}</dt>
             <dd class="num">{{ formatCost(item.usage.estimated_cost_usd) }}</dd>
           </div>
           <div>
-            <dt>Tokens</dt>
+            <dt>{{ t('work.colTokens') }}</dt>
             <dd class="num" :title="formatInt(totalTokens(item.usage))">
               {{ formatTokens(totalTokens(item.usage)) }}
             </dd>
           </div>
           <div>
-            <dt>Session time</dt>
+            <dt>{{ t('usage.sessionTime') }}</dt>
             <dd class="num">{{ formatDuration(item.usage.wall_seconds) }}</dd>
           </div>
           <div>
-            <dt>Created</dt>
+            <dt>{{ t('work.colCreated') }}</dt>
             <dd>{{ formatDateTime(item.created_at) }}</dd>
           </div>
         </dl>
       </section>
 
-      <section v-if="cards.length > 0" class="stack" aria-labelledby="cards-heading">
-        <h2 id="cards-heading">Cards</h2>
+      <section v-if="cards.length > 0" class="stack section" aria-labelledby="cards-heading">
+        <h2 id="cards-heading" class="section-title">{{ t('workItem.cards') }}</h2>
         <InboxCard
           v-for="card in cards"
           :key="card.id"
@@ -193,43 +204,43 @@ async function cancel(): Promise<void> {
       </section>
 
       <section v-if="item.feedback" class="card stack" aria-labelledby="feedback-heading">
-        <h2 id="feedback-heading">Feedback for the next step</h2>
+        <h2 id="feedback-heading">{{ t('workItem.feedback') }}</h2>
         <p class="prewrap">{{ item.feedback }}</p>
       </section>
 
       <section class="card stack" aria-labelledby="plan-heading">
-        <h2 id="plan-heading">Plan</h2>
+        <h2 id="plan-heading">{{ t('workForm.plan') }}</h2>
         <MarkdownText :source="item.body" />
         <details v-if="(item.planned_paths?.length ?? 0) + (item.generated_paths?.length ?? 0) > 0">
-          <summary>Paths and limits</summary>
+          <summary>{{ t('workItem.pathsAndLimits') }}</summary>
           <div class="stack">
-            <div v-if="item.planned_paths?.length">
-              <h3>Planned paths</h3>
+            <div v-if="item.planned_paths?.length" class="stack tight">
+              <h3>{{ t('workForm.plannedPaths') }}</h3>
               <pre class="codeblock">{{ item.planned_paths.join('\n') }}</pre>
             </div>
-            <div v-if="item.generated_paths?.length">
-              <h3>Generated paths</h3>
+            <div v-if="item.generated_paths?.length" class="stack tight">
+              <h3>{{ t('workForm.generatedPaths') }}</h3>
               <pre class="codeblock">{{ item.generated_paths.join('\n') }}</pre>
             </div>
             <dl class="facts">
               <div>
-                <dt>Changed lines</dt>
+                <dt>{{ t('limit.changedLines') }}</dt>
                 <dd class="num">{{ formatInt(item.limits.max_changed_lines) }}</dd>
               </div>
               <div>
-                <dt>Context tokens</dt>
+                <dt>{{ t('limit.contextTokens') }}</dt>
                 <dd class="num">{{ formatInt(item.limits.max_context_tokens) }}</dd>
               </div>
               <div>
-                <dt>Rework rounds</dt>
+                <dt>{{ t('limit.reworkRounds') }}</dt>
                 <dd class="num">{{ item.limits.max_rework_rounds }}</dd>
               </div>
               <div>
-                <dt>Attempts</dt>
+                <dt>{{ t('limit.attempts') }}</dt>
                 <dd class="num">{{ item.limits.max_attempts }}</dd>
               </div>
               <div>
-                <dt>CI reruns</dt>
+                <dt>{{ t('limit.ciReruns') }}</dt>
                 <dd class="num">{{ item.limits.max_ci_reruns }}</dd>
               </div>
             </dl>
@@ -237,11 +248,12 @@ async function cancel(): Promise<void> {
         </details>
       </section>
 
-      <section class="stack" aria-labelledby="timeline-heading">
-        <h2 id="timeline-heading">Timeline</h2>
-        <p v-if="timeline.length === 0" class="card muted">Nothing happened yet.</p>
+      <section class="stack section" aria-labelledby="timeline-heading">
+        <h2 id="timeline-heading" class="section-title">{{ t('workItem.timeline') }}</h2>
+        <p v-if="timeline.length === 0" class="card muted">{{ t('workItem.timelineEmpty') }}</p>
         <ol v-else class="timeline">
           <li v-for="entry in timeline" :key="entry.key" :class="entry.kind">
+            <!-- Event and reason of an audit entry are data of the scheduler. -->
             <template v-if="entry.kind === 'audit'">
               <div class="row">
                 <time class="muted small num" :datetime="entry.at">{{ formatDateTime(entry.at) }}</time>
@@ -254,28 +266,30 @@ async function cancel(): Promise<void> {
             <template v-else>
               <div class="row">
                 <time class="muted small num" :datetime="entry.at">{{ formatDateTime(entry.at) }}</time>
-                <strong>Run: {{ stepLabel(entry.run.step) }}</strong>
-                <span class="badge" :class="runTone(entry.run.status)">{{
-                  entry.run.status.replace('_', ' ')
-                }}</span>
-                <span v-if="entry.run.result.verdict" class="badge" :class="entry.run.result.verdict === 'approve' ? 'good' : 'warn'">
-                  verdict: {{ entry.run.result.verdict }}
+                <strong>{{ t('workItem.runOf', { step: stepLabel(entry.run.step) }) }}</strong>
+                <span class="badge" :class="runTone(entry.run.status)">{{ runLabel(entry.run.status) }}</span>
+                <span
+                  v-if="entry.run.result.verdict"
+                  class="badge"
+                  :class="entry.run.result.verdict === 'approve' ? 'good' : 'warn'"
+                >
+                  {{ t('workItem.verdict', { verdict: verdictLabel(entry.run.result.verdict) }) }}
                 </span>
               </div>
               <div class="meta">
-                <span>{{ entry.run.device_name || entry.run.device_id || 'no device' }}</span>
-                <span>{{ entry.run.model || 'default model' }}</span>
+                <span>{{ entry.run.device_name || entry.run.device_id || t('workItem.noDevice') }}</span>
+                <span>{{ entry.run.model || t('usage.defaultModel') }}</span>
                 <span class="num">{{
                   formatDuration(runSeconds(entry.run.started_at, entry.run.finished_at, entry.run.usage.wall_seconds))
                 }}</span>
                 <span class="num">{{ formatCost(entry.run.usage.estimated_cost_usd) }}</span>
-                <span class="num">context {{ formatTokens(entry.run.context_tokens) }}</span>
+                <span class="num">{{ t('workItem.context', { tokens: formatTokens(entry.run.context_tokens) }) }}</span>
               </div>
               <div class="meta num">
-                <span>in {{ formatTokens(entry.run.usage.input_tokens) }}</span>
-                <span>out {{ formatTokens(entry.run.usage.output_tokens) }}</span>
-                <span>cache read {{ formatTokens(entry.run.usage.cache_read_tokens) }}</span>
-                <span>cache write {{ formatTokens(entry.run.usage.cache_creation_tokens) }}</span>
+                <span>{{ t('usage.input') }} {{ formatTokens(entry.run.usage.input_tokens) }}</span>
+                <span>{{ t('usage.output') }} {{ formatTokens(entry.run.usage.output_tokens) }}</span>
+                <span>{{ t('usage.cacheRead') }} {{ formatTokens(entry.run.usage.cache_read_tokens) }}</span>
+                <span>{{ t('usage.cacheCreation') }} {{ formatTokens(entry.run.usage.cache_creation_tokens) }}</span>
               </div>
               <p v-if="entry.run.result.summary" class="prewrap">{{ entry.run.result.summary }}</p>
               <ul v-if="entry.run.result.findings?.length" class="findings">
@@ -284,9 +298,11 @@ async function cancel(): Promise<void> {
                 </li>
               </ul>
               <p v-if="entry.run.result.question" class="prewrap">
-                <strong>Asked:</strong> {{ entry.run.result.question }}
+                <strong>{{ t('workItem.asked') }}</strong> {{ entry.run.result.question }}
               </p>
-              <p v-if="entry.run.error" class="run-error prewrap"><strong>Error:</strong> {{ entry.run.error }}</p>
+              <p v-if="entry.run.error" class="run-error prewrap">
+                <strong>{{ t('error.prefix') }}</strong> {{ entry.run.error }}
+              </p>
             </template>
           </li>
         </ol>
@@ -300,18 +316,22 @@ async function cancel(): Promise<void> {
   margin-bottom: 2px;
 }
 
+.tight {
+  gap: var(--s2);
+}
+
 .timeline {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 8px;
+  gap: var(--s3);
 }
 
 .timeline > li {
   display: grid;
-  gap: 5px;
-  padding: 8px 12px;
+  gap: var(--s2);
+  padding: var(--s3) var(--s4);
   border-left: 3px solid var(--border-strong);
   min-width: 0;
 }
@@ -321,7 +341,7 @@ async function cancel(): Promise<void> {
   border: 1px solid var(--border);
   border-left: 3px solid var(--accent);
   border-radius: 0 var(--radius) var(--radius) 0;
-  padding: 10px 12px;
+  padding: var(--s4) var(--s5);
 }
 
 .findings {
@@ -332,7 +352,7 @@ async function cancel(): Promise<void> {
 .run-error {
   color: var(--bad-text);
   background: var(--bad-bg);
-  padding: 6px 10px;
-  border-radius: 6px;
+  padding: var(--s2) var(--s3);
+  border-radius: var(--radius-sm);
 }
 </style>

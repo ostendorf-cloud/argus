@@ -99,25 +99,34 @@ func (c *client) post(ctx context.Context, path string, in, out any) error {
 
 // CollectInventory describes the device. A tool that is not found leaves its version empty.
 func CollectInventory(ctx context.Context, version, claudePath string) api.Inventory {
-	if claudePath == "" {
-		claudePath = "claude"
-	}
-	return api.Inventory{
+	inv := api.Inventory{
 		OS:            runtime.GOOS,
 		Arch:          runtime.GOARCH,
 		CPUCores:      runtime.NumCPU(),
 		RunnerVersion: version,
-		ClaudeVersion: toolVersion(ctx, claudePath),
-		GitVersion:    toolVersion(ctx, "git"),
-		MiseVersion:   toolVersion(ctx, "mise"),
+		Checks:        Doctor(ctx, claudePath),
 	}
+	for _, c := range inv.Checks {
+		switch c.ID {
+		case "git":
+			inv.GitVersion = c.Version
+		case "claude":
+			inv.ClaudeVersion = c.Version
+		case "mise":
+			inv.MiseVersion = c.Version
+		}
+	}
+	return inv
 }
 
 // toolVersion is the first line of `<bin> --version`, or empty.
 func toolVersion(ctx context.Context, bin string) string {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "--version").Output()
+	cmd := exec.CommandContext(ctx, bin, "--version")
+	// A child that keeps the output open must not hold the check past its timeout.
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}

@@ -1,27 +1,34 @@
-import type { WorkItem } from '../api/types'
+import type { Check, Device, WorkItem } from '../api/types'
+import { t, type MessageKey } from '../i18n'
 
-const stepNames: Record<string, string> = {
-  implement: 'implement',
-  precheck: 'pre-checks',
-  review: 'review',
-  rework: 'rework',
-  merge: 'merge',
+// The server sends stable keys. A key the app does not know is shown as it came.
+function lookup(table: Record<string, MessageKey>, value: string): string {
+  const key = Object.hasOwn(table, value) ? table[value] : undefined
+  return key ? t(key) : value
+}
+
+const stepKeys: Record<string, MessageKey> = {
+  implement: 'step.implement',
+  precheck: 'step.precheck',
+  review: 'step.review',
+  rework: 'step.rework',
+  merge: 'step.merge',
 }
 
 export function stepLabel(step: string): string {
-  return stepNames[step] ?? step
+  return lookup(stepKeys, step)
 }
 
-const reasonNames: Record<string, string> = {
-  question: 'Question',
-  budget: 'Budget',
-  attempts: 'Attempts',
-  rework_cap: 'Rework cap',
-  unavailable: 'Unavailable',
+const reasonKeys: Record<string, MessageKey> = {
+  question: 'reason.question',
+  budget: 'reason.budget',
+  attempts: 'reason.attempts',
+  rework_cap: 'reason.rework_cap',
+  unavailable: 'reason.unavailable',
 }
 
 export function reasonLabel(reason: string): string {
-  return reasonNames[reason] ?? reason
+  return lookup(reasonKeys, reason)
 }
 
 /** Reasons where the usual answer is to let the work go on. */
@@ -34,23 +41,23 @@ export function statusText(item: Pick<WorkItem, 'phase' | 'next_step' | 'card_re
   const step = item.next_step ? stepLabel(item.next_step) : ''
   switch (item.phase) {
     case 'triage':
-      return 'In triage'
+      return t('phase.triage')
     case 'ready':
-      return step ? `Queued for ${step}` : 'Queued'
+      return step ? t('phase.readyFor', { step }) : t('phase.ready')
     case 'running':
-      return step ? `Running ${step}` : 'Running'
+      return step ? t('phase.runningStep', { step }) : t('phase.running')
     case 'waiting_ci':
-      return step ? `Waiting for CI, then ${step}` : 'Waiting for CI'
+      return step ? t('phase.waitingCiThen', { step }) : t('phase.waitingCi')
     case 'waiting_owner':
       return item.card_reason
-        ? `Waiting for you: ${reasonLabel(item.card_reason).toLowerCase()}`
-        : 'Waiting for you'
+        ? t('phase.waitingOwnerFor', { reason: reasonLabel(item.card_reason) })
+        : t('phase.waitingOwner')
     case 'done':
-      return 'Done'
+      return t('phase.done')
     case 'cancelled':
-      return 'Cancelled'
+      return t('phase.cancelled')
     default:
-      return step ? `${item.phase}, next ${step}` : item.phase
+      return step ? `${item.phase}, ${step}` : item.phase
   }
 }
 
@@ -72,6 +79,19 @@ export function phaseTone(phase: string): Tone {
   }
 }
 
+const runKeys: Record<string, MessageKey> = {
+  running: 'run.running',
+  succeeded: 'run.succeeded',
+  failed: 'run.failed',
+  lost: 'run.lost',
+  over_budget: 'run.over_budget',
+  cancelled: 'run.cancelled',
+}
+
+export function runLabel(status: string): string {
+  return lookup(runKeys, status)
+}
+
 export function runTone(status: string): Tone {
   switch (status) {
     case 'running':
@@ -89,18 +109,81 @@ export function runTone(status: string): Tone {
   }
 }
 
+const verdictKeys: Record<string, MessageKey> = {
+  approve: 'verdict.approve',
+  rework: 'verdict.rework',
+}
+
+export function verdictLabel(verdict: string): string {
+  return lookup(verdictKeys, verdict)
+}
+
 /** A question is ordinary work. Every other reason means something went off the path. */
 export function reasonTone(reason: string): Tone {
   return reason === 'question' ? 'active' : 'warn'
 }
 
-export function deviceState(device: { online: boolean; revoked: boolean }): { text: string; tone: Tone } {
-  if (device.revoked) return { text: 'Revoked', tone: 'bad' }
-  return device.online ? { text: 'Online', tone: 'good' } : { text: 'Offline', tone: 'neutral' }
+export function deviceState(device: Pick<Device, 'online' | 'revoked'>): { text: string; tone: Tone } {
+  if (device.revoked) return { text: t('device.state.revoked'), tone: 'bad' }
+  return device.online
+    ? { text: t('device.state.online'), tone: 'good' }
+    : { text: t('device.state.offline'), tone: 'neutral' }
+}
+
+const checkKeys: Record<string, MessageKey> = {
+  git: 'check.git',
+  claude: 'check.claude',
+  claude_login: 'check.claude_login',
+  sandbox: 'check.sandbox',
+  mise: 'check.mise',
+  container_runtime: 'check.container_runtime',
+}
+
+/** The label of a requirement. An id the app does not know is shown as the id. */
+export function checkLabel(id: string): string {
+  return lookup(checkKeys, id)
+}
+
+export interface CheckRow extends Check {
+  label: string
+}
+
+/**
+ * The requirement rows of a device. A runner that predates the checks sends none: then
+ * the version fields of the inventory stand in, and an empty version counts as missing.
+ */
+export function deviceChecks(device: Pick<Device, 'inventory'>): { rows: CheckRow[]; legacy: boolean } {
+  const checks = device.inventory.checks ?? []
+  if (checks.length > 0) {
+    return { rows: checks.map((check) => ({ ...check, label: checkLabel(check.id) })), legacy: false }
+  }
+  const inventory = device.inventory
+  const fields: [string, string][] = [
+    ['git', inventory.git_version],
+    ['claude', inventory.claude_version],
+    ['mise', inventory.mise_version],
+  ]
+  return {
+    legacy: true,
+    rows: fields.map(([id, version]) => ({
+      id,
+      label: checkLabel(id),
+      required: true,
+      ok: version !== '',
+      version,
+    })),
+  }
+}
+
+/** True when a required check of the device failed. Only reported checks count. */
+export function requirementsMissing(device: Pick<Device, 'inventory'>): boolean {
+  return (device.inventory.checks ?? []).some((check) => check.required && !check.ok)
 }
 
 export function priorityLabel(priority: number): string {
-  return ['Low', 'Normal', 'High'][priority] ?? String(priority)
+  const keys: MessageKey[] = ['priority.low', 'priority.normal', 'priority.high']
+  const key = keys[priority]
+  return key ? t(key) : String(priority)
 }
 
 export function isFinished(phase: string): boolean {

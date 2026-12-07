@@ -2,20 +2,22 @@
 import { reactive, ref } from 'vue'
 import { api } from '../api/client'
 import type { Limits, NewWorkItem, Repository, WorkItem } from '../api/types'
+import { t, type MessageKey } from '../i18n'
 import { splitLines } from '../lib/format'
 import { reportError } from '../state'
+import DictateButton from './DictateButton.vue'
 
 defineProps<{ repositories: Repository[] }>()
-const emit = defineEmits<{ created: [item: WorkItem] }>()
+const emit = defineEmits<{ created: [item: WorkItem]; cancel: [] }>()
 
 type LimitKey = keyof Limits
 
-const limitFields: { key: LimitKey; label: string; hint: string }[] = [
-  { key: 'max_changed_lines', label: 'Changed lines', hint: 'Per pull request, without generated files' },
-  { key: 'max_context_tokens', label: 'Context tokens', hint: 'Per step' },
-  { key: 'max_rework_rounds', label: 'Rework rounds', hint: 'Then a card opens' },
-  { key: 'max_attempts', label: 'Attempts', hint: 'Per step' },
-  { key: 'max_ci_reruns', label: 'CI reruns', hint: 'Per head commit' },
+const limitFields: { key: LimitKey; label: MessageKey; hint: MessageKey }[] = [
+  { key: 'max_changed_lines', label: 'limit.changedLines', hint: 'limit.changedLinesHint' },
+  { key: 'max_context_tokens', label: 'limit.contextTokens', hint: 'limit.contextTokensHint' },
+  { key: 'max_rework_rounds', label: 'limit.reworkRounds', hint: 'limit.reworkRoundsHint' },
+  { key: 'max_attempts', label: 'limit.attempts', hint: 'limit.attemptsHint' },
+  { key: 'max_ci_reruns', label: 'limit.ciReruns', hint: 'limit.ciRerunsHint' },
 ]
 
 function emptyLimits(): Record<LimitKey, number | ''> {
@@ -59,11 +61,11 @@ function reset(): void {
 async function submit(): Promise<void> {
   problem.value = ''
   if (form.repository_id === '') {
-    problem.value = 'Choose a repository.'
+    problem.value = t('workForm.needRepository')
     return
   }
   if (form.title.trim() === '' || form.body.trim() === '') {
-    problem.value = 'Title and plan are required.'
+    problem.value = t('workForm.needTitleAndPlan')
     return
   }
   const body: NewWorkItem = {
@@ -95,56 +97,57 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <form class="stack" novalidate @submit.prevent="submit">
+  <form class="stack form" novalidate @submit.prevent="submit">
     <div class="form-grid">
       <div class="field">
-        <label for="wi-repository">Repository</label>
+        <label for="wi-repository">{{ t('workForm.repository') }}</label>
         <select id="wi-repository" v-model="form.repository_id" required :disabled="busy">
-          <option value="" disabled>Choose a repository</option>
+          <option value="" disabled>{{ t('workForm.chooseRepository') }}</option>
           <option v-for="repository in repositories" :key="repository.id" :value="repository.id">
-            {{ repository.name }}{{ repository.paused ? ' (paused)' : '' }}
+            {{ repository.name }}{{ repository.paused ? ` (${t('state.paused').toLowerCase()})` : '' }}
           </option>
         </select>
       </div>
       <div class="field">
-        <label for="wi-priority">Priority</label>
+        <label for="wi-priority">{{ t('workForm.priority') }}</label>
         <select id="wi-priority" v-model.number="form.priority" :disabled="busy">
-          <option :value="0">Low</option>
-          <option :value="1">Normal</option>
-          <option :value="2">High</option>
+          <option :value="0">{{ t('priority.low') }}</option>
+          <option :value="1">{{ t('priority.normal') }}</option>
+          <option :value="2">{{ t('priority.high') }}</option>
         </select>
       </div>
     </div>
 
     <div class="field">
-      <label for="wi-title">Title</label>
+      <label for="wi-title">{{ t('workForm.title') }}</label>
       <input id="wi-title" v-model="form.title" type="text" required :disabled="busy" />
     </div>
 
     <div class="field">
-      <label for="wi-body">Plan</label>
-      <textarea id="wi-body" v-model="form.body" class="code" rows="8" required :disabled="busy"></textarea>
-      <span class="hint">Markdown. The implementer and the reviewer get exactly this text.</span>
+      <label for="wi-body">{{ t('workForm.plan') }}</label>
+      <textarea id="wi-body" v-model="form.body" class="code" rows="9" required :disabled="busy"></textarea>
+      <span class="hint">{{ t('workForm.planHint') }}</span>
+      <DictateButton v-model="form.body" :disabled="busy" />
     </div>
 
     <div class="form-grid">
       <div class="field">
-        <label for="wi-planned">Planned paths</label>
+        <label for="wi-planned">{{ t('workForm.plannedPaths') }}</label>
         <textarea id="wi-planned" v-model="form.planned" class="code" rows="3" :disabled="busy"></textarea>
-        <span class="hint">One per line. The diff has to stay inside these paths.</span>
+        <span class="hint">{{ t('workForm.plannedPathsHint') }}</span>
       </div>
       <div class="field">
-        <label for="wi-generated">Generated paths</label>
+        <label for="wi-generated">{{ t('workForm.generatedPaths') }}</label>
         <textarea id="wi-generated" v-model="form.generated" class="code" rows="3" :disabled="busy"></textarea>
-        <span class="hint">One per line. They do not count towards the size limit.</span>
+        <span class="hint">{{ t('workForm.generatedPathsHint') }}</span>
       </div>
     </div>
 
     <details>
-      <summary>Advanced</summary>
+      <summary>{{ t('workForm.advanced') }}</summary>
       <div class="form-grid">
         <div v-for="field in limitFields" :key="field.key" class="field">
-          <label :for="`wi-${field.key}`">{{ field.label }}</label>
+          <label :for="`wi-${field.key}`">{{ t(field.label) }}</label>
           <input
             :id="`wi-${field.key}`"
             v-model="form.limits[field.key]"
@@ -152,27 +155,21 @@ async function submit(): Promise<void> {
             min="0"
             step="1"
             inputmode="numeric"
-            placeholder="Default"
+            :placeholder="t('workForm.default')"
             :disabled="busy"
           />
-          <span class="hint">{{ field.hint }}. Empty means the default.</span>
+          <span class="hint">{{ t(field.hint) }}</span>
         </div>
       </div>
     </details>
 
-    <p v-if="problem !== ''" class="problem" role="alert">{{ problem }}</p>
+    <p v-if="problem !== ''" class="form-error" role="alert">{{ problem }}</p>
 
-    <div class="row">
-      <button type="submit" class="btn primary" :disabled="busy">Add work item</button>
+    <div class="row form-actions">
+      <button type="submit" class="btn primary" :disabled="busy">{{ t('work.add') }}</button>
+      <button type="button" class="btn" :disabled="busy" @click="emit('cancel')">
+        {{ t('action.cancel') }}
+      </button>
     </div>
   </form>
 </template>
-
-<style scoped>
-.problem {
-  color: var(--bad-text);
-  background: var(--bad-bg);
-  padding: 8px 10px;
-  border-radius: 6px;
-}
-</style>

@@ -1,51 +1,35 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+// The editor of a concept document: the Markdown source and a live preview, side by side
+// on a wide screen and one at a time on a narrow one.
+import { computed, ref, watch } from 'vue'
 import { api } from '../api/client'
-import { formatDateTime } from '../lib/format'
+import type { Concept } from '../api/types'
+import { t } from '../i18n'
 import { reportError } from '../state'
 import MarkdownText from './MarkdownText.vue'
 
-const props = defineProps<{ repositoryId: string }>()
-const emit = defineEmits<{ saved: []; dirty: [value: boolean] }>()
+const props = defineProps<{ repositoryId: string; concept: Concept }>()
+const emit = defineEmits<{ saved: [concept: Concept]; cancel: []; dirty: [value: boolean] }>()
 
-const text = ref('')
-const savedText = ref('')
-const updatedAt = ref<string | null>(null)
-const loaded = ref(false)
+const text = ref(props.concept.text)
 const busy = ref(false)
 const mode = ref<'edit' | 'preview'>('edit')
 
-const dirty = computed(() => text.value !== savedText.value)
+const dirty = computed(() => text.value !== props.concept.text)
 const fieldId = computed(() => `concept-${props.repositoryId}`)
 
 // The view around the editor asks before it throws unsaved text away.
 watch(dirty, (value) => emit('dirty', value))
 
-async function load(): Promise<void> {
-  try {
-    const concept = await api.concept(props.repositoryId)
-    text.value = concept.text
-    savedText.value = concept.text
-    updatedAt.value = concept.updated_at
-    loaded.value = true
-  } catch (cause) {
-    reportError(cause)
-  }
-}
-
-onMounted(load)
-
 async function save(): Promise<void> {
   busy.value = true
   try {
-    const concept = await api.putConcept(props.repositoryId, {
+    const saved = await api.putConcept(props.repositoryId, {
       text: text.value,
-      updated_at: updatedAt.value,
+      updated_at: props.concept.updated_at,
     })
-    text.value = concept.text
-    savedText.value = concept.text
-    updatedAt.value = concept.updated_at
-    emit('saved')
+    emit('dirty', false)
+    emit('saved', saved)
   } catch (cause) {
     reportError(cause)
   } finally {
@@ -55,51 +39,53 @@ async function save(): Promise<void> {
 </script>
 
 <template>
-  <div class="stack">
-    <p v-if="!loaded" class="muted" role="status">Loading the concept document.</p>
-    <template v-else>
-      <div class="row spread">
-        <div class="segmented narrow-only" role="group" aria-label="Editor mode">
-          <button type="button" :aria-pressed="mode === 'edit'" @click="mode = 'edit'">Edit</button>
-          <button type="button" :aria-pressed="mode === 'preview'" @click="mode = 'preview'">Preview</button>
-        </div>
-        <span class="muted small">
-          {{ updatedAt ? `Saved ${formatDateTime(updatedAt)}` : 'Never saved' }}
-          <strong v-if="dirty">, unsaved changes</strong>
-        </span>
-      </div>
-
-      <div class="panes" :data-mode="mode">
-        <div class="field pane-edit">
-          <label :for="fieldId">Concept document, Markdown</label>
-          <textarea :id="fieldId" v-model="text" class="code" rows="16" :disabled="busy"></textarea>
-        </div>
-        <div class="field pane-preview">
-          <span class="label">Preview</span>
-          <div class="preview">
-            <MarkdownText v-if="text.trim() !== ''" :source="text" />
-            <p v-else class="muted">Nothing to preview.</p>
-          </div>
-        </div>
-      </div>
-
-      <div class="row">
-        <button type="button" class="btn primary" :disabled="busy || !dirty" @click="save">
-          Save concept
+  <div class="stack editor">
+    <div class="row spread">
+      <div class="segmented narrow-only" role="group" :aria-label="t('concept.editorMode')">
+        <button type="button" :aria-pressed="mode === 'edit'" @click="mode = 'edit'">
+          {{ t('concept.modeEdit') }}
         </button>
-        <button type="button" class="btn" :disabled="busy || !dirty" @click="text = savedText">
-          Discard changes
+        <button type="button" :aria-pressed="mode === 'preview'" @click="mode = 'preview'">
+          {{ t('concept.modePreview') }}
         </button>
       </div>
-    </template>
+      <span v-if="dirty" class="small"><strong>{{ t('concept.unsaved') }}</strong></span>
+    </div>
+
+    <div class="panes" :data-mode="mode">
+      <div class="field pane-edit">
+        <label :for="fieldId">{{ t('concept.sourceLabel') }}</label>
+        <textarea :id="fieldId" v-model="text" class="code" rows="20" :disabled="busy"></textarea>
+      </div>
+      <div class="field pane-preview">
+        <span class="label">{{ t('concept.modePreview') }}</span>
+        <div class="preview">
+          <MarkdownText v-if="text.trim() !== ''" :source="text" prose />
+          <p v-else class="muted">{{ t('concept.previewEmpty') }}</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="row">
+      <button type="button" class="btn primary" :disabled="busy || !dirty" data-test="concept-save" @click="save">
+        {{ t('concept.save') }}
+      </button>
+      <button type="button" class="btn" :disabled="busy" data-test="concept-cancel" @click="emit('cancel')">
+        {{ t('action.cancel') }}
+      </button>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.editor {
+  gap: var(--s4);
+}
+
 .panes {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: var(--gap);
+  gap: var(--s5);
   align-items: stretch;
 }
 
@@ -110,24 +96,25 @@ async function save(): Promise<void> {
 
 .pane-edit textarea {
   height: 100%;
-  min-height: 320px;
+  min-height: 60dvh;
 }
 
 .preview {
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 10px 12px;
-  min-height: 320px;
-  max-height: 70vh;
+  border-radius: var(--radius-sm);
+  padding: var(--s5);
+  min-height: 60dvh;
+  max-height: 76dvh;
   overflow: auto;
+  background: var(--surface);
 }
 
 .narrow-only {
   display: none;
 }
 
-/* Phone: one pane at a time, chosen with the mode buttons. */
-@media (max-width: 760px) {
+/* Narrow: one pane at a time, chosen with the mode buttons. */
+@media (max-width: 1099px) {
   .narrow-only {
     display: inline-flex;
   }

@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/auth"
@@ -546,17 +548,69 @@ func (s *Server) patchDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if req.Slots != nil {
-		if *req.Slots < 1 || *req.Slots > maxSlots {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("slots must be between 1 and %d", maxSlots))
+	if req.Slots != nil && (*req.Slots < 1 || *req.Slots > maxSlots) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("slots must be between 1 and %d", maxSlots))
+		return
+	}
+	if req.Name != nil {
+		name, ok := deviceName(*req.Name)
+		if !ok {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("name must have 1 to %d characters and no control characters", maxDeviceName))
 			return
 		}
-		if err := s.store.SetDeviceSlots(r.Context(), id, *req.Slots); err != nil {
-			s.fail(w, r, err)
-			return
-		}
+		req.Name = &name
+	}
+	// Both fields change together or not at all. A taken name answers 409.
+	if err := s.store.UpdateDevice(r.Context(), id, req.Name, req.Slots); err != nil {
+		s.fail(w, r, err)
+		return
 	}
 	s.writeDevice(w, r, id)
+}
+
+// maxDeviceName is the longest name the owner can give a device, in characters.
+const maxDeviceName = 64
+
+// deviceName trims a new device name and reports whether it is valid.
+func deviceName(name string) (string, bool) {
+	name = strings.TrimSpace(name)
+	if n := utf8.RuneCountInString(name); n < 1 || n > maxDeviceName || !utf8.ValidString(name) {
+		return "", false
+	}
+	// Control and format characters: the second group holds the bidi overrides, which can
+	// make a name read as another one.
+	if strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) {
+		return "", false
+	}
+	return name, true
+}
+
+// Limits of a stored inventory. A device reports it with every poll, and nothing it sends
+// may grow the row beyond about a hundred kilobytes.
+const (
+	maxChecks          = 32
+	maxInventoryField  = 128
+	maxInventoryDetail = 512
+)
+
+// boundInventory cuts what a device reported to the limits above.
+func boundInventory(in api.Inventory) api.Inventory {
+	out := in
+	out.OS = truncate(in.OS, maxInventoryField)
+	out.Arch = truncate(in.Arch, maxInventoryField)
+	out.CPUCores = max(in.CPUCores, 0)
+	out.RunnerVersion = truncate(in.RunnerVersion, maxInventoryField)
+	out.ClaudeVersion = truncate(in.ClaudeVersion, maxInventoryField)
+	out.GitVersion = truncate(in.GitVersion, maxInventoryField)
+	out.MiseVersion = truncate(in.MiseVersion, maxInventoryField)
+	out.Checks = nil
+	for _, c := range in.Checks[:min(len(in.Checks), maxChecks)] {
+		c.ID = truncate(c.ID, maxInventoryField)
+		c.Version = truncate(c.Version, maxInventoryField)
+		c.Detail = truncate(c.Detail, maxInventoryDetail)
+		out.Checks = append(out.Checks, c)
+	}
+	return out
 }
 
 func (s *Server) revokeDevice(w http.ResponseWriter, r *http.Request) {
@@ -587,7 +641,8 @@ func (s *Server) createEnrolmentToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, api.EnrolmentToken{Token: token, ExpiresAt: expires,
-		Command: "argus-runner enrol --server " + s.cfg.PublicURL + " --token " + token})
+		// The token goes through the environment, so it never shows in the process list.
+		Command: "ARGUS_ENROL_TOKEN=" + token + " argus-runner enrol --server " + s.cfg.PublicURL})
 }
 
 // ---- usage --------------------------------------------------------------------------

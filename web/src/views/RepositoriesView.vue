@@ -3,12 +3,12 @@ import { reactive, ref } from 'vue'
 import { api } from '../api/client'
 import type { Repository } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
-import ConceptEditor from '../components/ConceptEditor.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
-import { formatDateTime } from '../lib/format'
+import { lp, t } from '../i18n'
+import { formatDate, formatDateTime } from '../lib/format'
 import { usePolling } from '../lib/poll'
 import { reportError } from '../state'
 
@@ -17,8 +17,6 @@ const form = reactive({ name: '', default_branch: '' })
 const formOpen = ref(false)
 const busy = ref(false)
 const problem = ref('')
-const conceptOf = ref<Repository | null>(null)
-const conceptDirty = ref(false)
 
 async function load(): Promise<void> {
   try {
@@ -34,7 +32,7 @@ async function add(): Promise<void> {
   problem.value = ''
   const name = form.name.trim()
   if (!/^[^/\s]+\/[^/\s]+$/.test(name)) {
-    problem.value = 'The name has the form owner/repo.'
+    problem.value = t('repo.nameInvalid')
     return
   }
   busy.value = true
@@ -62,76 +60,75 @@ async function setPaused(repository: Repository, event: Event): Promise<void> {
     reportError(cause)
   }
 }
-
-function openConcept(repository: Repository): void {
-  conceptDirty.value = false
-  conceptOf.value = repository
-}
-
-function closeConcept(): void {
-  if (conceptDirty.value && !window.confirm('Discard the unsaved changes of the concept?')) return
-  conceptOf.value = null
-  conceptDirty.value = false
-}
 </script>
 
 <template>
-  <PageHeader title="Repositories" description="The repositories Argus works in, each with its concept document.">
+  <PageHeader :title="t('nav.repositories')" :description="t('repo.description')" width="wide">
     <template #actions>
       <button type="button" class="btn primary" data-test="add-repository" @click="formOpen = true">
         <AppIcon name="plus" :size="18" />
-        Add repository
+        {{ t('repo.add') }}
       </button>
     </template>
   </PageHeader>
 
   <div class="page wide">
-    <SkeletonList v-if="repositories === null" :rows="3" label="Loading repositories" />
+    <SkeletonList v-if="repositories === null" :rows="3" :label="t('repo.loading')" />
 
     <EmptyState
       v-else-if="repositories.length === 0"
       icon="repositories"
-      title="No repository is connected"
-      hint="Connect a repository, then add work for it."
+      :title="t('repo.emptyTitle')"
+      :hint="t('repo.emptyHint')"
     >
-      <button type="button" class="btn primary" @click="formOpen = true">Add repository</button>
+      <button type="button" class="btn primary" @click="formOpen = true">{{ t('repo.add') }}</button>
     </EmptyState>
 
     <div v-else class="table-card">
       <table class="data">
         <thead>
           <tr>
-            <th scope="col">Repository</th>
-            <th scope="col" class="fit">Default branch</th>
-            <th scope="col" class="fit">Concept</th>
-            <th scope="col" class="fit">Added</th>
-            <th scope="col" class="fit">Paused</th>
-            <th scope="col" class="fit"><span class="sr-only">Actions</span></th>
+            <th scope="col">{{ t('repo.colRepository') }}</th>
+            <th scope="col" class="fit">{{ t('repo.defaultBranch') }}</th>
+            <th scope="col" class="fit">{{ t('repo.colConcept') }}</th>
+            <th scope="col" class="fit">{{ t('repo.colState') }}</th>
+            <th scope="col" class="fit"><span class="sr-only">{{ t('state.actions') }}</span></th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="repository in repositories" :key="repository.id">
-            <th scope="row"><span class="primary">{{ repository.name }}</span></th>
-            <td data-label="Default branch"><span class="mono">{{ repository.default_branch }}</span></td>
-            <td data-label="Concept" class="nowrap">
-              <template v-if="repository.concept_updated_at">Saved {{ formatDateTime(repository.concept_updated_at) }}</template>
-              <span v-else class="muted">None yet</span>
+            <th scope="row">
+              <span class="primary">{{ repository.name }}</span>
+              <span class="sub">{{ t('repo.addedOn', { time: formatDate(repository.created_at) }) }}</span>
+            </th>
+            <td :data-label="t('repo.defaultBranch')">
+              <span class="mono">{{ repository.default_branch }}</span>
             </td>
-            <td data-label="Added" class="nowrap muted">{{ formatDateTime(repository.created_at) }}</td>
-            <td data-label="Paused">
+            <td :data-label="t('repo.colConcept')" class="nowrap">
+              <template v-if="repository.concept_updated_at">
+                <span :title="formatDateTime(repository.concept_updated_at)">{{
+                  t('repo.conceptSaved', { time: formatDate(repository.concept_updated_at) })
+                }}</span>
+              </template>
+              <span v-else class="muted">{{ t('repo.noConcept') }}</span>
+            </td>
+            <td :data-label="t('repo.colState')">
               <label class="switch">
                 <input
                   type="checkbox"
                   role="switch"
                   :checked="repository.paused"
-                  :aria-label="`Pause ${repository.name}`"
+                  :aria-label="t('repo.pauseLabel', { name: repository.name })"
                   @change="setPaused(repository, $event)"
                 />
-                <span aria-hidden="true">{{ repository.paused ? 'Paused' : 'Active' }}</span>
+                <span aria-hidden="true">{{ repository.paused ? t('state.paused') : t('state.active') }}</span>
               </label>
             </td>
             <td class="right nowrap">
-              <button type="button" class="btn small" @click="openConcept(repository)">Edit concept</button>
+              <RouterLink class="btn small" :to="lp(`/repositories/${repository.id}/concept`)">
+                <AppIcon name="book" :size="16" />
+                {{ repository.concept_updated_at ? t('repo.openConcept') : t('repo.writeConcept') }}
+              </RouterLink>
             </td>
           </tr>
         </tbody>
@@ -139,10 +136,10 @@ function closeConcept(): void {
     </div>
   </div>
 
-  <ModalDialog :open="formOpen" label="Add repository" @close="formOpen = false">
-    <form class="stack" novalidate @submit.prevent="add">
+  <ModalDialog :open="formOpen" :label="t('repo.add')" @close="formOpen = false">
+    <form class="stack form" novalidate @submit.prevent="add">
       <div class="field">
-        <label for="repo-name">Name</label>
+        <label for="repo-name">{{ t('repo.name') }}</label>
         <input
           id="repo-name"
           v-model="form.name"
@@ -154,10 +151,10 @@ function closeConcept(): void {
           required
           :disabled="busy"
         />
-        <span class="hint">The repository on GitHub, as owner/repo.</span>
+        <span class="hint">{{ t('repo.nameHint') }}</span>
       </div>
       <div class="field">
-        <label for="repo-branch">Default branch</label>
+        <label for="repo-branch">{{ t('repo.defaultBranch') }}</label>
         <input
           id="repo-branch"
           v-model="form.default_branch"
@@ -168,28 +165,15 @@ function closeConcept(): void {
           spellcheck="false"
           :disabled="busy"
         />
-        <span class="hint">Empty means main.</span>
+        <span class="hint">{{ t('repo.branchHint') }}</span>
       </div>
       <p v-if="problem !== ''" class="form-error" role="alert">{{ problem }}</p>
-      <div class="row">
-        <button type="submit" class="btn primary" :disabled="busy">Add repository</button>
-        <button type="button" class="btn" :disabled="busy" @click="formOpen = false">Cancel</button>
+      <div class="row form-actions">
+        <button type="submit" class="btn primary" :disabled="busy">{{ t('repo.add') }}</button>
+        <button type="button" class="btn" :disabled="busy" @click="formOpen = false">
+          {{ t('action.cancel') }}
+        </button>
       </div>
     </form>
-  </ModalDialog>
-
-  <ModalDialog
-    :open="conceptOf !== null"
-    :label="conceptOf ? `Concept of ${conceptOf.name}` : 'Concept'"
-    wide
-    @close="closeConcept"
-  >
-    <ConceptEditor
-      v-if="conceptOf"
-      :key="conceptOf.id"
-      :repository-id="conceptOf.id"
-      @saved="refresh"
-      @dirty="conceptDirty = $event"
-    />
   </ModalDialog>
 </template>

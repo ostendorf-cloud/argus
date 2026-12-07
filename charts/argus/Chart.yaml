@@ -1,6 +1,11 @@
 apiVersion: v2
 name: argus
-description: The Argus server and the Argus web app
+description: The Argus API and the Argus frontend
 type: application
-version: 0.1.0
-appVersion: "main"
+home: https://github.com/ostendorf-cloud/argus
+sources:
+  - https://github.com/ostendorf-cloud/argus
+# Placeholders. A release packages the chart with its own version as version and
+# appVersion, so a released chart installs the images of the same release.
+version: 0.0.0
+appVersion: "0.0.0"

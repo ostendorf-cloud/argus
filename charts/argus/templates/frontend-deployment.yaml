@@ -1,23 +1,23 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "argus.webName" . }}
+  name: {{ include "argus.frontendName" . }}
   labels:
     {{- include "argus.labels" . | nindent 4 }}
-    app.kubernetes.io/component: web
+    app.kubernetes.io/component: frontend
 spec:
-  # The web app holds no state, so any number of replicas works.
-  replicas: {{ .Values.web.replicas }}
+  # The frontend holds no state, so any number of replicas works.
+  replicas: {{ .Values.frontend.replicas }}
   selector:
     matchLabels:
       {{- include "argus.selectorLabels" . | nindent 6 }}
-      app.kubernetes.io/component: web
+      app.kubernetes.io/component: frontend
   template:
     metadata:
       labels:
         {{- include "argus.selectorLabels" . | nindent 8 }}
-        app.kubernetes.io/component: web
-      {{- with .Values.web.podAnnotations }}
+        app.kubernetes.io/component: frontend
+      {{- with .Values.frontend.podAnnotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -35,14 +35,14 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: web
-          {{- include "argus.image" (dict "root" . "image" .Values.web.image) | nindent 10 }}
+        - name: frontend
+          {{- include "argus.image" (dict "root" . "image" .Values.frontend.image) | nindent 10 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-          # No ARGUS_API_UPSTREAM: the Ingress routes /api, /auth and /runner to the server.
+          # No ARGUS_API_UPSTREAM: the Ingress routes /api, /auth and /runner to the API.
           ports:
             - name: http
               containerPort: 8080
@@ -54,7 +54,7 @@ spec:
             httpGet:
               path: /healthz
               port: http
-          {{- with .Values.web.resources }}
+          {{- with .Values.frontend.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
@@ -66,15 +66,15 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
-      {{- with .Values.web.nodeSelector }}
+      {{- with .Values.frontend.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.web.tolerations }}
+      {{- with .Values.frontend.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.web.affinity }}
+      {{- with .Values.frontend.affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}

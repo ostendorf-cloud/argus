@@ -264,8 +264,81 @@ These came from the existing workflow notes and were not derived fresh.
 | Images | The server and the web app never share an image or a process. One image per component. |
 | GitHub App key | The server takes the private key as PEM text in the environment or as a file path. Both ways stay supported. |
 | Pipeline definition | Static in code for now. The target is below under Backlog. |
+| Publishing | Images and the chart are published only by a release, not from the default branch. Names: `<repo>/api`, `<repo>/frontend` and `<repo>/charts/argus` in the container registry. |
+
+## Owner rules
+
+Asked for by the owner on 2026-12-07: Argus needs one place for rules that hold everywhere.
+Today such rules live in a baseline file, skills and hooks of the owner's own setup. Argus replaces that.
+
+- A rule has a scope: global, one repository, or one step type.
+- A rule has one of three forms, in this order of preference:
+  1. Enforced in code. Argus itself does it or refuses the violation. No agent can forget it.
+  2. Checked in code. A pre-check turns red when the diff or the commits break it.
+  3. Text in the brief. Only for what code cannot check. It reaches only the steps it matches.
+- The rules live with the other definitions in the configuration repository, see Backlog. Argus loads them by release.
+- The web app lists the active rules and shows for each how it is enforced.
+- No rule text is loaded into every session. This keeps principle 3.
+
+First rules, stated by the owner on 2026-12-07. All three are enforceable in code:
+
+| Rule | Form | Where |
+|---|---|---|
+| Commits carry only the owner's name. No co-author trailer, no generated-with line. | Enforced | The runner sets the git identity from a setting and refuses to push a commit with such a trailer. |
+| Every commit is signed off. | Enforced | The runner adds or requires `Signed-off-by`. The server puts it into the squash commit. |
+| Every commit is cryptographically signed. | Enforced | Every commit of a pull request is signed by the runner with the key of the device. The squash commit on the default branch is signed by GitHub. |
+| Pull requests are squash merged. | Enforced | The merge method is a setting, default squash. |
+
+Not built yet. Today the runner commits as "Argus" without a sign-off and without a signature, and the server squashes without a sign-off.
+
+Decided by the owner on 2026-12-07: every commit carries a signature and a sign-off, also every commit inside a pull request. The squash commit alone is not enough.
+
+- The session runs in a sandbox without any signing key. That stays.
+- After the session the runner re-creates the commits of the session with the configured identity, a sign-off and a signature, and pushes those. The content of each commit stays the same.
+- The signing key belongs to the device. It is created at enrolment, and the owner registers its public part at GitHub as a signing key of the account that owns the identity.
+- The runner refuses to push when it cannot sign.
+- A pre-check on the pull request turns red for a commit without a verified signature or without a sign-off, so a push from elsewhere cannot slip through.
 
 ## Backlog
+
+### Modular intake
+
+Asked for by the owner on 2026-12-07. Not first in line, but every change to intake keeps it in mind.
+
+Work reaches Argus from several sources. Each source is a small adapter behind one intake interface, so a new source needs no change to the pipeline.
+
+| Source | Example | Trust |
+|---|---|---|
+| Owner, worked out | The form in the web app | Trusted |
+| Owner, short idea | A line sent to a Telegram bot, a voice note, the chat | Trusted, but incomplete |
+| Outside | A GitHub issue by a stranger | Untrusted text |
+| Agent | A proposal a session made with `argus propose`, for example a new rule or work in another repository | Untrusted text |
+
+- Every source produces the same thing: an intake entry with the source, the author, the raw text and the trust level.
+- A triage step, an agent, looks at each entry first: is it a duplicate, which repository does it belong to, how large is it, what is unclear. It writes an assessment and a suggestion.
+- The owner then decides on one inbox card: accept as a work item, work it out further in the chat, park it, or drop it.
+- Nothing from an untrusted source is ever acted on before the owner decided. Triage reads such text as data.
+- The intake by chat below is one of these adapters.
+
+### Intake by chat and by voice
+
+Asked for by the owner on 2026-12-07. This is the intake and grill step of stage 2.
+
+- The owner drops in an idea as free text or by voice, the way one writes to an assistant.
+- An agent works the idea out and discusses it with the owner in a chat until the plan is clear.
+- The result is a work item with a plan. The form stays as the direct way.
+- Open: whether the chat runs as sessions on a device like every other step, and how a chat turn maps to a run with a budget.
+- Dictation into the text fields of the web app exists already. It uses the speech recognition of the browser.
+
+### Linked GitHub account
+
+Idea of the owner from 2026-12-07. Last in the backlog, concept only.
+
+- The owner links a GitHub account in the web app through the user authorisation of a GitHub App.
+- Argus then acts with the user token: it commits, pushes, opens and merges pull requests in the owner's name. The installation token of the App and a personal access token are no longer needed for that.
+- Argus can follow work outside the connected repositories, for example a pull request the owner opened in an open source project: review comments, CI results and requests for changes become inbox cards or work items.
+- Notifications are a second source: the notification API of the linked account, or GitHub mails forwarded to Argus.
+- Open: how a user token signs a commit, how far the scope of such a token may reach, and how text from strangers in foreign repositories stays untrusted.
 
 ### Pipeline definition from a configuration repository
 

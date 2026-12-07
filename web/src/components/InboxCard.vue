@@ -2,9 +2,11 @@
 import { computed, ref } from 'vue'
 import { api } from '../api/client'
 import type { Card } from '../api/types'
+import { lp, t } from '../i18n'
 import { formatDateTime, formatRelative } from '../lib/format'
 import { isContinueReason, reasonLabel, reasonTone } from '../lib/status'
 import { reportError } from '../state'
+import DictateButton from './DictateButton.vue'
 
 // An absent boolean prop is false in Vue, so the default has to be spelled out.
 const props = withDefaults(defineProps<{ card: Card; linkWorkItem?: boolean }>(), {
@@ -17,6 +19,9 @@ const busy = ref(false)
 
 const open = computed(() => props.card.answered_at === null && props.card.withdrawn_at === null)
 const fieldId = computed(() => `answer-${props.card.id}`)
+
+// The quick answer is the word the server knows. It is data, so it is not translated.
+const CONTINUE = 'Continue'
 
 async function send(answer: string): Promise<void> {
   const trimmed = answer.trim()
@@ -40,16 +45,14 @@ async function send(answer: string): Promise<void> {
       <div class="head-text">
         <p class="muted small">{{ card.repository_name }}</p>
         <h2 :id="`card-title-${card.id}`">
-          <RouterLink v-if="linkWorkItem" :to="`/work/${card.work_item_id}`">{{
+          <RouterLink v-if="linkWorkItem" :to="lp(`/work/${card.work_item_id}`)">{{
             card.work_item_title
           }}</RouterLink>
           <template v-else>{{ card.work_item_title }}</template>
         </h2>
       </div>
       <div class="row">
-        <span class="badge" :class="reasonTone(card.reason)">{{
-          reasonLabel(card.reason)
-        }}</span>
+        <span class="badge" :class="reasonTone(card.reason)">{{ reasonLabel(card.reason) }}</span>
         <span class="muted small" :title="formatDateTime(card.opened_at)">{{
           formatRelative(card.opened_at)
         }}</span>
@@ -60,12 +63,13 @@ async function send(answer: string): Promise<void> {
 
     <form v-if="open" class="stack" @submit.prevent="send(text)">
       <div class="field">
-        <label :for="fieldId">Your answer</label>
+        <label :for="fieldId">{{ t('inbox.yourAnswer') }}</label>
         <textarea :id="fieldId" v-model="text" rows="3" :disabled="busy"></textarea>
+        <DictateButton v-model="text" :disabled="busy" quiet />
       </div>
       <div class="row">
         <button type="submit" class="btn primary" :disabled="busy || text.trim() === ''">
-          Answer
+          {{ t('inbox.answer') }}
         </button>
         <button
           v-if="isContinueReason(card.reason)"
@@ -73,20 +77,20 @@ async function send(answer: string): Promise<void> {
           class="btn"
           data-test="continue"
           :disabled="busy"
-          @click="send('Continue')"
+          @click="send(CONTINUE)"
         >
-          Continue
+          {{ t('inbox.continue') }}
         </button>
       </div>
     </form>
 
     <div v-else class="stack closed">
       <template v-if="card.answered_at !== null">
-        <p class="small muted">Answered {{ formatDateTime(card.answered_at) }}</p>
+        <p class="small muted">{{ t('inbox.answeredAt', { time: formatDateTime(card.answered_at) }) }}</p>
         <p class="prewrap answer">{{ card.answer }}</p>
       </template>
       <p v-else class="small muted">
-        Withdrawn {{ formatDateTime(card.withdrawn_at) }}. No answer is needed any more.
+        {{ t('inbox.withdrawnAt', { time: formatDateTime(card.withdrawn_at) }) }}
       </p>
     </div>
   </article>
@@ -103,17 +107,17 @@ h2 {
 }
 
 .question {
-  padding: 10px 12px;
+  padding: var(--s4);
   background: var(--surface-2);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 
 .closed {
-  gap: 4px;
+  gap: var(--s1);
 }
 
 .answer {
-  padding-left: 12px;
+  padding-left: var(--s3);
   border-left: 3px solid var(--border-strong);
 }
 </style>

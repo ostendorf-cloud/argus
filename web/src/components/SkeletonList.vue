@@ -1,15 +1,17 @@
 <script setup lang="ts">
 // A quiet placeholder with the shape of a list, so the page does not jump when data arrives.
+import { t } from '../i18n'
+
 withDefaults(defineProps<{ rows?: number; label?: string; tall?: boolean }>(), {
   rows: 4,
-  label: 'Loading',
+  label: undefined,
   tall: false,
 })
 </script>
 
 <template>
   <div class="skeleton card" :class="{ tall }" role="status">
-    <span class="sr-only">{{ label }}</span>
+    <span class="sr-only">{{ label ?? t('state.loading') }}</span>
     <div v-for="row in rows" :key="row" class="line" aria-hidden="true">
       <span class="bar long"></span>
       <span class="bar short"></span>
@@ -24,12 +26,12 @@ withDefaults(defineProps<{ rows?: number; label?: string; tall?: boolean }>(), {
 
 .line {
   display: grid;
-  gap: 8px;
-  padding: 14px 16px;
+  gap: var(--s2);
+  padding: var(--s5) var(--s6);
 }
 
 .tall .line {
-  padding: 26px 16px;
+  padding: var(--s7) var(--s6);
 }
 
 .line + .line {
