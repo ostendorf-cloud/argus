@@ -37,6 +37,28 @@ bin/argus-server
 For a local trial, `ARGUS_OWNER_TOKEN` (at least 32 characters) replaces OIDC and `ARGUS_GITHUB_TOKEN` replaces the App.
 Optional settings: `ARGUS_LISTEN`, `ARGUS_MODEL_IMPLEMENT`, `ARGUS_MODEL_REVIEW`, `ARGUS_TICK`, `ARGUS_LEASE`, `ARGUS_MAX_WALL_TIME`, `ARGUS_CI_GRACE`, `ARGUS_PUSH_SUBJECT`.
 
+### Kubernetes
+
+Every push to `main` publishes `ghcr.io/ostendorf-cloud/argus:sha-<commit>` and `:main`.
+The chart in `charts/argus` runs the server as one replica. It needs an existing Secret, see `values.yaml` for its keys.
+
+```sh
+helm upgrade --install argus charts/argus \
+  --set publicURL=https://argus.example \
+  --set existingSecret=argus \
+  --set image.tag=sha-<commit> \
+  --set oidc.issuer=https://keycloak.example/realms/main \
+  --set oidc.clientID=argus \
+  --set oidc.ownerEmail=owner@example.com \
+  --set github.appID=123456 \
+  --set ingress.enabled=true \
+  --set ingress.host=argus.example
+```
+
+The OIDC redirect URI is the public URL plus `/auth/callback`.
+
+### Devices
+
 Connect a device. It needs git and a logged in `claude`.
 
 1. Open the web app, go to Devices and add a device.

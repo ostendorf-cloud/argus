@@ -1,0 +1,53 @@
+image:
+  repository: ghcr.io/ostendorf-cloud/argus
+  # tag defaults to the appVersion of the chart. Prefer a commit tag such as "sha-<commit>".
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# The external root of the server, for example https://argus.example. Required.
+publicURL: ""
+
+# Login. Set the issuer and client id, and bind the single owner by subject or verified email.
+oidc:
+  issuer: ""
+  clientID: ""
+  ownerSubject: ""
+  ownerEmail: ""
+
+github:
+  # The id of the GitHub App. Leave empty to use ARGUS_GITHUB_TOKEN from the secret instead.
+  appID: ""
+
+# Optional settings, passed as ARGUS_<NAME>. Example: MODEL_IMPLEMENT, MODEL_REVIEW, TICK,
+# LEASE, MAX_WALL_TIME, CI_GRACE, PUSH_SUBJECT.
+settings: {}
+
+# The name of an existing Secret. The chart creates none.
+# Keys read as environment variables:
+#   ARGUS_DATABASE_URL          required
+#   ARGUS_OIDC_CLIENT_SECRET    with OIDC and a confidential client
+#   ARGUS_OWNER_TOKEN           optional token login
+#   ARGUS_GITHUB_TOKEN          only without a GitHub App
+# Key mounted as a file when github.appID is set:
+#   github-app-private-key.pem
+existingSecret: ""
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: ""
+  # The name of a TLS secret. Empty leaves TLS to the ingress controller.
+  tlsSecretName: ""
+
+resources: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podAnnotations: {}

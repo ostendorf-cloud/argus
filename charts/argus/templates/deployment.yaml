@@ -1,0 +1,117 @@
+{{- $secret := required "existingSecret is required" .Values.existingSecret -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "argus.name" . }}
+  labels:
+    {{- include "argus.labels" . | nindent 4 }}
+spec:
+  # One replica only: the scheduler loop and the replay guard live in the process.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "argus.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "argus.selectorLabels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: server
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: ARGUS_LISTEN
+              value: ":8080"
+            - name: ARGUS_PUBLIC_URL
+              value: {{ required "publicURL is required" .Values.publicURL | quote }}
+            {{- if .Values.oidc.issuer }}
+            - name: ARGUS_OIDC_ISSUER
+              value: {{ .Values.oidc.issuer | quote }}
+            - name: ARGUS_OIDC_CLIENT_ID
+              value: {{ required "oidc.clientID is required with oidc.issuer" .Values.oidc.clientID | quote }}
+            {{- with .Values.oidc.ownerSubject }}
+            - name: ARGUS_OWNER_SUBJECT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.oidc.ownerEmail }}
+            - name: ARGUS_OWNER_EMAIL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.github.appID }}
+            - name: ARGUS_GITHUB_APP_ID
+              value: {{ .Values.github.appID | quote }}
+            - name: ARGUS_GITHUB_APP_PRIVATE_KEY_FILE
+              value: /etc/argus/github/github-app-private-key.pem
+            {{- end }}
+            {{- range $name, $value := .Values.settings }}
+            - name: ARGUS_{{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+          envFrom:
+            - secretRef:
+                name: {{ $secret }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if .Values.github.appID }}
+          volumeMounts:
+            - name: github-app
+              mountPath: /etc/argus/github
+              readOnly: true
+          {{- end }}
+      {{- if .Values.github.appID }}
+      volumes:
+        - name: github-app
+          secret:
+            secretName: {{ $secret }}
+            items:
+              - key: github-app-private-key.pem
+                path: github-app-private-key.pem
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
