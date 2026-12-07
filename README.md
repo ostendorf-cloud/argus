@@ -34,7 +34,7 @@ The pipeline of a work item: implement, pre-checks, review, rework, merge.
 The local trial needs Docker with compose, Go (from `mise install`) and a logged in `claude` CLI.
 
 ```sh
-cp .env.example .env         # set ARGUS_OWNER_TOKEN and a GitHub token
+cp .env.example .env         # set the owner token, a GitHub token and the git identity
 docker compose up --build    # PostgreSQL, API and web app at http://localhost:8080
 scripts/dev-runner.sh        # enrols this machine as a device and runs the runner
 ```
@@ -49,6 +49,7 @@ The full walk through is in [docs/1.getting-started/1.local-trial.md](docs/1.get
 - **📥 Inbox with web push.** Questions and budget stops reach you as cards.
 - **🔍 Pre-checks in code.** Size, scope, lint suppression and test changes are checked before a review starts.
 - **🔒 Sandboxed sessions.** A session has no GitHub credential and cannot push.
+- **✍️ Signed commits.** The runner re-creates every commit with your identity, a sign-off and a signature of the device key.
 - **💻 Runners without open ports.** A device only makes outgoing connections.
 - **📊 Usage per work item.** Tokens, context size and estimated cost per run, step and model.
 - **☸️ Self hosting.** Compose for a trial, a Helm chart for Kubernetes.
@@ -57,7 +58,7 @@ The full walk through is in [docs/1.getting-started/1.local-trial.md](docs/1.get
 
 Stage 1 is under construction and nothing is released yet.
 The sandbox behaviour of a real runner session and the Kubernetes chart on a live cluster are not verified yet.
-Signed commits are not built yet, see [the security page](docs/3.reference/3.security.md).
+That GitHub shows the signed commits of the runner as verified is not verified yet either.
 
 ## 📚 Documentation
 
