@@ -72,8 +72,8 @@ func scanRun(row pgx.Row) (Run, error) {
 	return r, err
 }
 
-// CreateRun starts a run with a lease of the given length. It also sets started_at of
-// the work item when this is its first run.
+// CreateRun starts a run with a lease of the given length. It leaves the work item alone:
+// the scheduler sets StartedAt and the phase through EventStepStarted and SaveDecision.
 func (s *Store) CreateRun(ctx context.Context, workItemID string, step core.StepType, deviceID, sessionID string, lease time.Duration) (Run, error) {
 	if lease <= 0 {
 		return Run{}, errors.New("create run: lease must be positive")
@@ -81,14 +81,15 @@ func (s *Store) CreateRun(ctx context.Context, workItemID string, step core.Step
 	now := s.now()
 	var run Run
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE work_item SET started_at = COALESCE(started_at, $3)
-			WHERE id = $1 AND workspace_id = $2`, workItemID, s.workspaceID, now)
-		if err != nil {
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM work_item WHERE id = $1 AND workspace_id = $2)`,
+			workItemID, s.workspaceID).Scan(&exists); err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
+		if !exists {
 			return ErrNotFound
 		}
+		var err error
 		run, err = scanRun(tx.QueryRow(ctx, `INSERT INTO run (workspace_id, work_item_id, step_type, device_id,
 				session_id, lease_expires_at, heartbeat_at, started_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $7) RETURNING `+runColumns,

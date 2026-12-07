@@ -106,16 +106,112 @@ func TestWorkItemRoundTrip(t *testing.T) {
 	}
 }
 
+func TestWorkItemRoundTripAllFields(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	repo, _, _ := fixture(t, s)
+
+	created := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	started := created.Add(time.Hour)
+	in := core.WorkItem{
+		ID: "wi-1", RepositoryID: repo, Title: "all fields", Priority: core.PriorityLow,
+		Phase: core.PhaseWaitingOwner, Next: core.StepReview, PlannedPaths: []string{"a", "b/c"},
+		ReworkRounds: 2, Attempts: 1, CIReruns: 1, CIUnavailable: 3, Ready: true,
+		HeadSHA: "1111111111111111111111111111111111111111", ApprovedSHA: "2222222222222222222222222222222222222222",
+		CardReason: core.CardUnavailable, Paused: true, CreatedAt: created, StartedAt: &started,
+		Limits: core.Limits{MaxChangedLines: 1, MaxContextTokens: 2, MaxReworkRounds: 3, MaxAttempts: 4, MaxCIReruns: 5},
+	}
+	created1, err := s.CreateWorkItem(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetWorkItem(ctx, "wi-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []core.WorkItem{created1, got} {
+		assertWorkItem(t, g, in)
+	}
+
+	// SaveDecision writes every scheduler-owned field back.
+	next := got
+	next.Phase = core.PhaseReady
+	next.Ready = false
+	next.CIUnavailable = 0
+	next.HeadSHA = "3333333333333333333333333333333333333333"
+	next.ApprovedSHA = ""
+	next.CardReason = ""
+	next.Attempts = 0
+	ev := scheduler.Event{Kind: scheduler.EventHeadMoved, SHA: next.HeadSHA, Time: created.Add(2 * time.Hour)}
+	d := scheduler.Decision{Item: next, Reason: "head moved", Actions: []scheduler.Action{
+		{Kind: scheduler.ActionRunPrechecks, SHA: next.HeadSHA, Reason: "new head"},
+	}}
+	if _, err := s.SaveDecision(ctx, ev, d); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.GetWorkItem(ctx, "wi-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertWorkItem(t, saved, next)
+
+	rows, err := s.pool.Query(ctx, `SELECT event, sha, at FROM audit_log WHERE work_item_id = 'wi-1' ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var events []string
+	for rows.Next() {
+		var event, sha string
+		var at time.Time
+		if err := rows.Scan(&event, &sha, &at); err != nil {
+			t.Fatal(err)
+		}
+		if sha != next.HeadSHA || !at.Equal(ev.Time) {
+			t.Errorf("audit %s: sha = %q at = %v", event, sha, at)
+		}
+		events = append(events, event)
+	}
+	if len(events) != 2 || events[0] != "head_moved" || events[1] != "action:run_prechecks" {
+		t.Fatalf("audit events = %v", events)
+	}
+}
+
+func assertWorkItem(t *testing.T, got, want core.WorkItem) {
+	t.Helper()
+	if got.WorkspaceID != DefaultWorkspaceID {
+		t.Errorf("workspace = %q", got.WorkspaceID)
+	}
+	if got.ID != want.ID || got.RepositoryID != want.RepositoryID || got.Title != want.Title ||
+		got.Priority != want.Priority || got.Phase != want.Phase || got.Next != want.Next ||
+		got.ReworkRounds != want.ReworkRounds || got.Attempts != want.Attempts ||
+		got.CIReruns != want.CIReruns || got.CIUnavailable != want.CIUnavailable ||
+		got.Ready != want.Ready || got.HeadSHA != want.HeadSHA || got.ApprovedSHA != want.ApprovedSHA ||
+		got.CardReason != want.CardReason || got.Paused != want.Paused || got.Limits != want.Limits {
+		t.Errorf("work item mismatch:\n got  %+v\n want %+v", got, want)
+	}
+	if strings.Join(got.PlannedPaths, ",") != strings.Join(want.PlannedPaths, ",") {
+		t.Errorf("planned paths = %v, want %v", got.PlannedPaths, want.PlannedPaths)
+	}
+	if !got.CreatedAt.Equal(want.CreatedAt) {
+		t.Errorf("created at = %v, want %v", got.CreatedAt, want.CreatedAt)
+	}
+	if (got.StartedAt == nil) != (want.StartedAt == nil) || got.StartedAt != nil && !got.StartedAt.Equal(*want.StartedAt) {
+		t.Errorf("started at = %v, want %v", got.StartedAt, want.StartedAt)
+	}
+}
+
 func TestSaveDecisionIsOneTransaction(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 	_, _, w := fixture(t, s)
 
-	d, err := scheduler.Apply(w, scheduler.Event{Kind: scheduler.EventAsked, Reason: "which database?"})
+	ev := scheduler.Event{Kind: scheduler.EventAsked, Reason: "which database?"}
+	d, err := scheduler.Apply(w, ev)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids, err := s.SaveDecision(ctx, scheduler.EventAsked, d)
+	ids, err := s.SaveDecision(ctx, ev, d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +237,7 @@ func TestSaveDecisionIsOneTransaction(t *testing.T) {
 	// A decision for an unknown item must leave nothing behind.
 	bad := d
 	bad.Item.ID = "missing"
-	if _, err := s.SaveDecision(ctx, scheduler.EventAsked, bad); !errors.Is(err, ErrNotFound) {
+	if _, err := s.SaveDecision(ctx, ev, bad); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("want ErrNotFound, got %v", err)
 	}
 	var cards int
@@ -155,7 +251,7 @@ func TestAuditLogIsAppendOnly(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 	_, _, w := fixture(t, s)
-	if _, err := s.SaveDecision(ctx, scheduler.EventCI, scheduler.Decision{Item: w, Reason: "x"}); err != nil {
+	if _, err := s.SaveDecision(ctx, scheduler.Event{Kind: scheduler.EventCI}, scheduler.Decision{Item: w, Reason: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.pool.Exec(ctx, `UPDATE audit_log SET reason = 'changed'`); err == nil {
@@ -177,8 +273,15 @@ func TestRunLeaseHeartbeatAndFinish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.GetWorkItem(ctx, w.ID); got.StartedAt == nil || !got.StartedAt.Equal(base) {
-		t.Fatalf("started_at = %v, want %v", got.StartedAt, base)
+	if !run.StartedAt.Equal(base) {
+		t.Fatalf("run started_at = %v, want %v", run.StartedAt, base)
+	}
+	// The scheduler owns the work item: CreateRun leaves StartedAt and the phase alone.
+	if got, _ := s.GetWorkItem(ctx, w.ID); got.StartedAt != nil || got.Phase != w.Phase {
+		t.Fatalf("CreateRun changed the work item: %+v", got)
+	}
+	if _, err := s.CreateRun(ctx, "missing", core.StepImplement, device, "", time.Minute); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("want ErrNotFound for an unknown work item, got %v", err)
 	}
 
 	expired, _ := s.ExpiredRuns(ctx, base.Add(30*time.Second))
@@ -266,8 +369,9 @@ func TestAnswerCardStoresDecision(t *testing.T) {
 	ctx := context.Background()
 	_, _, w := fixture(t, s)
 
-	d, _ := scheduler.Apply(w, scheduler.Event{Kind: scheduler.EventAsked, Reason: "use pgx?"})
-	ids, err := s.SaveDecision(ctx, scheduler.EventAsked, d)
+	ev := scheduler.Event{Kind: scheduler.EventAsked, Reason: "use pgx?"}
+	d, _ := scheduler.Apply(w, ev)
+	ids, err := s.SaveDecision(ctx, ev, d)
 	if err != nil {
 		t.Fatal(err)
 	}

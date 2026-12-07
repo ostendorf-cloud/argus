@@ -45,6 +45,13 @@ CREATE TABLE work_item (
     rework_rounds integer NOT NULL DEFAULT 0,
     attempts      integer NOT NULL DEFAULT 0,
     ci_reruns     integer NOT NULL DEFAULT 0,
+    ci_unavailable integer NOT NULL DEFAULT 0,
+    ready         boolean NOT NULL DEFAULT false,
+    head_sha      text NOT NULL DEFAULT '',
+    approved_sha  text NOT NULL DEFAULT '',
+    -- Empty when no card is open, otherwise a core.CardReason.
+    card_reason   text NOT NULL DEFAULT '' CHECK (card_reason IN
+        ('', 'question', 'budget', 'attempts', 'rework_cap', 'unavailable')),
     paused        boolean NOT NULL DEFAULT false,
     created_at    timestamptz NOT NULL DEFAULT now(),
     started_at    timestamptz,
@@ -169,7 +176,10 @@ CREATE TABLE audit_log (
     workspace_id text NOT NULL REFERENCES workspace (id),
     at           timestamptz NOT NULL DEFAULT now(),
     work_item_id text REFERENCES work_item (id),
+    -- An EventKind, or "action:" plus an ActionKind. Free text, so new kinds need no migration.
     event        text NOT NULL,
+    -- The commit the event or action is about. Empty when it has none.
+    sha          text NOT NULL DEFAULT '',
     reason       text NOT NULL DEFAULT ''
 );
 

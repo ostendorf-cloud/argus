@@ -11,23 +11,27 @@ import (
 )
 
 const workItemColumns = `id, workspace_id, repository_id, title, priority, phase, next_step,
-	planned_paths, rework_rounds, attempts, ci_reruns, paused, created_at, started_at,
+	planned_paths, rework_rounds, attempts, ci_reruns, ci_unavailable, ready, head_sha, approved_sha,
+	card_reason, paused, created_at, started_at,
 	max_changed_lines, max_context_tokens, max_rework_rounds, max_attempts, max_ci_reruns`
 
 func scanWorkItem(row pgx.Row) (core.WorkItem, error) {
 	var (
-		w        core.WorkItem
-		priority int
-		phase    string
-		next     string
+		w          core.WorkItem
+		priority   int
+		phase      string
+		next       string
+		cardReason string
 	)
 	err := row.Scan(&w.ID, &w.WorkspaceID, &w.RepositoryID, &w.Title, &priority, &phase, &next,
-		&w.PlannedPaths, &w.ReworkRounds, &w.Attempts, &w.CIReruns, &w.Paused, &w.CreatedAt, &w.StartedAt,
+		&w.PlannedPaths, &w.ReworkRounds, &w.Attempts, &w.CIReruns, &w.CIUnavailable, &w.Ready,
+		&w.HeadSHA, &w.ApprovedSHA, &cardReason, &w.Paused, &w.CreatedAt, &w.StartedAt,
 		&w.Limits.MaxChangedLines, &w.Limits.MaxContextTokens, &w.Limits.MaxReworkRounds,
 		&w.Limits.MaxAttempts, &w.Limits.MaxCIReruns)
 	w.Priority = core.Priority(priority)
 	w.Phase = core.Phase(phase)
 	w.Next = core.StepType(next)
+	w.CardReason = core.CardReason(cardReason)
 	return w, err
 }
 
@@ -57,13 +61,15 @@ func (s *Store) CreateWorkItem(ctx context.Context, w core.WorkItem) (core.WorkI
 	}
 	row := s.pool.QueryRow(ctx, `
 		INSERT INTO work_item (id, workspace_id, repository_id, title, priority, phase, next_step,
-			planned_paths, rework_rounds, attempts, ci_reruns, paused, created_at, started_at,
+			planned_paths, rework_rounds, attempts, ci_reruns, ci_unavailable, ready, head_sha, approved_sha,
+			card_reason, paused, created_at, started_at,
 			max_changed_lines, max_context_tokens, max_rework_rounds, max_attempts, max_ci_reruns)
 		VALUES (COALESCE($1, gen_random_uuid()::text), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-			COALESCE($13, now()), $14, $15, $16, $17, $18, $19)
+			$13, $14, $15, $16, $17, COALESCE($18, now()), $19, $20, $21, $22, $23, $24)
 		RETURNING `+workItemColumns,
 		id, s.workspaceID, w.RepositoryID, w.Title, int(w.Priority), string(w.Phase), string(w.Next),
-		paths, w.ReworkRounds, w.Attempts, w.CIReruns, w.Paused, created, w.StartedAt,
+		paths, w.ReworkRounds, w.Attempts, w.CIReruns, w.CIUnavailable, w.Ready, w.HeadSHA, w.ApprovedSHA,
+		string(w.CardReason), w.Paused, created, w.StartedAt,
 		w.Limits.MaxChangedLines, w.Limits.MaxContextTokens, w.Limits.MaxReworkRounds,
 		w.Limits.MaxAttempts, w.Limits.MaxCIReruns)
 	out, err := scanWorkItem(row)
@@ -103,11 +109,12 @@ func (s *Store) ListOpenWorkItems(ctx context.Context) ([]core.WorkItem, error) 
 	return out, rows.Err()
 }
 
-// SaveDecision stores the result of scheduler.Apply in one transaction.
+// SaveDecision stores the result of scheduler.Apply for event e in one transaction.
 // It updates the work item, appends to the audit log and opens a card for every
 // ActionOpenCard. It returns the ids of the cards it opened.
-// The other actions are logged and left to the caller to carry out.
-func (s *Store) SaveDecision(ctx context.Context, event scheduler.EventKind, d scheduler.Decision) ([]string, error) {
+// The audit rows carry the SHA of the event and of each action. The event time is the
+// audit time, a zero time means now. The other actions are logged and left to the caller.
+func (s *Store) SaveDecision(ctx context.Context, e scheduler.Event, d scheduler.Decision) ([]string, error) {
 	w := d.Item
 	paths := w.PlannedPaths
 	if paths == nil {
@@ -126,20 +133,26 @@ func (s *Store) SaveDecision(ctx context.Context, event scheduler.EventKind, d s
 				rework_rounds = $7, attempts = $8, ci_reruns = $9, paused = $10,
 				started_at = COALESCE($11, started_at),
 				max_changed_lines = $12, max_context_tokens = $13, max_rework_rounds = $14,
-				max_attempts = $15, max_ci_reruns = $16
+				max_attempts = $15, max_ci_reruns = $16,
+				ci_unavailable = $17, ready = $18, head_sha = $19, approved_sha = $20, card_reason = $21
 			WHERE id = $1`,
 			w.ID, w.Title, int(w.Priority), string(w.Phase), string(w.Next), paths,
 			w.ReworkRounds, w.Attempts, w.CIReruns, w.Paused, w.StartedAt,
 			w.Limits.MaxChangedLines, w.Limits.MaxContextTokens, w.Limits.MaxReworkRounds,
-			w.Limits.MaxAttempts, w.Limits.MaxCIReruns); err != nil {
+			w.Limits.MaxAttempts, w.Limits.MaxCIReruns,
+			w.CIUnavailable, w.Ready, w.HeadSHA, w.ApprovedSHA, string(w.CardReason)); err != nil {
 			return err
 		}
-		if err := appendAudit(ctx, tx, s.workspaceID, w.ID, string(event), d.Reason); err != nil {
+		var at any
+		if !e.Time.IsZero() {
+			at = e.Time
+		}
+		if err := appendAudit(ctx, tx, s.workspaceID, w.ID, string(e.Kind), e.SHA, d.Reason, at); err != nil {
 			return err
 		}
 		for _, a := range d.Actions {
 			if a.Kind != scheduler.ActionOpenCard {
-				if err := appendAudit(ctx, tx, s.workspaceID, w.ID, "action:"+string(a.Kind), a.Reason); err != nil {
+				if err := appendAudit(ctx, tx, s.workspaceID, w.ID, "action:"+string(a.Kind), a.SHA, a.Reason, at); err != nil {
 					return err
 				}
 				continue
@@ -159,8 +172,9 @@ func (s *Store) SaveDecision(ctx context.Context, event scheduler.EventKind, d s
 	return cardIDs, nil
 }
 
-func appendAudit(ctx context.Context, tx pgx.Tx, workspaceID, workItemID, event, reason string) error {
-	_, err := tx.Exec(ctx, `INSERT INTO audit_log (workspace_id, work_item_id, event, reason)
-		VALUES ($1, $2, $3, $4)`, workspaceID, workItemID, event, reason)
+// appendAudit writes one audit row. A nil at lets the database set the time.
+func appendAudit(ctx context.Context, tx pgx.Tx, workspaceID, workItemID, event, sha, reason string, at any) error {
+	_, err := tx.Exec(ctx, `INSERT INTO audit_log (workspace_id, work_item_id, event, sha, reason, at)
+		VALUES ($1, $2, $3, $4, $5, COALESCE($6, now()))`, workspaceID, workItemID, event, sha, reason, at)
 	return err
 }
