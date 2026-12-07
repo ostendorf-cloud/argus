@@ -338,7 +338,9 @@ func unseal(key []byte, value string, v any) bool {
 	if !ok {
 		return false
 	}
-	got, err := base64.RawURLEncoding.DecodeString(sig)
+	// Strict: one signature has exactly one text form. Without it a changed last character
+	// can decode to the same bytes.
+	got, err := base64.RawURLEncoding.Strict().DecodeString(sig)
 	if err != nil || !hmac.Equal(got, sign(key, payload)) {
 		return false
 	}
