@@ -1,6 +1,9 @@
 // Package precheck runs cheap, deterministic checks on the diff of a pull request.
 // The scheduler runs them before a review agent is paid for.
 // All functions are pure: no I/O and no git calls.
+//
+// A binary file has no added or removed lines, so it counts as zero changed lines
+// in the size limit and does not count as a touched test file.
 package precheck
 
 import (
@@ -251,6 +254,11 @@ func parseHunk(lines []string, start int, f *File) (int, error) {
 		case ' ', 0: // an empty line is a context line whose space was stripped
 			if oldLeft == 0 || newLeft == 0 {
 				return 0, fmt.Errorf("line %d: context line beyond the hunk length", i+1)
+			}
+			// Git always prints the space. A blank line that would end the hunk cannot be told
+			// from padding after a truncated diff, so it is not accepted.
+			if l == "" && oldLeft == 1 && newLeft == 1 {
+				return 0, fmt.Errorf("line %d: hunk ends early, a blank line cannot complete it", i+1)
 			}
 			oldLeft--
 			newLeft--

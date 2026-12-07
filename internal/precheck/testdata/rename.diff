@@ -11,6 +11,12 @@ index 1111111..2222222 100644
 
  func Add() {}
 diff --git a/internal/foo/foo_test.go b/internal/bar/bar_test.go
-similarity index 100%
+similarity index 90%
 rename from internal/foo/foo_test.go
 rename to internal/bar/bar_test.go
+index 3333333..4444444 100644
+--- a/internal/foo/foo_test.go
++++ b/internal/bar/bar_test.go
+@@ -1 +1 @@
+-package foo
++package bar

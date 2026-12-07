@@ -67,7 +67,7 @@ func Check(diff Diff, plan Plan) Report {
 		return Report{Gate: core.GateUnavailable, Reason: "diff contains no files"}
 	}
 	var fs []Finding
-	fs = append(fs, checkSize(diff, plan.Limits)...)
+	fs = append(fs, checkSize(diff, plan.Limits, normalizePaths(plan.Paths))...)
 	fs = append(fs, checkScope(diff, plan.Paths)...)
 	fs = append(fs, checkSuppression(diff)...)
 	fs = append(fs, checkTests(diff)...)
@@ -85,17 +85,26 @@ func Check(diff Diff, plan Plan) Report {
 
 // --- size -------------------------------------------------------------
 
-var generatedMarker = regexp.MustCompile(`Code generated\b.*DO NOT EDIT`)
+// generatedMarker is the line the Go convention defines for generated files.
+var generatedMarker = regexp.MustCompile(`^// Code generated .* DO NOT EDIT\.$`)
 
-var lockFiles = map[string]bool{"go.sum": true, "pnpm-lock.yaml": true, "package-lock.json": true}
+// lockManifests maps a lock file name to the manifest that justifies it.
+var lockManifests = map[string]string{
+	"go.sum":            "go.mod",
+	"package-lock.json": "package.json",
+	"pnpm-lock.yaml":    "package.json",
+	"yarn.lock":         "package.json",
+}
 
 // isGenerated reports whether the file is excluded from the size limit.
-// The marker is only seen when the diff adds it, so a small edit to an old generated file without a known name counts.
+// A marker counts only in a .go file and only before the package clause.
+// The diff holds no context lines, so the marker is accepted only when the added
+// lines run from line 1 of the file. A modified file whose head is not in the diff
+// is therefore not generated.
 func isGenerated(f File) bool {
 	p := f.Path()
 	base := path.Base(p)
-	if lockFiles[base] ||
-		strings.HasSuffix(base, ".pb.go") || strings.HasSuffix(base, ".gen.go") || strings.HasSuffix(base, "_gen.go") {
+	if strings.HasSuffix(base, ".pb.go") || strings.HasSuffix(base, ".gen.go") || strings.HasSuffix(base, "_gen.go") {
 		return true
 	}
 	for _, seg := range strings.Split(p, "/") {
@@ -103,21 +112,60 @@ func isGenerated(f File) bool {
 			return true
 		}
 	}
-	for _, l := range f.Added {
+	if !strings.HasSuffix(base, ".go") {
+		return false
+	}
+	for i, l := range f.Added {
+		if l.Number != i+1 {
+			return false
+		}
 		if generatedMarker.MatchString(l.Text) {
+			return true
+		}
+		if strings.HasPrefix(l.Text, "package ") {
+			return false
+		}
+	}
+	return false
+}
+
+// isLockExempt reports whether f is a lock file whose manifest is in scope or changed in the diff.
+func isLockExempt(f File, d Diff, planned []string) bool {
+	p := f.Path()
+	m, ok := lockManifests[path.Base(p)]
+	if !ok {
+		return false
+	}
+	manifest := path.Join(path.Dir(p), m)
+	if inScope(manifest, planned) {
+		return true
+	}
+	for _, g := range d.Files {
+		if g.Path() == manifest {
 			return true
 		}
 	}
 	return false
 }
 
-func checkSize(d Diff, lim core.Limits) []Finding {
+func normalizePaths(planned []string) []string {
+	var norm []string
+	for _, p := range planned {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			norm = append(norm, path.Clean(p))
+		}
+	}
+	return norm
+}
+
+func checkSize(d Diff, lim core.Limits, planned []string) []Finding {
 	if lim.MaxChangedLines <= 0 {
 		return nil // no limit configured
 	}
 	n := 0
 	for _, f := range d.Files {
-		if !isGenerated(f) {
+		if !isGenerated(f) && !isLockExempt(f, d, planned) {
 			n += len(f.Added) + len(f.Removed)
 		}
 	}
@@ -134,18 +182,15 @@ func checkSize(d Diff, lim core.Limits) []Finding {
 // --- scope ------------------------------------------------------------
 
 func checkScope(d Diff, planned []string) []Finding {
-	var norm []string
-	for _, p := range planned {
-		p = strings.TrimSpace(p)
-		if p != "" {
-			norm = append(norm, path.Clean(p))
-		}
-	}
+	norm := normalizePaths(planned)
 	if len(norm) == 0 {
 		return nil // plan does not name paths
 	}
 	var out []Finding
 	for _, f := range d.Files {
+		if isLockExempt(f, d, norm) {
+			continue
+		}
 		for _, p := range uniquePaths(f) {
 			if !inScope(p, norm) {
 				out = append(out, Finding{
@@ -159,9 +204,11 @@ func checkScope(d Diff, planned []string) []Finding {
 }
 
 // uniquePaths returns the old and the new path, so a move out of scope shows up.
+// The source of a copy is only read, so it is left out.
 func uniquePaths(f File) []string {
 	var ps []string
-	if f.OldPath != "" {
+	isCopy := f.Status == StatusAdded && f.OldPath != ""
+	if f.OldPath != "" && !isCopy {
 		ps = append(ps, f.OldPath)
 	}
 	if f.NewPath != "" && f.NewPath != f.OldPath {
@@ -189,7 +236,9 @@ type suppression struct {
 var suppressions = []suppression{
 	{"//nolint", regexp.MustCompile(`//\s*nolint\b`)},
 	{"#nosec", regexp.MustCompile(`#\s*nosec\b`)},
-	{"eslint-disable", regexp.MustCompile(`(//|/\*)\s*eslint-disable`)},
+	{"// nosec", regexp.MustCompile(`//\s*nosec\b`)},
+	{"//lint:ignore", regexp.MustCompile(`//\s*lint:(file-)?ignore\b`)},
+	{"eslint-disable", regexp.MustCompile(`(//|/\*|<!--)\s*eslint-disable`)},
 	{"@ts-ignore", regexp.MustCompile(`@ts-ignore\b`)},
 	{"@ts-expect-error", regexp.MustCompile(`@ts-expect-error\b`)},
 	{"@ts-nocheck", regexp.MustCompile(`@ts-nocheck\b`)},
@@ -208,13 +257,53 @@ var suppressions = []suppression{
 }
 
 // suppressionName returns the name of the first suppression marker in line, or "".
+// A marker inside a string literal on the line does not count.
 func suppressionName(line string) string {
 	for _, s := range suppressions {
-		if s.re.MatchString(line) {
-			return s.name
+		for _, m := range s.re.FindAllStringIndex(line, -1) {
+			if !inQuotes(line, m[0]) {
+				return s.name
+			}
 		}
 	}
 	return ""
+}
+
+// inQuotes reports whether position at of line lies inside a quoted string.
+// The scan stops with false at the first comment opener outside quotes, because the rest is a comment.
+// A single quote after a letter or digit is an apostrophe and opens nothing.
+func inQuotes(line string, at int) bool {
+	var q byte
+	for i := 0; i < at; i++ {
+		c := line[i]
+		if q != 0 {
+			if c == '\\' && q != '`' {
+				i++
+			} else if c == q {
+				q = 0
+			}
+			continue
+		}
+		switch {
+		case c == '"' || c == '`':
+			q = c
+		case c == '\'':
+			if i == 0 || !isWordByte(line[i-1]) {
+				q = c
+			}
+		case c == '#':
+			return false
+		case c == '/' && i+1 < len(line) && (line[i+1] == '/' || line[i+1] == '*'):
+			return false
+		case c == '<' && strings.HasPrefix(line[i:], "<!--"):
+			return false
+		}
+	}
+	return q != 0
+}
+
+func isWordByte(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // isLinterConfig reports whether the path is a linter configuration file.
@@ -241,7 +330,14 @@ func checkSuppression(d Diff) []Finding {
 			}
 		}
 		if isLinterConfig(f.Path()) || (f.OldPath != "" && isLinterConfig(f.OldPath)) {
-			if len(f.Added)+len(f.Removed) > 0 || f.Status != StatusModified {
+			removed := f.Status == StatusDeleted || f.Status == StatusRenamed && !isLinterConfig(f.NewPath)
+			switch {
+			case removed:
+				out = append(out, Finding{
+					Check: CheckSuppression, Severity: SeverityRed, File: f.Path(),
+					Message: "linter configuration deleted",
+				})
+			case len(f.Added)+len(f.Removed) > 0 || f.Status != StatusModified:
 				out = append(out, Finding{
 					Check: CheckSuppression, Severity: SeverityWarn, File: f.Path(),
 					Message: "linter configuration changed, the review agent must check that it is not weaker",
@@ -306,7 +402,7 @@ func checkTests(d Diff) []Finding {
 	prodChanged, testTouched := false, false
 	for _, f := range d.Files {
 		if isTestFile(f.Path()) {
-			if f.Status != StatusDeleted {
+			if len(f.Added) > 0 {
 				testTouched = true
 			}
 			out = append(out, testWeakening(f)...)
