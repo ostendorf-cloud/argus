@@ -37,6 +37,15 @@ bin/argus-server
 For a local trial, `ARGUS_OWNER_TOKEN` (at least 32 characters) replaces OIDC and `ARGUS_GITHUB_TOKEN` replaces the App.
 Optional settings: `ARGUS_LISTEN`, `ARGUS_MODEL_IMPLEMENT`, `ARGUS_MODEL_REVIEW`, `ARGUS_TICK`, `ARGUS_LEASE`, `ARGUS_MAX_WALL_TIME`, `ARGUS_CI_GRACE`, `ARGUS_PUSH_SUBJECT`.
 
+### Local trial with compose
+
+```sh
+cp .env.example .env   # then fill in the token login and the GitHub access
+docker compose up --build
+```
+
+The web app is at http://localhost:8080. Enrol the runner on the same machine with `--server http://localhost:8080`.
+
 ### Kubernetes
 
 Every push to `main` publishes `ghcr.io/ostendorf-cloud/argus:sha-<commit>` and `:main`.
