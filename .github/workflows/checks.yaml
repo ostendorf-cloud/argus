@@ -15,6 +15,23 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # Real PostgreSQL for the store integration tests. The tests drop the public schema.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: argus
+          POSTGRES_PASSWORD: argus-test
+          POSTGRES_DB: argus_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U argus -d argus_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ARGUS_TEST_DATABASE_URL: postgres://argus:argus-test@localhost:5432/argus_test?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0

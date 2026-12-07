@@ -1,0 +1,234 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/scheduler"
+)
+
+// NewDevice describes a device to register.
+type NewDevice struct {
+	Name         string
+	PublicKey    []byte
+	Slots        int
+	Repositories []string
+}
+
+// CreateDevice registers a device and returns its id.
+func (s *Store) CreateDevice(ctx context.Context, d NewDevice) (string, error) {
+	if d.Slots <= 0 {
+		d.Slots = 1
+	}
+	repos := d.Repositories
+	if repos == nil {
+		repos = []string{}
+	}
+	var id string
+	err := s.pool.QueryRow(ctx, `INSERT INTO device (workspace_id, name, public_key, slots, repositories)
+		VALUES ($1, $2, $3, $4, $5) RETURNING id`, s.workspaceID, d.Name, d.PublicKey, d.Slots, repos).Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("create device %s: %w", d.Name, err)
+	}
+	return id, nil
+}
+
+// TouchDevice records contact with the device.
+func (s *Store) TouchDevice(ctx context.Context, id string) error {
+	return s.deviceUpdate(ctx, id, `last_seen_at = clock_timestamp()`)
+}
+
+// RevokeDevice marks the device as revoked. The row stays for the audit trail.
+func (s *Store) RevokeDevice(ctx context.Context, id string) error {
+	return s.deviceUpdate(ctx, id, `revoked = $3`, true)
+}
+
+func (s *Store) deviceUpdate(ctx context.Context, id, set string, args ...any) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE device SET `+set+` WHERE id = $1 AND workspace_id = $2`,
+		append([]any{id, s.workspaceID}, args...)...)
+	if err != nil {
+		return fmt.Errorf("update device %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("update device %s: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
+// ListDevices returns all devices. Busy counts the running runs of the device.
+// A device is online when it was seen within OnlineWindow before now, on the database clock.
+func (s *Store) ListDevices(ctx context.Context) ([]core.Device, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT d.id, d.slots, d.revoked,
+			COALESCE(d.last_seen_at >= clock_timestamp() - make_interval(secs => $2::float8), false),
+			d.repositories,
+			(SELECT count(*) FROM run r WHERE r.device_id = d.id AND r.status = 'running')
+		FROM device d WHERE d.workspace_id = $1 ORDER BY d.name, d.id`,
+		s.workspaceID, s.onlineWindow().Seconds())
+	if err != nil {
+		return nil, fmt.Errorf("list devices: %w", err)
+	}
+	defer rows.Close()
+	var out []core.Device
+	for rows.Next() {
+		var (
+			d     core.Device
+			repos []string
+		)
+		if err := rows.Scan(&d.ID, &d.Slots, &d.Revoked, &d.Online, &repos, &d.Busy); err != nil {
+			return nil, err
+		}
+		d.Repositories = make(map[string]bool, len(repos))
+		for _, r := range repos {
+			d.Repositories[r] = true
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// CreateRepository adds a repository and returns its id.
+func (s *Store) CreateRepository(ctx context.Context, name string) (string, error) {
+	var id string
+	err := s.pool.QueryRow(ctx, `INSERT INTO repository (workspace_id, name) VALUES ($1, $2) RETURNING id`,
+		s.workspaceID, name).Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("create repository %s: %w", name, err)
+	}
+	return id, nil
+}
+
+// GetConcept returns the concept document of a repository.
+func (s *Store) GetConcept(ctx context.Context, repositoryID string) (string, error) {
+	var text string
+	err := s.pool.QueryRow(ctx, `SELECT concept FROM repository WHERE id = $1 AND workspace_id = $2`,
+		repositoryID, s.workspaceID).Scan(&text)
+	if err != nil {
+		return "", fmt.Errorf("get concept of %s: %w", repositoryID, notFound(err))
+	}
+	return text, nil
+}
+
+// SetConcept replaces the concept document of a repository.
+func (s *Store) SetConcept(ctx context.Context, repositoryID, text string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE repository SET concept = $3, concept_updated_at = $4
+		WHERE id = $1 AND workspace_id = $2`, repositoryID, s.workspaceID, text, s.now())
+	if err != nil {
+		return fmt.Errorf("set concept of %s: %w", repositoryID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("set concept of %s: %w", repositoryID, ErrNotFound)
+	}
+	return nil
+}
+
+// SetGlobalPause switches the global pause.
+func (s *Store) SetGlobalPause(ctx context.Context, paused bool) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO settings (workspace_id, global_pause) VALUES ($1, $2)
+		ON CONFLICT (workspace_id) DO UPDATE SET global_pause = EXCLUDED.global_pause, updated_at = now()`,
+		s.workspaceID, paused)
+	if err != nil {
+		return fmt.Errorf("set global pause: %w", err)
+	}
+	return nil
+}
+
+// SetRepositoryPause switches the pause of one repository.
+func (s *Store) SetRepositoryPause(ctx context.Context, repositoryID string, paused bool) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE repository SET paused = $3 WHERE id = $1 AND workspace_id = $2`,
+		repositoryID, s.workspaceID, paused)
+	if err != nil {
+		return fmt.Errorf("set repository pause: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("set repository pause %s: %w", repositoryID, ErrNotFound)
+	}
+	return nil
+}
+
+// SetWorkItemPause switches the pause of one work item.
+func (s *Store) SetWorkItemPause(ctx context.Context, workItemID string, paused bool) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE work_item SET paused = $3 WHERE id = $1 AND workspace_id = $2`,
+		workItemID, s.workspaceID, paused)
+	if err != nil {
+		return fmt.Errorf("set work item pause: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("set work item pause %s: %w", workItemID, ErrNotFound)
+	}
+	return nil
+}
+
+// Pauses returns the global and per repository switches in the form the scheduler reads.
+func (s *Store) Pauses(ctx context.Context) (scheduler.Pauses, error) {
+	p := scheduler.Pauses{Repositories: map[string]bool{}}
+	err := s.pool.QueryRow(ctx, `SELECT global_pause FROM settings WHERE workspace_id = $1`,
+		s.workspaceID).Scan(&p.Global)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return p, fmt.Errorf("read pauses: %w", err)
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id FROM repository WHERE workspace_id = $1 AND paused`, s.workspaceID)
+	if err != nil {
+		return p, fmt.Errorf("read pauses: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return p, err
+		}
+		p.Repositories[id] = true
+	}
+	return p, rows.Err()
+}
+
+// AnswerCard records the owner's answer and applies scheduler.EventOwnerAnswered to the
+// work item of the card in one transaction. It locks the work item row first and the card
+// second, the order every path uses. A card that is answered gets ErrAlreadyAnswered, a
+// withdrawn card ErrCardWithdrawn and a card of an item that is not waiting_owner
+// ErrNotWaitingOwner. The answer is stored through the same path as Decide.
+func (s *Store) AnswerCard(ctx context.Context, cardID, answer string) (scheduler.Decision, error) {
+	e := scheduler.Event{Kind: scheduler.EventOwnerAnswered, Reason: answer}
+	var d scheduler.Decision
+	var itemID string
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		// The item id never changes, so reading it before the locks is safe.
+		if err := tx.QueryRow(ctx, `SELECT work_item_id FROM card WHERE id = $1 AND workspace_id = $2`,
+			cardID, s.workspaceID).Scan(&itemID); err != nil {
+			return notFound(err)
+		}
+		var phase string
+		if err := tx.QueryRow(ctx, `SELECT phase FROM work_item WHERE id = $1 FOR UPDATE`, itemID).Scan(&phase); err != nil {
+			return notFound(err)
+		}
+		var answeredAt, withdrawnAt *time.Time
+		if err := tx.QueryRow(ctx, `SELECT answered_at, withdrawn_at FROM card WHERE id = $1 FOR UPDATE`,
+			cardID).Scan(&answeredAt, &withdrawnAt); err != nil {
+			return notFound(err)
+		}
+		switch {
+		case answeredAt != nil:
+			return ErrAlreadyAnswered
+		case withdrawnAt != nil:
+			return ErrCardWithdrawn
+		case core.Phase(phase) != core.PhaseWaitingOwner:
+			return ErrNotWaitingOwner
+		}
+		var err error
+		d, err = s.applyInTx(ctx, tx, itemID, e)
+		return err
+	})
+	var af *applyFailure
+	switch {
+	case errors.As(err, &af):
+		return scheduler.Decision{}, af.err
+	case err != nil:
+		return scheduler.Decision{}, fmt.Errorf("answer card %s: %w", cardID, err)
+	}
+	return d, nil
+}
