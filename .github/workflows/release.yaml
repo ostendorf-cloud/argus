@@ -1,11 +1,25 @@
 name: release
 
-# A pushed version tag builds the runner for every supported platform and publishes a
-# GitHub release. scripts/install.sh downloads exactly these asset names.
+# A pushed version tag is the only thing that publishes. It builds the runner for every
+# supported platform, the two images and the chart, and publishes a GitHub release.
+# scripts/install.sh downloads exactly the asset names of the runner.
 #
 # Only semantic versions release: vMAJOR.MINOR.PATCH, or the same with a pre-release
 # suffix such as v1.2.3-rc.1. A tag with a suffix becomes a pre-release and never the
-# latest release, so `releases/latest` always names a stable version.
+# latest release, so `releases/latest` always names a stable version. The same holds for
+# the image tag `latest`.
+#
+# Everything lands in the registry namespace of this repository, in lower case:
+#   ghcr.io/<owner>/<repo>/api          image, tags <version> and latest
+#   ghcr.io/<owner>/<repo>/frontend     image, tags <version> and latest
+#   ghcr.io/<owner>/<repo>/charts/argus chart as an OCI artifact, version <version>
+# <version> is the tag without the leading v.
+#
+# Order: the release is created as a draft, then the images and the chart are pushed,
+# then `latest` moves, and only then the draft is published. A draft is invisible to
+# `releases/latest` and to scripts/install.sh, so a failed push never leaves a published
+# release or a `latest` that points at something missing. After a failure, rerun the
+# failed jobs: the draft and what was pushed already stay as they are.
 on:
   push:
     tags:
@@ -18,14 +32,16 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  TAG: ${{ github.ref_name }}
+
 jobs:
   release:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: write # create the release and upload its assets
+      contents: write # create the draft release and upload its assets
     env:
-      TAG: ${{ github.ref_name }}
       REPOSITORY: ${{ github.repository }}
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -67,7 +83,135 @@ jobs:
       - name: Write the checksums
         working-directory: dist
         run: sha256sum argus-runner_* install.sh > checksums.txt
-      - name: Create the release
+      - name: Create the draft release
+        # A draft: the job publish below makes it visible once images and chart exist.
+        run: |
+          set -eu
+          case "$TAG" in
+            *-*) kind="--prerelease" ;;
+            *) kind="" ;;
+          esac
+          # $kind is empty or one flag on purpose.
+          # shellcheck disable=SC2086
+          gh release create "$TAG" --repo "$REPOSITORY" --verify-tag --title "$TAG" --generate-notes --draft $kind \
+            dist/argus-runner_* dist/install.sh dist/checksums.txt
+
+  images:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # push the image
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The API builds from the repository root, the frontend from its own directory.
+          - name: api
+            context: .
+            file: Containerfile
+          - name: frontend
+            context: web
+            file: web/Containerfile
+    env:
+      NAME: ${{ matrix.name }}
+      BUILD_CONTEXT: ${{ matrix.context }}
+      BUILD_FILE: ${{ matrix.file }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        # The source label links the package to this repository.
+        run: |
+          set -eu
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/$NAME"
+          version="${TAG#v}"
+          docker build --file "$BUILD_FILE" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$version" \
+            --tag "$image:$version" "$BUILD_CONTEXT"
+      - name: Log in
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: printenv GITHUB_TOKEN | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Push
+        # Only the version. The job latest moves `latest` after everything else is pushed.
+        run: |
+          set -eu
+          docker push "ghcr.io/${GITHUB_REPOSITORY,,}/$NAME:${TAG#v}"
+
+  chart:
+    # After the images, so a chart in the registry never names images that do not exist.
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write # push the chart
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - name: Package
+        # The chart and the images it installs carry the same version.
+        run: |
+          set -eu
+          version="${TAG#v}"
+          helm package charts/argus --version "$version" --app-version "$version" --destination "$RUNNER_TEMP/chart"
+      - name: Log in
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: printenv GITHUB_TOKEN | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Push
+        # helm appends the name of the chart: the result is .../charts/argus:<version>.
+        run: |
+          set -eu
+          helm push "$RUNNER_TEMP/chart/argus-${TAG#v}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY,,}/charts"
+
+  latest:
+    # Moves the image tag `latest` to this version. Not for a pre-release.
+    needs: chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write # push the tag latest
+    steps:
+      - name: Log in
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: printenv GITHUB_TOKEN | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Tag latest
+        run: |
+          set -eu
+          case "$TAG" in
+            *-*)
+              echo "$TAG is a pre-release, latest stays where it is"
+              exit 0
+              ;;
+          esac
+          for name in api frontend; do
+            image="ghcr.io/${GITHUB_REPOSITORY,,}/$name"
+            docker pull "$image:${TAG#v}"
+            docker tag "$image:${TAG#v}" "$image:latest"
+            docker push "$image:latest"
+          done
+
+  publish:
+    # Last: the release becomes visible when everything it names exists.
+    needs: latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # publish the draft release
+    env:
+      REPOSITORY: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Publish the release
         run: |
           set -eu
           case "$TAG" in
@@ -76,5 +220,4 @@ jobs:
           esac
           # $kind holds two words on purpose.
           # shellcheck disable=SC2086
-          gh release create "$TAG" --repo "$REPOSITORY" --verify-tag --title "$TAG" --generate-notes $kind \
-            dist/argus-runner_* dist/install.sh dist/checksums.txt
+          gh release edit "$TAG" --repo "$REPOSITORY" --verify-tag --draft=false $kind

@@ -5,10 +5,10 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "argus.serverName" . }}
+  name: {{ include "argus.apiName" . }}
   labels:
     {{- include "argus.labels" . | nindent 4 }}
-    app.kubernetes.io/component: server
+    app.kubernetes.io/component: api
 spec:
   # One replica only: the scheduler loop and the replay guard live in the process.
   replicas: 1
@@ -17,21 +17,21 @@ spec:
   selector:
     matchLabels:
       {{- include "argus.selectorLabels" . | nindent 6 }}
-      app.kubernetes.io/component: server
+      app.kubernetes.io/component: api
   template:
     metadata:
       labels:
         {{- include "argus.selectorLabels" . | nindent 8 }}
-        app.kubernetes.io/component: server
-      {{- with .Values.server.podAnnotations }}
+        app.kubernetes.io/component: api
+      {{- with .Values.api.podAnnotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
-      {{- with .Values.server.serviceAccountName }}
+      {{- with .Values.api.serviceAccountName }}
       serviceAccountName: {{ . }}
       {{- end }}
-      automountServiceAccountToken: {{ .Values.server.automountServiceAccountToken }}
+      automountServiceAccountToken: {{ .Values.api.automountServiceAccountToken }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -43,8 +43,8 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: server
-          {{- include "argus.image" (dict "root" . "image" .Values.server.image) | nindent 10 }}
+        - name: api
+          {{- include "argus.image" (dict "root" . "image" .Values.api.image) | nindent 10 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -114,19 +114,19 @@ spec:
               path: /healthz
               port: http
             initialDelaySeconds: 10
-          {{- with .Values.server.resources }}
+          {{- with .Values.api.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-      {{- with .Values.server.nodeSelector }}
+      {{- with .Values.api.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.server.tolerations }}
+      {{- with .Values.api.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.server.affinity }}
+      {{- with .Values.api.affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}

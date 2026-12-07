@@ -1,7 +1,7 @@
 #!/bin/sh
 # Writes /tmp/nginx/api.conf, which nginx.conf includes, before nginx starts.
 #
-# ARGUS_API_UPSTREAM set, for example http://server:8080: /api, /auth and /runner are
+# ARGUS_API_UPSTREAM set, for example http://api:8080: /api, /auth and /runner are
 # proxied there. Not set: they answer 404.
 #
 # One template of the image cannot leave a block out, so two files exist and this script

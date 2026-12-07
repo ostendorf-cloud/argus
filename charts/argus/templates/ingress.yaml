@@ -23,13 +23,13 @@ spec:
     - host: {{ required "ingress.host is required" .Values.ingress.host | quote }}
       http:
         paths:
-          # One origin for the browser: the server answers these three, the web app the rest.
+          # One origin for the browser: the API answers these three, the frontend the rest.
           {{- range list "/api" "/auth" "/runner" }}
           - path: {{ . }}
             pathType: Prefix
             backend:
               service:
-                name: {{ include "argus.serverName" $ }}
+                name: {{ include "argus.apiName" $ }}
                 port:
                   name: http
           {{- end }}
@@ -37,7 +37,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: {{ include "argus.webName" . }}
+                name: {{ include "argus.frontendName" . }}
                 port:
                   name: http
 {{- end }}

@@ -36,3 +36,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
       - run: mise run check
+
+  images:
+    # Builds both images and pushes nothing, so a broken Containerfile shows up before a
+    # release. Only the release workflow publishes.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            context: .
+            file: Containerfile
+          - name: frontend
+            context: web
+            file: web/Containerfile
+    env:
+      NAME: ${{ matrix.name }}
+      BUILD_CONTEXT: ${{ matrix.context }}
+      BUILD_FILE: ${{ matrix.file }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build --file "$BUILD_FILE" --tag "argus-$NAME:check" "$BUILD_CONTEXT"

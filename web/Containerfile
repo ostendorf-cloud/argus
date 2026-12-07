@@ -1,5 +1,5 @@
-# The Argus web app: the built Vue app behind an unprivileged nginx.
-# The build context is this directory. The server is its own image, see ../Containerfile.
+# The frontend image: the built Vue app behind an unprivileged nginx.
+# The build context is this directory. The API is its own image, see ../Containerfile.
 
 FROM docker.io/library/node:24-alpine AS build
 WORKDIR /src

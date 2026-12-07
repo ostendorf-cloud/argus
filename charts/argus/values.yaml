@@ -1,11 +1,11 @@
-# The tag of both images. Empty means the appVersion of the chart, pulled every time.
-# Prefer a commit tag such as "sha-<commit>". A tag of one component below wins over it.
+# The tag of both images. Empty means the appVersion of the chart, which is the version
+# of the release the chart came with. A tag of one component below wins over it.
 imageTag: ""
 
 imagePullSecrets: []
 
 # The external root of Argus, for example https://argus.example. Required.
-# The web app, /api, /auth and /runner must share this one origin, see ingress.
+# The frontend, /api, /auth and /runner must share this one origin, see ingress.
 publicURL: ""
 
 # Login. Set the issuer and client id, and bind the single owner by subject or verified email.
@@ -18,10 +18,10 @@ oidc:
 github:
   # The id of the GitHub App. Leave empty to use ARGUS_GITHUB_TOKEN from the secret instead.
   appID: ""
-  # Where the server reads the private key of the App from.
+  # Where the API reads the private key of the App from.
   # Empty: from the key ARGUS_GITHUB_APP_PRIVATE_KEY of existingSecret, as PEM text.
   # A path: from that file. The chart mounts nothing, so something else must put the file
-  # into the pod. With the Vault agent injector set its annotations in server.podAnnotations
+  # into the pod. With the Vault agent injector set its annotations in api.podAnnotations
   # and name the injected file here, for example /vault/secrets/github-app.pem.
   privateKeyFile: ""
 
@@ -38,10 +38,10 @@ settings: {}
 #   ARGUS_GITHUB_APP_PRIVATE_KEY  with github.appID and without github.privateKeyFile
 existingSecret: ""
 
-# The Argus server: one replica, the API and the scheduler.
-server:
+# The Argus API: one replica, the owner API, the runner protocol and the scheduler.
+api:
   image:
-    repository: ghcr.io/ostendorf-cloud/argus-server
+    repository: ghcr.io/ostendorf-cloud/argus/api
     tag: ""
     pullPolicy: IfNotPresent
   service:
@@ -53,17 +53,17 @@ server:
   affinity: {}
   # For example the annotations of the Vault agent injector, see github.privateKeyFile.
   podAnnotations: {}
-  # The server itself never calls the Kubernetes API, so it gets no token by default.
+  # The API itself never calls the Kubernetes API, so it gets no token by default.
   # An injector that logs in with the service account of the pod needs the name of an
   # existing ServiceAccount and the token. The chart creates no ServiceAccount.
   serviceAccountName: ""
   automountServiceAccountToken: false
 
-# The web app: static files behind nginx.
-web:
+# The Argus frontend: static files behind nginx.
+frontend:
   replicas: 1
   image:
-    repository: ghcr.io/ostendorf-cloud/argus-web
+    repository: ghcr.io/ostendorf-cloud/argus/frontend
     tag: ""
     pullPolicy: IfNotPresent
   service:
@@ -75,7 +75,7 @@ web:
   affinity: {}
   podAnnotations: {}
 
-# Routes /api, /auth and /runner to the server and everything else to the web app.
+# Routes /api, /auth and /runner to the API and everything else to the frontend.
 # Without this Ingress, something else must put both services behind one origin the same way.
 ingress:
   enabled: false

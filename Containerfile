@@ -1,5 +1,5 @@
-# The Argus server. The web app is its own image, see web/Containerfile. The runner is
-# not part of an image: it runs on the devices as a plain binary.
+# The API image: the Argus server. The frontend is its own image, see web/Containerfile.
+# The runner is not part of an image: it runs on the devices as a plain binary.
 
 FROM docker.io/library/golang:1.27 AS build
 WORKDIR /src
