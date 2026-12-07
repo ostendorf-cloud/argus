@@ -26,6 +26,8 @@ const (
 	SeverityRed Severity = "red"
 	// SeverityWarn is passed on to the review agent and does not fail the gate.
 	SeverityWarn Severity = "warn"
+	// SeverityInfo tells the reviewer about an exemption. It does not fail the gate.
+	SeverityInfo Severity = "info"
 )
 
 // Finding is one result of a check. File is empty and Line is zero when it does not apply.
@@ -40,8 +42,12 @@ type Finding struct {
 // Plan is what the checks compare the diff with.
 type Plan struct {
 	// Paths are the planned paths: a file or a directory prefix. Empty means unknown and skips the scope check.
-	Paths  []string
-	Limits core.Limits
+	Paths []string
+	// Generated are path prefixes of generated output the plan declares. Only files under them
+	// are exempt from the size limit and from the tests-touched check. The scope check still applies.
+	// A marker or a file name in the diff never proves that a file is generated.
+	Generated []string
+	Limits    core.Limits
 }
 
 // Report is the result of all checks.
@@ -67,10 +73,11 @@ func Check(diff Diff, plan Plan) Report {
 		return Report{Gate: core.GateUnavailable, Reason: "diff contains no files"}
 	}
 	var fs []Finding
-	fs = append(fs, checkSize(diff, plan.Limits, normalizePaths(plan.Paths))...)
+	gen := generatedPrefixes(plan.Generated)
+	fs = append(fs, checkSize(diff, plan.Limits, normalizePaths(plan.Paths), gen)...)
 	fs = append(fs, checkScope(diff, plan.Paths)...)
 	fs = append(fs, checkSuppression(diff)...)
-	fs = append(fs, checkTests(diff)...)
+	fs = append(fs, checkTests(diff, gen)...)
 	fs = append(fs, checkWorkflow(diff)...)
 
 	gate := core.GateGreen
@@ -85,9 +92,6 @@ func Check(diff Diff, plan Plan) Report {
 
 // --- size -------------------------------------------------------------
 
-// generatedMarker is the line the Go convention defines for generated files.
-var generatedMarker = regexp.MustCompile(`^// Code generated .* DO NOT EDIT\.$`)
-
 // lockManifests maps a lock file name to the manifest that justifies it.
 var lockManifests = map[string]string{
 	"go.sum":            "go.mod",
@@ -96,37 +100,21 @@ var lockManifests = map[string]string{
 	"yarn.lock":         "package.json",
 }
 
-// isGenerated reports whether the file is excluded from the size limit.
-// A marker counts only in a .go file and only before the package clause.
-// The diff holds no context lines, so the marker is accepted only when the added
-// lines run from line 1 of the file. A modified file whose head is not in the diff
-// is therefore not generated.
-func isGenerated(f File) bool {
-	p := f.Path()
-	base := path.Base(p)
-	if strings.HasSuffix(base, ".pb.go") || strings.HasSuffix(base, ".gen.go") || strings.HasSuffix(base, "_gen.go") {
-		return true
-	}
-	for _, seg := range strings.Split(p, "/") {
-		if seg == "vendor" || seg == "node_modules" {
-			return true
+// isGenerated reports whether the plan declares the file as generated output.
+// Nothing in the diff itself, neither a marker nor a name, can claim this.
+func isGenerated(f File, generated []string) bool {
+	return inScope(f.Path(), generated)
+}
+
+// generatedPrefixes cleans the declared prefixes. "." is dropped, it would exempt the whole repository.
+func generatedPrefixes(declared []string) []string {
+	var out []string
+	for _, p := range normalizePaths(declared) {
+		if p != "." {
+			out = append(out, p)
 		}
 	}
-	if !strings.HasSuffix(base, ".go") {
-		return false
-	}
-	for i, l := range f.Added {
-		if l.Number != i+1 {
-			return false
-		}
-		if generatedMarker.MatchString(l.Text) {
-			return true
-		}
-		if strings.HasPrefix(l.Text, "package ") {
-			return false
-		}
-	}
-	return false
+	return out
 }
 
 // isLockExempt reports whether f is a lock file whose manifest is in scope or changed in the diff.
@@ -159,24 +147,36 @@ func normalizePaths(planned []string) []string {
 	return norm
 }
 
-func checkSize(d Diff, lim core.Limits, planned []string) []Finding {
-	if lim.MaxChangedLines <= 0 {
-		return nil // no limit configured
-	}
+// checkSize counts changed lines. Declared generated files and lock files with their manifest
+// are exempt. Each exempt file is listed as an informational finding so the reviewer sees it.
+func checkSize(d Diff, lim core.Limits, planned, generated []string) []Finding {
+	var out, info []Finding
 	n := 0
 	for _, f := range d.Files {
-		if !isGenerated(f) && !isLockExempt(f, d, planned) {
-			n += len(f.Added) + len(f.Removed)
+		lines := len(f.Added) + len(f.Removed)
+		switch {
+		case isGenerated(f, generated):
+			info = append(info, Finding{
+				Check: CheckSize, Severity: SeverityInfo, File: f.Path(),
+				Message: fmt.Sprintf("%d changed lines exempt from the size limit: declared generated output", lines),
+			})
+		case isLockExempt(f, d, planned):
+			info = append(info, Finding{
+				Check: CheckSize, Severity: SeverityInfo, File: f.Path(),
+				Message: fmt.Sprintf("%d changed lines exempt from the size limit: lock file with its manifest", lines),
+			})
+		default:
+			n += lines
 		}
 	}
-	if n <= lim.MaxChangedLines {
-		return nil
+	if lim.MaxChangedLines > 0 && n > lim.MaxChangedLines {
+		out = append(out, Finding{
+			Check:    CheckSize,
+			Severity: SeverityRed,
+			Message:  fmt.Sprintf("%d changed lines without exempt files, limit is %d", n, lim.MaxChangedLines),
+		})
 	}
-	return []Finding{{
-		Check:    CheckSize,
-		Severity: SeverityRed,
-		Message:  fmt.Sprintf("%d changed lines without generated files, limit is %d", n, lim.MaxChangedLines),
-	}}
+	return append(out, info...)
 }
 
 // --- scope ------------------------------------------------------------
@@ -257,53 +257,15 @@ var suppressions = []suppression{
 }
 
 // suppressionName returns the name of the first suppression marker in line, or "".
-// A marker inside a string literal on the line does not count.
+// The match fails open: a marker inside a string literal also counts.
+// A diff holds single lines without context, so no quote scan can tell a string from a comment safely.
 func suppressionName(line string) string {
 	for _, s := range suppressions {
-		for _, m := range s.re.FindAllStringIndex(line, -1) {
-			if !inQuotes(line, m[0]) {
-				return s.name
-			}
+		if s.re.MatchString(line) {
+			return s.name
 		}
 	}
 	return ""
-}
-
-// inQuotes reports whether position at of line lies inside a quoted string.
-// The scan stops with false at the first comment opener outside quotes, because the rest is a comment.
-// A single quote after a letter or digit is an apostrophe and opens nothing.
-func inQuotes(line string, at int) bool {
-	var q byte
-	for i := 0; i < at; i++ {
-		c := line[i]
-		if q != 0 {
-			if c == '\\' && q != '`' {
-				i++
-			} else if c == q {
-				q = 0
-			}
-			continue
-		}
-		switch {
-		case c == '"' || c == '`':
-			q = c
-		case c == '\'':
-			if i == 0 || !isWordByte(line[i-1]) {
-				q = c
-			}
-		case c == '#':
-			return false
-		case c == '/' && i+1 < len(line) && (line[i+1] == '/' || line[i+1] == '*'):
-			return false
-		case c == '<' && strings.HasPrefix(line[i:], "<!--"):
-			return false
-		}
-	}
-	return q != 0
-}
-
-func isWordByte(c byte) bool {
-	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // isLinterConfig reports whether the path is a linter configuration file.
@@ -379,9 +341,9 @@ func isTestFile(p string) bool {
 }
 
 // isProduction reports whether the file is code that needs a test: Go, TypeScript, Vue or shell.
-func isProduction(f File) bool {
+func isProduction(f File, generated []string) bool {
 	p := f.Path()
-	if isTestFile(p) || isGenerated(f) {
+	if isTestFile(p) || isGenerated(f, generated) {
 		return false
 	}
 	base := path.Base(p)
@@ -397,7 +359,7 @@ func isProduction(f File) bool {
 	return false
 }
 
-func checkTests(d Diff) []Finding {
+func checkTests(d Diff, generated []string) []Finding {
 	var out []Finding
 	prodChanged, testTouched := false, false
 	for _, f := range d.Files {
@@ -408,7 +370,7 @@ func checkTests(d Diff) []Finding {
 			out = append(out, testWeakening(f)...)
 			continue
 		}
-		if isProduction(f) && len(f.Added)+len(f.Removed) > 0 {
+		if isProduction(f, generated) && len(f.Added)+len(f.Removed) > 0 {
 			prodChanged = true
 		}
 	}

@@ -49,30 +49,47 @@ func gateOf(t *testing.T, raw string, plan Plan) Report {
 	return r
 }
 
-func TestMarkerOnlyBeforePackageClauseOfGoFile(t *testing.T) {
+func TestDiffContentNeverProvesGenerated(t *testing.T) {
 	lim := Plan{Limits: limits(10)}
-	// These were green before: one marker line exempted the whole file.
+	// Each of these was exempt before: a marker or a name claimed the exemption.
 	red := map[string]string{
-		"marker in a text file":                       newFileDiff("notes.txt", append([]string{marker}, many(20)...)...),
-		"marker after package":                        newFileDiff("a/x.go", append([]string{"package a", marker}, many(20)...)...),
-		"marker in a hunk in the middle of a go file": modDiff("a/x.go", 200, append([]string{marker}, many(20)...)...),
-		"marker with a prefix":                        newFileDiff("a/x.go", append([]string{"x " + marker}, many(20)...)...),
+		"marker on line 1 of a go file": newFileDiff("a/x.go", append([]string{marker, "", "package a"}, many(499)...)...),
+		"marker in a text file":         newFileDiff("notes.txt", append([]string{marker}, many(20)...)...),
+		"name _gen.go":                  newFileDiff("internal/big_gen.go", append([]string{"package a"}, many(500)...)...),
+		"name .pb.go":                   newFileDiff("internal/big.pb.go", append([]string{"package a"}, many(500)...)...),
+		"directory vendor":              newFileDiff("internal/vendor/big.go", append([]string{"package a"}, many(500)...)...),
+		"directory node_modules":        newFileDiff("web/node_modules/big.js", many(500)...),
 	}
 	for name, raw := range red {
 		t.Run(name, func(t *testing.T) {
 			r := gateOf(t, raw, lim)
-			if r.Gate != core.GateRed {
+			if r.Gate != core.GateRed || r.Findings[0].Check != CheckSize || r.Findings[0].Severity != SeverityRed {
 				t.Errorf("gate = %q, findings %+v", r.Gate, r.Findings)
 			}
 		})
 	}
-	t.Run("marker before package in a new go file", func(t *testing.T) {
-		raw := newFileDiff("a/x.go", append([]string{marker, "", "package a"}, many(20)...)...)
-		r := gateOf(t, raw, lim)
-		if r.Gate != core.GateGreen {
-			t.Errorf("gate = %q, findings %+v", r.Gate, r.Findings)
-		}
-	})
+}
+
+func TestDeclaredGeneratedOutput(t *testing.T) {
+	gen := newFileDiff("gen/api.go", many(500)...)
+	plan := Plan{Paths: []string{"gen", "cmd"}, Generated: []string{"gen"}, Limits: limits(10)}
+	r := gateOf(t, gen, plan)
+	// No test is needed for generated output and the file is listed.
+	if r.Gate != core.GateGreen || len(r.Findings) != 1 || r.Findings[0].Severity != SeverityInfo ||
+		r.Findings[0].File != "gen/api.go" || !strings.Contains(r.Findings[0].Message, "500 changed lines") {
+		t.Errorf("gate = %q, findings %+v", r.Gate, r.Findings)
+	}
+	// The scope check still applies.
+	plan.Paths = []string{"cmd"}
+	r = gateOf(t, gen, plan)
+	if r.Gate != core.GateRed || len(r.Findings) != 2 || r.Findings[1].Check != CheckScope || r.Findings[1].File != "gen/api.go" {
+		t.Errorf("gate = %q, findings %+v", r.Gate, r.Findings)
+	}
+	// Hand-written code next to it still needs a test and counts.
+	r = gateOf(t, gen+modDiff("cmd/x.go", 1, many(20)...), Plan{Generated: []string{"gen"}, Limits: limits(10)})
+	if r.Gate != core.GateRed {
+		t.Errorf("gate = %q, findings %+v", r.Gate, r.Findings)
+	}
 }
 
 func TestTestFileWithoutAddedLinesIsNotTouched(t *testing.T) {
@@ -131,6 +148,7 @@ func TestCopySourceIsNotCheckedAgainstScope(t *testing.T) {
 func TestLockFilesNeedTheirManifest(t *testing.T) {
 	lock := func(p string) string { return modDiff(p, 1, many(30)...) }
 	mod := modDiff("go.mod", 1, "require x v1")
+	info := func(file string) want { return want{check: CheckSize, severity: SeverityInfo, file: file} }
 	tests := []struct {
 		name string
 		raw  string
@@ -138,19 +156,23 @@ func TestLockFilesNeedTheirManifest(t *testing.T) {
 		gate core.Gate
 		want []want
 	}{
-		{"go.sum with go.mod in the diff", lock("go.sum") + mod, Plan{Limits: limits(5)}, core.GateGreen, nil},
-		{"go.sum with go.mod in scope", lock("go.sum"), Plan{Paths: []string{"go.mod", "go.sum"}, Limits: limits(5)}, core.GateGreen, nil},
+		{"go.sum with go.mod in the diff", lock("go.sum") + mod, Plan{Limits: limits(5)}, core.GateGreen, []want{info("go.sum")}},
+		{"go.sum with go.mod in scope", lock("go.sum"), Plan{Paths: []string{"go.mod", "go.sum"}, Limits: limits(5)}, core.GateGreen,
+			[]want{info("go.sum")}},
 		{"go.sum alone and unplanned", lock("go.sum"), Plan{Paths: []string{"internal"}, Limits: limits(5)}, core.GateRed,
 			[]want{{check: CheckSize, severity: SeverityRed}, {check: CheckScope, severity: SeverityRed, file: "go.sum"}}},
 		{"go.sum without any manifest", lock("go.sum"), Plan{Limits: limits(5)}, core.GateRed,
 			[]want{{check: CheckSize, severity: SeverityRed}}},
 		{"go.mod itself is checked against the scope", mod + lock("go.sum"), Plan{Paths: []string{"internal"}, Limits: limits(5)}, core.GateRed,
-			[]want{{check: CheckScope, severity: SeverityRed, file: "go.mod"}}},
+			[]want{info("go.sum"), {check: CheckScope, severity: SeverityRed, file: "go.mod"}}},
 		{"manifest of another directory", lock("sub/go.sum") + mod, Plan{Limits: limits(5)}, core.GateRed,
 			[]want{{check: CheckSize, severity: SeverityRed}}},
-		{"package-lock.json", lock("web/package-lock.json") + modDiff("web/package.json", 1, "{}"), Plan{Limits: limits(5)}, core.GateGreen, nil},
-		{"pnpm-lock.yaml", lock("web/pnpm-lock.yaml") + modDiff("web/package.json", 1, "{}"), Plan{Limits: limits(5)}, core.GateGreen, nil},
-		{"yarn.lock", lock("web/yarn.lock") + modDiff("web/package.json", 1, "{}"), Plan{Limits: limits(5)}, core.GateGreen, nil},
+		{"package-lock.json", lock("web/package-lock.json") + modDiff("web/package.json", 1, "{}"), Plan{Limits: limits(5)}, core.GateGreen,
+			[]want{info("web/package-lock.json")}},
+		{"pnpm-lock.yaml", lock("web/pnpm-lock.yaml") + modDiff("web/package.json", 1, "{}"), Plan{Limits: limits(5)}, core.GateGreen,
+			[]want{info("web/pnpm-lock.yaml")}},
+		{"yarn.lock", lock("web/yarn.lock") + modDiff("web/package.json", 1, "{}"), Plan{Limits: limits(5)}, core.GateGreen,
+			[]want{info("web/yarn.lock")}},
 		{"yarn.lock without manifest", lock("web/yarn.lock"), Plan{Limits: limits(5)}, core.GateRed,
 			[]want{{check: CheckSize, severity: SeverityRed}}},
 	}
@@ -170,15 +192,29 @@ func TestLockFilesNeedTheirManifest(t *testing.T) {
 	}
 }
 
-func TestSuppressionInFileAndStringLiteral(t *testing.T) {
-	inString := newFileDiff("a/x.go", "package a", `var s = "// nolint"`)
-	if r := gateOf(t, inString+modDiff("a/x_test.go", 1, "// t"), Plan{Limits: limits(100)}); r.Gate != core.GateGreen {
-		t.Errorf("marker in a string: gate = %q, findings %+v", r.Gate, r.Findings)
+func TestLockFileInfoCarriesLineCount(t *testing.T) {
+	raw := modDiff("go.sum", 1, many(30)...) + modDiff("go.mod", 1, "require x v1")
+	r := gateOf(t, raw, Plan{Limits: limits(5)})
+	if len(r.Findings) != 1 || !strings.Contains(r.Findings[0].Message, "30 changed lines") {
+		t.Errorf("findings %+v", r.Findings)
 	}
-	withMarker := newFileDiff("a/x.go", "package a", `var s = "x" //nolint:gosec`)
-	r := gateOf(t, withMarker+modDiff("a/x_test.go", 1, "// t"), Plan{Limits: limits(100)})
-	if r.Gate != core.GateRed || len(r.Findings) != 1 || r.Findings[0].Check != CheckSuppression || r.Findings[0].Line != 2 {
-		t.Errorf("marker after a string: gate = %q, findings %+v", r.Gate, r.Findings)
+}
+
+func TestSuppressionFailsOpenOnStrings(t *testing.T) {
+	test := modDiff("a/x_test.go", 1, "// t")
+	for name, line := range map[string]string{
+		"marker in a string":     `var s = "// nolint"`,
+		"marker after a string":  `var s = "x" //nolint:gosec`,
+		"close of a raw string":  "` //nolint:gosec",
+		"close of triple quotes": `""" # noqa: F401`,
+		"shell backslash quote":  `echo \' # shellcheck disable=SC2086`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := gateOf(t, newFileDiff("a/x.go", "package a", line)+test, Plan{Limits: limits(100)})
+			if r.Gate != core.GateRed || len(r.Findings) != 1 || r.Findings[0].Check != CheckSuppression || r.Findings[0].Line != 2 {
+				t.Errorf("gate = %q, findings %+v", r.Gate, r.Findings)
+			}
+		})
 	}
 }
 

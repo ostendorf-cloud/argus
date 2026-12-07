@@ -4,6 +4,12 @@
 //
 // A binary file has no added or removed lines, so it counts as zero changed lines
 // in the size limit and does not count as a touched test file.
+//
+// Exemptions never come from the diff. A generated-code marker or a file name proves nothing,
+// so only the path prefixes in Plan.Generated exempt files from the size limit and the
+// tests-touched check. Lock files are exempt while their manifest is in scope or in the diff.
+// Every exempt file is listed as an informational finding. Lint suppressions are matched
+// without a string literal exception, so a marker inside a string also counts.
 package precheck
 
 import (
