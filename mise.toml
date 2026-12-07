@@ -1,4 +1,4 @@
-# Every tool and every task of this repository. mise is the only prerequisite.
+# Every tool of this repository. The tasks live in Taskfile.yaml.
 # CI installs from this file, so local and CI run the same versions.
 [tools]
 go = "1.27.4"
@@ -8,48 +8,4 @@ actionlint = "1"
 node = "24.14.0"
 pnpm = "12.18.0"
 helm = "4.3.2"
-
-[tasks.test]
-description = "Run all Go tests"
-run = "go test -race ./..."
-
-[tasks.vet]
-description = "Run go vet"
-run = "go vet ./..."
-
-[tasks.lint]
-description = "Run all linters"
-run = [
-  "golangci-lint run",
-  "shellcheck scripts/*.sh web/nginx/*.sh",
-  "actionlint",
-  "helm lint charts/argus --set publicURL=https://argus.example --set existingSecret=argus --set git.authorName=Argus --set git.authorEmail=argus@example.com",
-]
-
-[tasks."web:install"]
-description = "Install the web app dependencies"
-dir = "web"
-run = "pnpm install --frozen-lockfile"
-
-[tasks."web:build"]
-description = "Type check and build the web app into web/dist"
-dir = "web"
-depends = ["web:install"]
-run = "pnpm build"
-
-[tasks."web:test"]
-description = "Run the web app tests"
-dir = "web"
-depends = ["web:install"]
-run = "pnpm test"
-
-[tasks.build]
-description = "Build the server and the runner into bin/"
-run = [
-  "go build -trimpath -o bin/argus-api ./cmd/argus-api",
-  "go build -trimpath -o bin/argus-runner ./cmd/argus-runner",
-]
-
-[tasks.check]
-description = "Everything CI runs"
-depends = ["vet", "test", "lint", "web:test", "web:build"]
+task = "3.55.0"

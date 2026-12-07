@@ -1,0 +1,56 @@
+# The tasks of this repository. mise pins the tools, see mise.toml.
+version: '3'
+
+tasks:
+  test:
+    desc: Run all Go tests
+    cmds:
+      - go test -race ./...
+
+  vet:
+    desc: Run go vet
+    cmds:
+      - go vet ./...
+
+  lint:
+    desc: Run all linters
+    cmds:
+      - golangci-lint run
+      - shellcheck scripts/*.sh web/nginx/*.sh
+      - actionlint
+      - helm lint charts/argus --set publicURL=https://argus.example --set existingSecret=argus --set git.authorName=Argus --set git.authorEmail=argus@example.com
+
+  web:install:
+    desc: Install the web app dependencies
+    dir: web
+    cmds:
+      - pnpm install --frozen-lockfile
+
+  web:build:
+    desc: Type check and build the web app into web/dist
+    dir: web
+    deps: [web:install]
+    cmds:
+      - pnpm build
+
+  web:test:
+    desc: Run the web app tests
+    dir: web
+    deps: [web:install]
+    cmds:
+      - pnpm test
+
+  build:
+    desc: Build the server and the runner into bin/
+    cmds:
+      - go build -trimpath -o bin/argus-api ./cmd/argus-api
+      - go build -trimpath -o bin/argus-runner ./cmd/argus-runner
+
+  check:
+    desc: Everything CI runs
+    cmds:
+      - task: vet
+      - task: test
+      - task: lint
+      - task: web:test
+      - task: web:build

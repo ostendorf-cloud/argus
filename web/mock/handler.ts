@@ -145,7 +145,7 @@ const concepts: Record<string, Concept> = {
       'Each run stores its tokens and an estimated cost. Cost figures on a subscription are estimates, not invoices.',
       '',
       '```sh',
-      'mise run check',
+      'task check',
       '```',
       '',
       '## Pipeline',
