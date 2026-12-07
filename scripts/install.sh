@@ -37,6 +37,10 @@ SKIP_DOWNLOAD=0
 SKIP_ENROL=0
 SKIP_SERVICE=0
 TMP=""
+# STAGED is the binary while it is being put into place. ENROLLED says that the device
+# has an enrolment when the script ends.
+STAGED=""
+ENROLLED=0
 # PROBLEM is set when a step failed that the script could go on from. The exit code says so.
 PROBLEM=0
 
@@ -289,10 +293,12 @@ install_runner() {
   mkdir -p "$BIN_DIR"
   # A fresh file next to the target, then one rename: a running runner is replaced in one
   # step, and nothing that already lies in the directory is followed or overwritten.
-  staged="$(mktemp "$BIN_DIR/.argus-runner.XXXXXX")"
-  cp "$source_file" "$staged"
-  chmod 755 "$staged"
-  mv -f "$staged" "$RUNNER"
+  # The exit trap removes the staged file when a step below fails.
+  STAGED="$(mktemp "$BIN_DIR/.argus-runner.XXXXXX")"
+  cp "$source_file" "$STAGED"
+  chmod 755 "$STAGED"
+  mv -f "$STAGED" "$RUNNER"
+  STAGED=""
   say "Installed $RUNNER"
 }
 
@@ -331,6 +337,7 @@ enrol() {
     # The token goes through the environment of this one command only.
     ARGUS_ENROL_TOKEN="$TOKEN" PATH="$BIN_DIR:$HOME/.local/bin:$PATH" "$RUNNER" "$@"
   fi
+  ENROLLED=1
   TOKEN=""
   if [ "$SKIP_SERVICE" = 1 ]; then
     say "service: skipped. Start the runner with: argus-runner run"
@@ -362,6 +369,18 @@ run_doctor() {
   say "Something is missing, see the table. Fix it and check again with: argus-runner doctor"
 }
 
+# show_signing_key ends the output of an enrolled device with the key to register at
+# GitHub. Until then GitHub shows the commits of the runner as unverified.
+show_signing_key() {
+  [ "$ENROLLED" = 1 ] || return 0
+  if [ "$DRY_RUN" = 1 ]; then
+    say "would run: $RUNNER signing-key"
+  elif ! runner signing-key; then
+    warn "the device has no signing key. Install OpenSSH, then run: argus-runner signing-key"
+    PROBLEM=1
+  fi
+}
+
 main() {
   parse_args "$@"
   detect_platform
@@ -370,7 +389,7 @@ main() {
     say "Dry run for $OS/$ARCH: nothing is changed."
   else
     TMP="$(mktemp -d)"
-    trap 'rm -rf "$TMP"' EXIT
+    trap 'rm -rf "$TMP"; [ -z "$STAGED" ] || rm -f "$STAGED"' EXIT
     trap 'exit 1' INT TERM
   fi
   check_git
@@ -381,6 +400,7 @@ main() {
   check_path
   enrol
   run_doctor
+  show_signing_key
   if [ "$PROBLEM" = 1 ]; then
     say ""
     say "The installation is not complete. See the warnings above."

@@ -51,11 +51,12 @@ func gitVersionOK(line string) bool {
 }
 
 // Doctor checks what a device needs to run sessions. The order is the display order.
-func Doctor(ctx context.Context, claudePath string) []api.Check {
-	return doctor(ctx, runtime.GOOS, claudePath)
+// stateDir is where the signing key of the device lies.
+func Doctor(ctx context.Context, claudePath, stateDir string) []api.Check {
+	return doctor(ctx, runtime.GOOS, claudePath, stateDir)
 }
 
-func doctor(ctx context.Context, goos, claudePath string) []api.Check {
+func doctor(ctx context.Context, goos, claudePath, stateDir string) []api.Check {
 	if claudePath == "" {
 		claudePath = "claude"
 	}
@@ -82,7 +83,24 @@ func doctor(ctx context.Context, goos, claudePath string) []api.Check {
 		mise.Detail = "Install mise so that sessions get the tools a repository pins: " + miseInstall
 	}
 
-	return []api.Check{git, claude, loginCheck(ctx, claudePath, claude.OK), sandboxCheck(goos), mise, containerCheck(ctx)}
+	return []api.Check{git, claude, loginCheck(ctx, claudePath, claude.OK), sandboxCheck(goos), signingCheck(stateDir), mise, containerCheck(ctx)}
+}
+
+// signingCheck checks that the device can sign commits: git signs with ssh-keygen, and
+// the device needs its key. Whether the key is registered at GitHub cannot be seen here.
+func signingCheck(stateDir string) api.Check {
+	c := api.Check{ID: "signing", Required: true}
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		c.Detail = "Install OpenSSH: git signs the commits of the runner with ssh-keygen."
+		return c
+	}
+	pub, err := SigningKey(stateDir)
+	if err != nil {
+		c.Detail = "Create the signing key with `argus-runner signing-key` and register the printed key at GitHub as a signing key."
+		return c
+	}
+	c.OK, c.Version = true, strings.Fields(pub)[0]
+	return c
 }
 
 // loginCheck asks the CLI whether it is logged in. `claude auth status` starts no session

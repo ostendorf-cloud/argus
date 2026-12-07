@@ -161,7 +161,8 @@ func TestInstallScript(t *testing.T) {
 	servicePath := "PATH=" + e.binDir + ":" + filepath.Join(e.home, ".local", "bin") + ":" + systemPath
 	want := "enrol --server https://argus.example --name laptop --slots 2 | token: enrol-secret\n" +
 		"service install | token: none\n" + servicePath + "\n" +
-		"doctor | token: none\n"
+		"doctor | token: none\n" +
+		"signing-key | token: none\n"
 	if got := e.calls(); got != want {
 		t.Fatalf("runner calls = %q, want %q", got, want)
 	}
@@ -185,7 +186,7 @@ func TestInstallScript(t *testing.T) {
 	if err != nil || !strings.Contains(out, "already enrolled") {
 		t.Fatalf("second install: %v\n%s", err, out)
 	}
-	if got := e.calls(); got != "service install | token: none\n"+servicePath+"\ndoctor | token: none\n" {
+	if got := e.calls(); got != "service install | token: none\n"+servicePath+"\ndoctor | token: none\nsigning-key | token: none\n" {
 		t.Fatalf("runner calls of the second run = %q", got)
 	}
 }
@@ -204,7 +205,7 @@ func TestInstallScriptReportsAServiceThatDoesNotStart(t *testing.T) {
 		}
 	}
 	// The device is still checked, so the user sees what is missing.
-	if !strings.HasSuffix(e.calls(), "doctor | token: none\n") {
+	if !strings.HasSuffix(e.calls(), "doctor | token: none\nsigning-key | token: none\n") {
 		t.Fatalf("runner calls = %q", e.calls())
 	}
 }
@@ -236,6 +237,26 @@ func TestInstallScriptDoesNotFollowSymlinks(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(e.binDir, ".argus-runner.*")); len(left) != 0 {
 		t.Fatalf("staging files left: %v", left)
+	}
+}
+
+// A copy that fails leaves no staged file in the bin directory.
+func TestInstallScriptRemovesTheStagedFile(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file, so the copy cannot be made to fail")
+	}
+	e := newInstallEnv(t)
+	unreadable := filepath.Join(e.home, "argus-runner-build")
+	if err := os.WriteFile(unreadable, []byte(fakeRunner), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.run(nil, "--skip-mise", "--skip-claude", "--binary", unreadable)
+	if err == nil {
+		t.Fatalf("install of an unreadable binary succeeded:\n%s", out)
+	}
+	left, _ := os.ReadDir(e.binDir)
+	if len(left) != 0 {
+		t.Fatalf("files left in the bin directory: %v\n%s", left, out)
 	}
 }
 

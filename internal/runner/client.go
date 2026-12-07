@@ -98,14 +98,16 @@ func (c *client) post(ctx context.Context, path string, in, out any) error {
 }
 
 // CollectInventory describes the device. A tool that is not found leaves its version empty.
-func CollectInventory(ctx context.Context, version, claudePath string) api.Inventory {
+func CollectInventory(ctx context.Context, version, claudePath, stateDir string) api.Inventory {
 	inv := api.Inventory{
 		OS:            runtime.GOOS,
 		Arch:          runtime.GOARCH,
 		CPUCores:      runtime.NumCPU(),
 		RunnerVersion: version,
-		Checks:        Doctor(ctx, claudePath),
+		Checks:        Doctor(ctx, claudePath, stateDir),
 	}
+	// An empty key tells the server that the device has none.
+	inv.SigningKey, _ = SigningKey(stateDir)
 	for _, c := range inv.Checks {
 		switch c.ID {
 		case "git":
