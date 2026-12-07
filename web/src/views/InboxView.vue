@@ -2,7 +2,10 @@
 import { computed, ref, watch } from 'vue'
 import { api } from '../api/client'
 import type { Card } from '../api/types'
+import EmptyState from '../components/EmptyState.vue'
 import InboxCard from '../components/InboxCard.vue'
+import PageHeader from '../components/PageHeader.vue'
+import SkeletonList from '../components/SkeletonList.vue'
 import { usePolling } from '../lib/poll'
 import { openCardCount, reportError } from '../state'
 
@@ -47,33 +50,45 @@ function onAnswered(updated: Card): void {
 </script>
 
 <template>
-  <div class="page">
-    <div class="page-head">
-      <h1>Inbox</h1>
-      <label class="row small">
+  <PageHeader title="Inbox" description="Questions and notices that wait for you, oldest first.">
+    <template #actions>
+      <label class="row small toggle">
         <input v-model="showAnswered" type="checkbox" />
         Show answered cards
       </label>
-    </div>
+    </template>
+  </PageHeader>
 
-    <p v-if="cards === null" class="card empty" role="status">Loading the inbox.</p>
+  <div class="page narrow">
+    <SkeletonList v-if="cards === null" :rows="3" tall label="Loading the inbox" />
 
     <template v-else>
-      <p v-if="openCards.length === 0" class="card empty" data-test="empty">
-        The inbox is empty. Nothing waits for you.
-      </p>
-      <InboxCard
-        v-for="card in openCards"
-        :key="card.id"
-        :card="card"
-        @answered="onAnswered"
-      />
+      <EmptyState
+        v-if="openCards.length === 0"
+        icon="inbox"
+        title="The inbox is empty"
+        hint="Nothing waits for you. A card shows up here when a step needs a decision."
+        data-test="empty"
+      >
+        <RouterLink class="btn" to="/work">Look at the work</RouterLink>
+      </EmptyState>
+      <InboxCard v-for="card in openCards" :key="card.id" :card="card" @answered="onAnswered" />
 
       <template v-if="showAnswered">
-        <h2>Answered and withdrawn</h2>
-        <p v-if="closedCards.length === 0" class="card empty">No answered cards yet.</p>
+        <h2 class="section">Answered and withdrawn</h2>
+        <p v-if="closedCards.length === 0" class="muted">No answered cards yet.</p>
         <InboxCard v-for="card in closedCards" :key="card.id" :card="card" />
       </template>
     </template>
   </div>
 </template>
+
+<style scoped>
+.toggle {
+  cursor: pointer;
+}
+
+.section {
+  margin-top: 8px;
+}
+</style>

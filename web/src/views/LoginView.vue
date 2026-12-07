@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import type { AuthConfig } from '../api/types'
+import LogoMark from '../components/LogoMark.vue'
 import { clearErrors, errorMessage } from '../state'
 
 const router = useRouter()
@@ -48,7 +49,7 @@ async function submitToken(): Promise<void> {
 <template>
   <div class="login">
     <div class="card stack">
-      <h1>Argus</h1>
+      <h1 class="brand"><LogoMark :size="30" /> Argus</h1>
 
       <p v-if="config === null && configError === ''" class="muted" role="status">
         Loading the login options.
@@ -99,15 +100,24 @@ async function submitToken(): Promise<void> {
 
 <style scoped>
 .login {
-  min-height: 80vh;
+  min-height: 100dvh;
   display: grid;
   place-items: center;
   padding: 16px;
+  background: var(--bg-side);
 }
 
 .login .card {
   width: min(100%, 360px);
-  padding: 22px;
+  padding: 24px;
+  gap: 16px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 1.35rem;
 }
 
 .or {

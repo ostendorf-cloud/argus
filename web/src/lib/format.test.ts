@@ -6,6 +6,7 @@ import {
   formatRelative,
   formatTokens,
   formatUSD,
+  initials,
   splitLines,
   totalTokens,
 } from './format'
@@ -111,6 +112,16 @@ describe('helpers', () => {
         wall_seconds: 9,
       }),
     ).toBe(4321)
+  })
+
+  it.each([
+    ['Ada Lovelace', '', 'AL'],
+    ['  simon  ', '', 'S'],
+    ['Jean Luc van Picard', '', 'JP'],
+    ['', 'owner@example.org', 'O'],
+    ['', '', '?'],
+  ])('makes initials of "%s" and "%s"', (name, email, expected) => {
+    expect(initials(name, email)).toBe(expected)
   })
 
   it('splits paths, one per line, and drops blanks', () => {

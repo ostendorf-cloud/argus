@@ -2,8 +2,13 @@
 import { ref, watch } from 'vue'
 import { api, type ListState } from '../api/client'
 import type { Repository, WorkItem } from '../api/types'
+import AppIcon from '../components/AppIcon.vue'
+import EmptyState from '../components/EmptyState.vue'
+import ModalDialog from '../components/ModalDialog.vue'
+import PageHeader from '../components/PageHeader.vue'
+import SkeletonList from '../components/SkeletonList.vue'
 import WorkItemForm from '../components/WorkItemForm.vue'
-import { formatCost, formatRelative, formatTokens, totalTokens } from '../lib/format'
+import { formatCost, formatDateTime, formatInt, formatRelative, formatTokens, totalTokens } from '../lib/format'
 import { usePolling } from '../lib/poll'
 import { phaseTone, priorityLabel, statusText } from '../lib/status'
 import { reportError } from '../state'
@@ -35,56 +40,106 @@ function onCreated(): void {
 </script>
 
 <template>
-  <div class="page">
-    <div class="page-head">
-      <h1>Work</h1>
-      <div class="row">
-        <div class="segmented" role="group" aria-label="Filter work items">
-          <button type="button" :aria-pressed="state === 'open'" @click="state = 'open'">Open</button>
-          <button type="button" :aria-pressed="state === 'all'" @click="state = 'all'">All</button>
-        </div>
+  <PageHeader title="Work" description="Every work item and where it stands in the pipeline.">
+    <template #actions>
+      <button type="button" class="btn primary" data-test="add-work-item" @click="formOpen = true">
+        <AppIcon name="plus" :size="18" />
+        Add work item
+      </button>
+    </template>
+  </PageHeader>
+
+  <div class="page wide">
+    <div class="toolbar">
+      <div class="segmented" role="group" aria-label="Filter work items">
+        <button type="button" :aria-pressed="state === 'open'" @click="state = 'open'">Open</button>
+        <button type="button" :aria-pressed="state === 'all'" @click="state = 'all'">All</button>
       </div>
+      <p v-if="items" class="muted small num">
+        {{ items.length }} {{ items.length === 1 ? 'work item' : 'work items' }}
+      </p>
     </div>
 
-    <details class="card" :open="formOpen" @toggle="formOpen = ($event.target as HTMLDetailsElement).open">
-      <summary>Add work item</summary>
-      <p v-if="repositories.length === 0" class="muted">
-        Connect a repository first, under <RouterLink to="/repositories">Repositories</RouterLink>.
-      </p>
-      <WorkItemForm v-else :repositories="repositories" @created="onCreated" />
-    </details>
+    <SkeletonList v-if="items === null" :rows="6" label="Loading work items" />
 
-    <p v-if="items === null" class="card empty" role="status">Loading work items.</p>
-    <p v-else-if="items.length === 0" class="card empty">
-      {{ state === 'open' ? 'No open work items.' : 'No work items yet.' }}
-    </p>
+    <EmptyState
+      v-else-if="items.length === 0"
+      icon="work"
+      :title="state === 'open' ? 'No open work items' : 'No work items yet'"
+      hint="Add a work item with a plan, and Argus implements, reviews and merges it."
+    >
+      <button type="button" class="btn primary" @click="formOpen = true">Add work item</button>
+    </EmptyState>
 
-    <ul v-else class="rows">
-      <li v-for="item in items" :key="item.id">
-        <div class="row spread">
-          <RouterLink class="title" :to="`/work/${item.id}`">{{ item.title }}</RouterLink>
-          <span class="row">
-            <span v-if="item.paused" class="badge warn">Paused</span>
-            <span class="badge" :class="phaseTone(item.phase)">{{ statusText(item) }}</span>
-          </span>
-        </div>
-        <div class="meta">
-          <span>{{ item.repository_name }}</span>
-          <span v-if="item.priority !== 1">{{ priorityLabel(item.priority) }} priority</span>
-          <span class="num">{{ item.rework_rounds }} rework {{ item.rework_rounds === 1 ? 'round' : 'rounds' }}</span>
-          <span class="num">{{ formatCost(item.usage.estimated_cost_usd) }}</span>
-          <span class="num">{{ formatTokens(totalTokens(item.usage)) }} tokens</span>
-          <a v-if="item.pr_url" :href="item.pr_url" target="_blank" rel="noopener noreferrer"
-            >Pull request #{{ item.pr_number }}</a
-          >
-          <span v-else>No pull request yet</span>
-          <span>created {{ formatRelative(item.created_at) }}</span>
-        </div>
-      </li>
-    </ul>
+    <div v-else class="table-card">
+      <table class="data">
+        <thead>
+          <tr>
+            <th scope="col">Work item</th>
+            <th scope="col" class="fit">Status</th>
+            <th scope="col" class="fit right">Rework</th>
+            <th scope="col" class="fit right">Cost</th>
+            <th scope="col" class="fit right">Tokens</th>
+            <th scope="col" class="fit">Pull request</th>
+            <th scope="col" class="fit">Created</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in items" :key="item.id">
+            <th scope="row">
+              <RouterLink class="primary" :to="`/work/${item.id}`">{{ item.title }}</RouterLink>
+              <span class="sub">
+                {{ item.repository_name
+                }}<template v-if="item.priority !== 1">, {{ priorityLabel(item.priority).toLowerCase() }} priority</template>
+              </span>
+            </th>
+            <td data-label="Status">
+              <span class="row status">
+                <span class="badge" :class="phaseTone(item.phase)">{{ statusText(item) }}</span>
+                <span v-if="item.paused" class="badge warn">Paused</span>
+              </span>
+            </td>
+            <td data-label="Rework rounds" class="right num">{{ item.rework_rounds }}</td>
+            <td data-label="Cost" class="right num nowrap">{{ formatCost(item.usage.estimated_cost_usd) }}</td>
+            <td data-label="Tokens" class="right num" :title="`${formatInt(totalTokens(item.usage))} tokens`">
+              {{ formatTokens(totalTokens(item.usage)) }}
+            </td>
+            <td data-label="Pull request" class="nowrap">
+              <a v-if="item.pr_url" :href="item.pr_url" target="_blank" rel="noopener noreferrer">#{{ item.pr_number }}</a>
+              <span v-else class="muted">None yet</span>
+            </td>
+            <td data-label="Created" class="nowrap muted" :title="formatDateTime(item.created_at)">
+              {{ formatRelative(item.created_at) }}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
 
     <p v-if="state === 'all' && items && items.length >= 200" class="muted small">
       The list shows the newest 200 work items.
     </p>
   </div>
+
+  <ModalDialog :open="formOpen" label="Add work item" @close="formOpen = false">
+    <div v-if="repositories.length === 0" class="stack">
+      <p>A work item belongs to a repository, and none is connected yet.</p>
+      <div><RouterLink class="btn primary" to="/repositories">Connect a repository</RouterLink></div>
+    </div>
+    <WorkItemForm v-else :repositories="repositories" @created="onCreated" />
+  </ModalDialog>
 </template>
+
+<style scoped>
+.status {
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+/* In the stacked layout of a narrow screen two badges may wrap. */
+@container (max-width: 760px) {
+  .status {
+    flex-wrap: wrap;
+  }
+}
+</style>

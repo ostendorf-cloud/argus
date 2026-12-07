@@ -1,17 +1,26 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
-import AppHeader from './components/AppHeader.vue'
+import AppShell from './components/AppShell.vue'
 import ErrorBanner from './components/ErrorBanner.vue'
 
 const route = useRoute()
-const showHeader = computed(() => route.name !== undefined && route.name !== 'login')
+// Until the router has resolved the first route nothing is shown, so the shell does not
+// start polling on the login page.
+const ready = computed(() => route.name !== undefined)
+const bare = computed(() => route.name === 'login')
 </script>
 
 <template>
-  <AppHeader v-if="showHeader" />
-  <ErrorBanner />
-  <main>
-    <RouterView />
-  </main>
+  <template v-if="ready">
+    <template v-if="bare">
+      <ErrorBanner />
+      <main>
+        <RouterView />
+      </main>
+    </template>
+    <AppShell v-else>
+      <RouterView />
+    </AppShell>
+  </template>
 </template>

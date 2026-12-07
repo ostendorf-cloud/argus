@@ -181,7 +181,7 @@ const activeTotal = computed(() => (active.value === null ? 0 : (totals.value[ac
           <strong>{{ activeItem.title }}</strong>
           <template v-if="series.length > 1">
             <span v-for="(entry, index) in series" :key="entry.name" class="pair">
-              <span class="swatch" :style="{ background: entry.color }"></span>
+              <span class="swatch" :class="`s${index + 1}`"></span>
               {{ entry.name }} <span class="num">{{ formatValue(activeItem.values[index] ?? 0) }}</span>
             </span>
             <span class="pair">total <span class="num">{{ formatValue(activeTotal) }}</span></span>
@@ -253,13 +253,6 @@ svg {
   align-items: center;
   gap: 5px;
   white-space: nowrap;
-}
-
-.swatch {
-  width: 10px;
-  height: 10px;
-  border-radius: 2px;
-  flex: none;
 }
 
 .none {

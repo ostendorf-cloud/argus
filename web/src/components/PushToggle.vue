@@ -60,6 +60,10 @@ async function toggle(): Promise<void> {
 
 <style scoped>
 .push {
-  gap: 6px;
+  gap: 8px;
+}
+
+.push .btn {
+  justify-self: start;
 }
 </style>

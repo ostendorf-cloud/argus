@@ -4,6 +4,9 @@ import { api } from '../api/client'
 import type { Usage, UsageBucket, UsageReport } from '../api/types'
 import BarChart, { type BarItem, type BarSeries } from '../components/charts/BarChart.vue'
 import HBarList, { type HBarItem } from '../components/charts/HBarList.vue'
+import EmptyState from '../components/EmptyState.vue'
+import PageHeader from '../components/PageHeader.vue'
+import SkeletonList from '../components/SkeletonList.vue'
 import {
   formatCost,
   formatDateTime,
@@ -158,9 +161,8 @@ const byWorkItem = computed(() =>
 </script>
 
 <template>
-  <div class="page">
-    <div class="page-head">
-      <h1>Usage</h1>
+  <PageHeader title="Usage" description="Tokens and estimated cost, measured per run.">
+    <template #actions>
       <div class="segmented" role="group" aria-label="Range in days">
         <button
           v-for="range in ranges"
@@ -172,9 +174,20 @@ const byWorkItem = computed(() =>
           {{ range }} d
         </button>
       </div>
-    </div>
+    </template>
+  </PageHeader>
 
-    <p v-if="report === null" class="card empty" role="status">Loading usage.</p>
+  <div class="page wide usage">
+    <SkeletonList v-if="report === null" :rows="4" tall label="Loading usage" />
+
+    <EmptyState
+      v-else-if="totals.runs === 0 && contextRuns.length === 0"
+      icon="usage"
+      title="No run in this range"
+      hint="Usage shows up here as soon as a step has run."
+    >
+      <RouterLink class="btn" to="/work">Look at the work</RouterLink>
+    </EmptyState>
 
     <template v-else>
       <dl class="tiles">
@@ -191,8 +204,8 @@ const byWorkItem = computed(() =>
         <div class="row spread">
           <h2 id="tokens-heading">Tokens per day</h2>
           <ul class="legend" aria-label="Token kinds">
-            <li v-for="entry in tokenSeries" :key="entry.name">
-              <span class="swatch" :style="{ background: entry.color }"></span>{{ entry.name }}
+            <li v-for="(entry, index) in tokenSeries" :key="entry.name">
+              <span class="swatch" :class="`s${index + 1}`"></span>{{ entry.name }}
             </li>
           </ul>
         </div>
@@ -264,7 +277,7 @@ const byWorkItem = computed(() =>
         />
       </section>
 
-      <div class="page-head">
+      <div class="toolbar where">
         <h2>Where it goes</h2>
         <div class="segmented" role="group" aria-label="Measure for the rankings">
           <button type="button" :aria-pressed="metric === 'cost'" @click="metric = 'cost'">Cost</button>
@@ -297,9 +310,26 @@ const byWorkItem = computed(() =>
 <style scoped>
 .tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 124px), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   margin: 0;
+}
+
+/* Eight tiles: two, four or eight in a row, never seven and one. */
+.usage {
+  container-type: inline-size;
+}
+
+@container (min-width: 620px) {
+  .tiles {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 1180px) {
+  .tiles {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
 }
 
 .tiles .card {
@@ -334,11 +364,8 @@ const byWorkItem = computed(() =>
   gap: 6px;
 }
 
-.swatch {
-  width: 10px;
-  height: 10px;
-  border-radius: 2px;
-  flex: none;
+.where {
+  margin-top: 8px;
 }
 
 .rankings {

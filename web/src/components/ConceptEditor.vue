@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../api/client'
 import { formatDateTime } from '../lib/format'
 import { reportError } from '../state'
 import MarkdownText from './MarkdownText.vue'
 
 const props = defineProps<{ repositoryId: string }>()
-const emit = defineEmits<{ saved: [] }>()
+const emit = defineEmits<{ saved: []; dirty: [value: boolean] }>()
 
 const text = ref('')
 const savedText = ref('')
@@ -17,6 +17,9 @@ const mode = ref<'edit' | 'preview'>('edit')
 
 const dirty = computed(() => text.value !== savedText.value)
 const fieldId = computed(() => `concept-${props.repositoryId}`)
+
+// The view around the editor asks before it throws unsaved text away.
+watch(dirty, (value) => emit('dirty', value))
 
 async function load(): Promise<void> {
   try {
@@ -98,6 +101,11 @@ async function save(): Promise<void> {
   grid-template-columns: 1fr 1fr;
   gap: var(--gap);
   align-items: stretch;
+}
+
+/* The label takes its own height, the box below it the rest, in both panes alike. */
+.panes .field {
+  grid-template-rows: auto 1fr;
 }
 
 .pane-edit textarea {
