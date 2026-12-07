@@ -22,6 +22,10 @@ type prJSON struct {
 	Head     struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
+		// Repo is null when the head repository, a fork, was deleted.
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
@@ -60,7 +64,8 @@ func (c *Client) FindPR(ctx context.Context, repo, branch string) (PR, bool, err
 	}
 	for _, p := range list {
 		// GitHub ignores a head filter it cannot parse, so the branch is checked again here.
-		if p.Head.Ref == branch {
+		// The head must live in the repository itself: a fork may carry the same branch name.
+		if p.Head.Ref == branch && p.Head.Repo != nil && strings.EqualFold(p.Head.Repo.FullName, repo) {
 			return p.pr(), true, nil
 		}
 	}

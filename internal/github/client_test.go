@@ -160,7 +160,7 @@ func TestTokenMode(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	c.now = func() time.Time { return now }
 
-	tok, err := c.RepoToken(context.Background(), testRepo)
+	tok, err := c.RepoToken(context.Background(), testRepo, false)
 	if err != nil {
 		t.Fatalf("RepoToken: %v", err)
 	}
@@ -356,7 +356,7 @@ func TestAppModeRepoToken(t *testing.T) {
 	for name, keyPEM := range map[string][]byte{"PKCS#1": pkcs1, "PKCS#8": pkcs8} {
 		t.Run(name, func(t *testing.T) {
 			f, c := newFakeApp(t, keyPEM, key)
-			tok, err := c.RepoToken(context.Background(), testRepo)
+			tok, err := c.RepoToken(context.Background(), testRepo, true)
 			if err != nil {
 				t.Fatalf("RepoToken: %v", err)
 			}
@@ -376,9 +376,14 @@ func TestAppModeRepoToken(t *testing.T) {
 			}
 
 			// A second repository token is a new one, the installation lookup is cached.
-			tok2, err := c.RepoToken(context.Background(), testRepo)
+			// Without write it may only read, as a review needs.
+			tok2, err := c.RepoToken(context.Background(), testRepo, false)
 			if err != nil {
 				t.Fatalf("second RepoToken: %v", err)
+			}
+			perms, _ = f.bodies[1]["permissions"].(map[string]any)
+			if len(perms) != 1 || perms["contents"] != "read" {
+				t.Errorf("read permissions = %v, want contents read only", f.bodies[1]["permissions"])
 			}
 			if tok2.Value == tok.Value {
 				t.Errorf("second RepoToken reused %q", tok.Value)
@@ -478,7 +483,7 @@ func TestAppModeRejectedTokenIsDropped(t *testing.T) {
 func TestAppModeNotInstalled(t *testing.T) {
 	key, pkcs1, _ := testKey(t)
 	_, c := newFakeApp(t, pkcs1, key)
-	_, err := c.RepoToken(context.Background(), "octo/other")
+	_, err := c.RepoToken(context.Background(), "octo/other", true)
 	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("RepoToken without installation: error = %v, want ErrNotFound", err)
 	}
@@ -495,8 +500,15 @@ func TestFindPR(t *testing.T) {
 		case "octo:feat/x":
 			writeJSON(t, w, 200, []map[string]any{{
 				"number": 3, "node_id": "PR_3", "html_url": "u3", "state": "open", "draft": true,
-				"head": map[string]any{"ref": "feat/x", "sha": "s3"}, "base": map[string]any{"ref": "main"},
+				"head": map[string]any{"ref": "feat/x", "sha": "s3", "repo": map[string]any{"full_name": "Octo/Widget"}},
+				"base": map[string]any{"ref": "main"},
 			}})
+		case "octo:forked":
+			// The same branch name in a fork, and in a fork that was deleted.
+			writeJSON(t, w, 200, []map[string]any{
+				{"number": 4, "head": map[string]any{"ref": "forked", "sha": "s4", "repo": map[string]any{"full_name": "evil/widget"}}},
+				{"number": 5, "head": map[string]any{"ref": "forked", "sha": "s5", "repo": nil}},
+			})
 		case "octo:unfiltered":
 			// GitHub answers with every open pull request when it ignores the filter.
 			writeJSON(t, w, 200, []map[string]any{{"number": 9, "head": map[string]any{"ref": "other"}}})
@@ -512,7 +524,7 @@ func TestFindPR(t *testing.T) {
 	if err != nil || !found || pr != want {
 		t.Errorf("FindPR = %+v, %v, %v, want %+v", pr, found, err, want)
 	}
-	for _, branch := range []string{"none", "unfiltered"} {
+	for _, branch := range []string{"none", "unfiltered", "forked"} {
 		if pr, found, err := c.FindPR(ctx, testRepo, branch); err != nil || found {
 			t.Errorf("FindPR(%s) = %+v, %v, %v, want not found", branch, pr, found, err)
 		}

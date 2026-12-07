@@ -2,12 +2,14 @@
 //
 // The server calls these methods of *Client. repo is always "owner/repo".
 //
-//	RepoToken(ctx, repo) (Token, error)
-//	    A short lived token for git fetch and push of this one repository, for the runner.
-//	    App mode: an installation token limited to the repository with contents write.
-//	    Token mode: the configured token.
+//	RepoToken(ctx, repo, write) (Token, error)
+//	    A short lived token for git on this one repository, for the runner. With write it
+//	    allows fetch and push, without only fetch.
+//	    App mode: an installation token limited to the repository with contents write or read.
+//	    Token mode: the configured token, which cannot be narrowed.
 //	FindPR(ctx, repo, branch) (PR, bool, error)
-//	    The open pull request whose head is branch, if any.
+//	    The open pull request whose head is branch of the repository itself, if any.
+//	    A pull request from a fork never counts.
 //	CreateDraftPR(ctx, repo, head, base, title, body) (PR, error)
 //	GetPR(ctx, repo, number) (PR, error)
 //	Diff(ctx, repo, number) (string, error)

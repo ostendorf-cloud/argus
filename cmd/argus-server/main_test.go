@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +63,50 @@ func TestLoadConfigReadsEverything(t *testing.T) {
 	if s.Tick != 5*time.Second || s.Lease != 2*time.Minute || s.MaxWallTime != time.Hour || s.CIGrace != 30*time.Second ||
 		s.ModelImplement != "a" || s.ModelReview != "b" {
 		t.Fatalf("server config = %+v", s)
+	}
+}
+
+func TestHTTPClientsBoundRedirectsAndTime(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("a request with Authorization %q reached another host", r.Header.Get("Authorization"))
+	}))
+	defer other.Close()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/away", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusFound) })
+	mux.HandleFunc("/moved", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/here", http.StatusMovedPermanently) })
+	mux.HandleFunc("/here", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	get := func(c *http.Client, path string) (int, error) {
+		req, err := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer secret")
+		resp, err := c.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		return resp.StatusCode, nil
+	}
+
+	gh := githubHTTPClient()
+	if status, err := get(gh, "/moved"); err != nil || status != http.StatusNoContent {
+		t.Errorf("GitHub client, redirect on the same host: %d, %v", status, err)
+	}
+	if _, err := get(gh, "/away"); err == nil || !strings.Contains(err.Error(), "redirect refused") {
+		t.Errorf("GitHub client, redirect to another host: err = %v, want a refusal", err)
+	}
+	push := pushHTTPClient()
+	for path, want := range map[string]int{"/moved": http.StatusMovedPermanently, "/away": http.StatusFound} {
+		if status, err := get(push, path); err != nil || status != want {
+			t.Errorf("push client on %s: %d, %v, want the redirect itself", path, status, err)
+		}
+	}
+	if gh.Timeout != 30*time.Second || push.Timeout <= 0 {
+		t.Errorf("timeouts: GitHub %s, push %s", gh.Timeout, push.Timeout)
 	}
 }
 

@@ -25,7 +25,7 @@ const maxBody = 1 << 20
 // GitHub is what the server needs from GitHub. *github.Client implements it.
 // repo is always "owner/repo".
 type GitHub interface {
-	RepoToken(ctx context.Context, repo string) (github.Token, error)
+	RepoToken(ctx context.Context, repo string, write bool) (github.Token, error)
 	FindPR(ctx context.Context, repo, branch string) (github.PR, bool, error)
 	CreateDraftPR(ctx context.Context, repo, head, base, title, body string) (github.PR, error)
 	GetPR(ctx context.Context, repo string, number int) (github.PR, error)
@@ -93,7 +93,22 @@ type Server struct {
 	log   *slog.Logger
 	// assignMu serialises the assignment of work items to devices.
 	assignMu sync.Mutex
+	// replays remembers the signatures of the runner requests the server accepted.
+	replays replayGuard
+	// background tracks the web push deliveries, which outlive their request.
+	background sync.WaitGroup
+
+	// The rest is the memory of the reconcile loop. Only Tick touches it, and a restart
+	// that empties it costs one more pass.
+	// greenSeen maps a work item to the head commit CI was green for in the pass before.
+	greenSeen map[string]string
+	// failingSince maps a work item to the time its GitHub calls started to fail.
+	failingSince map[string]time.Time
 }
+
+// Wait blocks until every background delivery has ended. Call it after the HTTP server
+// and the loop have stopped.
+func (s *Server) Wait() { s.background.Wait() }
 
 // New returns a server. It starts nothing: serve Handler and call Run.
 func New(cfg Config, d Deps) *Server {
@@ -104,7 +119,8 @@ func New(cfg Config, d Deps) *Server {
 		d.Log = slog.Default()
 	}
 	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
-	return &Server{cfg: cfg, store: d.Store, gh: d.GitHub, push: d.Push, auth: d.Auth, web: d.Web, now: d.Now, log: d.Log}
+	return &Server{cfg: cfg, store: d.Store, gh: d.GitHub, push: d.Push, auth: d.Auth, web: d.Web, now: d.Now, log: d.Log,
+		greenSeen: map[string]string{}, failingSince: map[string]time.Time{}}
 }
 
 // Handler returns the routes of the server.

@@ -185,10 +185,12 @@ func (c *Client) dropToken(r repoRef, token string) {
 	}
 }
 
-// RepoToken returns a short lived token for git fetch and push of the one repository.
-// App mode: a new installation token limited to the repository with contents write.
-// Token mode: the configured token with an ExpiresAt one hour ahead.
-func (c *Client) RepoToken(ctx context.Context, repo string) (Token, error) {
+// RepoToken returns a short lived token for git on the one repository: fetch and push with
+// write, fetch only without.
+// App mode: a new installation token limited to the repository with contents write or read.
+// Token mode: the configured token with an ExpiresAt one hour ahead. It cannot be narrowed,
+// so write changes nothing there.
+func (c *Client) RepoToken(ctx context.Context, repo string, write bool) (Token, error) {
 	r, err := parseRepo(repo)
 	if err != nil {
 		return Token{}, err
@@ -196,12 +198,16 @@ func (c *Client) RepoToken(ctx context.Context, repo string) (Token, error) {
 	if c.app == nil {
 		return Token{Value: c.cfg.Token, ExpiresAt: c.now().Add(staticTokenLifetime)}, nil
 	}
+	contents := "read"
+	if write {
+		contents = "write"
+	}
 	inst := c.installationOf(r)
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
 	tok, err := c.createToken(ctx, inst, r, map[string]any{
 		"repositories": []string{r.name},
-		"permissions":  map[string]string{"contents": "write"},
+		"permissions":  map[string]string{"contents": contents},
 	})
 	if err != nil {
 		return Token{}, fmt.Errorf("repo token for %s: %w", repo, err)

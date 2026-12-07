@@ -94,7 +94,8 @@ type fakeGitHub struct {
 	ci    map[string]github.CIResult // commit -> result, missing means no check at all
 	diff  string
 
-	tokenErr, ciErr, diffErr, readyErr, rerunErr, mergeErr error
+	// prErr fails every read of a pull request.
+	tokenErr, prErr, ciErr, diffErr, readyErr, rerunErr, mergeErr error
 	reruns                                                 []string
 }
 
@@ -126,15 +127,30 @@ func (f *fakeGitHub) pr(number int) github.PR {
 	return *f.prs[number]
 }
 
-func (f *fakeGitHub) RepoToken(context.Context, string) (github.Token, error) {
+// RepoToken hands out "git-token-write" or "git-token-read".
+func (f *fakeGitHub) RepoToken(_ context.Context, _ string, write bool) (github.Token, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return github.Token{Value: "git-token", ExpiresAt: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, f.tokenErr
+	value := "git-token-read"
+	if write {
+		value = "git-token-write"
+	}
+	return github.Token{Value: value, ExpiresAt: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, f.tokenErr
+}
+
+// set changes the fake under its lock.
+func (f *fakeGitHub) set(change func(f *fakeGitHub)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change(f)
 }
 
 func (f *fakeGitHub) FindPR(_ context.Context, _, branch string) (github.PR, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.prErr != nil {
+		return github.PR{}, false, f.prErr
+	}
 	for _, pr := range f.prs {
 		if pr.Head == branch && pr.State == "open" {
 			return *pr, true, nil
@@ -154,6 +170,9 @@ func (f *fakeGitHub) CreateDraftPR(_ context.Context, _, head, base, _, _ string
 func (f *fakeGitHub) GetPR(_ context.Context, _ string, number int) (github.PR, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.prErr != nil {
+		return github.PR{}, f.prErr
+	}
 	pr, ok := f.prs[number]
 	if !ok {
 		return github.PR{}, github.ErrNotFound
@@ -309,7 +328,11 @@ func newEnvWithWeb(t *testing.T, web fs.FS) *env {
 	}, Deps{Store: st, GitHub: e.gh, Push: e.push, Auth: login, Web: web, Now: e.clock.Now,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	ts := httptest.NewServer(e.srv.Handler())
-	t.Cleanup(ts.Close)
+	// The pool closes after the server and its background deliveries are done.
+	t.Cleanup(func() {
+		ts.Close()
+		e.srv.Wait()
+	})
 	e.url = ts.URL
 
 	jar, err := cookiejar.New(nil)
@@ -378,9 +401,11 @@ func (e *env) must(want int, method, path string, body, out any) {
 	}
 }
 
-// runner calls the runner protocol signed by the device.
+// runner calls the runner protocol signed by the device. The clock moves one second
+// first, as a signature is only good once and its time has a resolution of a second.
 func (e *env) runner(d device, path string, body, out any) int {
 	e.t.Helper()
+	e.clock.Add(time.Second)
 	return e.call(e.anon, http.MethodPost, path, body, out, func(r *http.Request, raw []byte) {
 		api.Sign(r, d.id, d.key, raw, e.clock.Now())
 	})
@@ -490,13 +515,20 @@ func audited(d api.WorkItemDetail, event, part string) int {
 
 func (e *env) tick() { e.srv.Tick(context.Background()) }
 
+// ticks runs n passes of the loop. A green CI result counts on its second pass.
+func (e *env) ticks(n int) {
+	for range n {
+		e.tick()
+	}
+}
+
 // toReview drives a new item to a review job on commit sha: implement, green CI, pre-checks.
 func (e *env) toReview(d device, title, sha string) (api.WorkItem, api.Job) {
 	e.t.Helper()
 	item := e.newItem(title)
 	e.implemented(d, e.job(d), sha)
 	e.gh.setCI(sha, github.CIResult{State: github.CIGreen})
-	e.tick()
+	e.ticks(2)
 	e.state(item.ID, "ready", "review")
 	return item, e.job(d)
 }

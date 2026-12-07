@@ -28,7 +28,46 @@ const enrolmentTokenLife = time.Hour
 // maxSlots is the largest number of parallel sessions the owner can give a device.
 const maxSlots = 64
 
-var repositoryName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$`)
+// namePart is one half of "owner/repo": letters, digits, "-", "_" and ".", no leading dash.
+var namePart = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]*$`)
+
+// validRepositoryName reports whether name is "owner/repo". The name ends up in URLs and
+// in git commands on the devices, so nothing else passes.
+func validRepositoryName(name string) bool {
+	owner, repo, ok := strings.Cut(name, "/")
+	if !ok {
+		return false
+	}
+	for _, part := range []string{owner, repo} {
+		if !namePart.MatchString(part) || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// validBranch reports whether name is a branch name git accepts, after git-check-ref-format,
+// and that cannot pass as an option of a git command.
+func validBranch(name string) bool {
+	if name == "" || len(name) > 255 || name == "@" ||
+		strings.HasPrefix(name, "-") || strings.HasPrefix(name, "/") ||
+		strings.HasSuffix(name, "/") || strings.HasSuffix(name, ".") || strings.HasSuffix(name, ".lock") ||
+		strings.Contains(name, "..") || strings.Contains(name, "//") || strings.Contains(name, "@{") ||
+		strings.ContainsAny(name, " ~^:?*[\\") {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
+}
 
 func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/me", s.me)
@@ -176,9 +215,12 @@ func (s *Server) createRepository(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	req.DefaultBranch = strings.TrimSpace(req.DefaultBranch)
-	if !repositoryName.MatchString(req.Name) {
+	if !validRepositoryName(req.Name) {
 		writeError(w, http.StatusBadRequest, "name must be owner/repo")
+		return
+	}
+	if req.DefaultBranch != "" && !validBranch(req.DefaultBranch) {
+		writeError(w, http.StatusBadRequest, "default_branch is not a valid branch name")
 		return
 	}
 	id, err := s.store.CreateRepository(r.Context(), req.Name)
@@ -202,12 +244,11 @@ func (s *Server) patchRepository(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	if req.DefaultBranch != nil {
-		branch := strings.TrimSpace(*req.DefaultBranch)
-		if branch == "" {
-			writeError(w, http.StatusBadRequest, "default_branch must not be empty")
+		if !validBranch(*req.DefaultBranch) {
+			writeError(w, http.StatusBadRequest, "default_branch is not a valid branch name")
 			return
 		}
-		if err := s.store.SetRepositoryDefaultBranch(r.Context(), id, branch); err != nil {
+		if err := s.store.SetRepositoryDefaultBranch(r.Context(), id, *req.DefaultBranch); err != nil {
 			s.fail(w, r, err)
 			return
 		}

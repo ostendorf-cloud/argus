@@ -5,24 +5,67 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/scheduler"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
-// pollWaitSeconds is how long a runner without a job waits before it polls again.
-const pollWaitSeconds = 10
+const (
+	// pollWaitSeconds is how long a runner without a job waits before it polls again.
+	pollWaitSeconds = 10
+	// tokenTimeout bounds the mint of a git token inside a runner request.
+	tokenTimeout = 15 * time.Second
+	// finishTimeout bounds the work of a finish after the runner may be gone.
+	finishTimeout = 30 * time.Second
+)
+
+// replayGuard remembers the signatures of accepted runner requests, so a recorded request
+// cannot be sent again while its signature time is still inside the allowed clock skew.
+// It lives in memory: after a restart a signature of the last minutes works once more.
+type replayGuard struct {
+	mu     sync.Mutex
+	seen   map[string]time.Time // device id and signature -> when the entry may go
+	pruned time.Time
+}
+
+// fresh records the signature and reports whether it is new.
+func (g *replayGuard) fresh(deviceID, signature string, now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.seen == nil {
+		g.seen = map[string]time.Time{}
+	}
+	if now.Sub(g.pruned) >= time.Minute {
+		for k, until := range g.seen {
+			if !now.Before(until) {
+				delete(g.seen, k)
+			}
+		}
+		g.pruned = now
+	}
+	key := deviceID + "\n" + signature
+	if until, ok := g.seen[key]; ok && now.Before(until) {
+		return false
+	}
+	// A signature is valid from one skew before to one skew after its time.
+	g.seen[key] = now.Add(2 * api.MaxClockSkew)
+	return true
+}
 
 // signedHandler handles a request of a device whose signature is proven.
 type signedHandler func(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo, body []byte)
 
 // signed verifies the device signature over the body before it calls next.
-// A bad signature answers 401, a revoked device 403.
+// A bad or repeated signature answers 401, a revoked device 403.
 func (s *Server) signed(next signedHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -39,8 +82,13 @@ func (s *Server) signed(next signedHandler) http.HandlerFunc {
 			s.fail(w, r, err)
 			return
 		}
-		if err := api.Verify(r, ed25519.PublicKey(dev.PublicKey), body, s.now()); err != nil {
+		now := s.now()
+		if err := api.Verify(r, ed25519.PublicKey(dev.PublicKey), body, now); err != nil {
 			writeError(w, http.StatusUnauthorized, err.Error())
+			return
+		}
+		if !s.replays.fresh(dev.ID, r.Header.Get(api.HeaderSignature), now) {
+			writeError(w, http.StatusUnauthorized, "signature was used before, sign the request again")
 			return
 		}
 		if dev.Revoked {
@@ -119,7 +167,7 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request, dev store.DeviceIn
 	}
 	job, err := s.nextJob(ctx, dev.ID)
 	if err != nil {
-		// The runner polls again. A step that could not start is back in the queue.
+		// The runner polls again. A step that could not start is still in the queue.
 		s.log.Warn("no job handed out", "device", dev.ID, "error", err)
 	}
 	resp := api.PollResponse{Job: job}
@@ -130,34 +178,62 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request, dev store.DeviceIn
 }
 
 // nextJob starts the first step the scheduler gives to the device and builds its job.
-// It returns nil when there is nothing to do.
+// It returns nil when there is nothing to do. One mutex makes the read of the queue and
+// the start of the step one unit, as scheduler.Assign demands.
 func (s *Server) nextJob(ctx context.Context, deviceID string) (*api.Job, error) {
-	run, err := s.assign(ctx, deviceID)
-	if err != nil || run == nil {
+	s.assignMu.Lock()
+	defer s.assignMu.Unlock()
+
+	a, err := s.assignment(ctx, deviceID)
+	if err != nil || a == nil {
 		return nil, err
 	}
-	job, err := s.buildJob(ctx, *run)
+	item, err := s.store.GetWorkItemInfo(ctx, a.WorkItemID)
+	if err != nil {
+		return nil, err
+	}
+	repo, err := s.store.GetRepository(ctx, item.RepositoryID)
+	if err != nil {
+		return nil, err
+	}
+	// The token comes before the run: while GitHub is down no step starts, and no item
+	// burns an attempt. Only a session that pushes gets a token that can write.
+	tokenCtx, cancel := context.WithTimeout(ctx, tokenTimeout)
+	token, err := s.gh.RepoToken(tokenCtx, repo.Name, a.Step != core.StepReview)
+	cancel()
+	if err != nil {
+		return nil, fmt.Errorf("no git token for %s: %w", repo.Name, err)
+	}
+
+	run, err := s.store.CreateRun(ctx, item.ID, a.Step, deviceID, "", s.cfg.Lease)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventStepStarted, Time: s.now()}); err != nil {
+		reason := "step did not start: " + err.Error()
+		if ferr := s.store.FinishRunWith(ctx, run.ID, store.RunCancelled, store.RunOutcome{Error: reason}); ferr != nil {
+			s.log.Error("finish run", "run", run.ID, "error", ferr)
+		}
+		return nil, err
+	}
+	job, err := s.buildJob(ctx, run, item, repo, token)
 	if err != nil {
 		// The item is running already. It must not stay there without a run.
 		reason := "job could not be built: " + err.Error()
 		if ferr := s.store.FinishRunWith(ctx, run.ID, store.RunFailed, store.RunOutcome{Error: reason}); ferr != nil {
 			s.log.Error("finish run", "run", run.ID, "error", ferr)
 		}
-		if _, aerr := s.apply(ctx, run.WorkItemID, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: reason}); aerr != nil {
-			s.log.Error("apply step_failed", "work_item", run.WorkItemID, "error", aerr)
+		if _, aerr := s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: reason}); aerr != nil {
+			s.log.Error("apply step_failed", "work_item", item.ID, "error", aerr)
 		}
 		return nil, err
 	}
 	return job, nil
 }
 
-// assign asks the scheduler what starts now, creates the run for the first assignment of
-// the device and marks the step started. One mutex makes the read of the queue and the
-// start of the step one unit, as scheduler.Assign demands.
-func (s *Server) assign(ctx context.Context, deviceID string) (*store.Run, error) {
-	s.assignMu.Lock()
-	defer s.assignMu.Unlock()
-
+// assignment asks the scheduler what starts now and returns the first step it gives to
+// the device, or nil.
+func (s *Server) assignment(ctx context.Context, deviceID string) (*scheduler.Assignment, error) {
 	items, err := s.store.ListOpenWorkItems(ctx)
 	if err != nil {
 		return nil, err
@@ -183,37 +259,18 @@ func (s *Server) assign(ctx context.Context, deviceID string) (*store.Run, error
 		devices[i].Repositories = all
 	}
 	for _, a := range scheduler.Assign(items, devices, pauses) {
-		if a.DeviceID != deviceID {
-			continue
+		if a.DeviceID == deviceID {
+			return &a, nil
 		}
-		run, err := s.store.CreateRun(ctx, a.WorkItemID, a.Step, deviceID, "", s.cfg.Lease)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := s.apply(ctx, a.WorkItemID, scheduler.Event{Kind: scheduler.EventStepStarted, Time: s.now()}); err != nil {
-			reason := "step did not start: " + err.Error()
-			if ferr := s.store.FinishRunWith(ctx, run.ID, store.RunCancelled, store.RunOutcome{Error: reason}); ferr != nil {
-				s.log.Error("finish run", "run", run.ID, "error", ferr)
-			}
-			return nil, err
-		}
-		return &run, nil
 	}
 	return nil, nil
 }
 
-// buildJob collects everything the runner needs for the run.
-func (s *Server) buildJob(ctx context.Context, run store.Run) (*api.Job, error) {
-	item, err := s.store.GetWorkItemInfo(ctx, run.WorkItemID)
-	if err != nil {
-		return nil, err
-	}
-	repo, err := s.store.GetRepository(ctx, item.RepositoryID)
-	if err != nil {
-		return nil, err
-	}
+// buildJob collects everything the runner needs for the run. item is the state before the
+// step started, which changes nothing a job reads.
+func (s *Server) buildJob(ctx context.Context, run store.Run, item store.WorkItemInfo, repo store.Repository, token github.Token) (*api.Job, error) {
 	if item.Branch == "" {
-		item.Branch = "argus/" + item.ID[:min(8, len(item.ID))]
+		item.Branch = "argus/" + item.ID
 		if err := s.store.SetBranch(ctx, item.ID, item.Branch); err != nil {
 			return nil, err
 		}
@@ -228,10 +285,6 @@ func (s *Server) buildJob(ctx context.Context, run store.Run) (*api.Job, error) 
 	}
 	if err := s.store.SetRunModel(ctx, run.ID, model); err != nil {
 		return nil, err
-	}
-	token, err := s.gh.RepoToken(ctx, repo.Name)
-	if err != nil {
-		return nil, errors.New("no git token: " + err.Error())
 	}
 	return &api.Job{
 		RunID: run.ID, WorkItemID: item.ID, Title: item.Title, Step: string(run.Step),
@@ -283,9 +336,15 @@ func (s *Server) ownRun(w http.ResponseWriter, r *http.Request, dev store.Device
 	return run, true
 }
 
+// token hands out a fresh token for the push at the end of a session. A review never
+// pushes, so it gets none: its job carries a token that can only read.
 func (s *Server) token(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo, _ []byte) {
 	run, ok := s.ownRun(w, r, dev)
 	if !ok {
+		return
+	}
+	if run.Step == core.StepReview {
+		writeError(w, http.StatusForbidden, "a review run gets no push token")
 		return
 	}
 	item, err := s.store.GetWorkItemInfo(r.Context(), run.WorkItemID)
@@ -293,7 +352,9 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request, dev store.DeviceI
 		s.fail(w, r, err)
 		return
 	}
-	token, err := s.gh.RepoToken(r.Context(), item.RepositoryName)
+	ctx, cancel := context.WithTimeout(r.Context(), tokenTimeout)
+	defer cancel()
+	token, err := s.gh.RepoToken(ctx, item.RepositoryName, true)
 	if err != nil {
 		s.log.Warn("no git token", "repository", item.RepositoryName, "error", err)
 		writeError(w, http.StatusBadGateway, "GitHub gave no token")
@@ -346,7 +407,11 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, dev store.Device
 	if !parse(w, body, &req) {
 		return
 	}
-	run, ok := s.ownRun(w, r, dev)
+	// A finish ends its work even when the runner hangs up in the middle: a stored run
+	// without its event would leave the item running without a run.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), finishTimeout)
+	defer cancel()
+	run, ok := s.ownRun(w, r.WithContext(ctx), dev)
 	if !ok {
 		return
 	}
@@ -355,7 +420,6 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, dev store.Device
 		writeError(w, http.StatusBadRequest, "unknown outcome")
 		return
 	}
-	ctx := r.Context()
 	result, err := json.Marshal(req.Result)
 	if err == nil {
 		err = s.store.FinishRunWith(ctx, run.ID, status, store.RunOutcome{Usage: store.Usage(req.Usage),

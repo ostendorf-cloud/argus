@@ -288,6 +288,14 @@ func (a *Auth) sessionUser(r *http.Request) (User, bool) {
 	if !unseal(a.sessionKey, c.Value, &s) || s.Sub == "" || a.now().Unix() >= s.Exp {
 		return User{}, false
 	}
+	// A cookie of an account that is no longer the configured owner ends here, for example
+	// after the owner subject changed. An owner who logs in by email keeps another subject.
+	if a.cfg.OIDCIssuer != "" && a.cfg.OwnerSubject != "" && s.Sub != a.cfg.OwnerSubject {
+		byEmail := a.cfg.OwnerEmail != "" && strings.EqualFold(s.Email, a.cfg.OwnerEmail)
+		if !byEmail {
+			return User{}, false
+		}
+	}
 	return User{Subject: s.Sub, Name: s.Name, Email: s.Email}, true
 }
 

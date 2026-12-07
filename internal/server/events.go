@@ -14,7 +14,7 @@ import (
 )
 
 // pushTimeout bounds the delivery of the web push messages of one card.
-const pushTimeout = 10 * time.Second
+const pushTimeout = 30 * time.Second
 
 // apply feeds one event to the scheduler and carries out what follows from the decision
 // inside the server. It returns the actions the caller has to carry out on GitHub.
@@ -42,7 +42,12 @@ func (s *Server) after(ctx context.Context, before core.WorkItem, e scheduler.Ev
 			rest = append(rest, a)
 			continue
 		}
-		s.notify(ctx, item, a.Reason)
+		// The push services are slow and far away. The request does not wait for them.
+		s.background.Go(func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pushTimeout)
+			defer cancel()
+			s.notify(ctx, item, a.Reason)
+		})
 	}
 	// A gate sent the item back to an agent, or to the owner at the rework cap. Either way
 	// the next rework brief needs the reason.
@@ -78,7 +83,8 @@ func feedbackText(e scheduler.Event) string {
 	return label + "\n\n" + e.Reason
 }
 
-// notify sends a web push for a new card to every subscription of the owner.
+// notify sends a web push for a new card to every subscription of the owner. It runs in
+// the background with its own deadline.
 func (s *Server) notify(ctx context.Context, item core.WorkItem, reason string) {
 	subs, err := s.store.ListPushSubscriptions(ctx)
 	if err != nil {
@@ -93,8 +99,6 @@ func (s *Server) notify(ctx context.Context, item core.WorkItem, reason string) 
 		s.log.Error("encode push message", "error", err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, pushTimeout)
-	defer cancel()
 	for _, sub := range subs {
 		err := s.push.Send(ctx, webpush.Subscription{Endpoint: sub.Endpoint, P256dh: sub.P256dh, Auth: sub.Auth}, payload)
 		// The endpoint path is a capability, only the host goes into the log.

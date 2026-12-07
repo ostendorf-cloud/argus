@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -13,6 +14,9 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/scheduler"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
+
+// itemTimeout bounds everything one pass does for one work item, GitHub calls included.
+const itemTimeout = 2 * time.Minute
 
 // Run calls Tick every Config.Tick until ctx ends. Only one replica may run it.
 func (s *Server) Run(ctx context.Context) {
@@ -32,6 +36,9 @@ func (s *Server) Run(ctx context.Context) {
 // for, so a crash between a decision and its action heals on the next pass.
 // An error of one work item never stops the pass for the others.
 func (s *Server) Tick(ctx context.Context) {
+	// A dead device frees its slot also during a pause.
+	s.expireRuns(ctx)
+
 	pauses, err := s.store.Pauses(ctx)
 	if err != nil {
 		s.log.Error("tick: read pauses", "error", err)
@@ -40,8 +47,6 @@ func (s *Server) Tick(ctx context.Context) {
 	if pauses.Global {
 		return
 	}
-	s.expireRuns(ctx)
-
 	repos, err := s.store.ListRepositories(ctx)
 	if err != nil {
 		s.log.Error("tick: list repositories", "error", err)
@@ -56,15 +61,31 @@ func (s *Server) Tick(ctx context.Context) {
 		s.log.Error("tick: list work items", "error", err)
 		return
 	}
+	waiting := map[string]bool{}
 	for _, item := range items {
 		if ctx.Err() != nil {
 			return
 		}
+		waiting[item.ID] = item.Phase == core.PhaseWaitingCI
 		if item.Paused || pauses.Repositories[item.RepositoryID] {
 			continue
 		}
-		if err := s.reconcile(ctx, item, byID[item.RepositoryID]); err != nil {
+		itemCtx, cancel := context.WithTimeout(ctx, itemTimeout)
+		err := s.reconcile(itemCtx, item, byID[item.RepositoryID])
+		cancel()
+		if err != nil {
 			s.log.Warn("tick: work item skipped", "work_item", item.ID, "phase", item.Phase, "step", item.Next, "error", err)
+		}
+	}
+	// What the loop remembers about an item ends with its wait for CI.
+	for id := range s.greenSeen {
+		if !waiting[id] {
+			delete(s.greenSeen, id)
+		}
+	}
+	for id := range s.failingSince {
+		if !waiting[id] {
+			delete(s.failingSince, id)
 		}
 	}
 }
@@ -131,78 +152,50 @@ func (s *Server) reconcile(ctx context.Context, item store.WorkItemInfo, repo st
 	return nil
 }
 
-// waitCI makes sure the pull request exists and feeds the CI result of the head commit to
-// the scheduler. A GitHub error is returned and changes nothing: the next pass tries again.
+// waitCI feeds what GitHub says about the pull request and its head commit to the scheduler
+// and carries out the actions that follow.
 func (s *Server) waitCI(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
 	if item.Branch == "" || item.HeadSHA == "" {
 		return errors.New("waiting for CI without a branch or a head commit")
 	}
-	if item.PRNumber == 0 {
-		pr, found, err := s.gh.FindPR(ctx, repo.Name, item.Branch)
-		if err != nil {
-			return fmt.Errorf("find pull request: %w", err)
-		}
-		if !found {
-			if pr, err = s.gh.CreateDraftPR(ctx, repo.Name, item.Branch, repo.DefaultBranch, item.Title, item.Body); err != nil {
-				return fmt.Errorf("create pull request: %w", err)
-			}
-		}
-		if err := s.store.SetPRNumber(ctx, item.ID, pr.Number); err != nil {
-			return err
-		}
-		item.PRNumber = pr.Number
-	}
-	pr, err := s.gh.GetPR(ctx, repo.Name, item.PRNumber)
+	e, err := s.observe(ctx, &item, repo)
 	if err != nil {
-		return fmt.Errorf("get pull request: %w", err)
-	}
-	if pr.Merged || pr.State == "closed" {
-		reason := "pull request closed outside Argus"
-		if pr.Merged {
-			reason = "pull request merged outside Argus"
-		}
-		// The scheduler knows only the owner as the source of a cancel. The audit log says why.
-		if err := s.store.AppendAudit(ctx, item.ID, "pull_request_closed", pr.HeadSHA, reason); err != nil {
+		// One failed call changes nothing: the next pass tries again. A failure that lasts
+		// longer than the grace counts as an unavailable CI result, so the owner hears of
+		// a repository that is gone or a permission that is missing.
+		delete(s.greenSeen, item.ID)
+		since, failing := s.failingSince[item.ID]
+		if !failing {
+			s.failingSince[item.ID] = s.now()
 			return err
 		}
-		_, err := s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventCancelled, Reason: reason})
-		return err
-	}
-	if pr.HeadSHA != item.HeadSHA {
-		_, err := s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventHeadMoved, SHA: pr.HeadSHA,
-			Reason: "the head of the pull request moved"})
-		return err
+		if s.now().Sub(since) < s.cfg.CIGrace {
+			return err
+		}
+		delete(s.failingSince, item.ID)
+		e = &scheduler.Event{Kind: scheduler.EventCI, Gate: core.GateUnavailable, SHA: item.HeadSHA,
+			Reason: "GitHub calls keep failing: " + err.Error()}
+	} else {
+		delete(s.failingSince, item.ID)
 	}
 
-	ci, err := s.gh.CI(ctx, repo.Name, item.HeadSHA)
-	if err != nil {
-		return fmt.Errorf("read CI: %w", err)
-	}
-	e := scheduler.Event{Kind: scheduler.EventCI, SHA: item.HeadSHA}
-	switch ci.State {
-	case github.CIGreen:
-		e.Gate = core.GateGreen
-	case github.CIRed:
-		e.Gate = core.GateRed
-		e.CIFailure = scheduler.CIFailureCode
-		if ci.Infrastructure {
-			e.CIFailure = scheduler.CIFailureInfrastructure
-		}
-		e.Reason = ci.Summary
-	case github.CINone:
-		// A commit without any check may just be too fresh. Only after the grace it counts.
-		if item.CIWaitSince == nil {
-			return s.store.SetCIWaitSince(ctx, item.ID, s.now().UTC())
-		}
-		if s.now().Sub(*item.CIWaitSince) < s.cfg.CIGrace {
-			return nil
-		}
-		e.Gate = core.GateUnavailable
-		e.Reason = "no check reported"
+	// CI can read green while later jobs are not registered yet. Only the second green
+	// result in a row for the same head commit counts.
+	green := e != nil && e.Kind == scheduler.EventCI && e.Gate == core.GateGreen
+	switch {
+	case !green:
+		delete(s.greenSeen, item.ID)
+	case s.greenSeen[item.ID] != item.HeadSHA:
+		s.greenSeen[item.ID] = item.HeadSHA
+		return nil
 	default:
+		delete(s.greenSeen, item.ID)
+	}
+	if e == nil {
 		return nil
 	}
-	actions, err := s.apply(ctx, item.ID, e)
+
+	actions, err := s.apply(ctx, item.ID, *e)
 	if err != nil {
 		return err
 	}
@@ -229,6 +222,75 @@ func (s *Server) waitCI(ctx context.Context, item store.WorkItemInfo, repo store
 	return nil
 }
 
+// observe makes sure the pull request exists and reads it and the CI result of the head
+// commit. It returns the event that follows, or nil when there is nothing to decide yet.
+// It stores the number of a new pull request in item.
+func (s *Server) observe(ctx context.Context, item *store.WorkItemInfo, repo store.Repository) (*scheduler.Event, error) {
+	if item.PRNumber == 0 {
+		pr, found, err := s.gh.FindPR(ctx, repo.Name, item.Branch)
+		if err != nil {
+			return nil, fmt.Errorf("find pull request: %w", err)
+		}
+		if !found {
+			if pr, err = s.gh.CreateDraftPR(ctx, repo.Name, item.Branch, repo.DefaultBranch, item.Title, item.Body); err != nil {
+				return nil, fmt.Errorf("create pull request: %w", err)
+			}
+		}
+		if err := s.store.SetPRNumber(ctx, item.ID, pr.Number); err != nil {
+			return nil, err
+		}
+		item.PRNumber = pr.Number
+	}
+	pr, err := s.gh.GetPR(ctx, repo.Name, item.PRNumber)
+	if err != nil {
+		return nil, fmt.Errorf("get pull request: %w", err)
+	}
+	if pr.Merged || pr.State == "closed" {
+		reason := "pull request closed outside Argus"
+		if pr.Merged {
+			reason = "pull request merged outside Argus"
+		}
+		// The scheduler knows only the owner as the source of a cancel. The audit log says why.
+		if err := s.store.AppendAudit(ctx, item.ID, "pull_request_closed", pr.HeadSHA, reason); err != nil {
+			return nil, err
+		}
+		return &scheduler.Event{Kind: scheduler.EventCancelled, Reason: reason}, nil
+	}
+	if pr.HeadSHA != item.HeadSHA {
+		return &scheduler.Event{Kind: scheduler.EventHeadMoved, SHA: pr.HeadSHA, Reason: "the head of the pull request moved"}, nil
+	}
+
+	ci, err := s.gh.CI(ctx, repo.Name, item.HeadSHA)
+	if err != nil {
+		return nil, fmt.Errorf("read CI: %w", err)
+	}
+	e := &scheduler.Event{Kind: scheduler.EventCI, SHA: item.HeadSHA}
+	switch ci.State {
+	case github.CIGreen:
+		e.Gate = core.GateGreen
+	case github.CIRed:
+		e.Gate = core.GateRed
+		e.CIFailure = scheduler.CIFailureCode
+		if ci.Infrastructure {
+			e.CIFailure = scheduler.CIFailureInfrastructure
+		}
+		e.Reason = ci.Summary
+	case github.CINone:
+		// A commit without any check may just be too fresh. Only after the grace it counts.
+		if item.CIWaitSince == nil {
+			return nil, s.store.SetCIWaitSince(ctx, item.ID, s.now().UTC())
+		}
+		if s.now().Sub(*item.CIWaitSince) < s.cfg.CIGrace {
+			return nil, nil
+		}
+		e.Gate = core.GateUnavailable
+		e.Reason = "no check reported"
+	default:
+		return nil, nil
+	}
+	return e, nil
+}
+
 // actionFailed tells the scheduler that an action on GitHub failed.
 func (s *Server) actionFailed(ctx context.Context, itemID string, a scheduler.Action, cause error) {
 	s.log.Warn("action failed", "work_item", itemID, "action", a.Kind, "error", cause)
@@ -250,6 +312,69 @@ func finding(f precheck.Finding) string {
 	return out + ": " + f.Message
 }
 
+// agentConfigNames are the files that steer an agent, wherever they lie in the tree.
+var agentConfigNames = []string{"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json"}
+
+// agentConfig reports whether p is configuration an agent session loads by itself: a file
+// with one of the agentConfigNames, or anything inside a directory named .claude. dir is
+// that .claude directory, or empty. Names compare without case, as some file systems do.
+func agentConfig(p string) (dir string, ok bool) {
+	parts := strings.Split(p, "/")
+	for i, part := range parts {
+		if strings.EqualFold(part, ".claude") {
+			return strings.Join(parts[:i+1], "/"), true
+		}
+	}
+	for _, name := range agentConfigNames {
+		if strings.EqualFold(parts[len(parts)-1], name) {
+			return "", true
+		}
+	}
+	return "", false
+}
+
+// agentConfigFindings lists the files of the diff that change agent configuration without
+// the plan naming them. The reviewer runs in a checkout of the change, so such a file
+// would steer the review of the change that brings it. A planned parent directory is not
+// enough: the plan must name the file itself, or a directory at or below its .claude directory.
+func agentConfigFindings(raw string, planned []string) []precheck.Finding {
+	diff, err := precheck.Parse(raw)
+	if err != nil {
+		// precheck.CheckRaw reports a diff that does not parse as unavailable.
+		return nil
+	}
+	named := func(file, dir string) bool {
+		for _, q := range planned {
+			q = strings.TrimSpace(q)
+			q = strings.TrimSuffix(strings.TrimSuffix(q, "/**"), "/*")
+			q = strings.TrimPrefix(path.Clean("/"+q), "/")
+			if q == file {
+				return true
+			}
+			inside := q == dir || strings.HasPrefix(q, dir+"/")
+			if dir != "" && inside && strings.HasPrefix(file, q+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	var out []precheck.Finding
+	seen := map[string]bool{}
+	for _, f := range diff.Files {
+		// A rename counts on both sides: it removes one configuration and adds another.
+		for _, p := range []string{f.OldPath, f.NewPath} {
+			dir, ok := agentConfig(p)
+			if p == "" || seen[p] || !ok || named(p, dir) {
+				continue
+			}
+			seen[p] = true
+			out = append(out, precheck.Finding{Check: "agent-config", Severity: precheck.SeverityRed, File: p,
+				Message: "changes agent configuration"})
+		}
+	}
+	return out
+}
+
 // runPrechecks checks the diff of the pull request in code and stores the notes for the reviewer.
 func (s *Server) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
 	action := scheduler.Action{Kind: scheduler.ActionRunPrechecks, SHA: item.HeadSHA}
@@ -259,6 +384,10 @@ func (s *Server) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo
 		return nil
 	}
 	report := precheck.CheckRaw(diff, precheck.Plan{Paths: item.PlannedPaths, Generated: item.GeneratedPaths, Limits: item.Limits})
+	if config := agentConfigFindings(diff, item.PlannedPaths); len(config) > 0 && report.Gate != core.GateUnavailable {
+		report.Findings = append(report.Findings, config...)
+		report.Gate = core.GateRed
+	}
 
 	var red, notes []string
 	for _, f := range report.Findings {

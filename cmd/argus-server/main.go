@@ -111,14 +111,39 @@ func loadConfig(getenv func(string) string, readFile func(string) ([]byte, error
 	return c, errors.Join(errs...)
 }
 
+// githubHTTPClient bounds every call to GitHub. It follows a redirect only to the host and
+// scheme the request started with, so the credential of a call never travels elsewhere.
+func githubHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			first := via[0].URL
+			if len(via) >= 5 || req.URL.Host != first.Host || req.URL.Scheme != first.Scheme {
+				return errors.New("redirect refused")
+			}
+			return nil
+		},
+	}
+}
+
+// pushHTTPClient bounds every call to a push service. The endpoint comes from a browser,
+// so a redirect is never followed: it could point anywhere, also into the cluster.
+func pushHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 // pusher sends web push messages with the VAPID keys of the server.
 type pusher struct {
+	http    *http.Client
 	keys    webpush.Keys
 	subject string
 }
 
 func (p pusher) Send(ctx context.Context, sub webpush.Subscription, payload []byte) error {
-	return webpush.Send(ctx, nil, sub, p.keys, p.subject, payload, pushTTL)
+	return webpush.Send(ctx, p.http, sub, p.keys, p.subject, payload, pushTTL)
 }
 
 // vapidKeys loads the key pair of the server and creates it on first start. The secret
@@ -173,7 +198,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	gh, err := github.New(cfg.github, nil)
+	gh, err := github.New(cfg.github, githubHTTPClient())
 	if err != nil {
 		return err
 	}
@@ -182,7 +207,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 		return err
 	}
 	srv := server.New(cfg.server, server.Deps{
-		Store: st, GitHub: gh, Push: pusher{keys: keys, subject: cfg.pushSubject}, Auth: login, Web: dist, Log: log,
+		Store: st, GitHub: gh, Auth: login, Web: dist, Log: log,
+		Push: pusher{http: pushHTTPClient(), keys: keys, subject: cfg.pushSubject},
 	})
 
 	httpServer := &http.Server{
@@ -212,6 +238,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 	defer cancel()
 	err = httpServer.Shutdown(shutdownCtx)
 	<-loopDone
+	// Web push deliveries end by their own deadline.
+	srv.Wait()
 	return err
 }
 
