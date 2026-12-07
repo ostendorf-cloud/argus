@@ -58,6 +58,14 @@ spec:
               value: ":8080"
             - name: ARGUS_PUBLIC_URL
               value: {{ required "publicURL is required" .Values.publicURL | quote }}
+            - name: ARGUS_GIT_AUTHOR_NAME
+              value: {{ required "git.authorName is required" .Values.git.authorName | quote }}
+            - name: ARGUS_GIT_AUTHOR_EMAIL
+              value: {{ required "git.authorEmail is required" .Values.git.authorEmail | quote }}
+            {{- with .Values.defaultLocale }}
+            - name: ARGUS_DEFAULT_LOCALE
+              value: {{ . | quote }}
+            {{- end }}
             {{- if .Values.oidc.issuer }}
             - name: ARGUS_OIDC_ISSUER
               value: {{ .Values.oidc.issuer | quote }}

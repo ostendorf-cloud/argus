@@ -17,6 +17,7 @@ func noFile(string) ([]byte, error) { return nil, errors.New("no such file") }
 
 func TestLoadConfigDefaults(t *testing.T) {
 	c, err := loadConfig(env(map[string]string{
+		"ARGUS_GIT_AUTHOR_NAME": "Ada Owner", "ARGUS_GIT_AUTHOR_EMAIL": "ada@example.com",
 		"ARGUS_DATABASE_URL": "postgres://localhost/argus",
 		"ARGUS_PUBLIC_URL":   "https://argus.example/",
 		"ARGUS_GITHUB_TOKEN": "token",
@@ -37,6 +38,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 
 func TestLoadConfigReadsEverything(t *testing.T) {
 	c, err := loadConfig(env(map[string]string{
+		"ARGUS_GIT_AUTHOR_NAME": "Ada Owner", "ARGUS_GIT_AUTHOR_EMAIL": "ada@example.com",
 		"ARGUS_DATABASE_URL": "postgres://localhost/argus", "ARGUS_PUBLIC_URL": "https://argus.example",
 		"ARGUS_LISTEN": "127.0.0.1:9000", "ARGUS_PUSH_SUBJECT": "mailto:owner@example.com",
 		"ARGUS_OIDC_ISSUER": "https://id.example/realms/main", "ARGUS_OIDC_CLIENT_ID": "argus", "ARGUS_OIDC_CLIENT_SECRET": "s",
@@ -73,7 +75,9 @@ func TestHTTPClientsBoundRedirectsAndTime(t *testing.T) {
 	defer other.Close()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/away", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusFound) })
-	mux.HandleFunc("/moved", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/here", http.StatusMovedPermanently) })
+	mux.HandleFunc("/moved", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/here", http.StatusMovedPermanently)
+	})
 	mux.HandleFunc("/here", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -117,15 +121,65 @@ func TestLoadConfigNamesEveryProblem(t *testing.T) {
 	if err == nil {
 		t.Fatal("want an error")
 	}
-	for _, name := range []string{"ARGUS_DATABASE_URL", "ARGUS_PUBLIC_URL", "ARGUS_TICK", "ARGUS_LEASE", "ARGUS_GITHUB_APP_PRIVATE_KEY_FILE"} {
+	for _, name := range []string{"ARGUS_DATABASE_URL", "ARGUS_PUBLIC_URL", "ARGUS_TICK", "ARGUS_LEASE", "ARGUS_GITHUB_APP_PRIVATE_KEY_FILE",
+		"ARGUS_GIT_AUTHOR_NAME is not set", "ARGUS_GIT_AUTHOR_EMAIL is not set"} {
 		if !strings.Contains(err.Error(), name) {
 			t.Errorf("error %q does not name %s", err, name)
 		}
 	}
 }
 
+func TestLoadConfigDefaultLocale(t *testing.T) {
+	load := func(locale string) (config, error) {
+		return loadConfig(env(map[string]string{
+			"ARGUS_DATABASE_URL": "postgres://localhost/argus", "ARGUS_PUBLIC_URL": "https://argus.example",
+			"ARGUS_GITHUB_TOKEN": "token", "ARGUS_GIT_AUTHOR_NAME": "Ada Owner", "ARGUS_GIT_AUTHOR_EMAIL": "ada@example.com",
+			"ARGUS_DEFAULT_LOCALE": locale,
+		}), noFile)
+	}
+	for locale, want := range map[string]string{"": "en-US", "de-DE": "de-DE", "pt-BR": "pt-BR"} {
+		if c, err := load(locale); err != nil || c.server.DefaultLocale != want {
+			t.Errorf("locale %q: got %q, err = %v, want %q", locale, c.server.DefaultLocale, err, want)
+		}
+	}
+	// An invalid value stops the start. A bare language gets the hint to add the region.
+	for _, locale := range []string{"de", "de_DE", "de-de", "german"} {
+		if _, err := load(locale); err == nil || !strings.Contains(err.Error(), "ARGUS_DEFAULT_LOCALE") {
+			t.Errorf("locale %q: error = %v, want one that names the variable", locale, err)
+		}
+	}
+	if _, err := load("de"); err == nil || !strings.Contains(err.Error(), `"de-DE"`) {
+		t.Errorf("bare language: error = %v, want the hint to write de-DE", err)
+	}
+}
+
+func TestLoadConfigGitIdentity(t *testing.T) {
+	load := func(name, email string) (config, error) {
+		return loadConfig(env(map[string]string{
+			"ARGUS_DATABASE_URL": "postgres://localhost/argus", "ARGUS_PUBLIC_URL": "https://argus.example",
+			"ARGUS_GITHUB_TOKEN": "token", "ARGUS_GIT_AUTHOR_NAME": name, "ARGUS_GIT_AUTHOR_EMAIL": email,
+		}), noFile)
+	}
+	c, err := load("Ada Owner", "ada@example.com")
+	if err != nil || c.server.GitIdentity.Name != "Ada Owner" || c.server.GitIdentity.Email != "ada@example.com" {
+		t.Fatalf("identity = %+v, err = %v", c.server.GitIdentity, err)
+	}
+	// There is no default: a missing or broken identity stops the start and names the variables.
+	for name, id := range map[string][2]string{
+		"no name": {"", "ada@example.com"}, "no email": {"Ada", ""}, "a bracket in the name": {"Ada <x>", "ada@example.com"},
+		"a line break in the name": {"Ada\nOwner", "ada@example.com"}, "no @": {"Ada", "ada.example.com"},
+		"two @": {"Ada", "ada@a@example.com"}, "a space in the email": {"Ada", "ada @example.com"},
+		"brackets around the email": {"Ada", "<ada@example.com>"},
+	} {
+		if _, err := load(id[0], id[1]); err == nil || !strings.Contains(err.Error(), "ARGUS_GIT_AUTHOR_") {
+			t.Errorf("%s: error = %v, want one that names the variables", name, err)
+		}
+	}
+}
+
 func TestLoadConfigPrivateKeyFromEnvironment(t *testing.T) {
 	c, err := loadConfig(env(map[string]string{
+		"ARGUS_GIT_AUTHOR_NAME": "Ada Owner", "ARGUS_GIT_AUTHOR_EMAIL": "ada@example.com",
 		"ARGUS_DATABASE_URL": "postgres://localhost/argus", "ARGUS_PUBLIC_URL": "https://argus.example",
 		"ARGUS_GITHUB_APP_ID": "42", "ARGUS_GITHUB_APP_PRIVATE_KEY": "pem-text",
 	}), func(name string) ([]byte, error) {
@@ -142,6 +196,7 @@ func TestLoadConfigPrivateKeyFromEnvironment(t *testing.T) {
 
 func TestLoadConfigRefusesPrivateKeyTwice(t *testing.T) {
 	c, err := loadConfig(env(map[string]string{
+		"ARGUS_GIT_AUTHOR_NAME": "Ada Owner", "ARGUS_GIT_AUTHOR_EMAIL": "ada@example.com",
 		"ARGUS_DATABASE_URL": "postgres://localhost/argus", "ARGUS_PUBLIC_URL": "https://argus.example",
 		"ARGUS_GITHUB_APP_ID": "42", "ARGUS_GITHUB_APP_PRIVATE_KEY": "pem-text", "ARGUS_GITHUB_APP_PRIVATE_KEY_FILE": "/keys/app.pem",
 	}), func(string) ([]byte, error) { return []byte("pem-file"), nil })

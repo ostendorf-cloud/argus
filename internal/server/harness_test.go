@@ -92,13 +92,43 @@ type fakeGitHub struct {
 	ci    map[string]github.CIResult // commit -> result, missing means no check at all
 	diff  string
 
+	// commits are the commits of every pull request. Nil means one good commit on the head.
+	commits []github.Commit
+
 	// prErr fails every read of a pull request.
-	tokenErr, prErr, ciErr, diffErr, readyErr, rerunErr, mergeErr error
-	reruns                                                 []string
+	tokenErr, prErr, ciErr, diffErr, commitsErr, readyErr, rerunErr, mergeErr error
+	reruns                                                                    []string
+	// titles holds the title each pull request was opened with, squash the title and the
+	// message of the last merge.
+	titles map[int]string
+	squash [2]string
+}
+
+// testIdentity is the configured owner of every commit in the tests.
+var testIdentity = api.GitIdentity{Name: "Ada Owner", Email: "ada@example.com"}
+
+// goodCommit is a commit that keeps every rule of the owner.
+func goodCommit(sha string) github.Commit {
+	return github.Commit{SHA: sha, Message: "feat: named sum\n\nSigned-off-by: Ada Owner <ada@example.com>",
+		AuthorName: "Ada Owner", AuthorEmail: "ada@example.com", CommitterName: "Ada Owner", CommitterEmail: "ada@example.com",
+		Verified: true, Reason: "valid"}
+}
+
+func (f *fakeGitHub) Commits(_ context.Context, _ string, number int) ([]github.Commit, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.commitsErr != nil {
+		return nil, f.commitsErr
+	}
+	if f.commits != nil {
+		return f.commits, nil
+	}
+	return []github.Commit{goodCommit(f.prs[number].HeadSHA)}, nil
 }
 
 func newFakeGitHub() *fakeGitHub {
-	return &fakeGitHub{prs: map[int]*github.PR{}, heads: map[string]string{}, ci: map[string]github.CIResult{}, diff: greenDiff}
+	return &fakeGitHub{prs: map[int]*github.PR{}, heads: map[string]string{}, ci: map[string]github.CIResult{}, diff: greenDiff,
+		titles: map[int]string{}}
 }
 
 // pushed records what the runner pushed after a session.
@@ -157,11 +187,12 @@ func (f *fakeGitHub) FindPR(_ context.Context, _, branch string) (github.PR, boo
 	return github.PR{}, false, nil
 }
 
-func (f *fakeGitHub) CreateDraftPR(_ context.Context, _, head, base, _, _ string) (github.PR, error) {
+func (f *fakeGitHub) CreateDraftPR(_ context.Context, _, head, base, title, _ string) (github.PR, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	pr := &github.PR{Number: len(f.prs) + 1, Head: head, Base: base, HeadSHA: f.heads[head], Draft: true, State: "open"}
+	pr := &github.PR{Number: len(f.prs) + 1, Title: title, Head: head, Base: base, HeadSHA: f.heads[head], Draft: true, State: "open"}
 	f.prs[pr.Number] = pr
+	f.titles[pr.Number] = title
 	return *pr, nil
 }
 
@@ -216,9 +247,10 @@ func (f *fakeGitHub) MarkReady(_ context.Context, _ string, number int) error {
 	return nil
 }
 
-func (f *fakeGitHub) Merge(_ context.Context, _ string, number int, sha string) error {
+func (f *fakeGitHub) Merge(_ context.Context, _ string, number int, sha, title, message string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.squash = [2]string{title, message}
 	if f.mergeErr != nil {
 		return f.mergeErr
 	}
@@ -315,7 +347,7 @@ func newEnv(t *testing.T) *env {
 	e.srv = New(Config{
 		PublicURL: "https://argus.example/", ModelImplement: "model-implement", ModelReview: "model-review",
 		Tick: time.Hour, Lease: 90 * time.Second, MaxWallTime: 45 * time.Minute, CIGrace: 10 * time.Minute,
-		PushPublicKey: "vapid-public",
+		PushPublicKey: "vapid-public", GitIdentity: testIdentity,
 	}, Deps{Store: st, GitHub: e.gh, Push: e.push, Auth: login, Now: e.clock.Now,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	ts := httptest.NewServer(e.srv.Handler())

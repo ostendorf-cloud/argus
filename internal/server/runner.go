@@ -288,7 +288,8 @@ func (s *Server) buildJob(ctx context.Context, run store.Run, item store.WorkIte
 		return nil, err
 	}
 	return &api.Job{
-		RunID: run.ID, WorkItemID: item.ID, Title: item.Title, Step: string(run.Step),
+		Identity: s.cfg.GitIdentity,
+		RunID:    run.ID, WorkItemID: item.ID, Title: item.Title, Step: string(run.Step),
 		Repository: repo.Name, CloneURL: "https://github.com/" + repo.Name + ".git",
 		BaseBranch: repo.DefaultBranch, Branch: item.Branch, HeadSHA: item.HeadSHA,
 		Prompt:           buildBrief(briefFor(run.Step, item, repo.DefaultBranch, cards)),

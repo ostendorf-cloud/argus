@@ -232,7 +232,7 @@ func (s *Server) observe(ctx context.Context, item *store.WorkItemInfo, repo sto
 			return nil, fmt.Errorf("find pull request: %w", err)
 		}
 		if !found {
-			if pr, err = s.gh.CreateDraftPR(ctx, repo.Name, item.Branch, repo.DefaultBranch, item.Title, item.Body); err != nil {
+			if pr, err = s.gh.CreateDraftPR(ctx, repo.Name, item.Branch, repo.DefaultBranch, prTitle(item.Title), item.Body); err != nil {
 				return nil, fmt.Errorf("create pull request: %w", err)
 			}
 		}
@@ -375,7 +375,8 @@ func agentConfigFindings(raw string, planned []string) []precheck.Finding {
 	return out
 }
 
-// runPrechecks checks the diff of the pull request in code and stores the notes for the reviewer.
+// runPrechecks checks the diff and the commits of the pull request in code and stores the
+// notes for the reviewer.
 func (s *Server) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
 	action := scheduler.Action{Kind: scheduler.ActionRunPrechecks, SHA: item.HeadSHA}
 	diff, err := s.gh.Diff(ctx, repo.Name, item.PRNumber)
@@ -387,6 +388,27 @@ func (s *Server) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo
 	if config := agentConfigFindings(diff, item.PlannedPaths); len(config) > 0 && report.Gate != core.GateUnavailable {
 		report.Findings = append(report.Findings, config...)
 		report.Gate = core.GateRed
+	}
+	if report.Gate != core.GateUnavailable {
+		commits, err := s.gh.Commits(ctx, repo.Name, item.PRNumber)
+		if err != nil && !errors.Is(err, github.ErrTooManyCommits) {
+			s.actionFailed(ctx, item.ID, action, err)
+			return nil
+		}
+		red, pending := commitFindings(commits, s.cfg.GitIdentity)
+		switch {
+		case len(red) > 0:
+			report.Findings = append(report.Findings, red...)
+			report.Gate = core.GateRed
+		case report.Gate == core.GateRed:
+			// The diff is red already. What is still open about the commits changes nothing.
+		case err != nil:
+			report.Gate, report.Reason = core.GateUnavailable, "the commits cannot be checked: "+err.Error()
+		case len(commits) == 0:
+			report.Gate, report.Reason = core.GateUnavailable, "the pull request lists no commits"
+		case len(pending) > 0:
+			report.Gate, report.Reason = core.GateUnavailable, strings.Join(pending, "\n")
+		}
 	}
 
 	var red, notes []string
@@ -426,7 +448,9 @@ func (s *Server) merge(ctx context.Context, item store.WorkItemInfo, repo store.
 		return nil
 	}
 	if !pr.Merged {
-		err = s.gh.Merge(ctx, repo.Name, item.PRNumber, item.HeadSHA)
+		// The owner may have changed the title of the pull request. It still is the subject.
+		title, message := squashCommit(orDefault(pr.Title, item.Title), item.PRNumber, item.ID, s.cfg.GitIdentity)
+		err = s.gh.Merge(ctx, repo.Name, item.PRNumber, item.HeadSHA, title, message)
 		if errors.Is(err, github.ErrMergeBlocked) {
 			_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventMergeBlocked, SHA: item.HeadSHA, Reason: err.Error()})
 			return err

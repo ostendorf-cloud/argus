@@ -177,7 +177,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, api.Settings{GlobalPause: p.Global})
+	writeJSON(w, http.StatusOK, api.Settings{GlobalPause: p.Global, GitIdentity: s.cfg.GitIdentity})
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -189,7 +189,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, req)
+	// The identity is configuration of the server. What the request says about it is ignored.
+	writeJSON(w, http.StatusOK, api.Settings{GlobalPause: req.GlobalPause, GitIdentity: s.cfg.GitIdentity})
 }
 
 // ---- repositories -------------------------------------------------------------------
@@ -577,12 +578,18 @@ func deviceName(name string) (string, bool) {
 	if n := utf8.RuneCountInString(name); n < 1 || n > maxDeviceName || !utf8.ValidString(name) {
 		return "", false
 	}
-	// Control and format characters: the second group holds the bidi overrides, which can
-	// make a name read as another one.
-	if strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) {
+	// Control characters, and the bidi controls, which can make a name read as another
+	// one. Other format characters stay: joiners belong to emoji and to several scripts.
+	if strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || bidiControl(r) }) {
 		return "", false
 	}
 	return name, true
+}
+
+// bidiControl reports whether r changes the direction text is shown in: the marks, the
+// embeddings and overrides, and the isolates.
+func bidiControl(r rune) bool {
+	return r == 0x061C || r == 0x200E || r == 0x200F || (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069)
 }
 
 // Limits of a stored inventory. A device reports it with every poll, and nothing it sends
@@ -591,6 +598,9 @@ const (
 	maxChecks          = 32
 	maxInventoryField  = 128
 	maxInventoryDetail = 512
+	// maxSigningKey is the longest public signing key in bytes. An ed25519 key has about
+	// 100, an RSA key of 4096 bits about 750.
+	maxSigningKey = 1024
 )
 
 // boundInventory cuts what a device reported to the limits above.
@@ -609,6 +619,11 @@ func boundInventory(in api.Inventory) api.Inventory {
 		c.Version = truncate(c.Version, maxInventoryField)
 		c.Detail = truncate(c.Detail, maxInventoryDetail)
 		out.Checks = append(out.Checks, c)
+	}
+	// A key that is cut is no key. One that is too long or not one line is dropped.
+	out.SigningKey = strings.TrimSpace(in.SigningKey)
+	if len(out.SigningKey) > maxSigningKey || strings.ContainsFunc(out.SigningKey, unicode.IsControl) {
+		out.SigningKey = ""
 	}
 	return out
 }
