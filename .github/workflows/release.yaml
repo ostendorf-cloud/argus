@@ -9,6 +9,13 @@ name: release
 # latest release, so `releases/latest` always names a stable version. The same holds for
 # the image tag `latest`.
 #
+# `latest` also never moves backwards. The job plan compares a stable tag with the highest
+# published stable release. Only a tag that is higher moves the image tag `latest` and is
+# marked as the latest release. A fix on an older line, such as v1.0.1 after v2.0.0, is
+# published without either.
+#
+# Nothing is created or pushed before the checks of checks.yaml pass for this commit.
+#
 # Everything lands in the registry namespace of this repository, in lower case:
 #   ghcr.io/<owner>/<repo>/api          image, tags <version> and latest
 #   ghcr.io/<owner>/<repo>/frontend     image, tags <version> and latest
@@ -28,15 +35,71 @@ on:
 
 permissions: {}
 
+# One release at a time, whatever the tag: the plan of a second tag must see the first one
+# published, or two tags pushed together could both move "latest". GitHub keeps only one
+# waiting run per group, so a third tag pushed meanwhile replaces the waiting one. Rerun
+# the workflow for the dropped tag then.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 env:
   TAG: ${{ github.ref_name }}
 
 jobs:
+  checks:
+    # The same checks as for a pull request. Every job that creates or pushes needs this.
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yaml
+
+  plan:
+    # Decides once whether this tag becomes the latest release.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # list the releases
+    outputs:
+      latest: ${{ steps.compare.outputs.latest }}
+    env:
+      REPOSITORY: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Compare with the highest stable release
+        id: compare
+        run: |
+          set -eu
+          semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
+          if [[ ! "$TAG" =~ $semver ]]; then
+            echo "::error::$TAG is not a semantic version tag such as v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
+          latest=false
+          case "$TAG" in
+            *-*)
+              echo "$TAG is a pre-release, it is never the latest release"
+              ;;
+            *)
+              published="$(gh release list --repo "$REPOSITORY" --limit 1000 --json tagName,isDraft,isPrerelease \
+                --jq '.[] | select(.isDraft == false and .isPrerelease == false) | .tagName')"
+              highest="$(
+                {
+                  printf '%s\n' "$TAG"
+                  printf '%s\n' "$published" | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || true
+                } | sort -V | tail -n 1
+              )"
+              echo "highest stable version: $highest"
+              if [ "$highest" = "$TAG" ]; then
+                latest=true
+              else
+                echo "$TAG is lower than $highest, latest stays where it is"
+              fi
+              ;;
+          esac
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+
   release:
+    needs: [checks, plan]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -173,26 +236,25 @@ jobs:
           helm push "$RUNNER_TEMP/chart/argus-${TAG#v}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY,,}/charts"
 
   latest:
-    # Moves the image tag `latest` to this version. Not for a pre-release.
-    needs: chart
+    # Moves the image tag `latest` to this version. Only when plan found the highest stable
+    # version. Otherwise the steps are skipped and `latest` stays where it is.
+    needs: [chart, plan]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       packages: write # push the tag latest
+    env:
+      MOVE_LATEST: ${{ needs.plan.outputs.latest }}
     steps:
       - name: Log in
+        if: env.MOVE_LATEST == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: printenv GITHUB_TOKEN | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
       - name: Tag latest
+        if: env.MOVE_LATEST == 'true'
         run: |
           set -eu
-          case "$TAG" in
-            *-*)
-              echo "$TAG is a pre-release, latest stays where it is"
-              exit 0
-              ;;
-          esac
           for name in api frontend; do
             image="ghcr.io/${GITHUB_REPOSITORY,,}/$name"
             docker pull "$image:${TAG#v}"
@@ -202,7 +264,7 @@ jobs:
 
   publish:
     # Last: the release becomes visible when everything it names exists.
-    needs: latest
+    needs: [latest, plan]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -210,14 +272,21 @@ jobs:
     env:
       REPOSITORY: ${{ github.repository }}
       GH_TOKEN: ${{ github.token }}
+      MOVE_LATEST: ${{ needs.plan.outputs.latest }}
     steps:
       - name: Publish the release
         run: |
           set -eu
           case "$TAG" in
             *-*) kind="--prerelease --latest=false" ;;
-            *) kind="--latest" ;;
+            *)
+              if [ "$MOVE_LATEST" = "true" ]; then
+                kind="--latest"
+              else
+                kind="--latest=false"
+              fi
+              ;;
           esac
-          # $kind holds two words on purpose.
+          # $kind holds up to two words on purpose.
           # shellcheck disable=SC2086
           gh release edit "$TAG" --repo "$REPOSITORY" --verify-tag --draft=false $kind
