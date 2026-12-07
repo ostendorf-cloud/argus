@@ -131,7 +131,7 @@ func (s *Server) enrol(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "slots are out of range")
 		return
 	}
-	inventory, err := json.Marshal(req.Inventory)
+	inventory, err := json.Marshal(boundInventory(req.Inventory))
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -157,7 +157,7 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request, dev store.DeviceIn
 		return
 	}
 	ctx := r.Context()
-	inventory, err := json.Marshal(req.Inventory)
+	inventory, err := json.Marshal(boundInventory(req.Inventory))
 	if err == nil {
 		err = s.store.SeenDevice(ctx, dev.ID, inventory)
 	}
