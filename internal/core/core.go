@@ -101,6 +101,11 @@ type WorkItem struct {
 	Attempts int
 	// CIReruns counts reruns of CI on the current head commit.
 	CIReruns int
+	// CIUnavailable counts consecutive unavailable CI results. It is separate from Attempts,
+	// so a green CI between two steps neither hides nor adds to the failures of a step.
+	CIUnavailable int
+	// Ready is true when the pull request is marked ready for the current head commit.
+	Ready bool
 	// HeadSHA is the head commit of the pull request. Every gate result is bound to it.
 	HeadSHA string
 	// ApprovedSHA is the commit a review approved. A merge needs ApprovedSHA == HeadSHA.

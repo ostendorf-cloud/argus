@@ -37,8 +37,13 @@ const (
 	EventPrecheck EventKind = "precheck"
 	// EventReview: the review session returned a verdict for the commit in SHA.
 	EventReview EventKind = "review"
-	// EventActionFailed: a merge, mark-ready or CI rerun action failed. Action says which.
+	// EventActionFailed: a pre-check, merge, mark-ready or CI rerun action failed.
+	// Action says which.
 	EventActionFailed EventKind = "action_failed"
+	// EventMarkedReady: the pull request is ready for the commit in SHA.
+	EventMarkedReady EventKind = "marked_ready"
+	// EventHeadMoved: someone else pushed. SHA is the new head commit.
+	EventHeadMoved EventKind = "head_moved"
 	// EventMerged: the pull request is merged.
 	EventMerged EventKind = "merged"
 	// EventMergeBlocked: the merge was refused, for example by a conflict.
@@ -141,6 +146,10 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		return answered(w), nil
 	}
 
+	if e.Kind == EventHeadMoved {
+		return headMoved(w, e)
+	}
+
 	if w.Phase == core.PhaseWaitingOwner || w.Phase == core.PhaseTriage {
 		return invalid(w, e)
 	}
@@ -185,13 +194,7 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		if e.SHA == "" {
 			return Decision{Item: w}, errors.New("event step_succeeded needs the new head commit")
 		}
-		w.HeadSHA = e.SHA
-		// A new commit voids every earlier approval.
-		w.ApprovedSHA = ""
-		w.Next = core.StepPrecheck
-		w.Phase = core.PhaseWaitingCI
-		w.Attempts = 0
-		w.CIReruns = 0
+		w = newHead(w, e.SHA)
 		return Decision{Item: w, Reason: "change pushed, waiting for CI"}, nil
 
 	case EventCI:
@@ -243,9 +246,23 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 	case EventActionFailed:
 		return applyActionFailed(w, e)
 
+	case EventMarkedReady:
+		if w.Phase != core.PhaseWaitingCI || w.Next != core.StepMerge {
+			return invalid(w, e)
+		}
+		if err := checkHead(w, e); err != nil {
+			return Decision{Item: w}, err
+		}
+		w.Ready = true
+		w.Attempts = 0
+		return Decision{Item: w, Reason: "pull request ready, merge follows when CI is green on the head commit"}, nil
+
 	case EventMerged:
 		if w.Phase != core.PhaseRunning || w.Next != core.StepMerge {
 			return invalid(w, e)
+		}
+		if err := checkHead(w, e); err != nil {
+			return Decision{Item: w}, err
 		}
 		w.Phase = core.PhaseDone
 		return Decision{Item: w, Reason: "merged"}, nil
@@ -253,6 +270,9 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 	case EventMergeBlocked:
 		if w.Phase != core.PhaseRunning || w.Next != core.StepMerge {
 			return invalid(w, e)
+		}
+		if err := checkHead(w, e); err != nil {
+			return Decision{Item: w}, err
 		}
 		return rework(w, "merge blocked: "+e.Reason), nil
 	}
@@ -265,6 +285,7 @@ func answered(w core.WorkItem) Decision {
 	reason := w.CardReason
 	w.CardReason = ""
 	w.Attempts = 0
+	w.CIUnavailable = 0
 	switch {
 	case reason == core.CardReworkCap:
 		// The owner granted more rounds. Continuing with the same gate would only repeat the
@@ -300,11 +321,21 @@ func applyCI(w core.WorkItem, e Event) (Decision, error) {
 	}
 	switch e.Gate {
 	case core.GateGreen:
-		// Attempts stays: a pre-check or merge that failed before must still count to the cap.
+		// Attempts stays: a pre-check or merge that failed before must still count to the cap,
+		// or an unavailable pre-check would loop through CI forever.
+		w.CIUnavailable = 0
 		switch w.Next {
 		case core.StepMerge:
 			if w.ApprovedSHA == "" || w.ApprovedSHA != w.HeadSHA {
 				return Decision{Item: w}, fmt.Errorf("work item %s has no approve on head commit %q, no merge", w.ID, w.HeadSHA)
+			}
+			if !w.Ready {
+				// A draft pull request cannot merge. The ready event comes back before the merge.
+				return Decision{
+					Item:    w,
+					Actions: []Action{{Kind: ActionMarkReady, SHA: w.HeadSHA, Reason: "approved and CI green, pull request is still a draft"}},
+					Reason:  "CI green, marking the pull request ready",
+				}, nil
 			}
 			w.Phase = core.PhaseRunning
 			return Decision{
@@ -336,8 +367,44 @@ func applyCI(w core.WorkItem, e Event) (Decision, error) {
 		return rework(w, "CI failed: "+e.Reason), nil
 
 	default:
-		return retry(w, core.CardUnavailable, "CI result unavailable: "+e.Reason), nil
+		w.CIUnavailable++
+		if w.CIUnavailable >= w.Limits.MaxAttempts {
+			return card(w, core.CardUnavailable, fmt.Sprintf("CI result unavailable %d times: %s", w.CIUnavailable, e.Reason)), nil
+		}
+		return Decision{Item: w, Reason: "CI result unavailable, checking again"}, nil
 	}
+}
+
+// newHead records a new head commit. Approval and readiness belonged to the old one,
+// and the new one starts at the first gate with fresh counters.
+func newHead(w core.WorkItem, sha string) core.WorkItem {
+	w.HeadSHA = sha
+	w.ApprovedSHA = ""
+	w.Ready = false
+	w.Next = core.StepPrecheck
+	w.Phase = core.PhaseWaitingCI
+	w.Attempts = 0
+	w.CIReruns = 0
+	w.CIUnavailable = 0
+	return w
+}
+
+// headMoved handles a push by someone else. While a session step runs, the session owns
+// the branch and reports its own head, so the event is an error then.
+func headMoved(w core.WorkItem, e Event) (Decision, error) {
+	if w.Phase == core.PhaseTriage || (w.Phase == core.PhaseRunning && w.Next.NeedsSession()) {
+		return invalid(w, e)
+	}
+	if e.SHA == "" || e.SHA == w.HeadSHA {
+		return Decision{Item: w}, fmt.Errorf("event %s needs a commit that differs from the head %q", e.Kind, w.HeadSHA)
+	}
+	phase := w.Phase
+	w = newHead(w, e.SHA)
+	if phase == core.PhaseWaitingOwner {
+		// The card stays open. The answer continues with CI on the new head.
+		w.Phase = core.PhaseWaitingOwner
+	}
+	return Decision{Item: w, Reason: "head moved to " + e.SHA + ", waiting for CI"}, nil
 }
 
 // applyActionFailed retries a failed action through the next CI poll, up to the attempt cap.
@@ -351,6 +418,10 @@ func applyActionFailed(w core.WorkItem, e Event) (Decision, error) {
 		if w.Phase != core.PhaseWaitingCI || w.Next != core.StepMerge {
 			return invalid(w, e)
 		}
+	case ActionRunPrechecks:
+		if w.Phase != core.PhaseRunning || w.Next != core.StepPrecheck {
+			return invalid(w, e)
+		}
 	case ActionRerunCI:
 		if w.Phase != core.PhaseWaitingCI {
 			return invalid(w, e)
@@ -361,12 +432,7 @@ func applyActionFailed(w core.WorkItem, e Event) (Decision, error) {
 	if err := checkHead(w, e); err != nil {
 		return Decision{Item: w}, err
 	}
-	d := retry(w, core.CardAttempts, fmt.Sprintf("action %s failed: %s", e.Action, e.Reason))
-	if e.Action == ActionMarkReady && d.Item.Phase == core.PhaseWaitingCI {
-		// No CI poll follows a failed mark-ready on its own, so ask for it again at once.
-		d.Actions = append(d.Actions, Action{Kind: ActionMarkReady, SHA: w.HeadSHA, Reason: "retry after failure"})
-	}
-	return d, nil
+	return retry(w, core.CardAttempts, fmt.Sprintf("action %s failed: %s", e.Action, e.Reason)), nil
 }
 
 // retry counts one failed try of the current step. A session step goes back to ready.
@@ -394,7 +460,9 @@ func rework(w core.WorkItem, reason string) Decision {
 	w.Phase = core.PhaseReady
 	w.Attempts = 0
 	w.CIReruns = 0
+	w.CIUnavailable = 0
 	w.ApprovedSHA = ""
+	w.Ready = false
 	return Decision{Item: w, Reason: fmt.Sprintf("rework round %d of %d: %s", w.ReworkRounds, w.Limits.MaxReworkRounds, reason)}
 }
 

@@ -96,12 +96,17 @@ func TestHappyPathEndsMerged(t *testing.T) {
 		t.Fatalf("after approve: %s/%s approved=%s", d.Item.Phase, d.Item.Next, d.Item.ApprovedSHA)
 	}
 
+	d = mustApply(t, d.Item, Event{Kind: EventMarkedReady, SHA: head})
+	if !d.Item.Ready {
+		t.Fatal("marked ready must set Ready")
+	}
+
 	d = mustApply(t, d.Item, Event{Kind: EventCI, Gate: core.GateGreen, SHA: head})
 	if !hasAction(d, ActionMerge) || actionSHA(d, ActionMerge) != head || d.Item.Phase != core.PhaseRunning {
 		t.Fatalf("green CI after approve must merge, got %+v, %s", d.Actions, d.Item.Phase)
 	}
 
-	d = mustApply(t, d.Item, Event{Kind: EventMerged})
+	d = mustApply(t, d.Item, Event{Kind: EventMerged, SHA: head})
 	if d.Item.Phase != core.PhaseDone {
 		t.Fatalf("after merge: %s", d.Item.Phase)
 	}
@@ -334,24 +339,30 @@ func TestOwnerAnswerResumesTheInterruptedStep(t *testing.T) {
 }
 
 func TestMergeBlockedGoesToRework(t *testing.T) {
-	d := mustApply(t, item(core.PhaseRunning, core.StepMerge), Event{Kind: EventMergeBlocked, Reason: "conflict"})
-	if d.Item.Next != core.StepRework || d.Item.Phase != core.PhaseReady {
-		t.Fatalf("got %s/%s", d.Item.Phase, d.Item.Next)
+	w := item(core.PhaseRunning, core.StepMerge)
+	w.Ready, w.ApprovedSHA = true, head
+	d := mustApply(t, w, Event{Kind: EventMergeBlocked, SHA: head, Reason: "conflict"})
+	if d.Item.Next != core.StepRework || d.Item.Phase != core.PhaseReady || d.Item.Ready || d.Item.ApprovedSHA != "" {
+		t.Fatalf("got %+v", d.Item)
 	}
-	mustReject(t, item(core.PhaseWaitingCI, core.StepMerge), Event{Kind: EventMergeBlocked})
+	mustReject(t, item(core.PhaseWaitingCI, core.StepMerge), Event{Kind: EventMergeBlocked, SHA: head})
+	mustReject(t, item(core.PhaseRunning, core.StepMerge), Event{Kind: EventMergeBlocked, SHA: "old"})
 }
 
 // The review proved that waiting_ci/merge plus merged gave done.
 func TestMergedOnlyWhileTheMergeRuns(t *testing.T) {
 	for _, phase := range []core.Phase{core.PhaseReady, core.PhaseWaitingCI, core.PhaseTriage} {
-		mustReject(t, item(phase, core.StepMerge), Event{Kind: EventMerged})
+		mustReject(t, item(phase, core.StepMerge), Event{Kind: EventMerged, SHA: head})
 	}
-	mustReject(t, item(core.PhaseRunning, core.StepReview), Event{Kind: EventMerged})
+	mustReject(t, item(core.PhaseRunning, core.StepReview), Event{Kind: EventMerged, SHA: head})
+	// A merge report for another commit does not finish the item.
+	mustReject(t, item(core.PhaseRunning, core.StepMerge), Event{Kind: EventMerged, SHA: "old"})
+	mustReject(t, item(core.PhaseRunning, core.StepMerge), Event{Kind: EventMerged})
 }
 
 func TestActionFailedRetriesThroughCI(t *testing.T) {
 	w := item(core.PhaseRunning, core.StepMerge)
-	w.ApprovedSHA = head
+	w.ApprovedSHA, w.Ready = head, true
 	e := Event{Kind: EventActionFailed, Action: ActionMerge, SHA: head, Reason: "api error"}
 
 	d := mustApply(t, w, e)
@@ -370,20 +381,180 @@ func TestActionFailedRetriesThroughCI(t *testing.T) {
 	}
 }
 
-func TestMarkReadyFailureIsRetriedThenCapped(t *testing.T) {
+func TestMarkReadyFailureIsRetriedThroughCIThenCapped(t *testing.T) {
 	w := item(core.PhaseWaitingCI, core.StepMerge)
 	w.ApprovedSHA = head
 	e := Event{Kind: EventActionFailed, Action: ActionMarkReady, SHA: head}
+	green := Event{Kind: EventCI, SHA: head, Gate: core.GateGreen}
 
 	d := mustApply(t, w, e)
-	if d.Item.Phase != core.PhaseWaitingCI || d.Item.Attempts != 1 || actionSHA(d, ActionMarkReady) != head {
+	if d.Item.Phase != core.PhaseWaitingCI || d.Item.Attempts != 1 || len(d.Actions) != 0 {
 		t.Fatalf("first: %s attempts=%d %+v", d.Item.Phase, d.Item.Attempts, d.Actions)
 	}
+	d = mustApply(t, d.Item, green)
+	if !hasAction(d, ActionMarkReady) {
+		t.Fatalf("the next CI poll must mark ready again: %+v", d.Actions)
+	}
 	d = mustApply(t, d.Item, e)
+	d = mustApply(t, d.Item, green)
 	d = mustApply(t, d.Item, e)
-	if !hasAction(d, ActionOpenCard) || hasAction(d, ActionMarkReady) || d.Item.CardReason != core.CardAttempts {
+	if !hasAction(d, ActionOpenCard) || d.Item.CardReason != core.CardAttempts {
 		t.Fatalf("cap: %+v, %s", d.Actions, d.Item.CardReason)
 	}
+}
+
+// The review proved that after the cap and an answer the merge ran on a draft pull request.
+func TestMergeNeverRunsOnADraftAfterMarkReadyFailed(t *testing.T) {
+	w := item(core.PhaseWaitingCI, core.StepMerge)
+	w.ApprovedSHA = head
+	e := Event{Kind: EventActionFailed, Action: ActionMarkReady, SHA: head}
+	green := Event{Kind: EventCI, SHA: head, Gate: core.GateGreen}
+
+	d := mustApply(t, w, e)
+	d = mustApply(t, d.Item, e)
+	d = mustApply(t, d.Item, e)
+	d = mustApply(t, d.Item, Event{Kind: EventOwnerAnswered})
+	if d.Item.Phase != core.PhaseWaitingCI || d.Item.Ready {
+		t.Fatalf("after answer: %s ready=%v", d.Item.Phase, d.Item.Ready)
+	}
+	d = mustApply(t, d.Item, green)
+	if hasAction(d, ActionMerge) || !hasAction(d, ActionMarkReady) || d.Item.Phase != core.PhaseWaitingCI {
+		t.Fatalf("a draft must be marked ready first: %+v, %s", d.Actions, d.Item.Phase)
+	}
+	d = mustApply(t, d.Item, Event{Kind: EventMarkedReady, SHA: head})
+	d = mustApply(t, d.Item, green)
+	if !hasAction(d, ActionMerge) {
+		t.Fatalf("after ready the merge follows: %+v", d.Actions)
+	}
+}
+
+func TestMarkedReadyIsBoundToTheHead(t *testing.T) {
+	w := item(core.PhaseWaitingCI, core.StepMerge)
+	w.ApprovedSHA = head
+	mustReject(t, w, Event{Kind: EventMarkedReady, SHA: "old"})
+	mustReject(t, item(core.PhaseRunning, core.StepMerge), Event{Kind: EventMarkedReady, SHA: head})
+
+	// A new head is a new draft state: Ready does not carry over.
+	w.Ready = true
+	d := mustApply(t, item(core.PhaseRunning, core.StepRework), Event{Kind: EventStepSucceeded, SHA: "c2"})
+	if d.Item.Ready {
+		t.Fatal("Ready must be false on a new head")
+	}
+	w.Phase, w.Next = core.PhaseRunning, core.StepRework
+	d = mustApply(t, w, Event{Kind: EventStepSucceeded, SHA: "c2"})
+	if d.Item.Ready {
+		t.Fatal("Ready must be false on a new head")
+	}
+}
+
+// The review proved that two unavailable CI results, a green one and one unavailable
+// pre-check opened a card.
+func TestFailuresOfOneStepDoNotCountAgainstTheNext(t *testing.T) {
+	w := item(core.PhaseWaitingCI, core.StepPrecheck)
+	unavailable := Event{Kind: EventCI, SHA: head, Gate: core.GateUnavailable}
+	d := mustApply(t, w, unavailable)
+	d = mustApply(t, d.Item, unavailable)
+	d = mustApply(t, d.Item, Event{Kind: EventCI, SHA: head, Gate: core.GateGreen})
+	d = mustApply(t, d.Item, Event{Kind: EventPrecheck, SHA: head, Gate: core.GateUnavailable})
+	if hasAction(d, ActionOpenCard) || d.Item.Attempts != 1 || d.Item.CIUnavailable != 0 {
+		t.Fatalf("got %+v attempts=%d ci=%d", d.Actions, d.Item.Attempts, d.Item.CIUnavailable)
+	}
+
+	// Pre-check failures still reach the cap through repeated green CI.
+	d = mustApply(t, d.Item, Event{Kind: EventCI, SHA: head, Gate: core.GateGreen})
+	d = mustApply(t, d.Item, Event{Kind: EventPrecheck, SHA: head, Gate: core.GateUnavailable})
+	d = mustApply(t, d.Item, Event{Kind: EventCI, SHA: head, Gate: core.GateGreen})
+	d = mustApply(t, d.Item, Event{Kind: EventPrecheck, SHA: head, Gate: core.GateUnavailable})
+	if !hasAction(d, ActionOpenCard) {
+		t.Fatalf("cap not reached: %+v attempts=%d", d.Actions, d.Item.Attempts)
+	}
+
+	// Moving to the next step or gate resets the counter.
+	w = item(core.PhaseWaitingCI, core.StepMerge)
+	w.ApprovedSHA, w.Attempts = head, 2
+	d = mustApply(t, w, Event{Kind: EventMarkedReady, SHA: head})
+	if d.Item.Attempts != 0 {
+		t.Fatalf("marked ready: attempts=%d", d.Item.Attempts)
+	}
+}
+
+func TestHeadMovedRestartsTheGates(t *testing.T) {
+	for _, c := range []struct {
+		phase core.Phase
+		next  core.StepType
+	}{
+		{core.PhaseWaitingCI, core.StepMerge},
+		{core.PhaseReady, core.StepReview},
+		{core.PhaseReady, core.StepRework},
+		{core.PhaseRunning, core.StepPrecheck},
+		{core.PhaseRunning, core.StepMerge},
+	} {
+		w := item(c.phase, c.next)
+		w.ApprovedSHA, w.Ready, w.Attempts, w.CIReruns, w.CIUnavailable, w.ReworkRounds = head, true, 2, 1, 1, 2
+		d := mustApply(t, w, Event{Kind: EventHeadMoved, SHA: "c9"})
+		i := d.Item
+		if i.HeadSHA != "c9" || i.ApprovedSHA != "" || i.Ready || i.Phase != core.PhaseWaitingCI || i.Next != core.StepPrecheck {
+			t.Fatalf("%s/%s: %+v", c.phase, c.next, i)
+		}
+		if i.Attempts != 0 || i.CIReruns != 0 || i.CIUnavailable != 0 || i.ReworkRounds != 2 {
+			t.Fatalf("%s/%s counters: %+v", c.phase, c.next, i)
+		}
+	}
+}
+
+func TestHeadMovedKeepsAnOpenCard(t *testing.T) {
+	w := item(core.PhaseWaitingOwner, core.StepRework)
+	w.CardReason = core.CardQuestion
+	d := mustApply(t, w, Event{Kind: EventHeadMoved, SHA: "c9"})
+	if d.Item.Phase != core.PhaseWaitingOwner || d.Item.CardReason != core.CardQuestion || d.Item.HeadSHA != "c9" {
+		t.Fatalf("got %+v", d.Item)
+	}
+	d = mustApply(t, d.Item, Event{Kind: EventOwnerAnswered})
+	if d.Item.Next != core.StepPrecheck || d.Item.Phase != core.PhaseWaitingCI {
+		t.Fatalf("after answer: %s/%s", d.Item.Phase, d.Item.Next)
+	}
+}
+
+func TestHeadMovedWhileASessionRunsIsAnError(t *testing.T) {
+	for _, step := range []core.StepType{core.StepImplement, core.StepRework, core.StepReview} {
+		mustReject(t, item(core.PhaseRunning, step), Event{Kind: EventHeadMoved, SHA: "c9"})
+	}
+	mustReject(t, item(core.PhaseTriage, core.StepImplement), Event{Kind: EventHeadMoved, SHA: "c9"})
+	mustReject(t, item(core.PhaseWaitingCI, core.StepPrecheck), Event{Kind: EventHeadMoved, SHA: head})
+	mustReject(t, item(core.PhaseWaitingCI, core.StepPrecheck), Event{Kind: EventHeadMoved})
+	mustReject(t, item(core.PhaseDone, core.StepMerge), Event{Kind: EventHeadMoved, SHA: "c9"})
+}
+
+func TestPushByOthersAfterApproveNeverMerges(t *testing.T) {
+	w := item(core.PhaseWaitingCI, core.StepMerge)
+	w.ApprovedSHA, w.Ready = head, true
+	d := mustApply(t, w, Event{Kind: EventHeadMoved, SHA: "c9"})
+	d = mustApply(t, d.Item, Event{Kind: EventCI, SHA: "c9", Gate: core.GateGreen})
+	if hasAction(d, ActionMerge) || !hasAction(d, ActionRunPrechecks) {
+		t.Fatalf("got %+v", d.Actions)
+	}
+}
+
+func TestPrecheckActionFailureRetriesThroughCI(t *testing.T) {
+	w := item(core.PhaseRunning, core.StepPrecheck)
+	e := Event{Kind: EventActionFailed, Action: ActionRunPrechecks, SHA: head}
+	green := Event{Kind: EventCI, SHA: head, Gate: core.GateGreen}
+
+	d := mustApply(t, w, e)
+	if d.Item.Phase != core.PhaseWaitingCI || d.Item.Attempts != 1 {
+		t.Fatalf("first: %s attempts=%d", d.Item.Phase, d.Item.Attempts)
+	}
+	d = mustApply(t, d.Item, green)
+	if !hasAction(d, ActionRunPrechecks) {
+		t.Fatalf("got %+v", d.Actions)
+	}
+	d = mustApply(t, d.Item, e)
+	d = mustApply(t, d.Item, green)
+	d = mustApply(t, d.Item, e)
+	if !hasAction(d, ActionOpenCard) || d.Item.CardReason != core.CardAttempts {
+		t.Fatalf("cap: %+v", d.Actions)
+	}
+	mustReject(t, item(core.PhaseWaitingCI, core.StepPrecheck), e)
 }
 
 func TestRerunCIFailureIsRetriedThenCapped(t *testing.T) {
