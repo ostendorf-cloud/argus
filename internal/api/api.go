@@ -36,6 +36,7 @@
 //
 // # Login, no prefix
 //
+//	GET  /api/v1/config  -> PublicConfig, public: the one route under /api/v1 without a session
 //	GET  /auth/config    -> AuthConfig, public
 //	GET  /auth/login     redirects to the OIDC provider, then back to /auth/callback, then to /
 //	POST /auth/token     TokenLogin -> 204, sets the session cookie. Only when token login is configured.
@@ -77,6 +78,16 @@ type Me struct {
 	Subject string `json:"subject"`
 	Name    string `json:"name"`
 	Email   string `json:"email"`
+}
+
+// PublicConfig is what the web app needs before anyone is logged in. It holds nothing
+// secret. The web app image itself carries no configuration: one image serves every
+// deployment, and the server is the one place that is configured.
+type PublicConfig struct {
+	// DefaultLocale is the locale of the web app when neither the path, the stored choice
+	// nor the browser names a supported one. A BCP 47 tag such as "en-US". The server reads
+	// it from ARGUS_DEFAULT_LOCALE, default "en-US".
+	DefaultLocale string `json:"default_locale"`
 }
 
 // AuthConfig tells the login page which ways to log in exist.
