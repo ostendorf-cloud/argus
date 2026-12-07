@@ -93,6 +93,16 @@ type TokenLogin struct {
 // Settings are the switches of the workspace.
 type Settings struct {
 	GlobalPause bool `json:"global_pause"`
+	// GitIdentity is the name and email every commit of Argus carries. It comes from the
+	// configuration of the server and is read only here: a PUT ignores it.
+	GitIdentity GitIdentity `json:"git_identity"`
+}
+
+// GitIdentity is the author and committer of the commits Argus makes, and the name in
+// their sign-off.
+type GitIdentity struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
 }
 
 // Repository is a connected GitHub repository. Name is "owner/repo".
@@ -345,11 +355,15 @@ type Inventory struct {
 	// Checks is the full result of `argus-runner doctor`, in display order. A runner that
 	// predates the field sends none.
 	Checks []Check `json:"checks,omitempty"`
+	// SigningKey is the public part of the key the runner signs commits with, in the
+	// OpenSSH one line form ("ssh-ed25519 AAAA... comment"). The owner registers it at GitHub
+	// as a signing key. Empty when the device has none.
+	SigningKey string `json:"signing_key,omitempty"`
 }
 
 // Check is one requirement of a device, as `argus-runner doctor` found it.
 type Check struct {
-	// ID is a stable key: git, claude, claude_login, sandbox, mise, container_runtime.
+	// ID is a stable key: git, claude, claude_login, sandbox, signing, mise, container_runtime.
 	// The web app translates the label from it and falls back to the ID for an unknown one.
 	ID string `json:"id"`
 	// Required is false for an optional capability such as a container runtime.
@@ -390,7 +404,13 @@ type PollResponse struct {
 
 // Job is one step to run as one session.
 type Job struct {
-	RunID      string `json:"run_id"`
+	// Identity is who the commits of this job belong to. After the session the runner
+	// re-creates every commit of the session with this author and committer, a
+	// "Signed-off-by" line for it, without any co-author or generated-with line, and signed
+	// with the signing key of the device. It pushes only those. A job without an identity
+	// is refused by the runner.
+	Identity   GitIdentity `json:"identity"`
+	RunID      string      `json:"run_id"`
 	WorkItemID string `json:"work_item_id"`
 	Title      string `json:"title"`
 	// Step is implement, rework or review.
