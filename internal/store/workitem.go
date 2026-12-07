@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -121,28 +122,50 @@ func (s *Store) ListOpenWorkItems(ctx context.Context) ([]core.WorkItem, error) 
 // An error from Apply rolls everything back and is returned unchanged.
 // The audit rows carry the SHA of the event and of each action. The event time is the
 // audit time, a zero time means now. The other actions are logged and left to the caller.
+//
+// When the new phase is not waiting_owner, every open card of the item is closed in the
+// same transaction. EventOwnerAnswered stores e.Reason as the answer and writes the decision.
+// Any other event, such as a cancel, withdraws the card.
 func (s *Store) Decide(ctx context.Context, id string, e scheduler.Event) (scheduler.Decision, error) {
 	var d scheduler.Decision
-	var applyErr error
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		w, err := scanWorkItem(tx.QueryRow(ctx, `SELECT `+workItemColumns+`
-			FROM work_item WHERE id = $1 AND workspace_id = $2 FOR UPDATE`, id, s.workspaceID))
-		if err != nil {
-			return notFound(err)
-		}
-		d, applyErr = scheduler.Apply(w, e)
-		if applyErr != nil {
-			return applyErr
-		}
-		return s.saveDecision(ctx, tx, e, d)
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		d, err = s.applyInTx(ctx, tx, id, e)
+		return err
 	})
-	if applyErr != nil {
-		return scheduler.Decision{}, applyErr
+	return s.decideResult(d, err, e, id)
+}
+
+// decideResult unwraps an Apply failure and wraps every other error with context.
+func (s *Store) decideResult(d scheduler.Decision, err error, e scheduler.Event, id string) (scheduler.Decision, error) {
+	var af *applyFailure
+	if errors.As(err, &af) {
+		return scheduler.Decision{}, af.err
 	}
 	if err != nil {
 		return scheduler.Decision{}, fmt.Errorf("decide %s for %s: %w", e.Kind, id, err)
 	}
 	return d, nil
+}
+
+// applyFailure marks an error of scheduler.Apply, which Decide returns unchanged.
+type applyFailure struct{ err error }
+
+func (a *applyFailure) Error() string { return a.err.Error() }
+func (a *applyFailure) Unwrap() error { return a.err }
+
+// applyInTx locks the work item row, runs Apply on the locked state and saves the result.
+// Every code path locks the work item before any card.
+func (s *Store) applyInTx(ctx context.Context, tx pgx.Tx, id string, e scheduler.Event) (scheduler.Decision, error) {
+	w, err := scanWorkItem(tx.QueryRow(ctx, `SELECT `+workItemColumns+`
+		FROM work_item WHERE id = $1 AND workspace_id = $2 FOR UPDATE`, id, s.workspaceID))
+	if err != nil {
+		return scheduler.Decision{}, notFound(err)
+	}
+	d, err := scheduler.Apply(w, e)
+	if err != nil {
+		return scheduler.Decision{}, &applyFailure{err}
+	}
+	return d, s.saveDecision(ctx, tx, e, d)
 }
 
 func (s *Store) saveDecision(ctx context.Context, tx pgx.Tx, e scheduler.Event, d scheduler.Decision) error {
@@ -173,6 +196,11 @@ func (s *Store) saveDecision(ctx context.Context, tx pgx.Tx, e scheduler.Event, 
 	if err := appendAudit(ctx, tx, s.workspaceID, w.ID, string(e.Kind), e.SHA, d.Reason, at); err != nil {
 		return err
 	}
+	if w.Phase != core.PhaseWaitingOwner {
+		if err := closeCards(ctx, tx, s.workspaceID, w, e, at); err != nil {
+			return err
+		}
+	}
 	for _, a := range d.Actions {
 		if a.Kind != scheduler.ActionOpenCard {
 			if err := appendAudit(ctx, tx, s.workspaceID, w.ID, "action:"+string(a.Kind), a.SHA, a.Reason, at); err != nil {
@@ -182,6 +210,54 @@ func (s *Store) saveDecision(ctx context.Context, tx pgx.Tx, e scheduler.Event, 
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO card (workspace_id, work_item_id, reason, question)
 				VALUES ($1, $2, $3, $4)`, s.workspaceID, w.ID, string(w.CardReason), a.Reason); err != nil {
+			if isConstraint(err, "card_one_open_per_work_item") {
+				return ErrCardOpen
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// closeCards closes every open card of a work item that left waiting_owner. The caller holds
+// the work item lock. An owner answer stores e.Reason as the answer and writes the decision,
+// every other event withdraws the card. A nil at means the database time.
+func closeCards(ctx context.Context, tx pgx.Tx, workspaceID string, w core.WorkItem, e scheduler.Event, at any) error {
+	rows, err := tx.Query(ctx, `SELECT id, question FROM card
+		WHERE work_item_id = $1 AND answered_at IS NULL AND withdrawn_at IS NULL
+		ORDER BY opened_at, id FOR UPDATE`, w.ID)
+	if err != nil {
+		return err
+	}
+	type openCard struct{ id, question string }
+	var open []openCard
+	for rows.Next() {
+		var c openCard
+		if err := rows.Scan(&c.id, &c.question); err != nil {
+			rows.Close()
+			return err
+		}
+		open = append(open, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, c := range open {
+		if e.Kind != scheduler.EventOwnerAnswered {
+			if _, err := tx.Exec(ctx, `UPDATE card SET withdrawn_at = COALESCE($2, now()) WHERE id = $1`, c.id, at); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := tx.Exec(ctx, `UPDATE card SET answer = $2, answered_at = COALESCE($3, now()) WHERE id = $1`,
+			c.id, e.Reason, at); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO decision (workspace_id, repository_id, work_item_id, card_id,
+				question, answer, decided_at)
+			VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, now()))`,
+			workspaceID, w.RepositoryID, w.ID, c.id, c.question, e.Reason, at); err != nil {
 			return err
 		}
 	}

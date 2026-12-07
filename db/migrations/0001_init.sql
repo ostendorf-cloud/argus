@@ -151,14 +151,19 @@ CREATE TABLE card (
     answer        text,
     opened_at     timestamptz NOT NULL DEFAULT now(),
     answered_at   timestamptz,
-    CHECK ((answer IS NULL) = (answered_at IS NULL))
+    -- Set when the work item left waiting_owner without an answer, for example on cancel.
+    withdrawn_at  timestamptz,
+    CHECK ((answer IS NULL) = (answered_at IS NULL)),
+    CHECK (answered_at IS NULL OR withdrawn_at IS NULL)
 );
 
 -- The inbox lists open cards. Answered cards live on as decisions.
-CREATE INDEX card_open_idx ON card (workspace_id, opened_at) WHERE answered_at IS NULL;
+CREATE INDEX card_open_idx ON card (workspace_id, opened_at)
+    WHERE answered_at IS NULL AND withdrawn_at IS NULL;
 CREATE INDEX card_work_item_idx ON card (work_item_id);
 -- One open card per work item.
-CREATE UNIQUE INDEX card_one_open_per_work_item ON card (work_item_id) WHERE answered_at IS NULL;
+CREATE UNIQUE INDEX card_one_open_per_work_item ON card (work_item_id)
+    WHERE answered_at IS NULL AND withdrawn_at IS NULL;
 
 CREATE TABLE decision (
     id            text PRIMARY KEY DEFAULT gen_random_uuid()::text,

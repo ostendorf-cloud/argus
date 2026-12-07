@@ -50,25 +50,23 @@ func TestEmbeddedMigrationsStartWithInit(t *testing.T) {
 	}
 }
 
-func TestOnline(t *testing.T) {
-	now := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-	recent := now.Add(-30 * time.Second)
-	old := now.Add(-5 * time.Minute)
-	edge := now.Add(-DefaultOnlineWindow)
-	cases := []struct {
-		name string
-		seen *time.Time
-		want bool
-	}{
-		{"never seen", nil, false},
-		{"recent", &recent, true},
-		{"exactly at the window", &edge, true},
-		{"old", &old, false},
+func TestMissingURLIsFailureInCI(t *testing.T) {
+	if !missingURLIsFailure("true") {
+		t.Error("a missing database URL must fail when CI is set")
 	}
-	for _, c := range cases {
-		if got := online(c.seen, now, DefaultOnlineWindow); got != c.want {
-			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
-		}
+	if missingURLIsFailure("") {
+		t.Error("a missing database URL must skip outside CI")
+	}
+}
+
+func TestOnlineWindowDefault(t *testing.T) {
+	s := &Store{}
+	if s.onlineWindow() != DefaultOnlineWindow {
+		t.Errorf("window = %v, want %v", s.onlineWindow(), DefaultOnlineWindow)
+	}
+	s.OnlineWindow = time.Minute
+	if s.onlineWindow() != time.Minute {
+		t.Errorf("window = %v, want 1m", s.onlineWindow())
 	}
 }
 

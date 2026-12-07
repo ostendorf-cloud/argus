@@ -109,9 +109,13 @@ func (s *Store) CreateRun(ctx context.Context, workItemID string, step core.Step
 		}
 		// The device lock serialises the slot check of concurrent runs on one device.
 		var slots, busy int
-		if err := tx.QueryRow(ctx, `SELECT slots FROM device WHERE id = $1 AND workspace_id = $2 FOR UPDATE`,
-			deviceID, s.workspaceID).Scan(&slots); err != nil {
+		var revoked bool
+		if err := tx.QueryRow(ctx, `SELECT slots, revoked FROM device WHERE id = $1 AND workspace_id = $2 FOR UPDATE`,
+			deviceID, s.workspaceID).Scan(&slots, &revoked); err != nil {
 			return notFound(err)
+		}
+		if revoked {
+			return ErrDeviceRevoked
 		}
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM run WHERE device_id = $1 AND status = 'running'`,
 			deviceID).Scan(&busy); err != nil {

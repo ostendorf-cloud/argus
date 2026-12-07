@@ -18,12 +18,19 @@ import (
 
 const envURL = "ARGUS_TEST_DATABASE_URL"
 
+// missingURLIsFailure reports whether a missing database URL fails the test.
+// CI sets the variable CI, and a renamed URL variable must not turn the tests into skips.
+func missingURLIsFailure(ci string) bool { return ci != "" }
+
 // newTestStore connects to the test database, wipes all data and migrates again.
 // The database must be disposable: the test drops the public schema.
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
 	url := os.Getenv(envURL)
 	if url == "" {
+		if missingURLIsFailure(os.Getenv("CI")) {
+			t.Fatalf("%s is not set in CI, the PostgreSQL integration tests must run", envURL)
+		}
 		t.Skipf("%s is not set, skipping the PostgreSQL integration tests", envURL)
 	}
 	cfg, err := pgxpool.ParseConfig(url)
@@ -284,8 +291,8 @@ func TestDecideRollsBackAfterRealWrites(t *testing.T) {
 		VALUES ('default', $1, 'question', 'old')`, w.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventAsked, Reason: "new"}); err == nil {
-		t.Fatal("want an error for a second open card")
+	if _, err := s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventAsked, Reason: "new"}); !errors.Is(err, ErrCardOpen) {
+		t.Fatalf("want ErrCardOpen for a second open card, got %v", err)
 	}
 	got, _ := s.GetWorkItem(ctx, w.ID)
 	if got.Phase != w.Phase || got.CardReason != "" {
@@ -440,7 +447,7 @@ func TestRunLeaseHeartbeatAndFinish(t *testing.T) {
 	if err := s.TouchDevice(ctx, device); err != nil {
 		t.Fatal(err)
 	}
-	devs, err := s.ListDevices(ctx, time.Now())
+	devs, err := s.ListDevices(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +472,7 @@ func TestRunLeaseHeartbeatAndFinish(t *testing.T) {
 	if err := s.Heartbeat(ctx, run.ID, device, "", time.Minute); !errors.Is(err, ErrNotRunning) {
 		t.Fatalf("heartbeat after finish: want ErrNotRunning, got %v", err)
 	}
-	devs, _ = s.ListDevices(ctx, time.Now())
+	devs, _ = s.ListDevices(ctx)
 	if devs[0].Busy != 0 {
 		t.Fatalf("busy = %d after finish, want 0", devs[0].Busy)
 	}
@@ -549,26 +556,44 @@ func TestCreateRunConcurrentSlots(t *testing.T) {
 func TestDeviceOnlineAndRevoked(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
-	_, device, _ := fixture(t, s)
-	now := time.Now()
+	_, device, w := fixture(t, s)
 
-	devs, _ := s.ListDevices(ctx, now)
+	devs, _ := s.ListDevices(ctx)
 	if devs[0].Online {
 		t.Fatal("a device never seen must be offline")
 	}
 	if err := s.TouchDevice(ctx, device); err != nil {
 		t.Fatal(err)
 	}
-	devs, _ = s.ListDevices(ctx, now)
+	var seen time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT last_seen_at FROM device WHERE id = $1`, device).Scan(&seen); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(seen); d < -time.Minute || d > time.Minute {
+		t.Fatalf("last_seen_at = %v is not near the clock", seen)
+	}
+	devs, _ = s.ListDevices(ctx)
 	if !devs[0].Online || devs[0].Repositories == nil || len(devs[0].Repositories) != 1 {
 		t.Fatalf("devices = %+v", devs)
+	}
+	// The comparison runs on the database clock: move the contact time, not a Go clock.
+	for interval, want := range map[string]bool{"-30 seconds": true, "-5 minutes": false} {
+		if _, err := s.pool.Exec(ctx, `UPDATE device SET last_seen_at = now() + $2::interval WHERE id = $1`, device, interval); err != nil {
+			t.Fatal(err)
+		}
+		if devs, _ = s.ListDevices(ctx); devs[0].Online != want {
+			t.Fatalf("seen %s ago: online = %v, want %v", interval, devs[0].Online, want)
+		}
 	}
 	if err := s.RevokeDevice(ctx, device); err != nil {
 		t.Fatal(err)
 	}
-	devs, _ = s.ListDevices(ctx, now)
+	devs, _ = s.ListDevices(ctx)
 	if !devs[0].Revoked || devs[0].Free() != 0 {
 		t.Fatalf("devices = %+v", devs)
+	}
+	if _, err := s.CreateRun(ctx, w.ID, core.StepImplement, device, "", time.Minute); !errors.Is(err, ErrDeviceRevoked) {
+		t.Fatalf("run on a revoked device: want ErrDeviceRevoked, got %v", err)
 	}
 }
 
@@ -580,35 +605,146 @@ func TestAnswerCardStoresDecision(t *testing.T) {
 	if _, err := s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventAsked, Reason: "use pgx?"}); err != nil {
 		t.Fatal(err)
 	}
-	var ids []string
-	var cardID string
-	if err := s.pool.QueryRow(ctx, `SELECT id FROM card WHERE work_item_id = $1`, w.ID).Scan(&cardID); err != nil {
-		t.Fatal(err)
-	}
-	ids = append(ids, cardID)
-	res, err := s.AnswerCard(ctx, ids[0], "yes, pgx v5")
+	cardID := openCardID(t, s, w.ID)
+	d, err := s.AnswerCard(ctx, cardID, "yes, pgx v5")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.WorkItemID != w.ID || res.DecisionID == "" {
-		t.Fatalf("result = %+v", res)
+	if d.Item.Phase != core.PhaseReady {
+		t.Fatalf("decision phase = %s, want ready", d.Item.Phase)
 	}
-	var answer string
-	if err := s.pool.QueryRow(ctx, `SELECT answer FROM decision WHERE card_id = $1`, ids[0]).Scan(&answer); err != nil || answer != "yes, pgx v5" {
-		t.Fatalf("decision answer = %q, err = %v", answer, err)
+	// The answer and the new phase are stored together.
+	loaded, _ := s.GetWorkItem(ctx, w.ID)
+	if loaded.Phase != core.PhaseReady || loaded.CardReason != "" {
+		t.Fatalf("stored item = %+v", loaded)
 	}
-	if _, err := s.AnswerCard(ctx, ids[0], "again"); !errors.Is(err, ErrAlreadyAnswered) {
+	var answer, decided string
+	if err := s.pool.QueryRow(ctx, `SELECT d.answer, c.answer FROM decision d JOIN card c ON c.id = d.card_id
+		WHERE d.card_id = $1`, cardID).Scan(&decided, &answer); err != nil || decided != "yes, pgx v5" || answer != decided {
+		t.Fatalf("decision answer = %q, card answer = %q, err = %v", decided, answer, err)
+	}
+	if _, err := s.AnswerCard(ctx, cardID, "again"); !errors.Is(err, ErrAlreadyAnswered) {
 		t.Fatalf("want ErrAlreadyAnswered, got %v", err)
 	}
 	if _, err := s.AnswerCard(ctx, "missing", "x"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("want ErrNotFound, got %v", err)
 	}
+}
 
-	// The scheduler continues from the stored state.
-	loaded, _ := s.GetWorkItem(ctx, w.ID)
-	next, err := scheduler.Apply(loaded, scheduler.Event{Kind: scheduler.EventOwnerAnswered})
-	if err != nil || next.Item.Phase != core.PhaseReady {
-		t.Fatalf("after answer: %+v, err = %v", next.Item.Phase, err)
+func openCardID(t *testing.T, s *Store, workItemID string) string {
+	t.Helper()
+	var id string
+	if err := s.pool.QueryRow(context.Background(), `SELECT id FROM card
+		WHERE work_item_id = $1 AND answered_at IS NULL AND withdrawn_at IS NULL`, workItemID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestCancelWithdrawsOpenCard(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	_, _, w := fixture(t, s)
+	if _, err := s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventAsked, Reason: "q"}); err != nil {
+		t.Fatal(err)
+	}
+	cardID := openCardID(t, s, w.ID)
+	if _, err := s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventCancelled}); err != nil {
+		t.Fatal(err)
+	}
+	var withdrawn *time.Time
+	var answered *time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT withdrawn_at, answered_at FROM card WHERE id = $1`, cardID).Scan(&withdrawn, &answered); err != nil {
+		t.Fatal(err)
+	}
+	if withdrawn == nil || answered != nil {
+		t.Fatalf("withdrawn = %v, answered = %v", withdrawn, answered)
+	}
+	var open, decisions int
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM card WHERE answered_at IS NULL AND withdrawn_at IS NULL`).Scan(&open)
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM decision`).Scan(&decisions)
+	if open != 0 || decisions != 0 {
+		t.Fatalf("open cards = %d, decisions = %d, want 0 and 0", open, decisions)
+	}
+	if _, err := s.AnswerCard(ctx, cardID, "late"); !errors.Is(err, ErrCardWithdrawn) {
+		t.Fatalf("want ErrCardWithdrawn, got %v", err)
+	}
+}
+
+func TestAnswerCardOfItemNotWaitingOwner(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	_, _, w := fixture(t, s)
+	// An open card on an item that is not waiting for the owner, which Decide never produces.
+	var id string
+	if err := s.pool.QueryRow(ctx, `INSERT INTO card (workspace_id, work_item_id, reason, question)
+		VALUES ('default', $1, 'question', 'old') RETURNING id`, w.ID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AnswerCard(ctx, id, "x"); !errors.Is(err, ErrNotWaitingOwner) {
+		t.Fatalf("want ErrNotWaitingOwner, got %v", err)
+	}
+	var answered *time.Time
+	_ = s.pool.QueryRow(ctx, `SELECT answered_at FROM card WHERE id = $1`, id).Scan(&answered)
+	if answered != nil {
+		t.Fatal("the card must stay open")
+	}
+}
+
+func TestAnswerAndCancelRace(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	repo, _, _ := fixture(t, s)
+	for i := 0; i < 20; i++ {
+		w, err := s.CreateWorkItem(ctx, core.WorkItem{RepositoryID: repo, Title: "r", Phase: core.PhaseRunning, Next: core.StepImplement})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventAsked, Reason: "q"}); err != nil {
+			t.Fatal(err)
+		}
+		cardID := openCardID(t, s, w.ID)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = s.AnswerCard(ctx, cardID, "a")
+		}()
+		go func() {
+			defer wg.Done()
+			_, _ = s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventCancelled})
+		}()
+		wg.Wait()
+		got, _ := s.GetWorkItem(ctx, w.ID)
+		if got.Phase != core.PhaseCancelled {
+			t.Fatalf("round %d: phase = %s, want cancelled", i, got.Phase)
+		}
+		// Whatever order won, no card stays open and the decision exists only for an answer.
+		var open, decisions int
+		_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM card WHERE work_item_id = $1 AND answered_at IS NULL AND withdrawn_at IS NULL`, w.ID).Scan(&open)
+		_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM decision WHERE work_item_id = $1`, w.ID).Scan(&decisions)
+		var answered bool
+		_ = s.pool.QueryRow(ctx, `SELECT answered_at IS NOT NULL FROM card WHERE id = $1`, cardID).Scan(&answered)
+		if open != 0 || (decisions == 1) != answered || decisions > 1 {
+			t.Fatalf("round %d: open = %d, decisions = %d, answered = %v", i, open, decisions, answered)
+		}
+	}
+}
+
+func TestDecideOwnerAnsweredClosesCardWithAnswer(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	_, _, w := fixture(t, s)
+	if _, err := s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventAsked, Reason: "q"}); err != nil {
+		t.Fatal(err)
+	}
+	cardID := openCardID(t, s, w.ID)
+	if _, err := s.Decide(ctx, w.ID, scheduler.Event{Kind: scheduler.EventOwnerAnswered, Reason: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	var answer string
+	if err := s.pool.QueryRow(ctx, `SELECT answer FROM decision WHERE card_id = $1`, cardID).Scan(&answer); err != nil || answer != "go" {
+		t.Fatalf("decision answer = %q, err = %v", answer, err)
 	}
 }
 

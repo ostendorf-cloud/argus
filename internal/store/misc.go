@@ -40,7 +40,7 @@ func (s *Store) CreateDevice(ctx context.Context, d NewDevice) (string, error) {
 
 // TouchDevice records contact with the device.
 func (s *Store) TouchDevice(ctx context.Context, id string) error {
-	return s.deviceUpdate(ctx, id, `last_seen_at = $3`, s.now())
+	return s.deviceUpdate(ctx, id, `last_seen_at = clock_timestamp()`)
 }
 
 // RevokeDevice marks the device as revoked. The row stays for the audit trail.
@@ -48,9 +48,9 @@ func (s *Store) RevokeDevice(ctx context.Context, id string) error {
 	return s.deviceUpdate(ctx, id, `revoked = $3`, true)
 }
 
-func (s *Store) deviceUpdate(ctx context.Context, id, set string, arg any) error {
+func (s *Store) deviceUpdate(ctx context.Context, id, set string, args ...any) error {
 	tag, err := s.pool.Exec(ctx, `UPDATE device SET `+set+` WHERE id = $1 AND workspace_id = $2`,
-		id, s.workspaceID, arg)
+		append([]any{id, s.workspaceID}, args...)...)
 	if err != nil {
 		return fmt.Errorf("update device %s: %w", id, err)
 	}
@@ -61,12 +61,15 @@ func (s *Store) deviceUpdate(ctx context.Context, id, set string, arg any) error
 }
 
 // ListDevices returns all devices. Busy counts the running runs of the device.
-// A device is online when it was seen within OnlineWindow before now.
-func (s *Store) ListDevices(ctx context.Context, now time.Time) ([]core.Device, error) {
+// A device is online when it was seen within OnlineWindow before now, on the database clock.
+func (s *Store) ListDevices(ctx context.Context) ([]core.Device, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT d.id, d.slots, d.revoked, d.last_seen_at, d.repositories,
+		SELECT d.id, d.slots, d.revoked,
+			COALESCE(d.last_seen_at >= clock_timestamp() - make_interval(secs => $2::float8), false),
+			d.repositories,
 			(SELECT count(*) FROM run r WHERE r.device_id = d.id AND r.status = 'running')
-		FROM device d WHERE d.workspace_id = $1 ORDER BY d.name, d.id`, s.workspaceID)
+		FROM device d WHERE d.workspace_id = $1 ORDER BY d.name, d.id`,
+		s.workspaceID, s.onlineWindow().Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("list devices: %w", err)
 	}
@@ -74,14 +77,12 @@ func (s *Store) ListDevices(ctx context.Context, now time.Time) ([]core.Device, 
 	var out []core.Device
 	for rows.Next() {
 		var (
-			d        core.Device
-			lastSeen *time.Time
-			repos    []string
+			d     core.Device
+			repos []string
 		)
-		if err := rows.Scan(&d.ID, &d.Slots, &d.Revoked, &lastSeen, &repos, &d.Busy); err != nil {
+		if err := rows.Scan(&d.ID, &d.Slots, &d.Revoked, &d.Online, &repos, &d.Busy); err != nil {
 			return nil, err
 		}
-		d.Online = online(lastSeen, now, s.onlineWindow())
 		d.Repositories = make(map[string]bool, len(repos))
 		for _, r := range repos {
 			d.Repositories[r] = true
@@ -89,11 +90,6 @@ func (s *Store) ListDevices(ctx context.Context, now time.Time) ([]core.Device, 
 		out = append(out, d)
 	}
 	return out, rows.Err()
-}
-
-// online reports whether a device seen at lastSeen is online at now.
-func online(lastSeen *time.Time, now time.Time, window time.Duration) bool {
-	return lastSeen != nil && !lastSeen.Before(now.Add(-window))
 }
 
 // CreateRepository adds a repository and returns its id.
@@ -191,41 +187,48 @@ func (s *Store) Pauses(ctx context.Context) (scheduler.Pauses, error) {
 	return p, rows.Err()
 }
 
-// Answered names what AnswerCard recorded.
-type Answered struct {
-	WorkItemID string
-	DecisionID string
-}
-
-// AnswerCard stores the answer and the decision that belongs to it in one transaction.
-// The caller then feeds scheduler.EventOwnerAnswered for Answered.WorkItemID.
-func (s *Store) AnswerCard(ctx context.Context, cardID, answer string) (Answered, error) {
-	var out Answered
+// AnswerCard records the owner's answer and applies scheduler.EventOwnerAnswered to the
+// work item of the card in one transaction. It locks the work item row first and the card
+// second, the order every path uses. A card that is answered gets ErrAlreadyAnswered, a
+// withdrawn card ErrCardWithdrawn and a card of an item that is not waiting_owner
+// ErrNotWaitingOwner. The answer is stored through the same path as Decide.
+func (s *Store) AnswerCard(ctx context.Context, cardID, answer string) (scheduler.Decision, error) {
+	e := scheduler.Event{Kind: scheduler.EventOwnerAnswered, Reason: answer}
+	var d scheduler.Decision
+	var itemID string
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		var question, repositoryID string
-		var answeredAt *time.Time
-		err := tx.QueryRow(ctx, `SELECT c.work_item_id, c.question, c.answered_at, w.repository_id
-			FROM card c JOIN work_item w ON w.id = c.work_item_id
-			WHERE c.id = $1 AND c.workspace_id = $2 FOR UPDATE OF c`, cardID, s.workspaceID).
-			Scan(&out.WorkItemID, &question, &answeredAt, &repositoryID)
-		if err != nil {
+		// The item id never changes, so reading it before the locks is safe.
+		if err := tx.QueryRow(ctx, `SELECT work_item_id FROM card WHERE id = $1 AND workspace_id = $2`,
+			cardID, s.workspaceID).Scan(&itemID); err != nil {
 			return notFound(err)
 		}
-		if answeredAt != nil {
+		var phase string
+		if err := tx.QueryRow(ctx, `SELECT phase FROM work_item WHERE id = $1 FOR UPDATE`, itemID).Scan(&phase); err != nil {
+			return notFound(err)
+		}
+		var answeredAt, withdrawnAt *time.Time
+		if err := tx.QueryRow(ctx, `SELECT answered_at, withdrawn_at FROM card WHERE id = $1 FOR UPDATE`,
+			cardID).Scan(&answeredAt, &withdrawnAt); err != nil {
+			return notFound(err)
+		}
+		switch {
+		case answeredAt != nil:
 			return ErrAlreadyAnswered
+		case withdrawnAt != nil:
+			return ErrCardWithdrawn
+		case core.Phase(phase) != core.PhaseWaitingOwner:
+			return ErrNotWaitingOwner
 		}
-		now := s.now()
-		if _, err := tx.Exec(ctx, `UPDATE card SET answer = $2, answered_at = $3 WHERE id = $1`,
-			cardID, answer, now); err != nil {
-			return err
-		}
-		return tx.QueryRow(ctx, `INSERT INTO decision (workspace_id, repository_id, work_item_id, card_id,
-				question, answer, decided_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-			s.workspaceID, repositoryID, out.WorkItemID, cardID, question, answer, now).Scan(&out.DecisionID)
+		var err error
+		d, err = s.applyInTx(ctx, tx, itemID, e)
+		return err
 	})
-	if err != nil {
-		return Answered{}, fmt.Errorf("answer card %s: %w", cardID, err)
+	var af *applyFailure
+	switch {
+	case errors.As(err, &af):
+		return scheduler.Decision{}, af.err
+	case err != nil:
+		return scheduler.Decision{}, fmt.Errorf("answer card %s: %w", cardID, err)
 	}
-	return out, nil
+	return d, nil
 }

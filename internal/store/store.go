@@ -26,6 +26,14 @@ var (
 	ErrNoFreeSlot = errors.New("device has no free slot")
 	// ErrRunExists means the work item already has a running run.
 	ErrRunExists = errors.New("work item already has a running run")
+	// ErrDeviceRevoked means the device is revoked and takes no run.
+	ErrDeviceRevoked = errors.New("device is revoked")
+	// ErrCardOpen means the work item already has an open card.
+	ErrCardOpen = errors.New("work item already has an open card")
+	// ErrCardWithdrawn means the card was closed without an answer.
+	ErrCardWithdrawn = errors.New("card was withdrawn")
+	// ErrNotWaitingOwner means the work item of the card is not waiting for the owner.
+	ErrNotWaitingOwner = errors.New("work item is not waiting for the owner")
 	// ErrAlreadyAnswered means the card has an answer.
 	ErrAlreadyAnswered = errors.New("card is already answered")
 )
