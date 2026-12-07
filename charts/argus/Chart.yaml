@@ -1,6 +1,6 @@
 apiVersion: v2
 name: argus
-description: The Argus server with the embedded web app
+description: The Argus server and the Argus web app
 type: application
 version: 0.1.0
 appVersion: "main"

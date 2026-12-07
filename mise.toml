@@ -21,7 +21,7 @@ run = "go vet ./..."
 description = "Run all linters"
 run = [
   "golangci-lint run",
-  "shellcheck scripts/*.sh",
+  "shellcheck scripts/*.sh web/nginx/*.sh",
   "actionlint",
   "helm lint charts/argus --set publicURL=https://argus.example --set existingSecret=argus",
 ]
@@ -44,8 +44,7 @@ depends = ["web:install"]
 run = "pnpm test"
 
 [tasks.build]
-description = "Build the server with the embedded web app, and the runner, into bin/"
-depends = ["web:build"]
+description = "Build the server and the runner into bin/"
 run = [
   "go build -trimpath -o bin/argus-server ./cmd/argus-server",
   "go build -trimpath -o bin/argus-runner ./cmd/argus-runner",

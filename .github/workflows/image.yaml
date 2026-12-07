@@ -18,12 +18,25 @@ jobs:
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The server builds from the repository root, the web app from its own directory.
+          - name: argus-server
+            context: .
+            file: Containerfile
+          - name: argus-web
+            context: web
+            file: web/Containerfile
     env:
-      IMAGE: ghcr.io/${{ github.repository }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
+      BUILD_CONTEXT: ${{ matrix.context }}
+      BUILD_FILE: ${{ matrix.file }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build
-        run: docker build --file Containerfile --tag "$IMAGE:sha-$GITHUB_SHA" --tag "$IMAGE:main" .
+        run: docker build --file "$BUILD_FILE" --tag "$IMAGE:sha-$GITHUB_SHA" --tag "$IMAGE:main" "$BUILD_CONTEXT"
       - name: Log in
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,10 +1,14 @@
 {{- $secret := required "existingSecret is required" .Values.existingSecret -}}
+{{- if and .Values.github.privateKeyFile (not .Values.github.appID) }}
+{{- fail "github.appID is required with github.privateKeyFile" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "argus.name" . }}
+  name: {{ include "argus.serverName" . }}
   labels:
     {{- include "argus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
 spec:
   # One replica only: the scheduler loop and the replay guard live in the process.
   replicas: 1
@@ -13,16 +17,21 @@ spec:
   selector:
     matchLabels:
       {{- include "argus.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: server
   template:
     metadata:
       labels:
         {{- include "argus.selectorLabels" . | nindent 8 }}
-      {{- with .Values.podAnnotations }}
+        app.kubernetes.io/component: server
+      {{- with .Values.server.podAnnotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
-      automountServiceAccountToken: false
+      {{- with .Values.server.serviceAccountName }}
+      serviceAccountName: {{ . }}
+      {{- end }}
+      automountServiceAccountToken: {{ .Values.server.automountServiceAccountToken }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -35,9 +44,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: server
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
-          # Without a tag the image is the moving tag of the chart, which must be pulled every time.
-          imagePullPolicy: {{ if .Values.image.tag }}{{ .Values.image.pullPolicy }}{{ else }}Always{{ end }}
+          {{- include "argus.image" (dict "root" . "image" .Values.server.image) | nindent 10 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -72,14 +79,24 @@ spec:
             - name: ARGUS_GITHUB_APP_ID
               # int64 first: a number from a values file would render as 1.234567e+06.
               value: {{ .Values.github.appID | int64 | quote }}
+            {{- if .Values.github.privateKeyFile }}
+            # The chart mounts nothing here: something else, for example the Vault agent
+            # injector, puts the file into the pod.
             - name: ARGUS_GITHUB_APP_PRIVATE_KEY_FILE
-              value: /etc/argus/github/github-app-private-key.pem
+              value: {{ .Values.github.privateKeyFile | quote }}
+            {{- else }}
+            - name: ARGUS_GITHUB_APP_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: ARGUS_GITHUB_APP_PRIVATE_KEY
+            {{- end }}
             {{- end }}
             {{- range $name, $value := .Values.settings }}
             - name: ARGUS_{{ $name }}
               value: {{ $value | quote }}
             {{- end }}
-            # Listed one by one, so the private key file of the Secret never becomes a variable.
+            # Listed one by one, so no other key of the Secret becomes a variable.
             {{- range list "ARGUS_DATABASE_URL" "ARGUS_OIDC_CLIENT_SECRET" "ARGUS_OWNER_TOKEN" "ARGUS_GITHUB_TOKEN" }}
             - name: {{ . }}
               valueFrom:
@@ -97,34 +114,19 @@ spec:
               path: /healthz
               port: http
             initialDelaySeconds: 10
-          {{- with .Values.resources }}
+          {{- with .Values.server.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if .Values.github.appID }}
-          volumeMounts:
-            - name: github-app
-              mountPath: /etc/argus/github
-              readOnly: true
-          {{- end }}
-      {{- if .Values.github.appID }}
-      volumes:
-        - name: github-app
-          secret:
-            secretName: {{ $secret }}
-            items:
-              - key: github-app-private-key.pem
-                path: github-app-private-key.pem
-      {{- end }}
-      {{- with .Values.nodeSelector }}
+      {{- with .Values.server.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.tolerations }}
+      {{- with .Values.server.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.affinity }}
+      {{- with .Values.server.affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}

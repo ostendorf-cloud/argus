@@ -123,3 +123,40 @@ func TestLoadConfigNamesEveryProblem(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfigPrivateKeyFromEnvironment(t *testing.T) {
+	c, err := loadConfig(env(map[string]string{
+		"ARGUS_DATABASE_URL": "postgres://localhost/argus", "ARGUS_PUBLIC_URL": "https://argus.example",
+		"ARGUS_GITHUB_APP_ID": "42", "ARGUS_GITHUB_APP_PRIVATE_KEY": "pem-text",
+	}), func(name string) ([]byte, error) {
+		t.Errorf("read file %q, want no file read", name)
+		return nil, errors.New("no file")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.github.AppID != "42" || string(c.github.PrivateKeyPEM) != "pem-text" {
+		t.Fatalf("app id = %q, key of %d bytes", c.github.AppID, len(c.github.PrivateKeyPEM))
+	}
+}
+
+func TestLoadConfigRefusesPrivateKeyTwice(t *testing.T) {
+	c, err := loadConfig(env(map[string]string{
+		"ARGUS_DATABASE_URL": "postgres://localhost/argus", "ARGUS_PUBLIC_URL": "https://argus.example",
+		"ARGUS_GITHUB_APP_ID": "42", "ARGUS_GITHUB_APP_PRIVATE_KEY": "pem-text", "ARGUS_GITHUB_APP_PRIVATE_KEY_FILE": "/keys/app.pem",
+	}), func(string) ([]byte, error) { return []byte("pem-file"), nil })
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	for _, name := range []string{"ARGUS_GITHUB_APP_PRIVATE_KEY ", "ARGUS_GITHUB_APP_PRIVATE_KEY_FILE"} {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("error %q does not name %s", err, name)
+		}
+	}
+	if strings.Contains(err.Error(), "pem-") {
+		t.Errorf("error %q holds the key", err)
+	}
+	if c.github.PrivateKeyPEM != nil {
+		t.Errorf("key of %d bytes was taken, want none", len(c.github.PrivateKeyPEM))
+	}
+}

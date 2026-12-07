@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
@@ -1159,45 +1158,25 @@ func TestPushKeyAndSubscriptions(t *testing.T) {
 	}
 }
 
-func TestWebApp(t *testing.T) {
+// The server serves no web app. Every unknown path is a JSON 404, also for the owner.
+func TestUnknownPathsAreNotFound(t *testing.T) {
 	e := newEnv(t)
-	get := func(path string) (int, string, string) {
-		resp, err := e.anon.Get(e.url + path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-		body, _ := io.ReadAll(resp.Body)
-		return resp.StatusCode, string(body), resp.Header.Get("Content-Type")
-	}
-	for _, path := range []string{"/", "/inbox", "/work-items/123", "/index.html"} {
-		if status, body, _ := get(path); status != http.StatusOK || body != "<html>argus</html>" {
-			t.Errorf("GET %s = %d %q, want the page", path, status, body)
-		}
-	}
-	if status, body, ctype := get("/assets/app.js"); status != http.StatusOK || !strings.Contains(body, "argus") || !strings.Contains(ctype, "javascript") {
-		t.Errorf("asset = %d %q %q", status, body, ctype)
-	}
-	for _, path := range []string{"/assets/missing.js", "/runner/v1/unknown", "/api/unknown"} {
-		if status, _, _ := get(path); status != http.StatusNotFound {
-			t.Errorf("GET %s = %d, want 404", path, status)
+	for _, c := range []*http.Client{e.anon, e.owner} {
+		for _, path := range []string{"/", "/inbox", "/index.html", "/assets/app.js", "/runner/v1/unknown", "/api/unknown"} {
+			resp, err := c.Get(e.url + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusNotFound || strings.TrimSpace(string(body)) != `{"error":"not found"}` ||
+				resp.Header.Get("Content-Type") != "application/json" {
+				t.Errorf("GET %s = %d %q %q, want a JSON 404", path, resp.StatusCode, body, resp.Header.Get("Content-Type"))
+			}
 		}
 	}
-	if status := e.call(e.anon, http.MethodPost, "/inbox", nil, nil, nil); status != http.StatusMethodNotAllowed {
-		t.Errorf("POST to the web app = %d, want 405", status)
-	}
-}
-
-func TestWebAppNotBuilt(t *testing.T) {
-	e := newEnvWithWeb(t, fstest.MapFS{".gitkeep": {}})
-	resp, err := e.anon.Get(e.url + "/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusServiceUnavailable || strings.TrimSpace(string(body)) != "web app not built" {
-		t.Fatalf("GET / = %d %q", resp.StatusCode, body)
+	if status := e.call(e.anon, http.MethodPost, "/", nil, nil, nil); status != http.StatusNotFound {
+		t.Errorf("POST / = %d, want 404", status)
 	}
 }
 

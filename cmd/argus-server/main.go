@@ -1,5 +1,5 @@
-// Command argus-server is the Argus server: owner API, runner protocol, scheduler loop and
-// the web app. It is configured by environment variables, see loadConfig.
+// Command argus-server is the Argus server: owner API, runner protocol and scheduler loop.
+// The web app is its own image. It is configured by environment variables, see loadConfig.
 package main
 
 import (
@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -21,7 +20,6 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/server"
 	"github.com/ostendorf-cloud/argus/internal/store"
 	"github.com/ostendorf-cloud/argus/internal/webpush"
-	"github.com/ostendorf-cloud/argus/web"
 )
 
 // pushTTL is how long a push service keeps a message for a browser that is offline.
@@ -44,7 +42,10 @@ type config struct {
 //	ARGUS_PUBLIC_URL                   external root of the server, required
 //	ARGUS_OIDC_ISSUER, ARGUS_OIDC_CLIENT_ID, ARGUS_OIDC_CLIENT_SECRET
 //	ARGUS_OWNER_SUBJECT, ARGUS_OWNER_EMAIL, ARGUS_OWNER_TOKEN
-//	ARGUS_GITHUB_APP_ID, ARGUS_GITHUB_APP_PRIVATE_KEY_FILE, or ARGUS_GITHUB_TOKEN
+//	ARGUS_GITHUB_TOKEN                 a token, or the GitHub App below
+//	ARGUS_GITHUB_APP_ID                the id of the GitHub App
+//	ARGUS_GITHUB_APP_PRIVATE_KEY       its private key as PEM text, or
+//	ARGUS_GITHUB_APP_PRIVATE_KEY_FILE  the path of a file that holds it. Both set is an error.
 //	ARGUS_MODEL_IMPLEMENT, ARGUS_MODEL_REVIEW   default empty, the default of the CLI
 //	ARGUS_TICK 15s, ARGUS_LEASE 90s, ARGUS_MAX_WALL_TIME 45m, ARGUS_CI_GRACE 10m
 //	ARGUS_PUSH_SUBJECT                 VAPID contact, default the public URL
@@ -101,7 +102,14 @@ func loadConfig(getenv func(string) string, readFile func(string) ([]byte, error
 	if c.pushSubject == "" {
 		c.pushSubject = publicURL
 	}
-	if file := getenv("ARGUS_GITHUB_APP_PRIVATE_KEY_FILE"); file != "" {
+	// The key comes as text or as a file. An error names the variable, never the key.
+	text, file := getenv("ARGUS_GITHUB_APP_PRIVATE_KEY"), getenv("ARGUS_GITHUB_APP_PRIVATE_KEY_FILE")
+	switch {
+	case text != "" && file != "":
+		errs = append(errs, errors.New("ARGUS_GITHUB_APP_PRIVATE_KEY and ARGUS_GITHUB_APP_PRIVATE_KEY_FILE are both set, set one"))
+	case text != "":
+		c.github.PrivateKeyPEM = []byte(text)
+	case file != "":
 		key, err := readFile(file)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("ARGUS_GITHUB_APP_PRIVATE_KEY_FILE: %w", err))
@@ -202,12 +210,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	dist, err := fs.Sub(web.Dist, "dist")
-	if err != nil {
-		return err
-	}
 	srv := server.New(cfg.server, server.Deps{
-		Store: st, GitHub: gh, Auth: login, Web: dist, Log: log,
+		Store: st, GitHub: gh, Auth: login, Log: log,
 		Push: pusher{http: pushHTTPClient(), keys: keys, subject: cfg.pushSubject},
 	})
 

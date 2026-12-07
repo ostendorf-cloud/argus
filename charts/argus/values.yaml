@@ -1,12 +1,11 @@
-image:
-  repository: ghcr.io/ostendorf-cloud/argus
-  # tag defaults to the appVersion of the chart. Prefer a commit tag such as "sha-<commit>".
-  tag: ""
-  pullPolicy: IfNotPresent
+# The tag of both images. Empty means the appVersion of the chart, pulled every time.
+# Prefer a commit tag such as "sha-<commit>". A tag of one component below wins over it.
+imageTag: ""
 
 imagePullSecrets: []
 
-# The external root of the server, for example https://argus.example. Required.
+# The external root of Argus, for example https://argus.example. Required.
+# The web app, /api, /auth and /runner must share this one origin, see ingress.
 publicURL: ""
 
 # Login. Set the issuer and client id, and bind the single owner by subject or verified email.
@@ -19,6 +18,12 @@ oidc:
 github:
   # The id of the GitHub App. Leave empty to use ARGUS_GITHUB_TOKEN from the secret instead.
   appID: ""
+  # Where the server reads the private key of the App from.
+  # Empty: from the key ARGUS_GITHUB_APP_PRIVATE_KEY of existingSecret, as PEM text.
+  # A path: from that file. The chart mounts nothing, so something else must put the file
+  # into the pod. With the Vault agent injector set its annotations in server.podAnnotations
+  # and name the injected file here, for example /vault/secrets/github-app.pem.
+  privateKeyFile: ""
 
 # Optional settings, passed as ARGUS_<NAME>. Example: MODEL_IMPLEMENT, MODEL_REVIEW, TICK,
 # LEASE, MAX_WALL_TIME, CI_GRACE, PUSH_SUBJECT.
@@ -26,18 +31,52 @@ settings: {}
 
 # The name of an existing Secret. The chart creates none.
 # Keys read as environment variables:
-#   ARGUS_DATABASE_URL          required
-#   ARGUS_OIDC_CLIENT_SECRET    with OIDC and a confidential client
-#   ARGUS_OWNER_TOKEN           optional token login
-#   ARGUS_GITHUB_TOKEN          only without a GitHub App
-# Key mounted as a file when github.appID is set:
-#   github-app-private-key.pem
+#   ARGUS_DATABASE_URL            required
+#   ARGUS_OIDC_CLIENT_SECRET      with OIDC and a confidential client
+#   ARGUS_OWNER_TOKEN             optional token login
+#   ARGUS_GITHUB_TOKEN            only without a GitHub App
+#   ARGUS_GITHUB_APP_PRIVATE_KEY  with github.appID and without github.privateKeyFile
 existingSecret: ""
 
-service:
-  type: ClusterIP
-  port: 80
+# The Argus server: one replica, the API and the scheduler.
+server:
+  image:
+    repository: ghcr.io/ostendorf-cloud/argus-server
+    tag: ""
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 80
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  # For example the annotations of the Vault agent injector, see github.privateKeyFile.
+  podAnnotations: {}
+  # The server itself never calls the Kubernetes API, so it gets no token by default.
+  # An injector that logs in with the service account of the pod needs the name of an
+  # existing ServiceAccount and the token. The chart creates no ServiceAccount.
+  serviceAccountName: ""
+  automountServiceAccountToken: false
 
+# The web app: static files behind nginx.
+web:
+  replicas: 1
+  image:
+    repository: ghcr.io/ostendorf-cloud/argus-web
+    tag: ""
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 80
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+
+# Routes /api, /auth and /runner to the server and everything else to the web app.
+# Without this Ingress, something else must put both services behind one origin the same way.
 ingress:
   enabled: false
   className: ""
@@ -45,9 +84,3 @@ ingress:
   host: ""
   # The name of a TLS secret. Empty leaves TLS to the ingress controller.
   tlsSecretName: ""
-
-resources: {}
-nodeSelector: {}
-tolerations: []
-affinity: {}
-podAnnotations: {}

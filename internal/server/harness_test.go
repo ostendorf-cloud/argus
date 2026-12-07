@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
@@ -18,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -275,16 +273,9 @@ type device struct {
 	key ed25519.PrivateKey
 }
 
-var testWeb = fstest.MapFS{
-	"index.html":    {Data: []byte("<html>argus</html>")},
-	"assets/app.js": {Data: []byte("console.log('argus')")},
-}
-
-func newEnv(t *testing.T) *env { return newEnvWithWeb(t, testWeb) }
-
-// newEnvWithWeb starts a server on a fresh schema with fake GitHub, fake push and a fake
+// newEnv starts a server on a fresh schema with fake GitHub, fake push and a fake
 // clock that starts at the real time, because leases run on the database clock.
-func newEnvWithWeb(t *testing.T, web fs.FS) *env {
+func newEnv(t *testing.T) *env {
 	t.Helper()
 	url := os.Getenv(envURL)
 	if url == "" {
@@ -325,7 +316,7 @@ func newEnvWithWeb(t *testing.T, web fs.FS) *env {
 		PublicURL: "https://argus.example/", ModelImplement: "model-implement", ModelReview: "model-review",
 		Tick: time.Hour, Lease: 90 * time.Second, MaxWallTime: 45 * time.Minute, CIGrace: 10 * time.Minute,
 		PushPublicKey: "vapid-public",
-	}, Deps{Store: st, GitHub: e.gh, Push: e.push, Auth: login, Web: web, Now: e.clock.Now,
+	}, Deps{Store: st, GitHub: e.gh, Push: e.push, Auth: login, Now: e.clock.Now,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	ts := httptest.NewServer(e.srv.Handler())
 	// The pool closes after the server and its background deliveries are done.
