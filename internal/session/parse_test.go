@@ -32,6 +32,7 @@ func TestParseLine(t *testing.T) {
 		{"assistant without usage", `{"type":"assistant","message":{"content":[]}}`, false, Event{}},
 		{"assistant message is a string", `{"type":"assistant","message":"x"}`, false, Event{}},
 		{"assistant bad token type", `{"type":"assistant","message":{"usage":{"input_tokens":"x"}}}`, false, Event{}},
+		{"assistant zero usage", `{"type":"assistant","message":{"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}`, false, Event{}},
 		{"assistant null usage", `{"type":"assistant","message":{"usage":null}}`, false, Event{}},
 		{"result success", `{"type":"result","subtype":"success","session_id":"s1","is_error":false,"result":"ok","stop_reason":"end_turn","total_cost_usd":1.5,"num_turns":3,"usage":{"input_tokens":1,"output_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":4}}`, true,
 			Event{Kind: EventResult, SessionID: "s1", Result: &ResultMessage{

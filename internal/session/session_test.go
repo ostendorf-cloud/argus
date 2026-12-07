@@ -7,13 +7,16 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
 
 // fakeClaude writes a shell script that stands in for the claude binary.
-// It records its arguments, prints the fixture and then follows mode:
+// It records its arguments, its process id and its standard input, prints the fixture and
+// then follows mode:
 // "" exits 0, "exit3" exits 3, "sleep" waits, "ignore" waits and ignores SIGTERM.
 func fakeClaude(t *testing.T, fixture, mode string) Spec {
 	t.Helper()
@@ -21,6 +24,8 @@ func fakeClaude(t *testing.T, fixture, mode string) Spec {
 	script := filepath.Join(dir, "claude")
 	body := `#!/bin/sh
 printf '%s\n' "$@" > "$ARGS_FILE"
+echo $$ > "$PID_FILE"
+cat > "$PROMPT_FILE"
 cat "$FIXTURE"
 case "$MODE" in
   exit3) exit 3 ;;
@@ -42,11 +47,32 @@ esac
 		ClaudePath: script,
 		KillGrace:  300 * time.Millisecond,
 		Env: map[string]string{
-			"ARGS_FILE": filepath.Join(dir, "args"),
-			"FIXTURE":   abs,
-			"MODE":      mode,
+			"ARGS_FILE":   filepath.Join(dir, "args"),
+			"PID_FILE":    filepath.Join(dir, "pid"),
+			"PROMPT_FILE": filepath.Join(dir, "prompt"),
+			"FIXTURE":     abs,
+			"MODE":        mode,
 		},
 	}
+}
+
+func readPrompt(t *testing.T, s Spec) string {
+	t.Helper()
+	b, err := os.ReadFile(s.Env["PROMPT_FILE"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// writeFixture stores stream lines in a temporary fixture file.
+func writeFixture(t *testing.T, lines ...string) string {
+	t.Helper()
+	fixture := filepath.Join(t.TempDir(), "stream.jsonl")
+	if err := os.WriteFile(fixture, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return fixture
 }
 
 func readArgs(t *testing.T, s Spec) []string {
@@ -96,13 +122,86 @@ func TestRunNormal(t *testing.T) {
 	}
 
 	args := strings.Join(readArgs(t, s), " ")
-	want := "-p do the thing --output-format stream-json --verbose --model sonnet --setting-sources project --permission-mode dontAsk --permission-prompts none"
+	want := "-p --output-format stream-json --verbose --model sonnet --setting-sources project --permission-mode acceptEdits --permission-prompts none --settings " + s.SettingsJSON
 	if args != want {
 		t.Fatalf("args = %q\nwant   %q", args, want)
 	}
-	got, err := os.ReadFile(filepath.Join(s.WorkDir, ".claude", "settings.json"))
-	if err != nil || !json.Valid(got) {
-		t.Fatalf("settings not written: %v", err)
+	if got := readPrompt(t, s); got != "do the thing" {
+		t.Fatalf("prompt on stdin = %q", got)
+	}
+	if entries, err := os.ReadDir(s.WorkDir); err != nil || len(entries) != 0 {
+		t.Fatalf("work directory was written to: %v, %v", entries, err)
+	}
+}
+
+func TestRunWithoutSettings(t *testing.T) {
+	s := fakeClaude(t, "testdata/normal.jsonl", "")
+	run(t, context.Background(), s)
+	for _, a := range readArgs(t, s) {
+		if a == "--settings" {
+			t.Fatal("--settings passed without settings")
+		}
+	}
+}
+
+func TestRunDashPrompt(t *testing.T) {
+	s := fakeClaude(t, "testdata/normal.jsonl", "")
+	s.Prompt = "--help\n- first step\n"
+	res, _ := run(t, context.Background(), s)
+	if res.Stop != StopCompleted {
+		t.Fatalf("stop = %s", res.Stop)
+	}
+	if got := readPrompt(t, s); got != s.Prompt {
+		t.Fatalf("prompt on stdin = %q", got)
+	}
+	for _, a := range readArgs(t, s) {
+		if strings.Contains(a, "first step") {
+			t.Fatalf("prompt in argv: %q", a)
+		}
+	}
+}
+
+func TestRunZeroUsageKeepsContext(t *testing.T) {
+	s := fakeClaude(t, writeFixture(t,
+		`{"type":"system","subtype":"init","session_id":"s"}`,
+		`{"type":"assistant","session_id":"s","message":{"usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200}}}`,
+		`{"type":"assistant","session_id":"s","message":{"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}`,
+		`{"type":"result","subtype":"success","session_id":"s","result":"ok"}`,
+	), "")
+	res, evs := run(t, context.Background(), s)
+	if res.Stop != StopCompleted || res.ContextTokens != 1210 || len(evs) != 3 {
+		t.Fatalf("stop = %s, context = %d, events = %d", res.Stop, res.ContextTokens, len(evs))
+	}
+}
+
+func TestRunPanicInCallbackKillsProcess(t *testing.T) {
+	s := fakeClaude(t, "testdata/over_budget.jsonl", "ignore")
+	func() {
+		defer func() {
+			if p := recover(); p != "boom" {
+				t.Fatalf("recovered %v, want the panic of the callback", p)
+			}
+		}()
+		_, _ = Run(context.Background(), s, func(Event) { panic("boom") })
+		t.Fatal("Run returned")
+	}()
+
+	b, err := os.ReadFile(s.Env["PID_FILE"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The script ignores SIGTERM, so only a kill of the group ends it.
+	deadline := time.Now().Add(5 * time.Second)
+	for syscall.Kill(pid, 0) == nil {
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			t.Fatalf("process %d still runs after the panic", pid)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -249,11 +348,7 @@ func TestRunHugeLine(t *testing.T) {
 		sb.Write(b)
 		sb.WriteByte('\n')
 	}
-	fixture := filepath.Join(t.TempDir(), "huge.jsonl")
-	if err := os.WriteFile(fixture, []byte(sb.String()), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	s := fakeClaude(t, fixture, "")
+	s := fakeClaude(t, writeFixture(t, strings.TrimSuffix(sb.String(), "\n")), "")
 	res, evs := run(t, context.Background(), s)
 	if res.Stop != StopCompleted || len(res.Text) != len(huge) || res.ContextTokens != 7 || len(evs) != 3 {
 		t.Fatalf("stop = %s, text = %d, ctx = %d, events = %d", res.Stop, len(res.Text), res.ContextTokens, len(evs))
@@ -266,7 +361,6 @@ func TestRunStartErrors(t *testing.T) {
 		"no workdir":     func(s *Spec) { s.WorkDir = "" },
 		"missing dir":    func(s *Spec) { s.WorkDir = filepath.Join(s.WorkDir, "nope") },
 		"empty prompt":   func(s *Spec) { s.Prompt = " " },
-		"dash prompt":    func(s *Spec) { s.Prompt = "--help" },
 		"bad settings":   func(s *Spec) { s.SettingsJSON = "{" },
 		"missing claude": func(s *Spec) { s.ClaudePath = filepath.Join(s.WorkDir, "absent") },
 	}

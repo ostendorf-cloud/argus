@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -43,11 +42,13 @@ const (
 type Spec struct {
 	// WorkDir is the worktree the session runs in. It must exist.
 	WorkDir string
-	// Prompt is the brief. It must not start with a dash.
+	// Prompt is the brief. The process reads it from standard input.
 	Prompt string
 	// Model is passed to --model. Empty leaves the flag out.
 	Model string
-	// SettingsJSON is written to .claude/settings.json in WorkDir. Empty writes nothing.
+	// SettingsJSON is passed to --settings. Empty leaves the flag out. Nothing is written
+	// into WorkDir: a headless session in a folder nobody trusted ignores the allow rules
+	// of project settings.
 	SettingsJSON string
 	// ResumeID continues an earlier session when set.
 	ResumeID string
@@ -96,15 +97,15 @@ func Run(ctx context.Context, spec Spec, onEvent func(Event)) (Result, error) {
 	if err := validate(spec); err != nil {
 		return Result{}, err
 	}
-	if err := writeSettings(spec); err != nil {
-		return Result{}, err
-	}
 	if ctx.Err() != nil {
 		return Result{Stop: StopCancelled, ExitCode: -1}, nil
 	}
 
 	cmd := exec.Command(binary(spec), buildArgs(spec)...)
 	cmd.Dir = spec.WorkDir
+	// The prompt goes through stdin, so it never shows in the process list and may start
+	// with a dash.
+	cmd.Stdin = strings.NewReader(spec.Prompt)
 	cmd.Env = os.Environ()
 	for _, k := range sortedKeys(spec.Env) {
 		cmd.Env = append(cmd.Env, k+"="+spec.Env[k])
@@ -122,7 +123,7 @@ func Run(ctx context.Context, spec Spec, onEvent func(Event)) (Result, error) {
 	cmd.Stdout = pw
 	stderr := &tailBuffer{max: stderrTail}
 	cmd.Stderr = stderr
-	// A helper that holds stderr open must not block Wait.
+	// A helper that holds stderr open, or a child that never reads stdin, must not block Wait.
 	cmd.WaitDelay = 2 * time.Second
 
 	start := time.Now()
@@ -131,6 +132,15 @@ func Run(ctx context.Context, spec Spec, onEvent func(Event)) (Result, error) {
 		return Result{}, fmt.Errorf("start %s: %w", cmd.Path, err)
 	}
 	_ = pw.Close()
+
+	// A panic in onEvent must not leave the session running without a supervisor. The
+	// panic itself continues to the caller.
+	finished := false
+	defer func() {
+		if !finished {
+			signalGroup(cmd, true)
+		}
+	}()
 
 	exitCh := make(chan error, 1)
 	go func() { exitCh <- cmd.Wait() }()
@@ -242,6 +252,7 @@ loop:
 	}
 	// A helper may outlive the child. Kill what is left of the group.
 	signalGroup(cmd, true)
+	finished = true
 
 	res.WallTime = time.Since(start)
 	res.Stderr = stderr.String()
@@ -265,8 +276,6 @@ func validate(s Spec) error {
 		return errors.New("session: WorkDir is empty")
 	case strings.TrimSpace(s.Prompt) == "":
 		return errors.New("session: Prompt is empty")
-	case strings.HasPrefix(s.Prompt, "-"):
-		return errors.New("session: Prompt must not start with a dash")
 	case s.SettingsJSON != "" && !json.Valid([]byte(s.SettingsJSON)):
 		return errors.New("session: SettingsJSON is not valid JSON")
 	}
@@ -274,17 +283,6 @@ func validate(s Spec) error {
 		return fmt.Errorf("session: WorkDir %q is not a directory", s.WorkDir)
 	}
 	return nil
-}
-
-func writeSettings(s Spec) error {
-	if s.SettingsJSON == "" {
-		return nil
-	}
-	dir := filepath.Join(s.WorkDir, ".claude")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, "settings.json"), []byte(s.SettingsJSON), 0o644)
 }
 
 func binary(s Spec) string {
@@ -295,9 +293,12 @@ func binary(s Spec) string {
 }
 
 // buildArgs lists the flags verified against `claude --help` (2.1.332) and the headless docs.
+// Without a prompt argument `claude -p` takes the prompt from stdin. acceptEdits allows file
+// edits in the work directory, and with no one to prompt everything else that would ask is
+// denied.
 func buildArgs(s Spec) []string {
 	args := []string{
-		"-p", s.Prompt,
+		"-p",
 		"--output-format", "stream-json",
 		"--verbose",
 	}
@@ -306,9 +307,12 @@ func buildArgs(s Spec) []string {
 	}
 	args = append(args,
 		"--setting-sources", "project",
-		"--permission-mode", "dontAsk",
+		"--permission-mode", "acceptEdits",
 		"--permission-prompts", "none",
 	)
+	if s.SettingsJSON != "" {
+		args = append(args, "--settings", s.SettingsJSON)
+	}
 	if s.ResumeID != "" {
 		args = append(args, "--resume", s.ResumeID)
 	}
