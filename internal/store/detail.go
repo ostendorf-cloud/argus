@@ -1,0 +1,481 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/ostendorf-cloud/argus/internal/core"
+)
+
+// collect scans every row with scan. It takes the result of Query directly.
+func collect[T any](rows pgx.Rows, err error, scan func(pgx.Row) (T, error)) ([]T, error) {
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) { return scan(row) })
+}
+
+// ---- work items ---------------------------------------------------------------------
+
+// WorkItemInfo is a work item with everything beyond the scheduler state.
+type WorkItemInfo struct {
+	core.WorkItem
+	RepositoryName string
+	// Body is the plan, Markdown.
+	Body           string
+	GeneratedPaths []string
+	Branch         string
+	// PRNumber is zero until the pull request exists.
+	PRNumber    int
+	Feedback    string
+	ReviewNotes string
+	CIWaitSince *time.Time
+	// Usage is the sum over all runs of the item.
+	Usage Usage
+}
+
+// The lateral joins expose only columns with new names, so workItemColumns stays unambiguous.
+const workItemInfoSelect = `SELECT ` + workItemColumns + `,
+		body, generated_paths, branch, pr_number, feedback, review_notes, ci_wait_since,
+		rn.repository_name, u.in_tokens, u.out_tokens, u.read_tokens, u.creation_tokens, u.cost, u.wall
+	FROM work_item
+	JOIN LATERAL (SELECT r.name AS repository_name FROM repository r
+		WHERE r.id = work_item.repository_id) rn ON true
+	JOIN LATERAL (SELECT COALESCE(sum(x.input_tokens), 0)::bigint AS in_tokens,
+			COALESCE(sum(x.output_tokens), 0)::bigint AS out_tokens,
+			COALESCE(sum(x.cache_read_tokens), 0)::bigint AS read_tokens,
+			COALESCE(sum(x.cache_creation_tokens), 0)::bigint AS creation_tokens,
+			COALESCE(sum(x.estimated_cost_usd), 0)::float8 AS cost,
+			COALESCE(sum(x.wall_seconds), 0)::float8 AS wall
+		FROM run x WHERE x.work_item_id = work_item.id) u ON true`
+
+func scanWorkItemInfo(row pgx.Row) (WorkItemInfo, error) {
+	var x workItemScan
+	var i WorkItemInfo
+	err := row.Scan(append(x.dest(),
+		&i.Body, &i.GeneratedPaths, &i.Branch, &i.PRNumber, &i.Feedback, &i.ReviewNotes, &i.CIWaitSince,
+		&i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
+		&i.Usage.CacheCreationTokens, &i.Usage.EstimatedCostUSD, &i.Usage.WallSeconds)...)
+	i.WorkItem = x.item()
+	i.CIWaitSince = utcPtr(i.CIWaitSince)
+	return i, err
+}
+
+// CreatePlannedWorkItem inserts w together with its plan and the declared generated paths.
+func (s *Store) CreatePlannedWorkItem(ctx context.Context, w core.WorkItem, body string, generated []string) (WorkItemInfo, error) {
+	if generated == nil {
+		generated = []string{}
+	}
+	var id string
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		created, err := s.createWorkItem(ctx, tx, w)
+		if err != nil {
+			return err
+		}
+		id = created.ID
+		_, err = tx.Exec(ctx, `UPDATE work_item SET body = $2, generated_paths = $3 WHERE id = $1`, id, body, generated)
+		return err
+	})
+	if err != nil {
+		return WorkItemInfo{}, fmt.Errorf("create planned work item: %w", err)
+	}
+	return s.GetWorkItemInfo(ctx, id)
+}
+
+// GetWorkItemInfo loads one work item with its plan, pull request and usage.
+func (s *Store) GetWorkItemInfo(ctx context.Context, id string) (WorkItemInfo, error) {
+	i, err := scanWorkItemInfo(s.pool.QueryRow(ctx,
+		workItemInfoSelect+` WHERE id = $1 AND workspace_id = $2`, id, s.workspaceID))
+	if err != nil {
+		return WorkItemInfo{}, fmt.Errorf("get work item %s: %w", id, notFound(err))
+	}
+	return i, nil
+}
+
+// ListWorkItemInfos returns the open work items, or with all the newest 200 of every phase.
+// The newest comes first.
+func (s *Store) ListWorkItemInfos(ctx context.Context, all bool) ([]WorkItemInfo, error) {
+	where := ` WHERE workspace_id = $1 AND phase NOT IN ('done', 'cancelled') ORDER BY created_at DESC, id`
+	if all {
+		where = ` WHERE workspace_id = $1 ORDER BY created_at DESC, id LIMIT 200`
+	}
+	rows, err := s.pool.Query(ctx, workItemInfoSelect+where, s.workspaceID)
+	out, err := collect(rows, err, scanWorkItemInfo)
+	if err != nil {
+		return nil, fmt.Errorf("list work items: %w", err)
+	}
+	return out, nil
+}
+
+func (s *Store) workItemUpdate(ctx context.Context, id, set string, args ...any) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE work_item SET `+set+` WHERE id = $1 AND workspace_id = $2`,
+		append([]any{id, s.workspaceID}, args...)...)
+	if err != nil {
+		return fmt.Errorf("update work item %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("update work item %s: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
+// SetBranch stores the branch of the pull request.
+func (s *Store) SetBranch(ctx context.Context, id, branch string) error {
+	return s.workItemUpdate(ctx, id, `branch = $3`, branch)
+}
+
+// SetPRNumber stores the pull request number.
+func (s *Store) SetPRNumber(ctx context.Context, id string, number int) error {
+	return s.workItemUpdate(ctx, id, `pr_number = $3`, number)
+}
+
+// SetFeedback stores why the last gate sent the item back.
+func (s *Store) SetFeedback(ctx context.Context, id, feedback string) error {
+	return s.workItemUpdate(ctx, id, `feedback = $3`, feedback)
+}
+
+// SetReviewNotes stores what the reviewer gets beside the diff.
+func (s *Store) SetReviewNotes(ctx context.Context, id, notes string) error {
+	return s.workItemUpdate(ctx, id, `review_notes = $3`, notes)
+}
+
+// SetCIWaitSince stores when the item started to wait for CI on its head commit.
+func (s *Store) SetCIWaitSince(ctx context.Context, id string, since time.Time) error {
+	return s.workItemUpdate(ctx, id, `ci_wait_since = $3`, since)
+}
+
+// StrandedWorkItems returns the ids of items whose session step is running without a run.
+// A run that finished within grace on the database clock still counts: its event may be on
+// the way.
+func (s *Store) StrandedWorkItems(ctx context.Context, grace time.Duration) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT w.id FROM work_item w
+		WHERE w.workspace_id = $1 AND w.phase = 'running' AND w.next_step IN ('implement', 'rework', 'review')
+			AND NOT EXISTS (SELECT 1 FROM run r WHERE r.work_item_id = w.id AND (r.status = 'running'
+				OR r.finished_at > clock_timestamp() - make_interval(secs => $2::float8)))
+		ORDER BY w.created_at, w.id`, s.workspaceID, grace.Seconds())
+	out, err := collect(rows, err, func(row pgx.Row) (string, error) {
+		var id string
+		err := row.Scan(&id)
+		return id, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("stranded work items: %w", err)
+	}
+	return out, nil
+}
+
+// ---- runs ---------------------------------------------------------------------------
+
+// RunInfo is a run with its result.
+type RunInfo struct {
+	Run
+	DeviceName    string
+	Model         string
+	ContextTokens int64
+	// Result is the structured result of the step as JSON.
+	Result          []byte
+	Error           string
+	CancelRequested bool
+}
+
+const runInfoSelect = `SELECT ` + runColumns + `, model, context_tokens, result, error, cancel_requested,
+		dn.device_name
+	FROM run
+	JOIN LATERAL (SELECT d.name AS device_name FROM device d WHERE d.id = run.device_id) dn ON true`
+
+func scanRunInfo(row pgx.Row) (RunInfo, error) {
+	var i RunInfo
+	var step, status string
+	err := row.Scan(append(runDest(&i.Run, &step, &status),
+		&i.Model, &i.ContextTokens, &i.Result, &i.Error, &i.CancelRequested, &i.DeviceName)...)
+	runFix(&i.Run, step, status)
+	return i, err
+}
+
+// GetRunInfo loads one run with its result.
+func (s *Store) GetRunInfo(ctx context.Context, id string) (RunInfo, error) {
+	i, err := scanRunInfo(s.pool.QueryRow(ctx, runInfoSelect+` WHERE id = $1 AND workspace_id = $2`, id, s.workspaceID))
+	if err != nil {
+		return RunInfo{}, fmt.Errorf("get run %s: %w", id, notFound(err))
+	}
+	return i, nil
+}
+
+// ListRuns returns the runs of a work item, oldest first.
+func (s *Store) ListRuns(ctx context.Context, workItemID string) ([]RunInfo, error) {
+	rows, err := s.pool.Query(ctx, runInfoSelect+` WHERE work_item_id = $1 AND workspace_id = $2
+		ORDER BY started_at, id`, workItemID, s.workspaceID)
+	out, err := collect(rows, err, scanRunInfo)
+	if err != nil {
+		return nil, fmt.Errorf("list runs of %s: %w", workItemID, err)
+	}
+	return out, nil
+}
+
+// RecentRuns returns the last finished runs, newest first.
+func (s *Store) RecentRuns(ctx context.Context, limit int) ([]RunInfo, error) {
+	rows, err := s.pool.Query(ctx, runInfoSelect+` WHERE workspace_id = $1 AND finished_at IS NOT NULL
+		ORDER BY finished_at DESC, id LIMIT $2`, s.workspaceID, limit)
+	out, err := collect(rows, err, scanRunInfo)
+	if err != nil {
+		return nil, fmt.Errorf("recent runs: %w", err)
+	}
+	return out, nil
+}
+
+// SetRunModel stores the model the session of the run is started with.
+func (s *Store) SetRunModel(ctx context.Context, runID, model string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE run SET model = $3 WHERE id = $1 AND workspace_id = $2`,
+		runID, s.workspaceID, model)
+	if err != nil {
+		return fmt.Errorf("set model of run %s: %w", runID, err)
+	}
+	return nil
+}
+
+// RecordProgress stores the usage so far of a running run and reports whether the owner
+// asked to stop it. A run that is not running gets ErrNotRunning.
+func (s *Store) RecordProgress(ctx context.Context, runID string, u Usage, contextTokens int64) (cancel bool, err error) {
+	err = s.pool.QueryRow(ctx, `UPDATE run SET input_tokens = $3, output_tokens = $4, cache_read_tokens = $5,
+			cache_creation_tokens = $6, estimated_cost_usd = $7::float8, wall_seconds = $8, context_tokens = $9
+		WHERE id = $1 AND workspace_id = $2 AND status = 'running' RETURNING cancel_requested`,
+		runID, s.workspaceID, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheCreationTokens,
+		u.EstimatedCostUSD, u.WallSeconds, contextTokens).Scan(&cancel)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("record progress of %s: %w", runID, ErrNotRunning)
+	}
+	if err != nil {
+		return false, fmt.Errorf("record progress of %s: %w", runID, err)
+	}
+	return cancel, nil
+}
+
+// RunOutcome is what a finished run reports beside its status.
+type RunOutcome struct {
+	Usage         Usage
+	SessionID     string
+	ContextTokens int64
+	// Result is the structured result as JSON. Empty means an empty object.
+	Result []byte
+	Error  string
+}
+
+// FinishRunWith ends a running run like FinishRun and stores its result.
+func (s *Store) FinishRunWith(ctx context.Context, runID string, status RunStatus, o RunOutcome) error {
+	if !status.Finished() {
+		return fmt.Errorf("finish run %s: status %q does not end a run", runID, status)
+	}
+	result := string(o.Result)
+	if result == "" {
+		result = "{}"
+	}
+	u := o.Usage
+	tag, err := s.pool.Exec(ctx, `UPDATE run SET status = $3, finished_at = clock_timestamp(),
+			input_tokens = $4, output_tokens = $5, cache_read_tokens = $6, cache_creation_tokens = $7,
+			estimated_cost_usd = $8::float8, wall_seconds = $9,
+			session_id = CASE WHEN $10 = '' THEN session_id ELSE $10 END,
+			context_tokens = $11, result = $12::jsonb, error = $13
+		WHERE id = $1 AND workspace_id = $2 AND status = 'running'`,
+		runID, s.workspaceID, string(status),
+		u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheCreationTokens, u.EstimatedCostUSD, u.WallSeconds,
+		o.SessionID, o.ContextTokens, result, o.Error)
+	if err != nil {
+		return fmt.Errorf("finish run %s: %w", runID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("finish run %s: %w", runID, ErrNotRunning)
+	}
+	return nil
+}
+
+// MarkRunLost ends a running run as lost with an error text. It keeps the usage and the
+// context size of the last heartbeat.
+func (s *Store) MarkRunLost(ctx context.Context, runID, reason string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE run SET status = 'lost', finished_at = clock_timestamp(), error = $3
+		WHERE id = $1 AND workspace_id = $2 AND status = 'running'`, runID, s.workspaceID, reason)
+	if err != nil {
+		return fmt.Errorf("mark run %s lost: %w", runID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("mark run %s lost: %w", runID, ErrNotRunning)
+	}
+	return nil
+}
+
+// RequestCancel asks the running run of a work item, if any, to stop. The next heartbeat
+// tells the runner.
+func (s *Store) RequestCancel(ctx context.Context, workItemID string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE run SET cancel_requested = true
+		WHERE work_item_id = $1 AND workspace_id = $2 AND status = 'running'`, workItemID, s.workspaceID)
+	if err != nil {
+		return fmt.Errorf("request cancel for %s: %w", workItemID, err)
+	}
+	return nil
+}
+
+// UsageRow is the usage of one run with the names the usage report groups by.
+type UsageRow struct {
+	StartedAt      time.Time
+	RepositoryName string
+	WorkItemID     string
+	WorkItemTitle  string
+	Step           string
+	Model          string
+	Usage          Usage
+}
+
+// UsageSince returns one row per run started at or after since, oldest first.
+func (s *Store) UsageSince(ctx context.Context, since time.Time) ([]UsageRow, error) {
+	rows, err := s.pool.Query(ctx, `SELECT r.started_at, p.name, w.id, w.title, r.step_type, r.model,
+			r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_creation_tokens,
+			r.estimated_cost_usd::float8, r.wall_seconds
+		FROM run r JOIN work_item w ON w.id = r.work_item_id JOIN repository p ON p.id = w.repository_id
+		WHERE r.workspace_id = $1 AND r.started_at >= $2 ORDER BY r.started_at, r.id`, s.workspaceID, since)
+	out, err := collect(rows, err, func(row pgx.Row) (UsageRow, error) {
+		var u UsageRow
+		err := row.Scan(&u.StartedAt, &u.RepositoryName, &u.WorkItemID, &u.WorkItemTitle, &u.Step, &u.Model,
+			&u.Usage.InputTokens, &u.Usage.OutputTokens, &u.Usage.CacheReadTokens, &u.Usage.CacheCreationTokens,
+			&u.Usage.EstimatedCostUSD, &u.Usage.WallSeconds)
+		u.StartedAt = u.StartedAt.UTC()
+		return u, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("usage since %s: %w", since.Format(time.RFC3339), err)
+	}
+	return out, nil
+}
+
+// ---- cards, decisions, audit --------------------------------------------------------
+
+// CardInfo is a card with the names the inbox shows.
+type CardInfo struct {
+	ID             string
+	WorkItemID     string
+	WorkItemTitle  string
+	RepositoryName string
+	Reason         string
+	Question       string
+	Answer         *string
+	OpenedAt       time.Time
+	AnsweredAt     *time.Time
+	WithdrawnAt    *time.Time
+}
+
+const cardSelect = `SELECT c.id, c.work_item_id, w.title, p.name, c.reason, c.question, c.answer,
+		c.opened_at, c.answered_at, c.withdrawn_at
+	FROM card c JOIN work_item w ON w.id = c.work_item_id JOIN repository p ON p.id = w.repository_id`
+
+func scanCard(row pgx.Row) (CardInfo, error) {
+	var c CardInfo
+	err := row.Scan(&c.ID, &c.WorkItemID, &c.WorkItemTitle, &c.RepositoryName, &c.Reason, &c.Question,
+		&c.Answer, &c.OpenedAt, &c.AnsweredAt, &c.WithdrawnAt)
+	c.OpenedAt = c.OpenedAt.UTC()
+	c.AnsweredAt = utcPtr(c.AnsweredAt)
+	c.WithdrawnAt = utcPtr(c.WithdrawnAt)
+	return c, err
+}
+
+// GetCard loads one card.
+func (s *Store) GetCard(ctx context.Context, id string) (CardInfo, error) {
+	c, err := scanCard(s.pool.QueryRow(ctx, cardSelect+` WHERE c.id = $1 AND c.workspace_id = $2`, id, s.workspaceID))
+	if err != nil {
+		return CardInfo{}, fmt.Errorf("get card %s: %w", id, notFound(err))
+	}
+	return c, nil
+}
+
+// ListCards returns the open cards, or with all the newest 500 cards. The oldest comes first.
+func (s *Store) ListCards(ctx context.Context, all bool) ([]CardInfo, error) {
+	query := cardSelect + ` WHERE c.workspace_id = $1 AND c.answered_at IS NULL AND c.withdrawn_at IS NULL
+		ORDER BY c.opened_at, c.id`
+	if all {
+		query = `SELECT * FROM (` + cardSelect + ` WHERE c.workspace_id = $1
+			ORDER BY c.opened_at DESC, c.id LIMIT 500) newest ORDER BY opened_at, id`
+	}
+	rows, err := s.pool.Query(ctx, query, s.workspaceID)
+	out, err := collect(rows, err, scanCard)
+	if err != nil {
+		return nil, fmt.Errorf("list cards: %w", err)
+	}
+	return out, nil
+}
+
+// ListCardsOf returns every card of a work item, oldest first.
+func (s *Store) ListCardsOf(ctx context.Context, workItemID string) ([]CardInfo, error) {
+	rows, err := s.pool.Query(ctx, cardSelect+` WHERE c.work_item_id = $1 AND c.workspace_id = $2
+		ORDER BY c.opened_at, c.id`, workItemID, s.workspaceID)
+	out, err := collect(rows, err, scanCard)
+	if err != nil {
+		return nil, fmt.Errorf("list cards of %s: %w", workItemID, err)
+	}
+	return out, nil
+}
+
+// DecisionInfo is a recorded answer of the owner.
+type DecisionInfo struct {
+	ID             string
+	RepositoryName string
+	WorkItemID     string
+	Question       string
+	Answer         string
+	DecidedAt      time.Time
+}
+
+// ListDecisions returns the newest 100 decisions, newest first. A query narrows them to the
+// decisions whose question or answer contains every word of it.
+func (s *Store) ListDecisions(ctx context.Context, query string) ([]DecisionInfo, error) {
+	rows, err := s.pool.Query(ctx, `SELECT d.id, p.name, d.work_item_id, d.question, d.answer, d.decided_at
+		FROM decision d JOIN repository p ON p.id = d.repository_id
+		WHERE d.workspace_id = $1 AND ($2 = '' OR d.search @@ plainto_tsquery('simple', $2))
+		ORDER BY d.decided_at DESC, d.id LIMIT 100`, s.workspaceID, query)
+	out, err := collect(rows, err, func(row pgx.Row) (DecisionInfo, error) {
+		var d DecisionInfo
+		err := row.Scan(&d.ID, &d.RepositoryName, &d.WorkItemID, &d.Question, &d.Answer, &d.DecidedAt)
+		d.DecidedAt = d.DecidedAt.UTC()
+		return d, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list decisions: %w", err)
+	}
+	return out, nil
+}
+
+// AuditEntry is one row of the audit log.
+type AuditEntry struct {
+	At     time.Time
+	Event  string
+	SHA    string
+	Reason string
+}
+
+// ListAudit returns the audit log of a work item, oldest first.
+func (s *Store) ListAudit(ctx context.Context, workItemID string) ([]AuditEntry, error) {
+	rows, err := s.pool.Query(ctx, `SELECT at, event, sha, reason FROM audit_log
+		WHERE work_item_id = $1 AND workspace_id = $2 ORDER BY at, id`, workItemID, s.workspaceID)
+	out, err := collect(rows, err, func(row pgx.Row) (AuditEntry, error) {
+		var a AuditEntry
+		err := row.Scan(&a.At, &a.Event, &a.SHA, &a.Reason)
+		a.At = a.At.UTC()
+		return a, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list audit of %s: %w", workItemID, err)
+	}
+	return out, nil
+}
+
+// AppendAudit writes an audit row for something the scheduler did not decide, such as a
+// pull request closed on GitHub.
+func (s *Store) AppendAudit(ctx context.Context, workItemID, event, sha, reason string) error {
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		return appendAudit(ctx, tx, s.workspaceID, workItemID, event, sha, reason, nil)
+	})
+	if err != nil {
+		return fmt.Errorf("append audit for %s: %w", workItemID, err)
+	}
+	return nil
+}

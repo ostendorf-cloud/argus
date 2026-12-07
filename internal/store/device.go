@@ -1,0 +1,253 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// ---- repositories -------------------------------------------------------------------
+
+// Repository is a connected GitHub repository. Name is "owner/repo".
+type Repository struct {
+	ID               string
+	Name             string
+	DefaultBranch    string
+	Paused           bool
+	ConceptUpdatedAt *time.Time
+	CreatedAt        time.Time
+}
+
+const repositoryColumns = `id, name, default_branch, paused, concept_updated_at, created_at`
+
+func scanRepository(row pgx.Row) (Repository, error) {
+	var r Repository
+	err := row.Scan(&r.ID, &r.Name, &r.DefaultBranch, &r.Paused, &r.ConceptUpdatedAt, &r.CreatedAt)
+	r.ConceptUpdatedAt = utcPtr(r.ConceptUpdatedAt)
+	r.CreatedAt = r.CreatedAt.UTC()
+	return r, err
+}
+
+// GetRepository loads one repository.
+func (s *Store) GetRepository(ctx context.Context, id string) (Repository, error) {
+	r, err := scanRepository(s.pool.QueryRow(ctx,
+		`SELECT `+repositoryColumns+` FROM repository WHERE id = $1 AND workspace_id = $2`, id, s.workspaceID))
+	if err != nil {
+		return Repository{}, fmt.Errorf("get repository %s: %w", id, notFound(err))
+	}
+	return r, nil
+}
+
+// ListRepositories returns all repositories by name.
+func (s *Store) ListRepositories(ctx context.Context) ([]Repository, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT `+repositoryColumns+` FROM repository WHERE workspace_id = $1 ORDER BY name, id`, s.workspaceID)
+	out, err := collect(rows, err, scanRepository)
+	if err != nil {
+		return nil, fmt.Errorf("list repositories: %w", err)
+	}
+	return out, nil
+}
+
+// SetRepositoryDefaultBranch stores the branch pull requests of the repository target.
+func (s *Store) SetRepositoryDefaultBranch(ctx context.Context, id, branch string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE repository SET default_branch = $3 WHERE id = $1 AND workspace_id = $2`,
+		id, s.workspaceID, branch)
+	if err != nil {
+		return fmt.Errorf("set default branch of %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("set default branch of %s: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
+// ---- devices ------------------------------------------------------------------------
+
+// DeviceInfo is a device as the owner and the runner protocol see it.
+type DeviceInfo struct {
+	ID        string
+	Name      string
+	PublicKey []byte
+	Slots     int
+	Busy      int
+	Online    bool
+	Revoked   bool
+	// LastSeenAt is nil for a device that never polled.
+	LastSeenAt *time.Time
+	// Inventory is the JSON the runner reported.
+	Inventory []byte
+	CreatedAt time.Time
+}
+
+const deviceInfoSelect = `SELECT d.id, d.name, d.public_key, d.slots,
+		(SELECT count(*) FROM run r WHERE r.device_id = d.id AND r.status = 'running'),
+		COALESCE(d.last_seen_at >= clock_timestamp() - make_interval(secs => $2::float8), false),
+		d.revoked, d.last_seen_at, d.inventory, d.created_at
+	FROM device d WHERE d.workspace_id = $1`
+
+func scanDeviceInfo(row pgx.Row) (DeviceInfo, error) {
+	var d DeviceInfo
+	err := row.Scan(&d.ID, &d.Name, &d.PublicKey, &d.Slots, &d.Busy, &d.Online, &d.Revoked,
+		&d.LastSeenAt, &d.Inventory, &d.CreatedAt)
+	d.LastSeenAt = utcPtr(d.LastSeenAt)
+	d.CreatedAt = d.CreatedAt.UTC()
+	return d, err
+}
+
+// GetDeviceInfo loads one device.
+func (s *Store) GetDeviceInfo(ctx context.Context, id string) (DeviceInfo, error) {
+	d, err := scanDeviceInfo(s.pool.QueryRow(ctx, deviceInfoSelect+` AND d.id = $3`,
+		s.workspaceID, s.onlineWindow().Seconds(), id))
+	if err != nil {
+		return DeviceInfo{}, fmt.Errorf("get device %s: %w", id, notFound(err))
+	}
+	return d, nil
+}
+
+// ListDeviceInfos returns all devices by name.
+func (s *Store) ListDeviceInfos(ctx context.Context) ([]DeviceInfo, error) {
+	rows, err := s.pool.Query(ctx, deviceInfoSelect+` ORDER BY d.name, d.id`, s.workspaceID, s.onlineWindow().Seconds())
+	out, err := collect(rows, err, scanDeviceInfo)
+	if err != nil {
+		return nil, fmt.Errorf("list devices: %w", err)
+	}
+	return out, nil
+}
+
+// SeenDevice records contact with the device and the inventory it reported, as JSON.
+func (s *Store) SeenDevice(ctx context.Context, id string, inventory []byte) error {
+	return s.deviceUpdate(ctx, id, `last_seen_at = clock_timestamp(), inventory = $3::jsonb`, string(inventory))
+}
+
+// SetDeviceSlots sets how many sessions the device may run at once.
+func (s *Store) SetDeviceSlots(ctx context.Context, id string, slots int) error {
+	if slots <= 0 {
+		return fmt.Errorf("set slots of device %s: slots must be positive", id)
+	}
+	return s.deviceUpdate(ctx, id, `slots = $3`, slots)
+}
+
+// CreateEnrolmentToken stores the hash of a new enrolment token.
+func (s *Store) CreateEnrolmentToken(ctx context.Context, hash []byte, expiresAt time.Time) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO enrolment_token (workspace_id, token_hash, expires_at)
+		VALUES ($1, $2, $3)`, s.workspaceID, hash, expiresAt)
+	if err != nil {
+		return fmt.Errorf("create enrolment token: %w", err)
+	}
+	return nil
+}
+
+// Enrol registers a device with an enrolment token and marks the token used, in one
+// transaction. A token that is unknown, used or expired at now gets ErrNotFound. A device
+// name or key that exists gets ErrExists and leaves the token unused.
+func (s *Store) Enrol(ctx context.Context, tokenHash []byte, d NewDevice, inventory []byte, now time.Time) (string, error) {
+	if d.Slots <= 0 {
+		d.Slots = 1
+	}
+	if len(inventory) == 0 {
+		inventory = []byte("{}")
+	}
+	var id string
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		var tokenID string
+		if err := tx.QueryRow(ctx, `SELECT id FROM enrolment_token
+			WHERE token_hash = $1 AND workspace_id = $2 AND used_at IS NULL AND expires_at > $3 FOR UPDATE`,
+			tokenHash, s.workspaceID, now).Scan(&tokenID); err != nil {
+			return notFound(err)
+		}
+		err := tx.QueryRow(ctx, `INSERT INTO device (workspace_id, name, public_key, slots, inventory)
+			VALUES ($1, $2, $3, $4, $5::jsonb) RETURNING id`,
+			s.workspaceID, d.Name, d.PublicKey, d.Slots, string(inventory)).Scan(&id)
+		if isUnique(err) {
+			return ErrExists
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE enrolment_token SET used_at = $2, device_id = $3 WHERE id = $1`, tokenID, now, id)
+		return err
+	})
+	if err != nil {
+		return "", fmt.Errorf("enrol device %s: %w", d.Name, err)
+	}
+	return id, nil
+}
+
+// ---- web push and secrets -----------------------------------------------------------
+
+// PushSubscription is one browser subscription for web push.
+type PushSubscription struct {
+	Endpoint string
+	P256dh   string
+	Auth     string
+}
+
+// SavePushSubscription stores a subscription. A known endpoint gets the new keys.
+func (s *Store) SavePushSubscription(ctx context.Context, p PushSubscription) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO push_subscription (workspace_id, endpoint, p256dh, auth)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (endpoint) DO UPDATE SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth`,
+		s.workspaceID, p.Endpoint, p.P256dh, p.Auth)
+	if err != nil {
+		return fmt.Errorf("save push subscription: %w", err)
+	}
+	return nil
+}
+
+// DeletePushSubscription removes a subscription. An unknown endpoint is no error.
+func (s *Store) DeletePushSubscription(ctx context.Context, endpoint string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM push_subscription WHERE endpoint = $1 AND workspace_id = $2`,
+		endpoint, s.workspaceID)
+	if err != nil {
+		return fmt.Errorf("delete push subscription: %w", err)
+	}
+	return nil
+}
+
+// ListPushSubscriptions returns every subscription.
+func (s *Store) ListPushSubscriptions(ctx context.Context) ([]PushSubscription, error) {
+	rows, err := s.pool.Query(ctx, `SELECT endpoint, p256dh, auth FROM push_subscription
+		WHERE workspace_id = $1 ORDER BY created_at, id`, s.workspaceID)
+	out, err := collect(rows, err, func(row pgx.Row) (PushSubscription, error) {
+		var p PushSubscription
+		err := row.Scan(&p.Endpoint, &p.P256dh, &p.Auth)
+		return p, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list push subscriptions: %w", err)
+	}
+	return out, nil
+}
+
+// Secret returns the named server secret. On first use it stores what create returns.
+// Two servers that start at once end up with the same value.
+func (s *Store) Secret(ctx context.Context, name string, create func() ([]byte, error)) ([]byte, error) {
+	read := func() ([]byte, error) {
+		var value []byte
+		err := s.pool.QueryRow(ctx, `SELECT value FROM server_secret WHERE workspace_id = $1 AND name = $2`,
+			s.workspaceID, name).Scan(&value)
+		return value, err
+	}
+	value, err := read()
+	if err == nil {
+		return value, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("read secret %s: %w", name, err)
+	}
+	if value, err = create(); err != nil {
+		return nil, fmt.Errorf("create secret %s: %w", name, err)
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO server_secret (workspace_id, name, value) VALUES ($1, $2, $3)
+		ON CONFLICT DO NOTHING`, s.workspaceID, name, value); err != nil {
+		return nil, fmt.Errorf("store secret %s: %w", name, err)
+	}
+	if value, err = read(); err != nil {
+		return nil, fmt.Errorf("read secret %s: %w", name, err)
+	}
+	return value, nil
+}

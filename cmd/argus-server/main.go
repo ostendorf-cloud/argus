@@ -1,0 +1,227 @@
+// Command argus-server is the Argus server: owner API, runner protocol, scheduler loop and
+// the web app. It is configured by environment variables, see loadConfig.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/ostendorf-cloud/argus/internal/auth"
+	"github.com/ostendorf-cloud/argus/internal/github"
+	"github.com/ostendorf-cloud/argus/internal/server"
+	"github.com/ostendorf-cloud/argus/internal/store"
+	"github.com/ostendorf-cloud/argus/internal/webpush"
+	"github.com/ostendorf-cloud/argus/web"
+)
+
+// pushTTL is how long a push service keeps a message for a browser that is offline.
+const pushTTL = 12 * time.Hour
+
+// config is the environment of the server.
+type config struct {
+	databaseURL string
+	listen      string
+	pushSubject string
+	auth        auth.Config
+	github      github.Config
+	server      server.Config
+}
+
+// loadConfig reads the configuration. getenv is os.Getenv, readFile is os.ReadFile.
+//
+//	ARGUS_DATABASE_URL                 PostgreSQL URL, required
+//	ARGUS_LISTEN                       listen address, default ":8080"
+//	ARGUS_PUBLIC_URL                   external root of the server, required
+//	ARGUS_OIDC_ISSUER, ARGUS_OIDC_CLIENT_ID, ARGUS_OIDC_CLIENT_SECRET
+//	ARGUS_OWNER_SUBJECT, ARGUS_OWNER_EMAIL, ARGUS_OWNER_TOKEN
+//	ARGUS_GITHUB_APP_ID, ARGUS_GITHUB_APP_PRIVATE_KEY_FILE, or ARGUS_GITHUB_TOKEN
+//	ARGUS_MODEL_IMPLEMENT, ARGUS_MODEL_REVIEW   default empty, the default of the CLI
+//	ARGUS_TICK 15s, ARGUS_LEASE 90s, ARGUS_MAX_WALL_TIME 45m, ARGUS_CI_GRACE 10m
+//	ARGUS_PUSH_SUBJECT                 VAPID contact, default the public URL
+func loadConfig(getenv func(string) string, readFile func(string) ([]byte, error)) (config, error) {
+	var errs []error
+	required := func(name string) string {
+		v := getenv(name)
+		if v == "" {
+			errs = append(errs, fmt.Errorf("%s is not set", name))
+		}
+		return v
+	}
+	duration := func(name string, def time.Duration) time.Duration {
+		v := getenv(name)
+		if v == "" {
+			return def
+		}
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			errs = append(errs, fmt.Errorf("%s is not a positive duration", name))
+			return def
+		}
+		return d
+	}
+
+	publicURL := strings.TrimRight(required("ARGUS_PUBLIC_URL"), "/")
+	c := config{
+		databaseURL: required("ARGUS_DATABASE_URL"),
+		listen:      getenv("ARGUS_LISTEN"),
+		pushSubject: getenv("ARGUS_PUSH_SUBJECT"),
+		auth: auth.Config{
+			PublicURL:        publicURL,
+			OIDCIssuer:       getenv("ARGUS_OIDC_ISSUER"),
+			OIDCClientID:     getenv("ARGUS_OIDC_CLIENT_ID"),
+			OIDCClientSecret: getenv("ARGUS_OIDC_CLIENT_SECRET"),
+			OwnerSubject:     getenv("ARGUS_OWNER_SUBJECT"),
+			OwnerEmail:       getenv("ARGUS_OWNER_EMAIL"),
+			OwnerToken:       getenv("ARGUS_OWNER_TOKEN"),
+		},
+		github: github.Config{AppID: getenv("ARGUS_GITHUB_APP_ID"), Token: getenv("ARGUS_GITHUB_TOKEN")},
+		server: server.Config{
+			PublicURL:      publicURL,
+			ModelImplement: getenv("ARGUS_MODEL_IMPLEMENT"),
+			ModelReview:    getenv("ARGUS_MODEL_REVIEW"),
+			Tick:           duration("ARGUS_TICK", 15*time.Second),
+			Lease:          duration("ARGUS_LEASE", 90*time.Second),
+			MaxWallTime:    duration("ARGUS_MAX_WALL_TIME", 45*time.Minute),
+			CIGrace:        duration("ARGUS_CI_GRACE", 10*time.Minute),
+		},
+	}
+	if c.listen == "" {
+		c.listen = ":8080"
+	}
+	if c.pushSubject == "" {
+		c.pushSubject = publicURL
+	}
+	if file := getenv("ARGUS_GITHUB_APP_PRIVATE_KEY_FILE"); file != "" {
+		key, err := readFile(file)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("ARGUS_GITHUB_APP_PRIVATE_KEY_FILE: %w", err))
+		}
+		c.github.PrivateKeyPEM = key
+	}
+	return c, errors.Join(errs...)
+}
+
+// pusher sends web push messages with the VAPID keys of the server.
+type pusher struct {
+	keys    webpush.Keys
+	subject string
+}
+
+func (p pusher) Send(ctx context.Context, sub webpush.Subscription, payload []byte) error {
+	return webpush.Send(ctx, nil, sub, p.keys, p.subject, payload, pushTTL)
+}
+
+// vapidKeys loads the key pair of the server and creates it on first start. The secret
+// holds the 32 byte private scalar followed by the 65 byte public point.
+func vapidKeys(ctx context.Context, st *store.Store) (webpush.Keys, error) {
+	const privateSize, publicSize = 32, 65
+	raw, err := st.Secret(ctx, "vapid", func() ([]byte, error) {
+		k, err := webpush.GenerateKeys()
+		if err != nil {
+			return nil, err
+		}
+		if len(k.Private) != privateSize || len(k.Public) != publicSize {
+			return nil, errors.New("generated VAPID keys have the wrong size")
+		}
+		return append(append([]byte{}, k.Private...), k.Public...), nil
+	})
+	if err != nil {
+		return webpush.Keys{}, err
+	}
+	if len(raw) != privateSize+publicSize {
+		return webpush.Keys{}, errors.New("stored VAPID keys have the wrong size")
+	}
+	return webpush.Keys{Private: raw[:privateSize], Public: raw[privateSize:]}, nil
+}
+
+func run(ctx context.Context, log *slog.Logger) error {
+	cfg, err := loadConfig(os.Getenv, os.ReadFile)
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(ctx, cfg.databaseURL, "")
+	if err != nil {
+		return fmt.Errorf("open store: %w", err)
+	}
+	defer st.Close()
+
+	cfg.auth.CookieKey, err = st.Secret(ctx, "cookie_key", func() ([]byte, error) {
+		key := make([]byte, 32)
+		_, err := rand.Read(key)
+		return key, err
+	})
+	if err != nil {
+		return err
+	}
+	keys, err := vapidKeys(ctx, st)
+	if err != nil {
+		return err
+	}
+	cfg.server.PushPublicKey = keys.PublicKeyBase64()
+
+	login, err := auth.New(cfg.auth, nil)
+	if err != nil {
+		return err
+	}
+	gh, err := github.New(cfg.github, nil)
+	if err != nil {
+		return err
+	}
+	dist, err := fs.Sub(web.Dist, "dist")
+	if err != nil {
+		return err
+	}
+	srv := server.New(cfg.server, server.Deps{
+		Store: st, GitHub: gh, Push: pusher{keys: keys, subject: cfg.pushSubject}, Auth: login, Web: dist, Log: log,
+	})
+
+	httpServer := &http.Server{
+		Addr:              cfg.listen,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		srv.Run(ctx)
+	}()
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- httpServer.ListenAndServe() }()
+	log.Info("server started", "listen", cfg.listen, "public_url", cfg.server.PublicURL)
+
+	select {
+	case err := <-serveErr:
+		return fmt.Errorf("serve: %w", err)
+	case <-ctx.Done():
+	}
+	log.Info("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	err = httpServer.Shutdown(shutdownCtx)
+	<-loopDone
+	return err
+}
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(log)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, log); err != nil {
+		log.Error("server stopped", "error", err)
+		os.Exit(1)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,34 +17,62 @@ const workItemColumns = `id, workspace_id, repository_id, title, priority, phase
 	card_reason, paused, created_at, started_at,
 	max_changed_lines, max_context_tokens, max_rework_rounds, max_attempts, max_ci_reruns`
 
-func scanWorkItem(row pgx.Row) (core.WorkItem, error) {
-	var (
-		w          core.WorkItem
-		priority   int
-		phase      string
-		next       string
-		cardReason string
-	)
-	err := row.Scan(&w.ID, &w.WorkspaceID, &w.RepositoryID, &w.Title, &priority, &phase, &next,
+// workItemScan holds the scan targets of workItemColumns that need a conversion.
+type workItemScan struct {
+	w                       core.WorkItem
+	priority                int
+	phase, next, cardReason string
+}
+
+// dest returns the scan targets in the order of workItemColumns.
+func (x *workItemScan) dest() []any {
+	w := &x.w
+	return []any{&w.ID, &w.WorkspaceID, &w.RepositoryID, &w.Title, &x.priority, &x.phase, &x.next,
 		&w.PlannedPaths, &w.ReworkRounds, &w.Attempts, &w.CIReruns, &w.CIUnavailable, &w.Ready,
-		&w.HeadSHA, &w.ApprovedSHA, &cardReason, &w.Paused, &w.CreatedAt, &w.StartedAt,
+		&w.HeadSHA, &w.ApprovedSHA, &x.cardReason, &w.Paused, &w.CreatedAt, &w.StartedAt,
 		&w.Limits.MaxChangedLines, &w.Limits.MaxContextTokens, &w.Limits.MaxReworkRounds,
-		&w.Limits.MaxAttempts, &w.Limits.MaxCIReruns)
-	w.Priority = core.Priority(priority)
-	w.Phase = core.Phase(phase)
-	w.Next = core.StepType(next)
-	w.CardReason = core.CardReason(cardReason)
+		&w.Limits.MaxAttempts, &w.Limits.MaxCIReruns}
+}
+
+// item returns the scanned work item.
+func (x *workItemScan) item() core.WorkItem {
+	w := x.w
+	w.Priority = core.Priority(x.priority)
+	w.Phase = core.Phase(x.phase)
+	w.Next = core.StepType(x.next)
+	w.CardReason = core.CardReason(x.cardReason)
 	w.CreatedAt = w.CreatedAt.UTC()
-	if w.StartedAt != nil {
-		t := w.StartedAt.UTC()
-		w.StartedAt = &t
+	w.StartedAt = utcPtr(w.StartedAt)
+	return w
+}
+
+func scanWorkItem(row pgx.Row) (core.WorkItem, error) {
+	var x workItemScan
+	err := row.Scan(x.dest()...)
+	return x.item(), err
+}
+
+// utcPtr returns a copy of t in UTC, or nil.
+func utcPtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
 	}
-	return w, err
+	u := t.UTC()
+	return &u
+}
+
+// querier is the part of a pool and of a transaction that reads one row.
+type querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // CreateWorkItem inserts w and returns it with the id and creation time the database set.
 // The workspace is always the one of the Store. A zero Limits value gets core.DefaultLimits.
 func (s *Store) CreateWorkItem(ctx context.Context, w core.WorkItem) (core.WorkItem, error) {
+	return s.createWorkItem(ctx, s.pool, w)
+}
+
+func (s *Store) createWorkItem(ctx context.Context, q querier, w core.WorkItem) (core.WorkItem, error) {
 	if w.Limits == (core.Limits{}) {
 		w.Limits = core.DefaultLimits()
 	}
@@ -65,7 +94,7 @@ func (s *Store) CreateWorkItem(ctx context.Context, w core.WorkItem) (core.WorkI
 	if !w.CreatedAt.IsZero() {
 		created = w.CreatedAt
 	}
-	row := s.pool.QueryRow(ctx, `
+	row := q.QueryRow(ctx, `
 		INSERT INTO work_item (id, workspace_id, repository_id, title, priority, phase, next_step,
 			planned_paths, rework_rounds, attempts, ci_reruns, ci_unavailable, ready, head_sha, approved_sha,
 			card_reason, paused, created_at, started_at,

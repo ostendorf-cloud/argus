@@ -1,0 +1,79 @@
+package main
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+func env(values map[string]string) func(string) string {
+	return func(name string) string { return values[name] }
+}
+
+func noFile(string) ([]byte, error) { return nil, errors.New("no such file") }
+
+func TestLoadConfigDefaults(t *testing.T) {
+	c, err := loadConfig(env(map[string]string{
+		"ARGUS_DATABASE_URL": "postgres://localhost/argus",
+		"ARGUS_PUBLIC_URL":   "https://argus.example/",
+		"ARGUS_GITHUB_TOKEN": "token",
+	}), noFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.listen != ":8080" || c.pushSubject != "https://argus.example" || c.auth.PublicURL != "https://argus.example" ||
+		c.server.PublicURL != "https://argus.example" || c.github.Token != "token" || c.github.PrivateKeyPEM != nil {
+		t.Fatalf("config = %+v", c)
+	}
+	s := c.server
+	if s.Tick != 15*time.Second || s.Lease != 90*time.Second || s.MaxWallTime != 45*time.Minute || s.CIGrace != 10*time.Minute ||
+		s.ModelImplement != "" || s.ModelReview != "" {
+		t.Fatalf("server config = %+v", s)
+	}
+}
+
+func TestLoadConfigReadsEverything(t *testing.T) {
+	c, err := loadConfig(env(map[string]string{
+		"ARGUS_DATABASE_URL": "postgres://localhost/argus", "ARGUS_PUBLIC_URL": "https://argus.example",
+		"ARGUS_LISTEN": "127.0.0.1:9000", "ARGUS_PUSH_SUBJECT": "mailto:owner@example.com",
+		"ARGUS_OIDC_ISSUER": "https://id.example/realms/main", "ARGUS_OIDC_CLIENT_ID": "argus", "ARGUS_OIDC_CLIENT_SECRET": "s",
+		"ARGUS_OWNER_SUBJECT": "sub", "ARGUS_OWNER_EMAIL": "owner@example.com", "ARGUS_OWNER_TOKEN": "t",
+		"ARGUS_GITHUB_APP_ID": "42", "ARGUS_GITHUB_APP_PRIVATE_KEY_FILE": "/keys/app.pem",
+		"ARGUS_MODEL_IMPLEMENT": "a", "ARGUS_MODEL_REVIEW": "b",
+		"ARGUS_TICK": "5s", "ARGUS_LEASE": "2m", "ARGUS_MAX_WALL_TIME": "1h", "ARGUS_CI_GRACE": "30s",
+	}), func(name string) ([]byte, error) {
+		if name != "/keys/app.pem" {
+			return nil, errors.New("wrong file")
+		}
+		return []byte("pem"), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.listen != "127.0.0.1:9000" || c.pushSubject != "mailto:owner@example.com" || c.github.AppID != "42" ||
+		string(c.github.PrivateKeyPEM) != "pem" || c.auth.OIDCIssuer != "https://id.example/realms/main" ||
+		c.auth.OIDCClientID != "argus" || c.auth.OIDCClientSecret != "s" || c.auth.OwnerSubject != "sub" ||
+		c.auth.OwnerEmail != "owner@example.com" || c.auth.OwnerToken != "t" {
+		t.Fatalf("config = %+v", c.github.AppID)
+	}
+	s := c.server
+	if s.Tick != 5*time.Second || s.Lease != 2*time.Minute || s.MaxWallTime != time.Hour || s.CIGrace != 30*time.Second ||
+		s.ModelImplement != "a" || s.ModelReview != "b" {
+		t.Fatalf("server config = %+v", s)
+	}
+}
+
+func TestLoadConfigNamesEveryProblem(t *testing.T) {
+	_, err := loadConfig(env(map[string]string{
+		"ARGUS_TICK": "soon", "ARGUS_LEASE": "-1s", "ARGUS_GITHUB_APP_PRIVATE_KEY_FILE": "/missing.pem",
+	}), noFile)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	for _, name := range []string{"ARGUS_DATABASE_URL", "ARGUS_PUBLIC_URL", "ARGUS_TICK", "ARGUS_LEASE", "ARGUS_GITHUB_APP_PRIVATE_KEY_FILE"} {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("error %q does not name %s", err, name)
+		}
+	}
+}

@@ -97,6 +97,9 @@ func (s *Store) CreateRepository(ctx context.Context, name string) (string, erro
 	var id string
 	err := s.pool.QueryRow(ctx, `INSERT INTO repository (workspace_id, name) VALUES ($1, $2) RETURNING id`,
 		s.workspaceID, name).Scan(&id)
+	if isUnique(err) {
+		err = ErrExists
+	}
 	if err != nil {
 		return "", fmt.Errorf("create repository %s: %w", name, err)
 	}

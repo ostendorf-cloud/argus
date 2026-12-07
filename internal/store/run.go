@@ -62,21 +62,28 @@ const runColumns = `id, work_item_id, step_type, device_id, session_id, status, 
 	heartbeat_at, started_at, finished_at, input_tokens, output_tokens, cache_read_tokens,
 	cache_creation_tokens, estimated_cost_usd::float8, wall_seconds`
 
-func scanRun(row pgx.Row) (Run, error) {
-	var r Run
-	var step, status string
-	err := row.Scan(&r.ID, &r.WorkItemID, &step, &r.DeviceID, &r.SessionID, &status, &r.LeaseExpiresAt,
+// runDest returns the scan targets in the order of runColumns.
+func runDest(r *Run, step, status *string) []any {
+	return []any{&r.ID, &r.WorkItemID, step, &r.DeviceID, &r.SessionID, status, &r.LeaseExpiresAt,
 		&r.HeartbeatAt, &r.StartedAt, &r.FinishedAt, &r.Usage.InputTokens, &r.Usage.OutputTokens,
-		&r.Usage.CacheReadTokens, &r.Usage.CacheCreationTokens, &r.Usage.EstimatedCostUSD, &r.Usage.WallSeconds)
+		&r.Usage.CacheReadTokens, &r.Usage.CacheCreationTokens, &r.Usage.EstimatedCostUSD, &r.Usage.WallSeconds}
+}
+
+// runFix converts what runDest scanned.
+func runFix(r *Run, step, status string) {
 	r.Step = core.StepType(step)
 	r.Status = RunStatus(status)
 	r.LeaseExpiresAt = r.LeaseExpiresAt.UTC()
 	r.HeartbeatAt = r.HeartbeatAt.UTC()
 	r.StartedAt = r.StartedAt.UTC()
-	if r.FinishedAt != nil {
-		t := r.FinishedAt.UTC()
-		r.FinishedAt = &t
-	}
+	r.FinishedAt = utcPtr(r.FinishedAt)
+}
+
+func scanRun(row pgx.Row) (Run, error) {
+	var r Run
+	var step, status string
+	err := row.Scan(runDest(&r, &step, &status)...)
+	runFix(&r, step, status)
 	return r, err
 }
 
@@ -87,6 +94,12 @@ func leaseSeconds(lease time.Duration) float64 { return lease.Seconds() }
 func isConstraint(err error, name string) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == name
+}
+
+// isUnique reports whether err is any unique violation.
+func isUnique(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
 // CreateRun starts a run with a lease of the given length, measured on the database clock.
