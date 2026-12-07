@@ -265,6 +265,30 @@ These came from the existing workflow notes and were not derived fresh.
 | GitHub App key | The server takes the private key as PEM text in the environment or as a file path. Both ways stay supported. |
 | Pipeline definition | Static in code for now. The target is below under Backlog. |
 
+## Owner rules
+
+Asked for by the owner on 2026-12-07: Argus needs one place for rules that hold everywhere.
+Today such rules live in a baseline file, skills and hooks of the owner's own setup. Argus replaces that.
+
+- A rule has a scope: global, one repository, or one step type.
+- A rule has one of three forms, in this order of preference:
+  1. Enforced in code. Argus itself does it or refuses the violation. No agent can forget it.
+  2. Checked in code. A pre-check turns red when the diff or the commits break it.
+  3. Text in the brief. Only for what code cannot check. It reaches only the steps it matches.
+- The rules live with the other definitions in the configuration repository, see Backlog. Argus loads them by release.
+- The web app lists the active rules and shows for each how it is enforced.
+- No rule text is loaded into every session. This keeps principle 3.
+
+First rules, stated by the owner on 2026-12-07. All three are enforceable in code:
+
+| Rule | Form | Where |
+|---|---|---|
+| Commits carry only the owner's name. No co-author trailer, no generated-with line. | Enforced | The runner sets the git identity from a setting and refuses to push a commit with such a trailer. |
+| Every commit is signed off. | Enforced | The runner adds or requires `Signed-off-by`. The server puts it into the squash commit. |
+| Pull requests are squash merged. | Enforced | The merge method is a setting, default squash. |
+
+Not built yet. Today the runner commits as "Argus" without a sign-off, and the server squashes without one.
+
 ## Backlog
 
 ### Intake by chat and by voice
