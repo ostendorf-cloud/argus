@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","session_id":"sess-big"}
+{"type":"assistant","session_id":"sess-big","parent_tool_use_id":null,"message":{"usage":{"input_tokens":100,"output_tokens":10,"cache_read_input_tokens":150000,"cache_creation_input_tokens":5000}}}

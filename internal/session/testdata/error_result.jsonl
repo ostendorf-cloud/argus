@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","session_id":"sess-err"}
+{"type":"result","subtype":"error_during_execution","session_id":"sess-err","is_error":true,"num_turns":1,"stop_reason":null,"total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"permission_denials":[],"errors":["boom"]}
