@@ -1,0 +1,16 @@
+# Every tool and every task of this repository. mise is the only prerequisite.
+# CI installs from this file, so local and CI run the same versions.
+[tools]
+shellcheck = "0.12.0"
+actionlint = "1"
+
+[tasks.lint]
+description = "Run all linters"
+run = [
+  "shellcheck scripts/*.sh",
+  "actionlint",
+]
+
+[tasks.check]
+description = "Everything CI runs"
+depends = ["lint"]

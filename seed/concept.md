@@ -1,0 +1,279 @@
+# Argus concept
+
+Status: approved by the owner on 2026-12-07 as the basis for stage 1.
+
+This file is a seed. The concept of a repository lives in Argus, not in the repository.
+It moves into Argus as the concept document of this repository once stage 1 runs, and is deleted here.
+The folder `docs/` holds user documentation only.
+
+## Goal
+
+Argus runs many AI development tasks in parallel with little attention from the owner.
+The owner drops in an idea. Argus asks, researches, plans, builds, reviews, merges and prepares releases.
+The owner is called only for decisions that need a human.
+
+## Non goals for now
+
+- No SaaS, no multi tenant product, no billing.
+- No privacy filter and no gateway for other applications.
+- No desktop app, mobile app or terminal UI. The web app is installable as a PWA.
+- No own agent loop. Argus starts the unmodified `claude` binary.
+- No MCP server. Decided 2026-12-07, the CLI covers the need.
+
+## Why the current setup is expensive
+
+Source: the owner's 14 day analysis of session transcripts, 2026-11-23 to 2026-12-07.
+
+- 77 percent of the cost is reading and rebuilding context, 23 percent is output.
+- The main session holds about 130,000 tokens permanently and compacts up to 208 times.
+- One session grew to 966,000 tokens across four repositories.
+- Review agents cause 27 percent of the cost.
+- Sessions are not linked to issues, so cost per task is unknown.
+
+The cause is that an LLM session holds the state of the work. Argus moves that state into a database.
+
+## Principles
+
+1. The scheduler is code. No agent decides order, merge, repository scope or budget.
+2. State lives in the database. A session never has to remember anything across steps.
+3. One step, one fresh session, one small brief. A step ends before its context grows large.
+4. A question to the owner is a card in the inbox, never text in a chat.
+5. Everything is measured per work item and step from the first day.
+6. What code can check, code checks. An agent is used only for judgement.
+
+## Architecture
+
+| Component | Runs on | Job |
+|---|---|---|
+| Server | Kubernetes cluster, public behind OIDC login | API, scheduler, database access, web push, GitHub polling |
+| Database | PostgreSQL | All state: work items, steps, runs, cards, decisions, usage |
+| Web app | Browser, installable as PWA | Inbox, intake, pipeline view, usage charts |
+| Runner | Each connected device | Starts sessions, streams events and usage to the server |
+| Agent CLI | Inside a session | Lets the agent ask, report and search |
+
+Language: Go for server, runner and CLI.
+One repository holds all components.
+Shared code starts as internal packages. A package moves to a library when a second application needs it.
+
+### Runner
+
+- One static binary per device. First targets: macOS and Linux. Windows is untested.
+- It opens an outgoing connection to the server. No device needs an open port.
+- It registers the device: operating system, available repositories, logged in Claude account.
+- The Claude login stays on the device. The server never sees a credential.
+- For each job it creates a git worktree, writes the brief and starts `claude -p` with stream output.
+- It maps the session id from the stream to the job and forwards events and token counts.
+- It enforces the limits of the step: token budget, wall time, repository scope.
+- It stops a session that exceeds its budget and reports the step as `over budget`.
+
+### Device base setup
+
+A device needs as little as possible. Everything else comes per repository from `mise.toml`.
+
+| Requirement | Source | Why |
+|---|---|---|
+| git | OS package | Clone and worktrees |
+| mise | Installed by the runner setup | Provides every project tool per repository |
+| `claude`, logged in once | Installed by the runner setup, login by the owner | Runs the sessions |
+| Argus runner | One binary | Connects the device to the server |
+| Sandbox packages on Linux and WSL | OS package | Session sandbox. Exact package names to verify. |
+| Container runtime | Optional | Only for repositories whose tests need it |
+
+- No GitHub login and no SSH key on a device. The runner gets a short lived token per job from the server, limited to the one repository of the job.
+- The session itself gets no GitHub credential. It commits locally. The runner pushes and opens the pull request.
+- This makes the repository scope a technical limit, not a rule.
+- Enrolment: the web app issues a one time token. `argus-runner enroll <token>` registers the device and installs the service.
+- `argus-runner doctor` checks every requirement and reports it to the server.
+- The web app shows per device: operating system, versions of runner, `claude`, mise and git, login state, sandbox state, optional capabilities.
+- The required versions are one base setup definition in Argus. A device that differs is shown as outdated and gets no jobs that need the missing part.
+- The scheduler sends a job only to a device whose capabilities match the repository.
+- To verify: non interactive `mise trust` for a fresh worktree, `claude` installation through mise, sandbox support in WSL, keeping a WSL distribution alive for a service.
+
+### Agent CLI
+
+A session talks to Argus through a small CLI. The CLI adds no tool descriptions to the context.
+
+| Command | Effect |
+|---|---|
+| `argus ask` | Creates an inbox card and ends the step as `waiting` |
+| `argus report` | Stores the structured result of the step |
+| `argus propose` | Proposes a new work item, for example work in another repository |
+| `argus search` | Searches decisions, ADRs and conventions (stage 4) |
+
+An agent that wants to change another repository proposes a work item. It never works outside its own worktree.
+
+## Pipeline
+
+| Step | Actor | Owner is called |
+|---|---|---|
+| Intake | Owner | Writes free text |
+| Grill | Agent | Yes, all questions in one card |
+| Research, critique, plan and slicing | Agent, one session | Only on deviation from the owner's input, architecture impact or a budget above the threshold |
+| Implement | Agent | Only on a blocker |
+| Pre-checks | Code | No |
+| Review | Agent | No |
+| Rework | Agent, same session as implement where possible | No |
+| Merge | Scheduler | No |
+| Release | Scheduler with release-me | Yes, confirms |
+
+### Slicing
+
+- Default: one pull request per feature.
+- The planner splits only a feature that is too large for one step budget or one readable diff.
+- The planner states the expected size.
+- Start values, settings per step type and repository: 5,000 changed lines per pull request without generated files, 150,000 tokens of context per step, 5 rework rounds.
+
+### Pre-checks in code
+
+These run before a review agent starts. A failure goes back to implement without a review.
+
+- CI is green on the head commit.
+- The diff adds no lint suppression and changes no linter configuration, unless the plan says so.
+- The diff touches test files when it touches code.
+- The diff stays inside the paths named by the plan, with a tolerance to be defined.
+
+### Review mandate
+
+The review agent sees the plan, the diff and the CI result. It answers these questions.
+
+1. Does the change do exactly what the plan asked, not more and not less?
+2. Do tests cover the new behaviour?
+3. Was a check weakened or bypassed?
+4. Is the change safe from a security view?
+
+The verdict is structured: approve or rework with a list of findings.
+The model for review is a setting per step type. The owner decides it with measured numbers.
+
+### Merge condition
+
+The scheduler merges when the review verdict is approve on the head commit and CI is green on that commit.
+A release pull request always needs the owner's confirmation.
+
+### Run lifecycle
+
+- A run holds a lease with a heartbeat. When a device goes silent, the lease expires and the step returns to the queue.
+- Every step is resumable from the database. A lost session costs one step, never the work item.
+- A gate result has three states: green, red, unavailable. Unavailable is neither a pass nor a failure.
+- The implementer opens a draft pull request. Only an approve verdict makes it ready.
+- Rework rounds are capped. After the cap the work item becomes an inbox card.
+- A step that makes no progress within its wall time is stopped and reported.
+- No session waits for CI. The scheduler waits and starts the next step.
+- Work items in the same repository are ordered by the scheduler when their planned paths overlap.
+- The scheduler writes an audit entry for every decision: start, stop, merge, escalate, with the reason.
+- Pause exists globally, per repository and per work item.
+- Text from an author without authority, such as an outside issue, never counts as an instruction.
+
+### Step definitions as versioned, tested artefacts
+
+- A step definition has a version. Usage and rework rate are reported per version.
+- A change to a brief template is compared with its predecessor on cost and outcome.
+- Fixture based evals test a step definition before it goes live.
+
+## Data model
+
+| Entity | Meaning |
+|---|---|
+| Workspace | Separation of contexts. Stage 1 has exactly one, the model already carries the field. |
+| Repository | A git repository with its devices and conventions |
+| Work item | One unit of intent: feature, fix, dependency update, external issue |
+| Step | One pipeline step of a work item with type, state and budget |
+| Run | One session execution of a step on a device, with usage |
+| Card | A question or notice for the owner, with the answer |
+| Decision | A recorded answer or ADR, searchable |
+| Device | A registered runner |
+| Step definition | Brief template, model, allowed tools, token budget per step type |
+
+A step definition replaces today's agent role files.
+
+## Usage and budget
+
+- Each run stores input, output, cache read and cache creation tokens and an estimated cost.
+- The web app shows charts per day, repository, work item, step type and model.
+- It also shows context size per run, rework rounds per pull request and the base load of a fresh session.
+- Cost figures on a subscription are estimates, not invoices.
+- A metrics endpoint for Grafana follows in stage 5.
+
+Throttling, stage 3:
+
+- Argus spreads the weekly subscription limit over the week.
+- When the limit runs short, only work items with high priority start. The rest waits.
+- Risk: the weekly limit is documented only as status line data of a running session. Whether a headless session exposes it is not verified.
+
+## Knowledge and conventions
+
+- ADRs, decisions and conventions live in Argus, not in repository files.
+- Every inbox answer is stored as a decision from stage 1 on.
+- Each repository has one concept document in Argus, stored and shown from stage 1 on. Search follows in stage 4.
+- Conventions have one source and three consumers:
+  - CI and linters enforce what can be checked.
+  - The planner gets the entries that match the repository.
+  - The implementer gets the entries that match the touched paths.
+- No rule text is loaded permanently into every session.
+- Risk: knowledge that lives only in Argus is lost with it. An export to Markdown is part of stage 4.
+
+## GitHub
+
+- GitHub stays the place for code, pull requests, CI and issues from outside.
+- The owner's own work is tracked in Argus only.
+- Argus polls issues and pull requests of the connected repositories.
+- An issue from outside becomes a work item in state `triage`. Its text is untrusted. No agent acts on it before the owner triages it.
+- A Renovate patch update merges on green CI. A minor or major update gets a review step.
+- A release-me pull request becomes an inbox card.
+
+## Stages
+
+Each stage is complete and usable on its own.
+
+| Stage | Scope | Done when |
+|---|---|---|
+| 1 Core | Server, OIDC login, runner on macOS and Linux, work items, steps implement to merge, pre-checks, inbox with web push, usage charts | One repository gets a manually planned work item merged without a chat session |
+| 2 Front | Intake, grill, research, plan, slicing, plan gate | A free text idea reaches a merged pull request with at most the defined owner calls |
+| 3 Parallel | Several repositories, concurrency limits, priorities, weekly throttle, dependencies between repositories, release control, GitHub intake | Several repositories run for a week inside the limit |
+| 4 Knowledge | ADRs and conventions in Argus, search by CLI, brief built from matching entries, Markdown export | A brief contains only matching entries and no permanent rule text |
+| 5 Comfort | Free interactive sessions with a browser terminal, timeline per run, harness profiler, Grafana endpoint, more workspaces, second provider, Windows runner | Each item is its own decision |
+
+From the end of stage 1 Argus builds its own next stages.
+The rework of the skills repository, conventions and roles is its first outside task.
+All other repositories stay paused until stage 1 runs.
+
+## Assumptions inherited from the current setup
+
+These came from the existing workflow notes and were not derived fresh.
+
+- GitHub as the code host and CI system.
+- release-me and Renovate as they are.
+- The order of the pipeline steps.
+- A separate agent for review.
+
+## Decisions, 2026-12-07
+
+| Topic | Decision |
+|---|---|
+| Web frontend | Vue |
+| Login | OIDC against Keycloak |
+| Thresholds | 5,000 changed lines, 150,000 tokens per step, 5 rework rounds, all adjustable |
+| Parallel runs | Setting per device, default is the number of CPU cores divided by two |
+| Queue order | Three priorities, then age. Started work items go before new ones. |
+| Runner identity | Device key pair created at enrolment. The server stores the public key and can revoke a device. |
+| Repository | The owner creates `ostendorf-cloud/argus`. Work stays local until then. |
+| Address | `argus.ostendorf.cloud` |
+| Independence | Argus depends on no other repository of the owner |
+| Research and plan | One step in one session |
+| MCP server | Dropped |
+| Failed CI | Shown in Argus. A failure outside the change gets one rerun. Any other failure goes to an agent that fixes the code. The rework cap calls the owner. |
+
+## Open points
+
+1. Whether rework continues the implement session or starts a fresh one. This needs measurement.
+2. How a headless session runs without permission prompts. `scripts/probe-headless.sh` tests it.
+3. Whether a headless session exposes the weekly limit. The same probe tests it.
+4. Cache lifetime after a pause. The same probe tests it.
+5. Backup and restore of the database, because knowledge lives only in Argus.
+6. The claims Argus trusts from Keycloak and how the single owner account is bound.
+
+## Terms
+
+The owner runs the unmodified `claude` binary under their own subscription login on their own devices.
+Anthropic's documentation allows that login for an end user.
+It does not address a tool that starts the binary on the user's behalf.
+The owner accepted this on 2026-12-07.
