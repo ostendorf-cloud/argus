@@ -2,9 +2,15 @@ name: release
 
 # A pushed version tag builds the runner for every supported platform and publishes a
 # GitHub release. scripts/install.sh downloads exactly these asset names.
+#
+# Only semantic versions release: vMAJOR.MINOR.PATCH, or the same with a pre-release
+# suffix such as v1.2.3-rc.1. A tag with a suffix becomes a pre-release and never the
+# latest release, so `releases/latest` always names a stable version.
 on:
   push:
-    tags: ["v*"]
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
 
 permissions: {}
 
@@ -15,7 +21,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: write # create the release and upload its assets
     env:
@@ -23,10 +29,29 @@ jobs:
       REPOSITORY: ${{ github.repository }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Check the tag
+        # The tag filter above is a glob. This is the exact rule.
+        run: |
+          set -eu
+          semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
+          if [[ ! "$TAG" =~ $semver ]]; then
+            echo "::error::$TAG is not a semantic version tag such as v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - name: Test what the runner is built from
+        # The packages of this module that the binary links, and the binary itself. The
+        # server and its database are not part of a runner release.
+        run: |
+          set -eu
+          module="$(go list -m)"
+          go list -deps ./cmd/argus-runner | grep "^$module/" > packages.txt
+          xargs go vet < packages.txt
+          xargs go test -race < packages.txt
+          rm packages.txt
       - name: Build the runner
         run: |
           set -eu
@@ -45,5 +70,11 @@ jobs:
       - name: Create the release
         run: |
           set -eu
-          gh release create "$TAG" --repo "$REPOSITORY" --verify-tag --title "$TAG" --generate-notes \
+          case "$TAG" in
+            *-*) kind="--prerelease --latest=false" ;;
+            *) kind="--latest" ;;
+          esac
+          # $kind holds two words on purpose.
+          # shellcheck disable=SC2086
+          gh release create "$TAG" --repo "$REPOSITORY" --verify-tag --title "$TAG" --generate-notes $kind \
             dist/argus-runner_* dist/install.sh dist/checksums.txt

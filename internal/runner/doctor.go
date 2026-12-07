@@ -64,7 +64,8 @@ func doctor(ctx context.Context, goos, claudePath string) []api.Check {
 	case git.Version == "":
 		git.Detail = "Install git with the package manager of the system."
 	case !gitVersionOK(git.Version):
-		git.Detail = fmt.Sprintf("Update git to %d.%d.%d or newer: the runner relies on its protection against untrusted repositories.", minGit[0], minGit[1], minGit[2])
+		git.Detail = fmt.Sprintf("The runner fetches from repositories that sessions wrote and needs the fixes of git %d.%d.%d for that: update git, or start with `argus-runner run --skip-checks` if your distribution backported them (CVE-2024-32004, CVE-2024-32465).",
+			minGit[0], minGit[1], minGit[2])
 	default:
 		git.OK = true
 	}
@@ -97,6 +98,7 @@ func loginCheck(ctx context.Context, claudePath string, installed bool) api.Chec
 	defer cancel()
 	cmd := exec.CommandContext(ctx, claudePath, "auth", "status", "--json")
 	cmd.Env = sessionEnv(nil)
+	cmd.WaitDelay = time.Second
 	out, _ := cmd.Output() // a logged out CLI exits 1 and still prints the status
 	var status struct {
 		LoggedIn *bool `json:"loggedIn"`

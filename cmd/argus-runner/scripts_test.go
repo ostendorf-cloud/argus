@@ -26,13 +26,17 @@ import (
 
 const systemPath = "/usr/bin:/bin"
 
+var installScript = filepath.Join("..", "..", "scripts", "install.sh")
+
 // fakeRunner is what the release serves as argus-runner. It logs how it is called.
 const fakeRunner = `#!/bin/sh
-printf '%s\n' "$*" >> "$FAKE_LOG"
-if [ "$1" = enrol ]; then
-  printf 'token in environment: %s\n' "$ARGUS_ENROL_TOKEN" >> "$FAKE_LOG"
-  mkdir -p "$ARGUS_HOME" && : > "$ARGUS_HOME/config.json"
-fi
+printf '%s | token: %s\n' "$*" "${ARGUS_ENROL_TOKEN:-none}" >> "$FAKE_LOG"
+case "$1" in
+  enrol) mkdir -p "$ARGUS_HOME" && : > "$ARGUS_HOME/config.json" ;;
+  service)
+    printf 'PATH=%s\n' "$PATH" >> "$FAKE_LOG"
+    if [ -n "${FAKE_SERVICE_FAILS:-}" ]; then echo "The service is NOT started."; exit 1; fi ;;
+esac
 `
 
 type installEnv struct {
@@ -44,19 +48,22 @@ type installEnv struct {
 	// asset is the file the script asks for on this platform.
 	asset string
 
-	mu       sync.Mutex
-	served   string // the asset the release holds
-	checksum string // its line in checksums.txt
+	mu     sync.Mutex
+	served string // the asset the release holds
+	sums   string // checksums.txt, empty when the release has none
 }
 
 // serve changes what the release holds.
-func (e *installEnv) serve(asset, checksum string) {
+func (e *installEnv) serve(asset, sums string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if asset != "" {
-		e.served = asset
-	}
-	e.checksum = checksum
+	e.served, e.sums = asset, sums
+}
+
+// rightSum is the checksum of the served binary.
+func rightSum() string {
+	sum := sha256.Sum256([]byte(fakeRunner))
+	return hex.EncodeToString(sum[:])
 }
 
 func newInstallEnv(t *testing.T) *installEnv {
@@ -69,17 +76,16 @@ func newInstallEnv(t *testing.T) *installEnv {
 		log:    filepath.Join(root, "runner.log"),
 		asset:  "argus-runner_" + runtime.GOOS + "_" + runtime.GOARCH,
 	}
-	sum := sha256.Sum256([]byte(fakeRunner))
-	e.serve(e.asset, hex.EncodeToString(sum[:]))
+	e.serve(e.asset, "0000  argus-runner_other_arch\n"+rightSum()+"  "+e.asset+"\n")
 	e.release = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.mu.Lock()
-		served, checksum := e.served, e.checksum
+		served, sums := e.served, e.sums
 		e.mu.Unlock()
-		switch r.URL.Path {
-		case "/release/" + served:
+		switch {
+		case r.URL.Path == "/release/"+served:
 			_, _ = io.WriteString(w, fakeRunner)
-		case "/release/checksums.txt":
-			_, _ = io.WriteString(w, "0000  argus-runner_other_arch\n"+checksum+"  "+served+"\n")
+		case r.URL.Path == "/release/checksums.txt" && sums != "":
+			_, _ = io.WriteString(w, sums)
 		default:
 			http.NotFound(w, r)
 		}
@@ -96,7 +102,23 @@ func newInstallEnv(t *testing.T) *installEnv {
 // run starts scripts/install.sh. extraEnv is added to a minimal environment.
 func (e *installEnv) run(extraEnv []string, args ...string) (string, error) {
 	e.t.Helper()
-	cmd := exec.Command("sh", append([]string{filepath.Join("..", "..", "scripts", "install.sh")}, args...)...)
+	return e.start(exec.Command("sh", append([]string{installScript}, args...)...), extraEnv)
+}
+
+// runPiped starts the script as `curl ... | sh -s -- <args>` does: on standard input.
+func (e *installEnv) runPiped(extraEnv []string, args ...string) (string, error) {
+	e.t.Helper()
+	script, err := os.Open(installScript)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = script.Close() }()
+	cmd := exec.Command("sh", append([]string{"-s", "--"}, args...)...)
+	cmd.Stdin = script
+	return e.start(cmd, extraEnv)
+}
+
+func (e *installEnv) start(cmd *exec.Cmd, extraEnv []string) (string, error) {
 	cmd.Env = append([]string{
 		"PATH=" + systemPath,
 		"HOME=" + e.home,
@@ -120,7 +142,8 @@ func (e *installEnv) calls() string {
 
 func TestInstallScript(t *testing.T) {
 	e := newInstallEnv(t)
-	out, err := e.run([]string{"ARGUS_ENROL_TOKEN=enrol-secret"},
+	// The form the web app shows: the script on standard input, the token in the environment.
+	out, err := e.runPiped([]string{"ARGUS_ENROL_TOKEN=enrol-secret"},
 		"--skip-mise", "--skip-claude", "--server", "https://argus.example", "--name", "laptop", "--slots", "2")
 	if err != nil {
 		t.Fatalf("install: %v\n%s", err, out)
@@ -133,7 +156,12 @@ func TestInstallScript(t *testing.T) {
 	if b, _ := os.ReadFile(installed); string(b) != fakeRunner {
 		t.Fatal("the installed binary is not the downloaded one")
 	}
-	want := "enrol --server https://argus.example --name laptop --slots 2\ntoken in environment: enrol-secret\nservice install\ndoctor\n"
+	// Only enrol gets the token. The service is installed with the directories on the PATH
+	// where the runner, mise and claude were just installed: a fresh shell has none of them.
+	servicePath := "PATH=" + e.binDir + ":" + filepath.Join(e.home, ".local", "bin") + ":" + systemPath
+	want := "enrol --server https://argus.example --name laptop --slots 2 | token: enrol-secret\n" +
+		"service install | token: none\n" + servicePath + "\n" +
+		"doctor | token: none\n"
 	if got := e.calls(); got != want {
 		t.Fatalf("runner calls = %q, want %q", got, want)
 	}
@@ -157,29 +185,133 @@ func TestInstallScript(t *testing.T) {
 	if err != nil || !strings.Contains(out, "already enrolled") {
 		t.Fatalf("second install: %v\n%s", err, out)
 	}
-	if got := e.calls(); got != "service install\ndoctor\n" {
+	if got := e.calls(); got != "service install | token: none\n"+servicePath+"\ndoctor | token: none\n" {
 		t.Fatalf("runner calls of the second run = %q", got)
 	}
 }
 
+// A service that cannot start is said plainly, and the script does not end as a success.
+func TestInstallScriptReportsAServiceThatDoesNotStart(t *testing.T) {
+	e := newInstallEnv(t)
+	out, err := e.run([]string{"ARGUS_ENROL_TOKEN=enrol-secret", "FAKE_SERVICE_FAILS=1"},
+		"--skip-mise", "--skip-claude", "--server", "https://argus.example")
+	if err == nil {
+		t.Fatalf("install ended as a success:\n%s", out)
+	}
+	for _, text := range []string{"The service is NOT started.", "the autostart service is not running", "The installation is not complete"} {
+		if !strings.Contains(out, text) {
+			t.Errorf("output lacks %q:\n%s", text, out)
+		}
+	}
+	// The device is still checked, so the user sees what is missing.
+	if !strings.HasSuffix(e.calls(), "doctor | token: none\n") {
+		t.Fatalf("runner calls = %q", e.calls())
+	}
+}
+
+// What already lies in the bin directory is replaced, never followed.
+func TestInstallScriptDoesNotFollowSymlinks(t *testing.T) {
+	e := newInstallEnv(t)
+	victim := filepath.Join(e.home, "victim")
+	if err := os.MkdirAll(e.binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(victim, []byte("precious"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"argus-runner", "argus-runner.new"} {
+		if err := os.Symlink(victim, filepath.Join(e.binDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := e.run(nil, "--skip-mise", "--skip-claude"); err != nil {
+		t.Fatalf("install: %v\n%s", err, out)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "precious" {
+		t.Fatalf("the target of a symlink was overwritten: %q", b)
+	}
+	fi, err := os.Lstat(filepath.Join(e.binDir, "argus-runner"))
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("installed binary: %v, %v", fi, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(e.binDir, ".argus-runner.*")); len(left) != 0 {
+		t.Fatalf("staging files left: %v", left)
+	}
+}
+
+// A shell under Rosetta reports x86_64 on Apple silicon.
+func TestInstallScriptRosetta(t *testing.T) {
+	e := newInstallEnv(t)
+	fake := t.TempDir()
+	tools := map[string]string{
+		"uname":  "#!/bin/sh\ncase \"$1\" in -s) echo Darwin ;; -m) echo x86_64 ;; esac\n",
+		"sysctl": "#!/bin/sh\n[ \"$*\" = \"-n sysctl.proc_translated\" ] && echo \"$FAKE_TRANSLATED\"\n",
+	}
+	for name, body := range tools {
+		if err := os.WriteFile(filepath.Join(fake, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for translated, arch := range map[string]string{"1": "arm64", "0": "amd64"} {
+		out, err := e.run([]string{"PATH=" + fake + ":" + systemPath, "FAKE_TRANSLATED=" + translated}, "--dry-run", "--skip-mise", "--skip-claude")
+		if err != nil || !strings.Contains(out, "/argus-runner_darwin_"+arch+"\n") {
+			t.Fatalf("translated=%s: %v\n%s", translated, err, out)
+		}
+	}
+}
+
 func TestInstallScriptRefusesBadDownloads(t *testing.T) {
+	nothingInstalled := func(t *testing.T, e *installEnv) {
+		t.Helper()
+		if _, err := os.Stat(e.binDir); !os.IsNotExist(err) {
+			t.Fatalf("something was installed: %v", err)
+		}
+	}
 	t.Run("checksum mismatch", func(t *testing.T) {
 		e := newInstallEnv(t)
-		e.serve("", strings.Repeat("0", 64))
+		e.serve(e.asset, strings.Repeat("0", 64)+"  "+e.asset+"\n")
 		out, err := e.run(nil, "--skip-mise", "--skip-claude")
 		if err == nil || !strings.Contains(out, "checksum mismatch") {
 			t.Fatalf("install: %v\n%s", err, out)
 		}
-		if _, err := os.Stat(e.binDir); !os.IsNotExist(err) {
-			t.Fatalf("something was installed: %v", err)
+		nothingInstalled(t, e)
+	})
+	t.Run("release without checksums", func(t *testing.T) {
+		e := newInstallEnv(t)
+		e.serve(e.asset, "")
+		out, err := e.run(nil, "--skip-mise", "--skip-claude")
+		if err == nil || !strings.Contains(out, "has no checksums.txt") {
+			t.Fatalf("install: %v\n%s", err, out)
 		}
+		nothingInstalled(t, e)
+	})
+	t.Run("checksums without this asset", func(t *testing.T) {
+		e := newInstallEnv(t)
+		// The right sum under another name, and a name that only starts like the asset.
+		e.serve(e.asset, rightSum()+"  argus-runner_plan9_mips\n"+rightSum()+"  "+e.asset+".sig\n")
+		out, err := e.run(nil, "--skip-mise", "--skip-claude")
+		if err == nil || !strings.Contains(out, "no entry for "+e.asset) {
+			t.Fatalf("install: %v\n%s", err, out)
+		}
+		nothingInstalled(t, e)
 	})
 	t.Run("release without this platform", func(t *testing.T) {
 		e := newInstallEnv(t)
-		e.serve("argus-runner_plan9_mips", strings.Repeat("0", 64))
+		e.serve("argus-runner_plan9_mips", rightSum()+"  argus-runner_plan9_mips\n")
 		out, err := e.run(nil, "--skip-mise", "--skip-claude")
 		if err == nil || !strings.Contains(out, "the download failed") {
 			t.Fatalf("install: %v\n%s", err, out)
+		}
+		nothingInstalled(t, e)
+	})
+	t.Run("plain http from another host", func(t *testing.T) {
+		for _, base := range []string{"http://releases.example/argus", "http://localhost:80@releases.example/argus", "http://localhost.releases.example/argus", "ftp://localhost/argus"} {
+			e := newInstallEnv(t)
+			out, err := e.run([]string{"ARGUS_DOWNLOAD_BASE=" + base}, "--skip-mise", "--skip-claude")
+			if err == nil || !strings.Contains(out, "ARGUS_DOWNLOAD_BASE must") {
+				t.Fatalf("%s: %v\n%s", base, err, out)
+			}
+			nothingInstalled(t, e)
 		}
 	})
 	t.Run("unknown option", func(t *testing.T) {
@@ -209,8 +341,8 @@ func TestInstallScriptDryRun(t *testing.T) {
 	wanted := []string{}
 	// A system that ships one of the tools in a system directory is not asked to install it.
 	for tool, line := range map[string]string{
-		"mise":   "would run: curl -fsSL https://mise.run | sh",
-		"claude": "would run: curl -fsSL https://claude.ai/install.sh | bash",
+		"mise":   "would download https://mise.run and run it with sh",
+		"claude": "would download https://claude.ai/install.sh and run it with bash",
 	} {
 		if _, err := exec.LookPath(tool); err != nil {
 			wanted = append(wanted, line)

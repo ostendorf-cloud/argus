@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -11,6 +12,10 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
+	"unicode"
+
+	"github.com/ostendorf-cloud/argus/internal/api"
 )
 
 const (
@@ -18,6 +23,9 @@ const (
 	ServiceLabel = "io.argus.runner"
 	ServiceUnit  = "argus-runner.service"
 	logFile      = "runner.log"
+	// launchd removes a service in the background. A bootstrap right after a bootout can
+	// fail until it is done.
+	bootstrapAttempts = 5
 )
 
 // ServiceSpec is what the service definition of a device holds.
@@ -30,9 +38,11 @@ type ServiceSpec struct {
 	Path string
 }
 
-// ServicePath builds the PATH of the service: the directories of the tools the runner
-// needs, as found now, and the system directories.
-func ServicePath(lookPath func(string) (string, error)) string {
+// ServicePath builds the PATH of the service. It holds the directory of the runner, the
+// directories of the tools found now, and the places the installers of mise and Claude
+// Code use: ~/.local/bin and the shims directory of mise, ~/.local/share/mise/shims. Those
+// are named even when nothing is there yet, so a tool installed later is found.
+func ServicePath(lookPath func(string) (string, error), binary, home string) string {
 	var dirs []string
 	add := func(dir string) {
 		for _, d := range dirs {
@@ -42,6 +52,7 @@ func ServicePath(lookPath func(string) (string, error)) string {
 		}
 		dirs = append(dirs, dir)
 	}
+	add(filepath.Dir(binary))
 	for _, tool := range []string{"git", "claude", "mise", "docker", "podman"} {
 		if p, err := lookPath(tool); err == nil {
 			if abs, err := filepath.Abs(p); err == nil {
@@ -49,6 +60,8 @@ func ServicePath(lookPath func(string) (string, error)) string {
 			}
 		}
 	}
+	add(filepath.Join(home, ".local", "bin"))
+	add(filepath.Join(home, ".local", "share", "mise", "shims"))
 	for _, dir := range []string{"/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
 		add(dir)
 	}
@@ -99,25 +112,33 @@ func LaunchdPlist(s ServiceSpec) string {
 }
 
 // SystemdUnit is the user unit of the runner for Linux.
-func SystemdUnit(s ServiceSpec) string {
-	// systemd expands % specifiers and reads backslash escapes inside double quotes.
-	quote := func(v string) string {
-		v = strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`).Replace(v)
-		return `"` + v + `"`
+//
+// The values are written in double quotes. systemd expands specifiers in ExecStart and
+// Environment, so a percent sign is doubled. It expands variables in ExecStart only, so a
+// dollar sign is doubled there and left alone in Environment, where it "has no special
+// meaning" (systemd.exec). A value with a control character, a double quote or a backslash
+// is refused: a unit file is line based, and the escape rules for those are not worth a
+// path nobody has.
+func SystemdUnit(s ServiceSpec) (string, error) {
+	for name, value := range map[string]string{"the path of argus-runner": s.Binary, "ARGUS_HOME": s.StateDir, "PATH": s.Path} {
+		if i := strings.IndexFunc(value, func(r rune) bool { return unicode.IsControl(r) || r == '"' || r == '\\' }); i >= 0 {
+			return "", fmt.Errorf("%s holds the character %q, which a systemd unit cannot carry safely: %q", name, value[i], value)
+		}
 	}
+	percent := func(v string) string { return strings.ReplaceAll(v, "%", "%%") }
 	return `[Unit]
 Description=Argus runner
 
 [Service]
-ExecStart=` + quote(s.Binary) + ` run
-Environment=` + quote("ARGUS_HOME="+s.StateDir) + `
-Environment=` + quote("PATH="+s.Path) + `
+ExecStart="` + strings.ReplaceAll(percent(s.Binary), "$", "$$") + `" run
+Environment="ARGUS_HOME=` + percent(s.StateDir) + `"
+Environment="PATH=` + percent(s.Path) + `"
 Restart=on-failure
 RestartSec=30
 
 [Install]
 WantedBy=default.target
-`
+`, nil
 }
 
 // Service installs the runner as an autostart service of the user. Nothing needs root.
@@ -130,7 +151,11 @@ type Service struct {
 	// NoStart writes or removes the definition without telling the service manager.
 	NoStart bool
 	// Run executes a command of the service manager and returns its output.
-	Run    func(name string, args ...string) (string, error)
+	Run func(name string, args ...string) (string, error)
+	// Check runs the doctor checks as the service will see the device: with its PATH.
+	Check func(path string) []api.Check
+	// Sleep waits between two attempts to load the service.
+	Sleep  func(time.Duration)
 	Stdout io.Writer
 }
 
@@ -155,11 +180,21 @@ func NewService(stateDir string, stdout io.Writer) (Service, error) {
 		GOOS:   runtime.GOOS,
 		Home:   home,
 		UID:    os.Getuid(),
-		Spec:   ServiceSpec{Binary: bin, StateDir: stateDir, Path: ServicePath(exec.LookPath)},
+		Spec:   ServiceSpec{Binary: bin, StateDir: stateDir, Path: ServicePath(exec.LookPath, bin, home)},
 		Stdout: stdout,
+		Sleep:  time.Sleep,
 		Run: func(name string, args ...string) (string, error) {
 			out, err := exec.Command(name, args...).CombinedOutput()
 			return strings.TrimSpace(string(out)), err
+		},
+		Check: func(path string) []api.Check {
+			// The checks look tools up through the environment of this process.
+			old := os.Getenv("PATH")
+			defer func() { _ = os.Setenv("PATH", old) }()
+			if err := os.Setenv("PATH", path); err != nil {
+				return nil
+			}
+			return Doctor(context.Background(), "")
 		},
 	}, nil
 }
@@ -181,7 +216,9 @@ func (s Service) say(format string, args ...any) {
 	_, _ = fmt.Fprintf(s.Stdout, format+"\n", args...)
 }
 
-// Install writes the service definition and starts the service.
+// Install writes the service definition and starts the service. It starts nothing when a
+// required check fails under the PATH of the service: the runner would refuse to run, and
+// the service manager would restart it forever.
 func (s Service) Install() error {
 	path, err := s.File()
 	if err != nil {
@@ -190,9 +227,11 @@ func (s Service) Install() error {
 	if _, _, err := LoadState(s.Spec.StateDir); err != nil {
 		return fmt.Errorf("enrol the device first, with `argus-runner enrol`: %w", err)
 	}
-	text := SystemdUnit(s.Spec)
-	if s.GOOS == "darwin" {
-		text = LaunchdPlist(s.Spec)
+	text := LaunchdPlist(s.Spec)
+	if s.GOOS == "linux" {
+		if text, err = SystemdUnit(s.Spec); err != nil {
+			return err
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -201,31 +240,48 @@ func (s Service) Install() error {
 		return err
 	}
 	s.say("Wrote %s", path)
-	if s.GOOS == "darwin" {
-		start := []string{"bootstrap", s.target(), path}
-		if s.NoStart {
-			s.say("Not started. Start it with: launchctl %s", strings.Join(start, " "))
-			return nil
-		}
-		// An older definition may be loaded. Its removal fails when none is, which is fine.
-		_, _ = s.Run("launchctl", "bootout", s.target()+"/"+ServiceLabel)
-		if out, err := s.Run("launchctl", start...); err != nil {
-			return fmt.Errorf("launchctl bootstrap: %w: %s", err, out)
-		}
-		s.say("The runner is started and starts again at every login. It logs to %s", filepath.Join(s.Spec.StateDir, logFile))
-		return nil
+
+	start := "launchctl bootstrap " + s.target() + " " + path
+	if s.GOOS == "linux" {
+		start = "systemctl --user daemon-reload && systemctl --user enable " + ServiceUnit + " && systemctl --user restart " + ServiceUnit
 	}
 	if s.NoStart {
-		s.say("Not started. Start it with: systemctl --user daemon-reload && systemctl --user enable --now %s", ServiceUnit)
+		s.say("Not started. Start it with: %s", start)
 		return nil
 	}
-	for _, args := range [][]string{{"--user", "daemon-reload"}, {"--user", "enable", "--now", ServiceUnit}} {
-		if out, err := s.Run("systemctl", args...); err != nil {
-			return fmt.Errorf("systemctl %s: %w: %s", strings.Join(args, " "), err, out)
+	if failed := RequiredFailures(s.Check(s.Spec.Path)); len(failed) > 0 {
+		s.say("The service is NOT started. With the PATH of the service, %s, the runner would refuse to run:", s.Spec.Path)
+		for _, c := range failed {
+			s.say("  %s: %s", c.ID, c.Detail)
 		}
+		return errors.New("a required check fails for the service. Fix it, see `argus-runner doctor`, then run `argus-runner service install` again")
 	}
-	s.say("The runner is started and starts again at every login. Its log: journalctl --user -u %s", ServiceUnit)
-	s.say("To keep it running without a login session, run once: loginctl enable-linger \"$USER\"")
+
+	if s.GOOS == "darwin" {
+		// An older definition may be loaded. Its removal fails when none is, which is fine.
+		_, _ = s.Run("launchctl", "bootout", s.target()+"/"+ServiceLabel)
+		for attempt := 1; ; attempt++ {
+			out, err := s.Run("launchctl", "bootstrap", s.target(), path)
+			if err == nil {
+				break
+			}
+			if attempt == bootstrapAttempts {
+				return fmt.Errorf("launchctl bootstrap: %w: %s", err, out)
+			}
+			s.Sleep(time.Second)
+		}
+		s.say("The runner is started and starts again at every login. It logs to %s", filepath.Join(s.Spec.StateDir, logFile))
+	} else {
+		// restart also starts a unit that is not running, and loads a changed definition.
+		for _, args := range [][]string{{"--user", "daemon-reload"}, {"--user", "enable", ServiceUnit}, {"--user", "restart", ServiceUnit}} {
+			if out, err := s.Run("systemctl", args...); err != nil {
+				return fmt.Errorf("systemctl %s: %w: %s", strings.Join(args, " "), err, out)
+			}
+		}
+		s.say("The runner is started and starts again at every login. Its log: journalctl --user -u %s", ServiceUnit)
+		s.say("To keep it running without a login session, run once: loginctl enable-linger \"$USER\"")
+	}
+	s.say("If a runner was already running as a service, it was restarted: its sessions ended and their steps return to the queue.")
 	return nil
 }
 
@@ -255,6 +311,9 @@ func (s Service) Uninstall() error {
 		_, _ = s.Run("systemctl", "--user", "daemon-reload")
 	}
 	s.say("Removed %s", path)
+	if !s.NoStart {
+		s.say("A runner that ran as a service was stopped: its sessions ended and their steps return to the queue.")
+	}
 	return nil
 }
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 )
@@ -164,7 +165,7 @@ func TestGitVersionOK(t *testing.T) {
 		}
 	}
 	fakeTools(t, map[string]string{"git": `echo "git version 2.39.3 (Apple Git-146)"`})
-	if c := checksByID(t, doctor(context.Background(), "darwin", ""))["git"]; c.OK || !strings.Contains(c.Detail, "2.45.1") || c.Version == "" {
+	if c := checksByID(t, doctor(context.Background(), "darwin", ""))["git"]; c.OK || !strings.Contains(c.Detail, "2.45.1") || !strings.Contains(c.Detail, "--skip-checks") || c.Version == "" {
 		t.Fatalf("old git = %+v", c)
 	}
 }
@@ -187,12 +188,16 @@ func TestServiceDefinitions(t *testing.T) {
 		}
 	}
 
-	spec.StateDir = `/home/50%/"argus"`
-	unit := SystemdUnit(spec)
+	// A percent sign is a specifier everywhere, a dollar sign a variable in ExecStart only.
+	spec = ServiceSpec{Binary: `/opt/my $tools/50%/argus-runner`, StateDir: `/home/50%/$argus`, Path: "/opt/x $y/bin:/usr/bin"}
+	unit, err := SystemdUnit(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{
-		`ExecStart="/opt/my tools/argus-runner" run` + "\n",
-		`Environment="ARGUS_HOME=/home/50%%/\"argus\""` + "\n",
-		`Environment="PATH=/opt/x/bin:/usr/bin"` + "\n",
+		`ExecStart="/opt/my $$tools/50%%/argus-runner" run` + "\n",
+		`Environment="ARGUS_HOME=/home/50%%/$argus"` + "\n",
+		`Environment="PATH=/opt/x $y/bin:/usr/bin"` + "\n",
 		"Restart=on-failure\n",
 		"WantedBy=default.target\n",
 	} {
@@ -200,18 +205,111 @@ func TestServiceDefinitions(t *testing.T) {
 			t.Errorf("unit lacks %q:\n%s", want, unit)
 		}
 	}
+
+	// What could start a new line or end the quotes is refused.
+	good := ServiceSpec{Binary: "/usr/bin/argus-runner", StateDir: "/home/u/.config/argus", Path: "/usr/bin"}
+	for name, mutate := range map[string]func(*ServiceSpec){
+		"newline in the binary":  func(s *ServiceSpec) { s.Binary = "/usr/bin/argus-runner\nExecStartPre=/bin/evil" },
+		"newline in the state":   func(s *ServiceSpec) { s.StateDir = "/home/u\n[Service]" },
+		"newline in the path":    func(s *ServiceSpec) { s.Path = "/usr/bin:/x\nExecStartPre=/bin/evil" },
+		"tab in the path":        func(s *ServiceSpec) { s.Path = "/usr/bin:/a\tb" },
+		"quote in the state":     func(s *ServiceSpec) { s.StateDir = `/home/"u"` },
+		"backslash in the state": func(s *ServiceSpec) { s.StateDir = `/home/u\x` },
+	} {
+		spec := good
+		mutate(&spec)
+		if unit, err := SystemdUnit(spec); err == nil || unit != "" || !strings.Contains(err.Error(), "systemd unit") {
+			t.Errorf("%s: unit %q, error %v", name, unit, err)
+		}
+	}
 }
 
 func TestServicePath(t *testing.T) {
-	found := map[string]string{"git": "/opt/homebrew/bin/git", "claude": "/home/u/.local/bin/claude", "mise": "/opt/homebrew/bin/mise"}
-	got := ServicePath(func(name string) (string, error) {
-		if p, ok := found[name]; ok {
-			return p, nil
+	lookup := func(found map[string]string) func(string) (string, error) {
+		return func(name string) (string, error) {
+			if p, ok := found[name]; ok {
+				return p, nil
+			}
+			return "", errors.New("not found")
 		}
-		return "", errors.New("not found")
-	})
-	if want := "/opt/homebrew/bin:/home/u/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"; got != want {
+	}
+	got := ServicePath(lookup(map[string]string{"git": "/opt/homebrew/bin/git", "claude": "/home/u/.local/bin/claude", "mise": "/opt/homebrew/bin/mise"}),
+		"/home/u/tools/argus-runner", "/home/u")
+	if want := "/home/u/tools:/opt/homebrew/bin:/home/u/.local/bin:/home/u/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"; got != want {
 		t.Fatalf("path = %q, want %q", got, want)
+	}
+	// A fresh machine: the installers put mise and claude into ~/.local/bin, which is not on
+	// the PATH of the shell that installs the service. The service still finds them.
+	got = ServicePath(lookup(map[string]string{"git": "/usr/bin/git"}), "/home/u/.local/bin/argus-runner", "/home/u")
+	if want := "/home/u/.local/bin:/usr/bin:/home/u/.local/share/mise/shims:/usr/local/bin:/bin:/usr/sbin:/sbin"; got != want {
+		t.Fatalf("path on a fresh machine = %q, want %q", got, want)
+	}
+}
+
+// A service whose PATH lacks a required tool is not started: the runner would refuse to
+// run and the service manager would restart it forever.
+func TestServiceInstallChecksTheServicePath(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			var calls []string
+			s := newTestService(t, goos, &calls)
+			var checkedWith string
+			s.Check = func(path string) []api.Check {
+				checkedWith = path
+				return []api.Check{
+					{ID: "git", Required: true, OK: true},
+					{ID: "claude", Required: true, Detail: "Install Claude Code."},
+					{ID: "mise", Detail: "Install mise."},
+				}
+			}
+			err := s.Install()
+			out := s.Stdout.(*strings.Builder).String()
+			if err == nil || !strings.Contains(err.Error(), "argus-runner service install") {
+				t.Fatalf("install: %v", err)
+			}
+			if checkedWith != s.Spec.Path || len(calls) != 0 {
+				t.Fatalf("checked with %q, service manager calls %q", checkedWith, calls)
+			}
+			if !strings.Contains(out, "NOT started") || !strings.Contains(out, "claude: Install Claude Code.") || strings.Contains(out, "is started") || strings.Contains(out, "mise:") {
+				t.Fatalf("output:\n%s", out)
+			}
+			// The definition is written, so fixing the device and installing again is enough.
+			file, _ := s.File()
+			if _, err := os.Stat(file); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestServiceBootstrapRetries(t *testing.T) {
+	var calls []string
+	s := newTestService(t, "darwin", &calls)
+	failures, pauses := 3, 0
+	s.Sleep = func(time.Duration) { pauses++ }
+	s.Run = func(name string, args ...string) (string, error) {
+		calls = append(calls, args[0])
+		if args[0] == "bootstrap" && failures > 0 {
+			failures--
+			return "Bootstrap failed: 5: Input/output error", errors.New("exit status 5")
+		}
+		return "", nil
+	}
+	if err := s.Install(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(calls, " "); got != "bootout bootstrap bootstrap bootstrap bootstrap" || pauses != 3 {
+		t.Fatalf("calls = %q, pauses = %d", got, pauses)
+	}
+
+	// It gives up with the answer of launchctl.
+	failures, calls = 100, nil
+	err := s.Install()
+	if err == nil || !strings.Contains(err.Error(), "Input/output error") || len(calls) != 1+bootstrapAttempts {
+		t.Fatalf("install: %v, calls %q", err, calls)
+	}
+	if out := s.Stdout.(*strings.Builder).String(); strings.Count(out, "is started") != 1 {
+		t.Fatalf("a failed start was reported as started:\n%s", out)
 	}
 }
 
@@ -233,6 +331,8 @@ func newTestService(t *testing.T, goos string, calls *[]string) Service {
 		UID:    501,
 		Spec:   ServiceSpec{Binary: "/usr/local/bin/argus-runner", StateDir: state, Path: "/usr/bin:/bin"},
 		Stdout: &strings.Builder{},
+		Sleep:  func(time.Duration) {},
+		Check:  func(string) []api.Check { return []api.Check{{ID: "git", Required: true, OK: true}} },
 		Run: func(name string, args ...string) (string, error) {
 			*calls = append(*calls, name+" "+strings.Join(args, " "))
 			return "manager output", nil
@@ -249,7 +349,7 @@ func TestServiceInstallUninstall(t *testing.T) {
 			[]string{"launchctl bootout gui/501/io.argus.runner", "launchctl bootstrap gui/501 %FILE%"},
 			[]string{"launchctl bootout gui/501/io.argus.runner"}},
 		{"linux", ".config/systemd/user/argus-runner.service",
-			[]string{"systemctl --user daemon-reload", "systemctl --user enable --now argus-runner.service"},
+			[]string{"systemctl --user daemon-reload", "systemctl --user enable argus-runner.service", "systemctl --user restart argus-runner.service"},
 			[]string{"systemctl --user disable --now argus-runner.service", "systemctl --user daemon-reload"}},
 	}
 	for _, tt := range tests {
@@ -279,6 +379,9 @@ func TestServiceInstallUninstall(t *testing.T) {
 			out := s.Stdout.(*strings.Builder)
 			if tt.goos == "linux" && !strings.Contains(out.String(), "loginctl enable-linger") {
 				t.Fatalf("no hint about lingering:\n%s", out)
+			}
+			if !strings.Contains(out.String(), "its sessions ended") {
+				t.Fatalf("no word about the sessions of a running runner:\n%s", out)
 			}
 
 			if err := s.Status(); err != nil || !strings.Contains(out.String(), "manager output") {
