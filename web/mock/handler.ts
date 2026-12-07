@@ -1,0 +1,583 @@
+// Mock of the Argus server for `pnpm dev:mock`. It runs inside the vite dev server only
+// and is never part of the production bundle. State lives in memory and resets on restart.
+//
+// Login: the mock starts logged in. After "Log out" the token "argus" logs in again.
+
+import type {
+  AuditEntry,
+  Card,
+  Concept,
+  Decision,
+  Device,
+  Limits,
+  Repository,
+  Run,
+  Usage,
+  UsageBucket,
+  UsageReport,
+  WorkItem,
+  WorkItemDetail,
+} from '../src/api/types'
+
+export interface MockResponse {
+  status: number
+  body?: unknown
+}
+
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+const now = Date.now()
+const ago = (ms: number): string => new Date(now - ms).toISOString()
+
+// A small deterministic generator, so the fixtures look the same on every start.
+let seed = 20261207
+function random(): number {
+  seed = (seed * 1664525 + 1013904223) % 4294967296
+  return seed / 4294967296
+}
+const between = (min: number, max: number): number => Math.round(min + random() * (max - min))
+const pick = <T>(values: T[]): T => values[Math.floor(random() * values.length)] as T
+
+const PRICE = { input: 3, output: 15, cacheRead: 0.3, cacheCreation: 3.75 }
+
+function usage(input: number, output: number, cacheRead: number, cacheCreation: number, wall: number): Usage {
+  const cost =
+    (input * PRICE.input + output * PRICE.output + cacheRead * PRICE.cacheRead + cacheCreation * PRICE.cacheCreation) /
+    1_000_000
+  return {
+    input_tokens: input,
+    output_tokens: output,
+    cache_read_tokens: cacheRead,
+    cache_creation_tokens: cacheCreation,
+    estimated_cost_usd: Math.round(cost * 10000) / 10000,
+    wall_seconds: wall,
+  }
+}
+
+function addUsage(a: Usage, b: Usage): Usage {
+  return {
+    input_tokens: a.input_tokens + b.input_tokens,
+    output_tokens: a.output_tokens + b.output_tokens,
+    cache_read_tokens: a.cache_read_tokens + b.cache_read_tokens,
+    cache_creation_tokens: a.cache_creation_tokens + b.cache_creation_tokens,
+    estimated_cost_usd: Math.round((a.estimated_cost_usd + b.estimated_cost_usd) * 10000) / 10000,
+    wall_seconds: a.wall_seconds + b.wall_seconds,
+  }
+}
+
+const zeroUsage = (): Usage => usage(0, 0, 0, 0, 0)
+
+const defaultLimits: Limits = {
+  max_changed_lines: 5000,
+  max_context_tokens: 150_000,
+  max_rework_rounds: 5,
+  max_attempts: 3,
+  max_ci_reruns: 2,
+}
+
+// ---- state --------------------------------------------------------------------------
+
+let loggedIn = true
+const settings = { global_pause: false }
+let counter = 100
+const nextId = (prefix: string): string => `${prefix}_${(counter++).toString(36)}`
+
+const repositories: Repository[] = [
+  { id: 'repo_argus', name: 'ostendorf-cloud/argus', default_branch: 'main', paused: false, concept_updated_at: ago(2 * DAY), created_at: ago(20 * DAY) },
+  { id: 'repo_infra', name: 'ostendorf-cloud/infrastructure', default_branch: 'main', paused: true, concept_updated_at: ago(9 * DAY), created_at: ago(18 * DAY) },
+  { id: 'repo_site', name: 'example-org/website', default_branch: 'trunk', paused: false, concept_updated_at: null, created_at: ago(5 * DAY) },
+]
+
+const concepts: Record<string, Concept> = {
+  repo_argus: {
+    text: '# Argus concept\n\nArgus runs many AI development tasks in parallel with little attention from the owner.\n\n## Principles\n\n1. The scheduler is code.\n2. State lives in the database.\n3. One step, one fresh session, one small brief.\n\n| Step | Actor |\n|---|---|\n| Implement | Agent |\n| Review | Agent |\n| Merge | Scheduler |\n\n```sh\nmise run check\n```\n',
+    updated_at: ago(2 * DAY),
+  },
+  repo_infra: { text: '# Infrastructure\n\nEverything is OpenTofu. Nothing is changed by hand.\n', updated_at: ago(9 * DAY) },
+  repo_site: { text: '', updated_at: null },
+}
+
+const devices: Device[] = [
+  {
+    id: 'dev_studio', name: 'studio', slots: 4, busy: 2, online: true, revoked: false, last_seen_at: ago(20_000), created_at: ago(19 * DAY),
+    inventory: { os: 'darwin', arch: 'arm64', cpu_cores: 12, runner_version: '0.1.0', claude_version: '2.1.332', git_version: '2.52.0', mise_version: '2026.12.0' },
+  },
+  {
+    id: 'dev_nuc', name: 'nuc-basement', slots: 2, busy: 0, online: false, revoked: false, last_seen_at: ago(7 * HOUR), created_at: ago(12 * DAY),
+    inventory: { os: 'linux', arch: 'amd64', cpu_cores: 8, runner_version: '0.1.0', claude_version: '2.1.330', git_version: '2.47.1', mise_version: '' },
+  },
+  {
+    id: 'dev_old', name: 'old-laptop', slots: 1, busy: 0, online: false, revoked: true, last_seen_at: ago(11 * DAY), created_at: ago(19 * DAY),
+    inventory: { os: 'darwin', arch: 'amd64', cpu_cores: 4, runner_version: '0.0.9', claude_version: '', git_version: '2.39.5', mise_version: '2026.11.2' },
+  },
+]
+
+type Stored = WorkItemDetail
+
+const models = ['claude-fable-5-2', 'claude-sonnet-5', '']
+const runs: Run[] = []
+const audits: Record<string, AuditEntry[]> = {}
+const cards: Card[] = []
+
+function makeRun(item: { id: string }, step: string, startedAgo: number, status: string, extra: Partial<Run> = {}): Run {
+  const wall = between(90, 1500)
+  const context = extra.context_tokens ?? between(38_000, 168_000)
+  const running = status === 'running'
+  const run: Run = {
+    id: nextId('run'),
+    work_item_id: item.id,
+    step,
+    device_id: 'dev_studio',
+    device_name: 'studio',
+    session_id: `sess-${between(100000, 999999)}`,
+    model: step === 'review' ? 'claude-sonnet-5' : 'claude-fable-5-2',
+    status,
+    started_at: ago(startedAgo),
+    finished_at: running ? null : ago(Math.max(0, startedAgo - wall * 1000)),
+    usage: usage(between(2000, 22_000), between(1500, 14_000), between(150_000, 2_400_000), between(20_000, 160_000), running ? 0 : wall),
+    context_tokens: context,
+    result: {},
+    error: '',
+    ...extra,
+  }
+  runs.push(run)
+  return run
+}
+
+function audit(itemId: string, atAgo: number, event: string, reason: string, sha = ''): void {
+  ;(audits[itemId] ??= []).push({ at: ago(atAgo), event, sha, reason })
+}
+
+function makeItem(fields: Partial<Stored> & Pick<Stored, 'id' | 'repository_id' | 'title' | 'phase' | 'next_step'>): Stored {
+  const repository = repositories.find((r) => r.id === fields.repository_id)
+  return {
+    repository_name: repository?.name ?? '',
+    priority: 1,
+    rework_rounds: 0,
+    attempts: 1,
+    paused: false,
+    head_sha: '',
+    branch: '',
+    pr_number: 0,
+    pr_url: '',
+    card_reason: '',
+    created_at: ago(DAY),
+    started_at: null,
+    usage: zeroUsage(),
+    body: '## Goal\n\nDescribe the change.\n',
+    planned_paths: [],
+    generated_paths: [],
+    feedback: '',
+    limits: { ...defaultLimits },
+    runs: [],
+    cards: [],
+    audit: [],
+    ...fields,
+  }
+}
+
+const sha = (): string => Array.from({ length: 40 }, () => '0123456789abcdef'[between(0, 15)]).join('')
+
+const items: Stored[] = [
+  makeItem({
+    id: 'wi_push', repository_id: 'repo_argus', title: 'Send a web push when a card opens', phase: 'running', next_step: 'review',
+    rework_rounds: 1, branch: 'argus/wi-push', head_sha: sha(), pr_number: 12, pr_url: 'https://github.com/ostendorf-cloud/argus/pull/12',
+    created_at: ago(9 * HOUR), started_at: ago(8 * HOUR), priority: 2,
+    body: '## Goal\n\nThe owner gets a **web push** when a card opens.\n\n## Steps\n\n1. Store subscriptions per browser.\n2. Sign the push with the VAPID key.\n3. Send `api.PushMessage` as JSON.\n\n## Not in scope\n\n- No e-mail fallback.\n- No grouping of notifications.\n\n```go\ntype PushMessage struct {\n    Title string `json:"title"`\n}\n```\n\n<script>alert("this must not run")</script>\n',
+    planned_paths: ['internal/push/', 'internal/server/push.go', 'db/migrations/'],
+    generated_paths: ['internal/store/queries.sql.go'],
+    feedback: 'The review found a missing test for an expired subscription. Add it, then the review runs again.',
+  }),
+  makeItem({
+    id: 'wi_budget', repository_id: 'repo_argus', title: 'Spread the weekly limit over the week', phase: 'waiting_owner', next_step: 'implement',
+    card_reason: 'budget', attempts: 2, branch: 'argus/wi-budget', created_at: ago(2 * DAY), started_at: ago(30 * HOUR),
+    planned_paths: ['internal/scheduler/'],
+  }),
+  makeItem({
+    id: 'wi_question', repository_id: 'repo_site', title: 'Rework the legal pages for the new theme', phase: 'waiting_owner', next_step: 'implement',
+    card_reason: 'question', created_at: ago(26 * HOUR), started_at: ago(25 * HOUR), priority: 0,
+  }),
+  makeItem({
+    id: 'wi_ci', repository_id: 'repo_argus', title: 'Pre-check: the diff stays inside the planned paths', phase: 'waiting_ci', next_step: 'precheck',
+    branch: 'argus/wi-paths', head_sha: sha(), pr_number: 11, pr_url: 'https://github.com/ostendorf-cloud/argus/pull/11',
+    created_at: ago(5 * HOUR), started_at: ago(4 * HOUR),
+  }),
+  makeItem({
+    id: 'wi_rework', repository_id: 'repo_argus', title: 'Runner: resume a lost session from the database', phase: 'waiting_owner', next_step: 'rework',
+    card_reason: 'rework_cap', rework_rounds: 5, attempts: 1, branch: 'argus/wi-resume', head_sha: sha(), pr_number: 9,
+    pr_url: 'https://github.com/ostendorf-cloud/argus/pull/9', created_at: ago(3 * DAY), started_at: ago(3 * DAY - HOUR),
+  }),
+  makeItem({
+    id: 'wi_ready', repository_id: 'repo_infra', title: 'Add the ruleset for release branches', phase: 'ready', next_step: 'implement',
+    paused: true, created_at: ago(40 * MINUTE), attempts: 0,
+  }),
+  makeItem({
+    id: 'wi_unavail', repository_id: 'repo_site', title: 'Update the build image to node 24', phase: 'waiting_owner', next_step: 'precheck',
+    card_reason: 'unavailable', branch: 'argus/wi-node24', head_sha: sha(), pr_number: 31, pr_url: 'https://github.com/example-org/website/pull/31',
+    created_at: ago(7 * HOUR), started_at: ago(6 * HOUR),
+  }),
+  makeItem({
+    id: 'wi_done', repository_id: 'repo_argus', title: 'Add the PostgreSQL store', phase: 'done', next_step: 'merge',
+    rework_rounds: 2, branch: 'argus/wi-store', head_sha: sha(), pr_number: 5, pr_url: 'https://github.com/ostendorf-cloud/argus/pull/5',
+    created_at: ago(4 * DAY), started_at: ago(4 * DAY - HOUR),
+  }),
+  makeItem({
+    id: 'wi_cancelled', repository_id: 'repo_argus', title: 'Terminal UI for the inbox', phase: 'cancelled', next_step: 'implement',
+    created_at: ago(6 * DAY), started_at: ago(6 * DAY - HOUR),
+  }),
+]
+
+// Runs and audit entries.
+{
+  const push = items[0] as Stored
+  audit(push.id, 8 * HOUR, 'start', 'implement starts on studio, a slot is free and no planned path overlaps')
+  makeRun(push, 'implement', 8 * HOUR - 5000, 'succeeded', { result: { summary: 'Added the subscription store, the VAPID signer and the push on card open. Opened draft pull request #12.' } })
+  audit(push.id, 7 * HOUR, 'wait_ci', 'waiting for CI on the head commit', sha())
+  audit(push.id, 6.6 * HOUR, 'precheck', 'CI is green, the diff touches tests and stays inside the planned paths', sha())
+  makeRun(push, 'review', 6.5 * HOUR, 'succeeded', {
+    result: {
+      summary: 'The change does what the plan asks. One case has no test.',
+      verdict: 'rework',
+      findings: ['No test covers a subscription the push service answers with 410 Gone.', 'The VAPID subject is hard coded, the plan asks for a setting.'],
+    },
+  })
+  audit(push.id, 6.2 * HOUR, 'rework', 'review verdict is rework with 2 findings, round 1 of 5')
+  makeRun(push, 'rework', 6.2 * HOUR - 4000, 'failed', { error: 'git push failed: remote rejected (pre-receive hook declined)', usage: usage(4100, 2300, 310_000, 38_000, 420) })
+  audit(push.id, 5.9 * HOUR, 'retry', 'the run failed, attempt 2 of 3')
+  makeRun(push, 'rework', 5.9 * HOUR - 3000, 'succeeded', { result: { summary: 'Added the test for an expired subscription and the setting for the VAPID subject.' } })
+  audit(push.id, 22 * MINUTE, 'start', 'review starts on studio for the new head commit', push.head_sha)
+  makeRun(push, 'review', 21 * MINUTE, 'running', { context_tokens: 61_400 })
+
+  const budget = items[1] as Stored
+  audit(budget.id, 30 * HOUR, 'start', 'implement starts on nuc-basement')
+  makeRun(budget, 'implement', 30 * HOUR - 4000, 'lost', { device_id: 'dev_nuc', device_name: 'nuc-basement', error: 'the lease expired, the device went silent' })
+  audit(budget.id, 29 * HOUR, 'requeue', 'the lease expired, the step returns to the queue')
+  makeRun(budget, 'implement', 28 * HOUR, 'over_budget', { context_tokens: 163_200, error: 'stopped at the context limit of 150000 tokens' })
+  audit(budget.id, 27.5 * HOUR, 'escalate', 'the step went over its budget, a card opens')
+
+  const question = items[2] as Stored
+  audit(question.id, 25 * HOUR, 'start', 'implement starts on studio')
+  makeRun(question, 'implement', 25 * HOUR - 2000, 'succeeded', { result: { summary: 'Stopped to ask the owner.', question: 'The imprint names two companies. Which one is the publisher of the new site?' } })
+  audit(question.id, 24.6 * HOUR, 'escalate', 'the agent asked the owner, a card opens')
+
+  const ci = items[3] as Stored
+  audit(ci.id, 4 * HOUR, 'start', 'implement starts on studio')
+  makeRun(ci, 'implement', 4 * HOUR - 3000, 'succeeded', { result: { summary: 'Added the path pre-check with a tolerance for files next to a planned file.' } })
+  audit(ci.id, 3.5 * HOUR, 'wait_ci', 'waiting for CI on the head commit', ci.head_sha)
+
+  const rework = items[4] as Stored
+  audit(rework.id, 3 * DAY - HOUR, 'start', 'implement starts on studio')
+  makeRun(rework, 'implement', 3 * DAY - HOUR - 1000, 'succeeded', { result: { summary: 'Opened draft pull request #9.' } })
+  for (let round = 1; round <= 5; round++) {
+    const base = 3 * DAY - HOUR - round * 5 * HOUR
+    makeRun(rework, 'review', base, 'succeeded', { result: { summary: `Round ${round}: the resume path still drops the session id.`, verdict: 'rework', findings: ['The session id is not written before the first heartbeat.'] } })
+    audit(rework.id, base - 20 * MINUTE, 'rework', `review verdict is rework, round ${round} of 5`)
+    makeRun(rework, 'rework', base - 30 * MINUTE, 'succeeded', { result: { summary: `Round ${round}: moved the write of the session id.` } })
+  }
+  audit(rework.id, 8 * HOUR, 'escalate', 'the rework cap of 5 rounds is reached, a card opens')
+
+  const unavailable = items[6] as Stored
+  audit(unavailable.id, 6 * HOUR, 'start', 'implement starts on studio')
+  makeRun(unavailable, 'implement', 6 * HOUR - 2000, 'succeeded', { result: { summary: 'Bumped the build image and the lock file.' } })
+  audit(unavailable.id, 5 * HOUR, 'escalate', 'the CI gate is unavailable: GitHub answered 503 three times', unavailable.head_sha)
+
+  const done = items[7] as Stored
+  audit(done.id, 4 * DAY - HOUR, 'start', 'implement starts on studio')
+  makeRun(done, 'implement', 4 * DAY - HOUR - 1000, 'succeeded', { result: { summary: 'Added migrations, queries and the store with tests.' } })
+  makeRun(done, 'review', 4 * DAY - 3 * HOUR, 'succeeded', { result: { summary: 'Two findings.', verdict: 'rework', findings: ['A query misses the workspace filter.', 'The migration has no down step.'] } })
+  makeRun(done, 'rework', 4 * DAY - 4 * HOUR, 'succeeded', { result: { summary: 'Fixed both findings.' } })
+  makeRun(done, 'review', 4 * DAY - 5 * HOUR, 'succeeded', { result: { summary: 'One finding left.', verdict: 'rework', findings: ['The store test does not cover a cancelled context.'] } })
+  makeRun(done, 'rework', 4 * DAY - 6 * HOUR, 'succeeded', { result: { summary: 'Added the test.' } })
+  makeRun(done, 'review', 4 * DAY - 7 * HOUR, 'succeeded', { result: { summary: 'The change matches the plan and is covered by tests.', verdict: 'approve' } })
+  audit(done.id, 4 * DAY - 7.4 * HOUR, 'merge', 'verdict approve and CI green on the head commit', done.head_sha)
+
+  const cancelled = items[8] as Stored
+  audit(cancelled.id, 6 * DAY - HOUR, 'start', 'implement starts on old-laptop')
+  makeRun(cancelled, 'implement', 6 * DAY - HOUR - 1000, 'cancelled', { device_id: 'dev_old', device_name: 'old-laptop', model: '' })
+  audit(cancelled.id, 6 * DAY - 2 * HOUR, 'stop', 'the owner cancelled the work item')
+}
+
+function card(id: string, item: Stored, reason: string, question: string, openedAgo: number, answer: string | null = null, answeredAgo = 0): void {
+  cards.push({
+    id,
+    work_item_id: item.id,
+    work_item_title: item.title,
+    repository_name: item.repository_name,
+    reason,
+    question,
+    answer,
+    opened_at: ago(openedAgo),
+    answered_at: answer === null ? null : ago(answeredAgo),
+    withdrawn_at: null,
+  })
+}
+
+card('card_1', items[1] as Stored, 'budget', 'The step "implement" stopped at 163,200 context tokens. The limit is 150,000.\n\nContinue with a fresh session, or change the plan?', 27.5 * HOUR)
+card('card_2', items[2] as Stored, 'question', 'The imprint names two companies. Which one is the publisher of the new site?\n\n  a) Example Org GmbH\n  b) Example Org Services UG\n\nThe privacy page depends on the answer.', 24.6 * HOUR)
+card('card_3', items[4] as Stored, 'rework_cap', 'The review asked for rework 5 times. The last finding:\n\n- The session id is not written before the first heartbeat.\n\nContinue with more rounds, or take over?', 8 * HOUR)
+card('card_4', items[6] as Stored, 'unavailable', 'The CI gate is unavailable: GitHub answered 503 three times in a row.\n\nContinue to try again.', 5 * HOUR)
+card('card_5', items[7] as Stored, 'question', 'Should the store keep soft deleted work items?', 4 * DAY - 2 * HOUR, 'No. Delete them, the audit log is enough.', 4 * DAY - 2.5 * HOUR)
+card('card_6', items[0] as Stored, 'attempts', 'The step "rework" failed 2 times: git push failed.', 6 * HOUR, 'Continue', 5.95 * HOUR)
+
+const decisions: Decision[] = [
+  { id: 'dec_1', repository_name: 'ostendorf-cloud/argus', work_item_id: 'wi_done', question: 'Should the store keep soft deleted work items?', answer: 'No. Delete them, the audit log is enough.', decided_at: ago(4 * DAY - 2.5 * HOUR) },
+  { id: 'dec_2', repository_name: 'ostendorf-cloud/argus', work_item_id: 'wi_cancelled', question: 'Is a terminal UI in scope for stage 1?', answer: 'No. The web app is installable as a PWA, that covers the phone.', decided_at: ago(6 * DAY) },
+  { id: 'dec_3', repository_name: 'ostendorf-cloud/infrastructure', work_item_id: '', question: 'Which region hosts the database?', answer: 'eu-central. Backups stay in the same jurisdiction.', decided_at: ago(10 * DAY) },
+  { id: 'dec_4', repository_name: 'example-org/website', work_item_id: 'wi_question', question: 'May the site load fonts from a CDN?', answer: 'No. Everything is served from the own origin.', decided_at: ago(3 * DAY) },
+]
+
+// ---- views of the state -------------------------------------------------------------
+
+function itemRuns(id: string): Run[] {
+  return runs.filter((run) => run.work_item_id === id).sort((a, b) => a.started_at.localeCompare(b.started_at))
+}
+
+function listView(item: Stored): WorkItem {
+  const total = itemRuns(item.id).reduce((sum, run) => addUsage(sum, run.usage), zeroUsage())
+  const { body: _b, planned_paths: _p, generated_paths: _g, feedback: _f, limits: _l, runs: _r, cards: _c, audit: _a, ...rest } = item
+  return { ...rest, usage: total }
+}
+
+function detailView(item: Stored): WorkItemDetail {
+  return {
+    ...item,
+    ...listView(item),
+    runs: itemRuns(item.id),
+    cards: cards.filter((c) => c.work_item_id === item.id),
+    audit: audits[item.id] ?? [],
+  }
+}
+
+function bucket(key: string, label: string, list: Run[]): UsageBucket {
+  return { key, label, runs: list.length, usage: list.reduce((sum, run) => addUsage(sum, run.usage), zeroUsage()) }
+}
+
+function groupBy(list: Run[], key: (run: Run) => string, label: (key: string) => string): UsageBucket[] {
+  const groups = new Map<string, Run[]>()
+  for (const run of list) groups.set(key(run), [...(groups.get(key(run)) ?? []), run])
+  return [...groups.entries()].map(([k, group]) => bucket(k, label(k), group))
+}
+
+// Older history for the charts: runs of work items that no longer show up in the lists.
+const history: Run[] = []
+for (let day = 1; day < 90; day++) {
+  const weekday = new Date(now - day * DAY).getUTCDay()
+  const count = weekday === 0 || weekday === 6 ? between(0, 3) : between(3, 11)
+  for (let i = 0; i < count; i++) {
+    const step = pick(['implement', 'implement', 'review', 'review', 'rework'])
+    const run = makeRun({ id: pick(['wi_done', 'wi_rework', 'wi_push', 'wi_ci', 'wi_budget']) }, step, day * DAY + between(0, 20) * HOUR, 'succeeded', { model: pick(models) })
+    runs.pop()
+    history.push(run)
+  }
+}
+
+function usageReport(days: number): UsageReport {
+  const all = [...runs, ...history].filter((run) => run.finished_at !== null)
+  const start = new Date(now - (days - 1) * DAY).toISOString().slice(0, 10)
+  const inRange = all.filter((run) => run.started_at.slice(0, 10) >= start)
+  const dayKeys = Array.from({ length: days }, (_, i) => new Date(now - (days - 1 - i) * DAY).toISOString().slice(0, 10))
+  const title = (id: string): string => items.find((item) => item.id === id)?.title ?? id
+  const repo = (id: string): string => items.find((item) => item.id === id)?.repository_name ?? 'unknown'
+  return {
+    days: dayKeys.map((key) => bucket(key, key, inRange.filter((run) => run.started_at.slice(0, 10) === key))),
+    by_repository: groupBy(inRange, (run) => repo(run.work_item_id), (k) => k),
+    by_step: groupBy(inRange, (run) => run.step, (k) => k),
+    by_model: groupBy(inRange, (run) => run.model, (k) => k),
+    by_work_item: groupBy(inRange, (run) => run.work_item_id, title)
+      .sort((a, b) => b.usage.estimated_cost_usd - a.usage.estimated_cost_usd)
+      .slice(0, 20),
+    recent_runs: [...all].sort((a, b) => (b.finished_at ?? '').localeCompare(a.finished_at ?? '')).slice(0, 50),
+  }
+}
+
+// ---- routing ------------------------------------------------------------------------
+
+const ok = (body?: unknown): MockResponse => (body === undefined ? { status: 204 } : { status: 200, body })
+const fail = (status: number, error: string): MockResponse => ({ status, body: { error } })
+
+type Body = Record<string, unknown>
+
+export function handle(method: string, url: string, raw: unknown, csrf: boolean): MockResponse {
+  const parsed = new URL(url, 'http://mock.local')
+  const path = parsed.pathname
+  const query = parsed.searchParams
+  const body: Body = raw && typeof raw === 'object' ? (raw as Body) : {}
+
+  if (path === '/auth/config' && method === 'GET') return ok({ oidc: true, token: true })
+  if (path === '/auth/login') return fail(501, 'The mock has no identity provider. Use the token "argus".')
+  if (path === '/auth/token' && method === 'POST') {
+    if (body.token !== 'argus') return fail(401, 'The token is wrong. The mock accepts "argus".')
+    loggedIn = true
+    return ok()
+  }
+  if (path === '/auth/logout' && method === 'POST') {
+    loggedIn = false
+    return ok()
+  }
+
+  if (!path.startsWith('/api/v1/')) return fail(404, `no route ${method} ${path}`)
+  if (!loggedIn) return fail(401, 'not logged in')
+  if (method !== 'GET' && method !== 'HEAD' && !csrf) return fail(403, 'the header X-Argus-CSRF is missing')
+
+  const parts = path.slice('/api/v1/'.length).split('/').map(decodeURIComponent)
+  const [resource, id, action] = parts
+  const route =
+    resource === 'push'
+      ? `${method} push/${id ?? ''}`
+      : `${method} ${resource}${id ? '/:id' : ''}${action ? `/${action}` : ''}`
+
+  switch (route) {
+    case 'GET me':
+      return ok({ subject: 'mock|owner', name: 'Mock Owner', email: 'owner@example.org' })
+    case 'GET settings':
+      return ok(settings)
+    case 'PUT settings':
+      settings.global_pause = body.global_pause === true
+      return ok(settings)
+
+    case 'GET repositories':
+      return ok(repositories)
+    case 'POST repositories': {
+      const name = String(body.name ?? '')
+      if (!/^[^/\s]+\/[^/\s]+$/.test(name)) return fail(400, 'name must be owner/repo')
+      if (repositories.some((r) => r.name === name)) return fail(409, `repository ${name} is already connected`)
+      const repository: Repository = {
+        id: nextId('repo'), name, default_branch: String(body.default_branch || 'main'), paused: false, concept_updated_at: null, created_at: new Date().toISOString(),
+      }
+      repositories.push(repository)
+      concepts[repository.id] = { text: '', updated_at: null }
+      return ok(repository)
+    }
+    case 'PATCH repositories/:id': {
+      const repository = repositories.find((r) => r.id === id)
+      if (!repository) return fail(404, 'repository not found')
+      if (typeof body.paused === 'boolean') repository.paused = body.paused
+      if (typeof body.default_branch === 'string') repository.default_branch = body.default_branch
+      return ok(repository)
+    }
+    case 'GET repositories/:id/concept':
+      return concepts[id as string] ? ok(concepts[id as string]) : fail(404, 'repository not found')
+    case 'PUT repositories/:id/concept': {
+      const repository = repositories.find((r) => r.id === id)
+      if (!repository) return fail(404, 'repository not found')
+      const concept: Concept = { text: String(body.text ?? ''), updated_at: new Date().toISOString() }
+      concepts[repository.id] = concept
+      repository.concept_updated_at = concept.updated_at
+      return ok(concept)
+    }
+
+    case 'GET work-items': {
+      const all = query.get('state') === 'all'
+      const list = items.filter((item) => all || (item.phase !== 'done' && item.phase !== 'cancelled'))
+      return ok([...list].sort((a, b) => b.created_at.localeCompare(a.created_at)).map(listView))
+    }
+    case 'POST work-items': {
+      const repository = repositories.find((r) => r.id === body.repository_id)
+      if (!repository) return fail(400, 'repository_id is unknown')
+      if (!body.title || !body.body) return fail(400, 'title and body are required')
+      const limits = { ...defaultLimits }
+      for (const [key, value] of Object.entries((body.limits as Body | undefined) ?? {})) {
+        if (key in limits && typeof value === 'number' && value > 0) limits[key as keyof Limits] = value
+      }
+      const item = makeItem({
+        id: nextId('wi'), repository_id: repository.id, title: String(body.title), body: String(body.body), phase: 'ready', next_step: 'implement',
+        priority: typeof body.priority === 'number' ? body.priority : 1, attempts: 0, created_at: new Date().toISOString(),
+        planned_paths: Array.isArray(body.planned_paths) ? (body.planned_paths as string[]) : [],
+        generated_paths: Array.isArray(body.generated_paths) ? (body.generated_paths as string[]) : [],
+        limits,
+      })
+      items.push(item)
+      audit(item.id, 0, 'create', 'the owner added the work item')
+      return ok(listView(item))
+    }
+    case 'GET work-items/:id': {
+      const item = items.find((i) => i.id === id)
+      return item ? ok(detailView(item)) : fail(404, 'work item not found')
+    }
+    case 'POST work-items/:id/pause': {
+      const item = items.find((i) => i.id === id)
+      if (!item) return fail(404, 'work item not found')
+      item.paused = body.paused === true
+      audit(item.id, 0, item.paused ? 'pause' : 'resume', 'the owner changed the pause of the work item')
+      return ok(listView(item))
+    }
+    case 'POST work-items/:id/cancel': {
+      const item = items.find((i) => i.id === id)
+      if (!item) return fail(404, 'work item not found')
+      if (item.phase === 'done') return fail(409, 'the work item is already done')
+      item.phase = 'cancelled'
+      item.card_reason = ''
+      for (const c of cards) if (c.work_item_id === item.id && !c.answered_at && !c.withdrawn_at) c.withdrawn_at = new Date().toISOString()
+      audit(item.id, 0, 'stop', 'the owner cancelled the work item')
+      return ok(listView(item))
+    }
+
+    case 'GET cards': {
+      const all = query.get('state') === 'all'
+      const list = cards.filter((c) => all || (c.answered_at === null && c.withdrawn_at === null))
+      return ok([...list].sort((a, b) => a.opened_at.localeCompare(b.opened_at)))
+    }
+    case 'POST cards/:id/answer': {
+      const found = cards.find((c) => c.id === id)
+      if (!found) return fail(404, 'card not found')
+      if (found.answered_at || found.withdrawn_at) return fail(409, 'the card is already closed')
+      const answer = String(body.answer ?? '').trim()
+      if (answer === '') return fail(400, 'answer is required')
+      found.answer = answer
+      found.answered_at = new Date().toISOString()
+      const item = items.find((i) => i.id === found.work_item_id)
+      if (item) {
+        item.phase = 'ready'
+        item.card_reason = ''
+        audit(item.id, 0, 'answer', 'the owner answered the card, the step returns to the queue')
+      }
+      decisions.unshift({ id: nextId('dec'), repository_name: found.repository_name, work_item_id: found.work_item_id, question: found.question, answer, decided_at: found.answered_at })
+      return ok(found)
+    }
+
+    case 'GET decisions': {
+      const q = (query.get('q') ?? '').toLowerCase()
+      const list = decisions.filter((d) => q === '' || `${d.question} ${d.answer} ${d.repository_name}`.toLowerCase().includes(q))
+      return ok([...list].sort((a, b) => b.decided_at.localeCompare(a.decided_at)).slice(0, 100))
+    }
+
+    case 'GET devices':
+      return ok(devices)
+    case 'PATCH devices/:id': {
+      const device = devices.find((d) => d.id === id)
+      if (!device) return fail(404, 'device not found')
+      if (typeof body.slots === 'number') {
+        if (body.slots > 16) return fail(400, 'slots must be at most 16')
+        device.slots = body.slots
+      }
+      return ok(device)
+    }
+    case 'POST devices/:id/revoke': {
+      const device = devices.find((d) => d.id === id)
+      if (!device) return fail(404, 'device not found')
+      device.revoked = true
+      device.online = false
+      device.busy = 0
+      return ok(device)
+    }
+    case 'POST enrolment-tokens': {
+      const token = `mock-enrol-${between(100000, 999999)}`
+      return ok({ token, expires_at: new Date(Date.now() + 15 * MINUTE).toISOString(), command: `argus-runner enrol --server http://localhost:5173 --token ${token}` })
+    }
+
+    case 'GET usage': {
+      const wanted = Number(query.get('days') ?? '14')
+      const days = Number.isFinite(wanted) && wanted >= 1 ? Math.min(90, Math.floor(wanted)) : 14
+      return ok(usageReport(days))
+    }
+
+    case 'GET push/key':
+      // A syntactically valid P-256 public key. The mock never sends a push.
+      return ok({ public_key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U' })
+    case 'POST push/subscriptions':
+    case 'DELETE push/subscriptions':
+      return typeof body.endpoint === 'string' ? ok() : fail(400, 'endpoint is required')
+  }
+  return fail(404, `no route ${method} ${path}`)
+}

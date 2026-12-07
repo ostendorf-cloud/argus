@@ -1,0 +1,716 @@
+package server
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/auth"
+	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/scheduler"
+	"github.com/ostendorf-cloud/argus/internal/store"
+)
+
+// enrolmentTokenLife is how long an enrolment token is valid.
+const enrolmentTokenLife = time.Hour
+
+// maxSlots is the largest number of parallel sessions the owner can give a device.
+const maxSlots = 64
+
+// namePart is one half of "owner/repo": letters, digits, "-", "_" and ".", no leading dash.
+var namePart = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]*$`)
+
+// validRepositoryName reports whether name is "owner/repo". The name ends up in URLs and
+// in git commands on the devices, so nothing else passes.
+func validRepositoryName(name string) bool {
+	owner, repo, ok := strings.Cut(name, "/")
+	if !ok {
+		return false
+	}
+	for _, part := range []string{owner, repo} {
+		if !namePart.MatchString(part) || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// validBranch reports whether name is a branch name git accepts, after git-check-ref-format,
+// and that cannot pass as an option of a git command.
+func validBranch(name string) bool {
+	if name == "" || len(name) > 255 || name == "@" ||
+		strings.HasPrefix(name, "-") || strings.HasPrefix(name, "/") ||
+		strings.HasSuffix(name, "/") || strings.HasSuffix(name, ".") || strings.HasSuffix(name, ".lock") ||
+		strings.Contains(name, "..") || strings.Contains(name, "//") || strings.Contains(name, "@{") ||
+		strings.ContainsAny(name, " ~^:?*[\\") {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) ownerRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/me", s.me)
+	mux.HandleFunc("GET /api/v1/settings", s.getSettings)
+	mux.HandleFunc("PUT /api/v1/settings", s.putSettings)
+	mux.HandleFunc("GET /api/v1/repositories", s.listRepositories)
+	mux.HandleFunc("POST /api/v1/repositories", s.createRepository)
+	mux.HandleFunc("PATCH /api/v1/repositories/{id}", s.patchRepository)
+	mux.HandleFunc("GET /api/v1/repositories/{id}/concept", s.getConcept)
+	mux.HandleFunc("PUT /api/v1/repositories/{id}/concept", s.putConcept)
+	mux.HandleFunc("GET /api/v1/work-items", s.listWorkItems)
+	mux.HandleFunc("POST /api/v1/work-items", s.createWorkItem)
+	mux.HandleFunc("GET /api/v1/work-items/{id}", s.getWorkItem)
+	mux.HandleFunc("POST /api/v1/work-items/{id}/pause", s.pauseWorkItem)
+	mux.HandleFunc("POST /api/v1/work-items/{id}/cancel", s.cancelWorkItem)
+	mux.HandleFunc("GET /api/v1/cards", s.listCards)
+	mux.HandleFunc("POST /api/v1/cards/{id}/answer", s.answerCard)
+	mux.HandleFunc("GET /api/v1/decisions", s.listDecisions)
+	mux.HandleFunc("GET /api/v1/devices", s.listDevices)
+	mux.HandleFunc("PATCH /api/v1/devices/{id}", s.patchDevice)
+	mux.HandleFunc("POST /api/v1/devices/{id}/revoke", s.revokeDevice)
+	mux.HandleFunc("POST /api/v1/enrolment-tokens", s.createEnrolmentToken)
+	mux.HandleFunc("GET /api/v1/usage", s.usage)
+	mux.HandleFunc("GET /api/v1/push/key", s.pushKey)
+	mux.HandleFunc("POST /api/v1/push/subscriptions", s.subscribePush)
+	mux.HandleFunc("DELETE /api/v1/push/subscriptions", s.unsubscribePush)
+}
+
+// ---- conversions --------------------------------------------------------------------
+
+func toRepository(r store.Repository) api.Repository {
+	return api.Repository{ID: r.ID, Name: r.Name, DefaultBranch: r.DefaultBranch, Paused: r.Paused,
+		ConceptUpdatedAt: r.ConceptUpdatedAt, CreatedAt: r.CreatedAt}
+}
+
+func toWorkItem(i store.WorkItemInfo) api.WorkItem {
+	out := api.WorkItem{
+		ID: i.ID, RepositoryID: i.RepositoryID, RepositoryName: i.RepositoryName, Title: i.Title,
+		Priority: int(i.Priority), Phase: string(i.Phase), NextStep: string(i.Next),
+		ReworkRounds: i.ReworkRounds, Attempts: i.Attempts, Paused: i.Paused, HeadSHA: i.HeadSHA,
+		Branch: i.Branch, PRNumber: i.PRNumber, CardReason: string(i.CardReason),
+		CreatedAt: i.CreatedAt, StartedAt: i.StartedAt, Usage: api.Usage(i.Usage),
+	}
+	if i.PRNumber > 0 {
+		out.PRURL = fmt.Sprintf("https://github.com/%s/pull/%d", i.RepositoryName, i.PRNumber)
+	}
+	return out
+}
+
+func toLimits(l core.Limits) api.Limits {
+	return api.Limits{MaxChangedLines: l.MaxChangedLines, MaxContextTokens: l.MaxContextTokens,
+		MaxReworkRounds: l.MaxReworkRounds, MaxAttempts: l.MaxAttempts, MaxCIReruns: l.MaxCIReruns}
+}
+
+func toRun(r store.RunInfo) api.Run {
+	out := api.Run{
+		ID: r.ID, WorkItemID: r.WorkItemID, Step: string(r.Step), DeviceID: r.DeviceID, DeviceName: r.DeviceName,
+		SessionID: r.SessionID, Model: r.Model, Status: string(r.Status), StartedAt: r.StartedAt,
+		FinishedAt: r.FinishedAt, Usage: api.Usage(r.Usage), ContextTokens: r.ContextTokens, Error: r.Error,
+	}
+	// The server wrote the column itself, a result that does not parse stays empty.
+	_ = json.Unmarshal(r.Result, &out.Result)
+	return out
+}
+
+func toCard(c store.CardInfo) api.Card {
+	return api.Card{ID: c.ID, WorkItemID: c.WorkItemID, WorkItemTitle: c.WorkItemTitle,
+		RepositoryName: c.RepositoryName, Reason: c.Reason, Question: c.Question, Answer: c.Answer,
+		OpenedAt: c.OpenedAt, AnsweredAt: c.AnsweredAt, WithdrawnAt: c.WithdrawnAt}
+}
+
+func toDevice(d store.DeviceInfo) api.Device {
+	out := api.Device{ID: d.ID, Name: d.Name, Slots: d.Slots, Busy: d.Busy, Online: d.Online,
+		Revoked: d.Revoked, LastSeenAt: d.LastSeenAt, CreatedAt: d.CreatedAt}
+	_ = json.Unmarshal(d.Inventory, &out.Inventory)
+	return out
+}
+
+// openOrAll reads the query parameter state. The default is open.
+func openOrAll(w http.ResponseWriter, r *http.Request) (all, ok bool) {
+	switch r.URL.Query().Get("state") {
+	case "", "open":
+		return false, true
+	case "all":
+		return true, true
+	}
+	writeError(w, http.StatusBadRequest, "state must be open or all")
+	return false, false
+}
+
+// ---- owner and settings -------------------------------------------------------------
+
+func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+	u, ok := auth.UserFrom(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "not logged in")
+		return
+	}
+	writeJSON(w, http.StatusOK, api.Me{Subject: u.Subject, Name: u.Name, Email: u.Email})
+}
+
+func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
+	p, err := s.store.Pauses(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.Settings{GlobalPause: p.Global})
+}
+
+func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
+	var req api.Settings
+	if !decode(w, r, &req) {
+		return
+	}
+	if err := s.store.SetGlobalPause(r.Context(), req.GlobalPause); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, req)
+}
+
+// ---- repositories -------------------------------------------------------------------
+
+func (s *Server) listRepositories(w http.ResponseWriter, r *http.Request) {
+	repos, err := s.store.ListRepositories(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mapSlice(repos, toRepository))
+}
+
+func (s *Server) writeRepository(w http.ResponseWriter, r *http.Request, id string) {
+	repo, err := s.store.GetRepository(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toRepository(repo))
+}
+
+func (s *Server) createRepository(w http.ResponseWriter, r *http.Request) {
+	var req api.NewRepository
+	if !decode(w, r, &req) {
+		return
+	}
+	if !validRepositoryName(req.Name) {
+		writeError(w, http.StatusBadRequest, "name must be owner/repo")
+		return
+	}
+	if req.DefaultBranch != "" && !validBranch(req.DefaultBranch) {
+		writeError(w, http.StatusBadRequest, "default_branch is not a valid branch name")
+		return
+	}
+	id, err := s.store.CreateRepository(r.Context(), req.Name)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if req.DefaultBranch != "" {
+		if err := s.store.SetRepositoryDefaultBranch(r.Context(), id, req.DefaultBranch); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	s.writeRepository(w, r, id)
+}
+
+func (s *Server) patchRepository(w http.ResponseWriter, r *http.Request) {
+	var req api.RepositoryPatch
+	if !decode(w, r, &req) {
+		return
+	}
+	id := r.PathValue("id")
+	if req.DefaultBranch != nil {
+		if !validBranch(*req.DefaultBranch) {
+			writeError(w, http.StatusBadRequest, "default_branch is not a valid branch name")
+			return
+		}
+		if err := s.store.SetRepositoryDefaultBranch(r.Context(), id, *req.DefaultBranch); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	if req.Paused != nil {
+		if err := s.store.SetRepositoryPause(r.Context(), id, *req.Paused); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	s.writeRepository(w, r, id)
+}
+
+func (s *Server) getConcept(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	repo, err := s.store.GetRepository(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	text, err := s.store.GetConcept(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.Concept{Text: text, UpdatedAt: repo.ConceptUpdatedAt})
+}
+
+func (s *Server) putConcept(w http.ResponseWriter, r *http.Request) {
+	var req api.Concept
+	if !decode(w, r, &req) {
+		return
+	}
+	if err := s.store.SetConcept(r.Context(), r.PathValue("id"), req.Text); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.getConcept(w, r)
+}
+
+// ---- work items ---------------------------------------------------------------------
+
+func (s *Server) listWorkItems(w http.ResponseWriter, r *http.Request) {
+	all, ok := openOrAll(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.store.ListWorkItemInfos(r.Context(), all)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mapSlice(items, toWorkItem))
+}
+
+func (s *Server) writeWorkItem(w http.ResponseWriter, r *http.Request, id string) {
+	item, err := s.store.GetWorkItemInfo(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toWorkItem(item))
+}
+
+// limitsFrom fills every zero field with its default.
+func limitsFrom(l api.Limits) (core.Limits, error) {
+	d := core.DefaultLimits()
+	for _, f := range []struct {
+		in  int
+		out *int
+	}{
+		{l.MaxChangedLines, &d.MaxChangedLines}, {l.MaxContextTokens, &d.MaxContextTokens},
+		{l.MaxReworkRounds, &d.MaxReworkRounds}, {l.MaxAttempts, &d.MaxAttempts}, {l.MaxCIReruns, &d.MaxCIReruns},
+	} {
+		if f.in < 0 {
+			return d, errors.New("limits must not be negative")
+		}
+		if f.in > 0 {
+			*f.out = f.in
+		}
+	}
+	return d, nil
+}
+
+// cleanPaths trims the paths and drops empty ones.
+func cleanPaths(in []string) []string {
+	out := []string{}
+	for _, p := range in {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (s *Server) createWorkItem(w http.ResponseWriter, r *http.Request) {
+	var req api.NewWorkItem
+	if !decode(w, r, &req) {
+		return
+	}
+	req.Title = strings.TrimSpace(req.Title)
+	priority := int(core.PriorityNormal)
+	if req.Priority != nil {
+		priority = *req.Priority
+	}
+	limits, err := limitsFrom(req.Limits)
+	switch {
+	case req.Title == "":
+		writeError(w, http.StatusBadRequest, "title must not be empty")
+		return
+	case priority < int(core.PriorityLow) || priority > int(core.PriorityHigh):
+		writeError(w, http.StatusBadRequest, "priority must be 0, 1 or 2")
+		return
+	case err != nil:
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := s.store.GetRepository(r.Context(), req.RepositoryID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusBadRequest, "repository_id names no repository")
+			return
+		}
+		s.fail(w, r, err)
+		return
+	}
+	item, err := s.store.CreatePlannedWorkItem(r.Context(), core.WorkItem{
+		RepositoryID: req.RepositoryID, Title: req.Title, Priority: core.Priority(priority),
+		Phase: core.PhaseReady, Next: core.StepImplement, PlannedPaths: cleanPaths(req.PlannedPaths), Limits: limits,
+	}, req.Body, cleanPaths(req.GeneratedPaths))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toWorkItem(item))
+}
+
+func (s *Server) getWorkItem(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	item, err := s.store.GetWorkItemInfo(ctx, r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	runs, err := s.store.ListRuns(ctx, item.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	cards, err := s.store.ListCardsOf(ctx, item.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	audit, err := s.store.ListAudit(ctx, item.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.WorkItemDetail{
+		WorkItem: toWorkItem(item), Body: item.Body, PlannedPaths: cleanPaths(item.PlannedPaths),
+		GeneratedPaths: cleanPaths(item.GeneratedPaths), Feedback: item.Feedback, Limits: toLimits(item.Limits),
+		Runs: mapSlice(runs, toRun), Cards: mapSlice(cards, toCard),
+		Audit: mapSlice(audit, func(a store.AuditEntry) api.AuditEntry {
+			return api.AuditEntry{At: a.At, Event: a.Event, SHA: a.SHA, Reason: a.Reason}
+		}),
+	})
+}
+
+func (s *Server) pauseWorkItem(w http.ResponseWriter, r *http.Request) {
+	var req api.PauseRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.store.SetWorkItemPause(r.Context(), id, req.Paused); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeWorkItem(w, r, id)
+}
+
+func (s *Server) cancelWorkItem(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	item, err := s.store.GetWorkItem(ctx, id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if item.Phase == core.PhaseDone || item.Phase == core.PhaseCancelled {
+		writeError(w, http.StatusConflict, "work item is already "+string(item.Phase))
+		return
+	}
+	if _, err := s.apply(ctx, id, scheduler.Event{Kind: scheduler.EventCancelled}); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	// The next heartbeat of a running session tells the runner to stop.
+	if err := s.store.RequestCancel(ctx, id); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeWorkItem(w, r, id)
+}
+
+// ---- cards and decisions ------------------------------------------------------------
+
+func (s *Server) listCards(w http.ResponseWriter, r *http.Request) {
+	all, ok := openOrAll(w, r)
+	if !ok {
+		return
+	}
+	cards, err := s.store.ListCards(r.Context(), all)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mapSlice(cards, toCard))
+}
+
+func (s *Server) answerCard(w http.ResponseWriter, r *http.Request) {
+	var req api.Answer
+	if !decode(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if strings.TrimSpace(req.Answer) == "" {
+		writeError(w, http.StatusBadRequest, "answer must not be empty")
+		return
+	}
+	card, err := s.store.GetCard(ctx, id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	before, err := s.store.GetWorkItem(ctx, card.WorkItemID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	d, err := s.store.AnswerCard(ctx, id, req.Answer)
+	switch {
+	case errors.Is(err, store.ErrAlreadyAnswered), errors.Is(err, store.ErrCardWithdrawn),
+		errors.Is(err, store.ErrNotWaitingOwner):
+		writeError(w, http.StatusConflict, "card is no longer open")
+		return
+	case err != nil:
+		s.fail(w, r, err)
+		return
+	}
+	s.after(ctx, before, scheduler.Event{Kind: scheduler.EventOwnerAnswered, Reason: req.Answer}, d)
+	if card, err = s.store.GetCard(ctx, id); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toCard(card))
+}
+
+func (s *Server) listDecisions(w http.ResponseWriter, r *http.Request) {
+	decisions, err := s.store.ListDecisions(r.Context(), strings.TrimSpace(r.URL.Query().Get("q")))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mapSlice(decisions, func(d store.DecisionInfo) api.Decision {
+		return api.Decision{ID: d.ID, RepositoryName: d.RepositoryName, WorkItemID: d.WorkItemID,
+			Question: d.Question, Answer: d.Answer, DecidedAt: d.DecidedAt}
+	}))
+}
+
+// ---- devices ------------------------------------------------------------------------
+
+func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
+	devices, err := s.store.ListDeviceInfos(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mapSlice(devices, toDevice))
+}
+
+func (s *Server) writeDevice(w http.ResponseWriter, r *http.Request, id string) {
+	d, err := s.store.GetDeviceInfo(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toDevice(d))
+}
+
+func (s *Server) patchDevice(w http.ResponseWriter, r *http.Request) {
+	var req api.DevicePatch
+	if !decode(w, r, &req) {
+		return
+	}
+	id := r.PathValue("id")
+	if req.Slots != nil {
+		if *req.Slots < 1 || *req.Slots > maxSlots {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("slots must be between 1 and %d", maxSlots))
+			return
+		}
+		if err := s.store.SetDeviceSlots(r.Context(), id, *req.Slots); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	s.writeDevice(w, r, id)
+}
+
+func (s *Server) revokeDevice(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.store.RevokeDevice(r.Context(), id); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeDevice(w, r, id)
+}
+
+// hashToken is what the server stores of an enrolment token.
+func hashToken(token string) []byte {
+	sum := sha256.Sum256([]byte(token))
+	return sum[:]
+}
+
+func (s *Server) createEnrolmentToken(w http.ResponseWriter, r *http.Request) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	token := base64.RawURLEncoding.EncodeToString(raw)
+	expires := s.now().Add(enrolmentTokenLife).UTC()
+	if err := s.store.CreateEnrolmentToken(r.Context(), hashToken(token), expires); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.EnrolmentToken{Token: token, ExpiresAt: expires,
+		Command: "argus-runner enrol --server " + s.cfg.PublicURL + " --token " + token})
+}
+
+// ---- usage --------------------------------------------------------------------------
+
+func (s *Server) usage(w http.ResponseWriter, r *http.Request) {
+	days := 14
+	if v := r.URL.Query().Get("days"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 90 {
+			writeError(w, http.StatusBadRequest, "days must be between 1 and 90")
+			return
+		}
+		days = n
+	}
+	today := s.now().UTC().Truncate(24 * time.Hour)
+	since := today.AddDate(0, 0, -(days - 1))
+	rows, err := s.store.UsageSince(r.Context(), since)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	recent, err := s.store.RecentRuns(r.Context(), 50)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	report := usageReport(rows, since, days)
+	report.RecentRuns = mapSlice(recent, toRun)
+	writeJSON(w, http.StatusOK, report)
+}
+
+// buckets sums usage per key and keeps the order the keys first appeared in.
+type buckets struct {
+	index map[string]int
+	list  []api.UsageBucket
+}
+
+func (b *buckets) add(key, label string, runs int, u store.Usage) {
+	i, ok := b.index[key]
+	if !ok {
+		if b.index == nil {
+			b.index = map[string]int{}
+		}
+		i = len(b.list)
+		b.index[key] = i
+		b.list = append(b.list, api.UsageBucket{Key: key, Label: label})
+	}
+	x := &b.list[i]
+	x.Runs += runs
+	x.Usage.InputTokens += u.InputTokens
+	x.Usage.OutputTokens += u.OutputTokens
+	x.Usage.CacheReadTokens += u.CacheReadTokens
+	x.Usage.CacheCreationTokens += u.CacheCreationTokens
+	x.Usage.EstimatedCostUSD += u.EstimatedCostUSD
+	x.Usage.WallSeconds += u.WallSeconds
+}
+
+// byCost returns the buckets with the most expensive first.
+func (b *buckets) byCost() []api.UsageBucket {
+	out := append([]api.UsageBucket{}, b.list...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Usage.EstimatedCostUSD != out[j].Usage.EstimatedCostUSD {
+			return out[i].Usage.EstimatedCostUSD > out[j].Usage.EstimatedCostUSD
+		}
+		return out[i].Key < out[j].Key
+	})
+	return out
+}
+
+// usageReport groups the runs. Days holds every day from since on, also the empty ones.
+func usageReport(rows []store.UsageRow, since time.Time, days int) api.UsageReport {
+	const day = "2006-01-02"
+	var perDay, perRepo, perStep, perModel, perItem buckets
+	for i := range days {
+		perDay.add(since.AddDate(0, 0, i).Format(day), "", 0, store.Usage{})
+	}
+	for _, r := range rows {
+		perDay.add(r.StartedAt.Format(day), "", 1, r.Usage)
+		perRepo.add(r.RepositoryName, r.RepositoryName, 1, r.Usage)
+		perStep.add(r.Step, r.Step, 1, r.Usage)
+		perModel.add(r.Model, r.Model, 1, r.Usage)
+		perItem.add(r.WorkItemID, r.WorkItemTitle, 1, r.Usage)
+	}
+	items := perItem.byCost()
+	if len(items) > 20 {
+		items = items[:20]
+	}
+	return api.UsageReport{Days: perDay.list, ByRepository: perRepo.byCost(), ByStep: perStep.byCost(),
+		ByModel: perModel.byCost(), ByWorkItem: items, RecentRuns: []api.Run{}}
+}
+
+// ---- web push -----------------------------------------------------------------------
+
+func (s *Server) pushKey(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, api.PushKey{PublicKey: s.cfg.PushPublicKey})
+}
+
+func (s *Server) subscribePush(w http.ResponseWriter, r *http.Request) {
+	var req api.PushSubscription
+	if !decode(w, r, &req) {
+		return
+	}
+	u, err := url.Parse(req.Endpoint)
+	if err != nil || u.Scheme != "https" || u.Host == "" || req.Keys.P256dh == "" || req.Keys.Auth == "" {
+		writeError(w, http.StatusBadRequest, "subscription needs an https endpoint and both keys")
+		return
+	}
+	if err := s.store.SavePushSubscription(r.Context(), store.PushSubscription{
+		Endpoint: req.Endpoint, P256dh: req.Keys.P256dh, Auth: req.Keys.Auth}); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) unsubscribePush(w http.ResponseWriter, r *http.Request) {
+	var req api.PushSubscription
+	if !decode(w, r, &req) {
+		return
+	}
+	if err := s.store.DeletePushSubscription(r.Context(), req.Endpoint); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

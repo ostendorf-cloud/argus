@@ -1,0 +1,158 @@
+import type {
+  Answer,
+  AuthConfig,
+  Card,
+  Concept,
+  Decision,
+  Device,
+  DevicePatch,
+  EnrolmentToken,
+  Me,
+  NewRepository,
+  NewWorkItem,
+  PauseRequest,
+  PushKey,
+  PushSubscriptionBody,
+  Repository,
+  RepositoryPatch,
+  Settings,
+  TokenLogin,
+  UsageReport,
+  WorkItem,
+  WorkItemDetail,
+} from './types'
+
+/** An HTTP error of the API. Status 0 means the request never got an answer. */
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+let unauthorizedHandler: (() => void) | null = null
+
+/** Registers what happens when the API answers 401. The app sends the owner to the login. */
+export function onUnauthorized(handler: (() => void) | null): void {
+  unauthorizedHandler = handler
+}
+
+interface RequestOptions {
+  /** A 401 of a login attempt is an error of the form, not a lost session. */
+  skipUnauthorizedHandler?: boolean
+}
+
+async function errorText(response: Response): Promise<string> {
+  const fallback = `Request failed with status ${response.status}`
+  try {
+    const data: unknown = await response.json()
+    if (data && typeof data === 'object' && 'error' in data) {
+      const text = (data as { error: unknown }).error
+      if (typeof text === 'string' && text !== '') return text
+    }
+  } catch {
+    // The body is not JSON. The status has to do.
+  }
+  return fallback
+}
+
+export async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  options: RequestOptions = {},
+): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  if (method !== 'GET' && method !== 'HEAD') headers['X-Argus-CSRF'] = '1'
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+
+  let response: Response
+  try {
+    response = await fetch(path, {
+      method,
+      headers,
+      credentials: 'same-origin',
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause)
+    throw new ApiError(0, `The server is not reachable: ${detail}`)
+  }
+
+  if (!response.ok) {
+    const error = new ApiError(response.status, await errorText(response))
+    if (response.status === 401 && !options.skipUnauthorizedHandler) unauthorizedHandler?.()
+    throw error
+  }
+  if (response.status === 204) return undefined as T
+  const text = await response.text()
+  if (text === '') return undefined as T
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    throw new ApiError(response.status, `The server sent no JSON for ${method} ${path}`)
+  }
+}
+
+/** A list endpoint may answer null for an empty Go slice. */
+async function list<T>(path: string): Promise<T[]> {
+  return (await request<T[] | null>('GET', path)) ?? []
+}
+
+const v1 = '/api/v1'
+const id = (value: string): string => encodeURIComponent(value)
+
+export type ListState = 'open' | 'all'
+
+export const api = {
+  authConfig: () => request<AuthConfig>('GET', '/auth/config'),
+  tokenLogin: (body: TokenLogin) =>
+    request<void>('POST', '/auth/token', body, { skipUnauthorizedHandler: true }),
+  logout: () => request<void>('POST', '/auth/logout'),
+
+  me: () => request<Me>('GET', `${v1}/me`),
+  settings: () => request<Settings>('GET', `${v1}/settings`),
+  putSettings: (body: Settings) => request<Settings>('PUT', `${v1}/settings`, body),
+
+  repositories: () => list<Repository>(`${v1}/repositories`),
+  addRepository: (body: NewRepository) => request<Repository>('POST', `${v1}/repositories`, body),
+  patchRepository: (repositoryId: string, body: RepositoryPatch) =>
+    request<Repository>('PATCH', `${v1}/repositories/${id(repositoryId)}`, body),
+  concept: (repositoryId: string) =>
+    request<Concept>('GET', `${v1}/repositories/${id(repositoryId)}/concept`),
+  putConcept: (repositoryId: string, body: Concept) =>
+    request<Concept>('PUT', `${v1}/repositories/${id(repositoryId)}/concept`, body),
+
+  workItems: (state: ListState = 'open') => list<WorkItem>(`${v1}/work-items?state=${state}`),
+  addWorkItem: (body: NewWorkItem) => request<WorkItem>('POST', `${v1}/work-items`, body),
+  workItem: (workItemId: string) =>
+    request<WorkItemDetail>('GET', `${v1}/work-items/${id(workItemId)}`),
+  pauseWorkItem: (workItemId: string, body: PauseRequest) =>
+    request<WorkItem>('POST', `${v1}/work-items/${id(workItemId)}/pause`, body),
+  cancelWorkItem: (workItemId: string) =>
+    request<WorkItem>('POST', `${v1}/work-items/${id(workItemId)}/cancel`),
+
+  cards: (state: ListState = 'open') => list<Card>(`${v1}/cards?state=${state}`),
+  answerCard: (cardId: string, body: Answer) =>
+    request<Card>('POST', `${v1}/cards/${id(cardId)}/answer`, body),
+
+  decisions: (q = '') => list<Decision>(`${v1}/decisions?q=${encodeURIComponent(q)}`),
+
+  devices: () => list<Device>(`${v1}/devices`),
+  patchDevice: (deviceId: string, body: DevicePatch) =>
+    request<Device>('PATCH', `${v1}/devices/${id(deviceId)}`, body),
+  revokeDevice: (deviceId: string) =>
+    request<Device>('POST', `${v1}/devices/${id(deviceId)}/revoke`),
+  enrolmentToken: () => request<EnrolmentToken>('POST', `${v1}/enrolment-tokens`),
+
+  usage: (days: number) => request<UsageReport>('GET', `${v1}/usage?days=${days}`),
+
+  pushKey: () => request<PushKey>('GET', `${v1}/push/key`),
+  addPushSubscription: (body: PushSubscriptionBody) =>
+    request<void>('POST', `${v1}/push/subscriptions`, body),
+  removePushSubscription: (body: PushSubscriptionBody) =>
+    request<void>('DELETE', `${v1}/push/subscriptions`, body),
+}

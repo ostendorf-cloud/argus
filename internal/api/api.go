@@ -1,0 +1,443 @@
+// Package api holds the wire types of Argus: the owner API the web app calls and the
+// runner protocol. It is the contract between server, runner and web app.
+//
+// All bodies are JSON with snake_case fields. Times are RFC 3339 in UTC.
+// An error response has a 4xx or 5xx status and the body {"error": "<text>"}.
+//
+// # Owner API, session cookie, prefix /api/v1
+//
+// Every request that is not GET or HEAD must carry the header "X-Argus-CSRF: 1".
+// Without a valid session every route answers 401.
+//
+//	GET    /api/v1/me                          -> Me
+//	GET    /api/v1/settings                    -> Settings
+//	PUT    /api/v1/settings                    Settings -> Settings
+//	GET    /api/v1/repositories                -> []Repository
+//	POST   /api/v1/repositories                NewRepository -> Repository
+//	PATCH  /api/v1/repositories/{id}           RepositoryPatch -> Repository
+//	GET    /api/v1/repositories/{id}/concept   -> Concept
+//	PUT    /api/v1/repositories/{id}/concept   Concept -> Concept
+//	GET    /api/v1/work-items?state=open|all   -> []WorkItem   (default open, newest first, all is capped at 200)
+//	POST   /api/v1/work-items                  NewWorkItem -> WorkItem
+//	GET    /api/v1/work-items/{id}             -> WorkItemDetail
+//	POST   /api/v1/work-items/{id}/pause       PauseRequest -> WorkItem
+//	POST   /api/v1/work-items/{id}/cancel      -> WorkItem
+//	GET    /api/v1/cards?state=open|all        -> []Card       (default open, oldest first)
+//	POST   /api/v1/cards/{id}/answer           Answer -> Card
+//	GET    /api/v1/decisions?q=<text>          -> []Decision   (newest first, capped at 100)
+//	GET    /api/v1/devices                     -> []Device
+//	PATCH  /api/v1/devices/{id}                DevicePatch -> Device
+//	POST   /api/v1/devices/{id}/revoke         -> Device
+//	POST   /api/v1/enrolment-tokens            -> EnrolmentToken
+//	GET    /api/v1/usage?days=<n>              -> UsageReport  (default 14, at most 90)
+//	GET    /api/v1/push/key                    -> PushKey
+//	POST   /api/v1/push/subscriptions          PushSubscription -> 204
+//	DELETE /api/v1/push/subscriptions          PushSubscription -> 204 (only endpoint is read)
+//
+// # Login, no prefix
+//
+//	GET  /auth/config    -> AuthConfig, public
+//	GET  /auth/login     redirects to the OIDC provider, then back to /auth/callback, then to /
+//	POST /auth/token     TokenLogin -> 204, sets the session cookie. Only when token login is configured.
+//	POST /auth/logout    -> 204
+//
+// # Runner protocol, prefix /runner/v1
+//
+// Every request except enrol is signed with the device key, see Sign.
+//
+//	POST /runner/v1/enrol                  EnrolRequest -> EnrolResponse
+//	POST /runner/v1/poll                   PollRequest -> PollResponse
+//	POST /runner/v1/runs/{id}/heartbeat    HeartbeatRequest -> HeartbeatResponse
+//	POST /runner/v1/runs/{id}/token        -> GitToken
+//	POST /runner/v1/runs/{id}/finish       FinishRequest -> 204
+//
+// A heartbeat or finish for a run that is no longer running answers 409. The runner then
+// stops the session and drops the job.
+//
+// # Agent CLI
+//
+// Inside a session the agent talks to Argus with the command `argus`, which the runner puts
+// on the PATH. It needs no network. It writes into the directory named by ARGUS_OUT, which
+// the runner reads when the session ends.
+//
+//	argus ask "<question>"
+//	    Stores a question for the owner. The agent must stop working after it.
+//	argus report --summary "<text>" [--verdict approve|rework] [--finding "<text>"]...
+//	    Stores the result of the step. A review step must give a verdict.
+//
+// The brief the server writes into Job.Prompt explains these commands to the agent.
+package api
+
+import "time"
+
+// ---- owner API ----------------------------------------------------------------------
+
+// Me is the logged in owner.
+type Me struct {
+	Subject string `json:"subject"`
+	Name    string `json:"name"`
+	Email   string `json:"email"`
+}
+
+// AuthConfig tells the login page which ways to log in exist.
+type AuthConfig struct {
+	OIDC  bool `json:"oidc"`
+	Token bool `json:"token"`
+}
+
+// TokenLogin is the body of POST /auth/token.
+type TokenLogin struct {
+	Token string `json:"token"`
+}
+
+// Settings are the switches of the workspace.
+type Settings struct {
+	GlobalPause bool `json:"global_pause"`
+}
+
+// Repository is a connected GitHub repository. Name is "owner/repo".
+type Repository struct {
+	ID               string     `json:"id"`
+	Name             string     `json:"name"`
+	DefaultBranch    string     `json:"default_branch"`
+	Paused           bool       `json:"paused"`
+	ConceptUpdatedAt *time.Time `json:"concept_updated_at"`
+	CreatedAt        time.Time  `json:"created_at"`
+}
+
+// NewRepository is the body of POST /repositories. DefaultBranch defaults to "main".
+type NewRepository struct {
+	Name          string `json:"name"`
+	DefaultBranch string `json:"default_branch"`
+}
+
+// RepositoryPatch changes the fields that are set.
+type RepositoryPatch struct {
+	Paused        *bool   `json:"paused"`
+	DefaultBranch *string `json:"default_branch"`
+}
+
+// Concept is the concept document of a repository, Markdown.
+type Concept struct {
+	Text      string     `json:"text"`
+	UpdatedAt *time.Time `json:"updated_at"`
+}
+
+// Limits mirror core.Limits. A zero field in a request means the default.
+type Limits struct {
+	MaxChangedLines  int `json:"max_changed_lines"`
+	MaxContextTokens int `json:"max_context_tokens"`
+	MaxReworkRounds  int `json:"max_rework_rounds"`
+	MaxAttempts      int `json:"max_attempts"`
+	MaxCIReruns      int `json:"max_ci_reruns"`
+}
+
+// WorkItem is one unit of work in a list.
+type WorkItem struct {
+	ID             string `json:"id"`
+	RepositoryID   string `json:"repository_id"`
+	RepositoryName string `json:"repository_name"`
+	Title          string `json:"title"`
+	// Priority is 0 low, 1 normal, 2 high.
+	Priority int `json:"priority"`
+	// Phase is triage, ready, running, waiting_ci, waiting_owner, done or cancelled.
+	Phase string `json:"phase"`
+	// NextStep is implement, precheck, review, rework or merge.
+	NextStep     string     `json:"next_step"`
+	ReworkRounds int        `json:"rework_rounds"`
+	Attempts     int        `json:"attempts"`
+	Paused       bool       `json:"paused"`
+	HeadSHA      string     `json:"head_sha"`
+	Branch       string     `json:"branch"`
+	PRNumber     int        `json:"pr_number"`
+	PRURL        string     `json:"pr_url"`
+	CardReason   string     `json:"card_reason"`
+	CreatedAt    time.Time  `json:"created_at"`
+	StartedAt    *time.Time `json:"started_at"`
+	// Usage is the sum over all runs of the item.
+	Usage Usage `json:"usage"`
+}
+
+// NewWorkItem is the body of POST /work-items. Body is the plan, Markdown.
+type NewWorkItem struct {
+	RepositoryID   string   `json:"repository_id"`
+	Title          string   `json:"title"`
+	Body           string   `json:"body"`
+	Priority       *int     `json:"priority"`
+	PlannedPaths   []string `json:"planned_paths"`
+	GeneratedPaths []string `json:"generated_paths"`
+	Limits         Limits   `json:"limits"`
+}
+
+// WorkItemDetail is one work item with its history.
+type WorkItemDetail struct {
+	WorkItem
+	Body           string       `json:"body"`
+	PlannedPaths   []string     `json:"planned_paths"`
+	GeneratedPaths []string     `json:"generated_paths"`
+	Feedback       string       `json:"feedback"`
+	Limits         Limits       `json:"limits"`
+	Runs           []Run        `json:"runs"`
+	Cards          []Card       `json:"cards"`
+	Audit          []AuditEntry `json:"audit"`
+}
+
+// PauseRequest is the body of POST /work-items/{id}/pause.
+type PauseRequest struct {
+	Paused bool `json:"paused"`
+}
+
+// Usage is what one or more runs consumed. The cost is an estimate.
+type Usage struct {
+	InputTokens         int64   `json:"input_tokens"`
+	OutputTokens        int64   `json:"output_tokens"`
+	CacheReadTokens     int64   `json:"cache_read_tokens"`
+	CacheCreationTokens int64   `json:"cache_creation_tokens"`
+	EstimatedCostUSD    float64 `json:"estimated_cost_usd"`
+	WallSeconds         float64 `json:"wall_seconds"`
+}
+
+// Run is one session execution of a step.
+type Run struct {
+	ID         string `json:"id"`
+	WorkItemID string `json:"work_item_id"`
+	Step       string `json:"step"`
+	DeviceID   string `json:"device_id"`
+	DeviceName string `json:"device_name"`
+	SessionID  string `json:"session_id"`
+	Model      string `json:"model"`
+	// Status is running, succeeded, failed, lost, over_budget or cancelled.
+	Status        string     `json:"status"`
+	StartedAt     time.Time  `json:"started_at"`
+	FinishedAt    *time.Time `json:"finished_at"`
+	Usage         Usage      `json:"usage"`
+	ContextTokens int64      `json:"context_tokens"`
+	Result        RunResult  `json:"result"`
+	Error         string     `json:"error"`
+}
+
+// RunResult is the structured result of a step.
+type RunResult struct {
+	Summary  string   `json:"summary,omitempty"`
+	Verdict  string   `json:"verdict,omitempty"`
+	Findings []string `json:"findings,omitempty"`
+	Question string   `json:"question,omitempty"`
+}
+
+// Card is a question or notice for the owner.
+type Card struct {
+	ID             string `json:"id"`
+	WorkItemID     string `json:"work_item_id"`
+	WorkItemTitle  string `json:"work_item_title"`
+	RepositoryName string `json:"repository_name"`
+	// Reason is question, budget, attempts, rework_cap or unavailable.
+	Reason      string     `json:"reason"`
+	Question    string     `json:"question"`
+	Answer      *string    `json:"answer"`
+	OpenedAt    time.Time  `json:"opened_at"`
+	AnsweredAt  *time.Time `json:"answered_at"`
+	WithdrawnAt *time.Time `json:"withdrawn_at"`
+}
+
+// Answer is the body of POST /cards/{id}/answer.
+type Answer struct {
+	Answer string `json:"answer"`
+}
+
+// Decision is a recorded answer.
+type Decision struct {
+	ID             string    `json:"id"`
+	RepositoryName string    `json:"repository_name"`
+	WorkItemID     string    `json:"work_item_id"`
+	Question       string    `json:"question"`
+	Answer         string    `json:"answer"`
+	DecidedAt      time.Time `json:"decided_at"`
+}
+
+// AuditEntry is one scheduler decision.
+type AuditEntry struct {
+	At     time.Time `json:"at"`
+	Event  string    `json:"event"`
+	SHA    string    `json:"sha"`
+	Reason string    `json:"reason"`
+}
+
+// Device is a registered runner.
+type Device struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Slots      int        `json:"slots"`
+	Busy       int        `json:"busy"`
+	Online     bool       `json:"online"`
+	Revoked    bool       `json:"revoked"`
+	LastSeenAt *time.Time `json:"last_seen_at"`
+	Inventory  Inventory  `json:"inventory"`
+	CreatedAt  time.Time  `json:"created_at"`
+}
+
+// DevicePatch changes the fields that are set.
+type DevicePatch struct {
+	Slots *int `json:"slots"`
+}
+
+// EnrolmentToken is shown once. Command is the full line to run on the device.
+type EnrolmentToken struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Command   string    `json:"command"`
+}
+
+// UsageReport feeds the usage charts.
+type UsageReport struct {
+	Days         []UsageBucket `json:"days"`          // Key is the day, YYYY-MM-DD, every day of the range, oldest first
+	ByRepository []UsageBucket `json:"by_repository"` // Key is the repository name
+	ByStep       []UsageBucket `json:"by_step"`       // Key is the step type
+	ByModel      []UsageBucket `json:"by_model"`      // Key is the model, "" when unknown
+	ByWorkItem   []UsageBucket `json:"by_work_item"`  // Key is the work item id, Label its title, top 20 by cost
+	// RecentRuns are the last 50 finished runs, newest first, for the context size chart.
+	RecentRuns []Run `json:"recent_runs"`
+}
+
+// UsageBucket is the usage of one group.
+type UsageBucket struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	Runs  int    `json:"runs"`
+	Usage Usage  `json:"usage"`
+}
+
+// PushKey is the VAPID public key, base64url without padding, as PushManager.subscribe takes it.
+type PushKey struct {
+	PublicKey string `json:"public_key"`
+}
+
+// PushSubscription is what PushSubscription.toJSON() returns in the browser.
+type PushSubscription struct {
+	Endpoint string `json:"endpoint"`
+	Keys     struct {
+		P256dh string `json:"p256dh"`
+		Auth   string `json:"auth"`
+	} `json:"keys"`
+}
+
+// PushMessage is the JSON payload of a web push. The service worker shows it.
+type PushMessage struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	// URL is the path to open on click, for example "/inbox".
+	URL string `json:"url"`
+}
+
+// ---- runner protocol ----------------------------------------------------------------
+
+// Inventory is what `argus-runner doctor` finds on a device. Empty means not found.
+type Inventory struct {
+	OS            string `json:"os"`
+	Arch          string `json:"arch"`
+	CPUCores      int    `json:"cpu_cores"`
+	RunnerVersion string `json:"runner_version"`
+	ClaudeVersion string `json:"claude_version"`
+	GitVersion    string `json:"git_version"`
+	MiseVersion   string `json:"mise_version"`
+}
+
+// EnrolRequest registers a device. PublicKey is the ed25519 public key, 32 bytes.
+// Slots zero means the server default.
+type EnrolRequest struct {
+	Token     string    `json:"token"`
+	Name      string    `json:"name"`
+	PublicKey []byte    `json:"public_key"`
+	Slots     int       `json:"slots"`
+	Inventory Inventory `json:"inventory"`
+}
+
+// EnrolResponse carries the device id the runner signs with from now on.
+type EnrolResponse struct {
+	DeviceID string `json:"device_id"`
+}
+
+// PollRequest asks for work. The runner polls only while it has a free slot.
+type PollRequest struct {
+	Inventory Inventory `json:"inventory"`
+}
+
+// PollResponse carries at most one job. WaitSeconds is how long to wait before the next poll.
+type PollResponse struct {
+	Job         *Job `json:"job"`
+	WaitSeconds int  `json:"wait_seconds"`
+}
+
+// Job is one step to run as one session.
+type Job struct {
+	RunID      string `json:"run_id"`
+	WorkItemID string `json:"work_item_id"`
+	Title      string `json:"title"`
+	// Step is implement, rework or review.
+	Step string `json:"step"`
+	// Repository is "owner/repo". CloneURL is its https URL without a credential.
+	Repository string `json:"repository"`
+	CloneURL   string `json:"clone_url"`
+	BaseBranch string `json:"base_branch"`
+	// Branch is the branch of the pull request. For implement it may not exist on the remote
+	// yet: the runner then creates it from BaseBranch. Otherwise the runner starts from the
+	// remote branch.
+	Branch string `json:"branch"`
+	// HeadSHA is the commit a review looks at. Empty for the first implement.
+	HeadSHA string `json:"head_sha"`
+	// Prompt is the complete brief.
+	Prompt string `json:"prompt"`
+	// Model is passed to the session. Empty means the default of the CLI.
+	Model            string `json:"model"`
+	MaxContextTokens int64  `json:"max_context_tokens"`
+	MaxWallSeconds   int    `json:"max_wall_seconds"`
+	// LeaseSeconds is the lease a heartbeat renews. The runner sends a heartbeat at least
+	// every LeaseSeconds/3.
+	LeaseSeconds int `json:"lease_seconds"`
+	// Git is a short lived credential for fetch and push of this one repository.
+	Git GitToken `json:"git"`
+}
+
+// GitToken is a short lived https credential. The runner uses user "x-access-token".
+type GitToken struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// HeartbeatRequest renews the lease and reports progress.
+type HeartbeatRequest struct {
+	SessionID     string `json:"session_id"`
+	Usage         Usage  `json:"usage"`
+	ContextTokens int64  `json:"context_tokens"`
+}
+
+// HeartbeatResponse tells the runner to stop the session when Cancel is set.
+type HeartbeatResponse struct {
+	Cancel bool `json:"cancel"`
+}
+
+// Outcome of a finished run.
+const (
+	// OutcomeSucceeded: implement and rework pushed HeadSHA to Branch. Review gave a verdict.
+	OutcomeSucceeded = "succeeded"
+	// OutcomeFailed: the session failed, produced no commit, or the push failed. Error says why.
+	OutcomeFailed = "failed"
+	// OutcomeOverBudget: the runner stopped the session at its token or wall time limit.
+	OutcomeOverBudget = "over_budget"
+	// OutcomeAsked: the agent asked the owner. Result.Question holds the question.
+	OutcomeAsked = "asked"
+	// OutcomeCancelled: the runner stopped the session on request of the server.
+	OutcomeCancelled = "cancelled"
+)
+
+// FinishRequest ends a run.
+type FinishRequest struct {
+	Outcome       string `json:"outcome"`
+	SessionID     string `json:"session_id"`
+	Usage         Usage  `json:"usage"`
+	ContextTokens int64  `json:"context_tokens"`
+	// HeadSHA is the pushed head commit of Branch for implement and rework, and the reviewed
+	// commit for review.
+	HeadSHA string    `json:"head_sha"`
+	Result  RunResult `json:"result"`
+	Error   string    `json:"error"`
+}

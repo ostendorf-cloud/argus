@@ -19,7 +19,8 @@ type EventKind string
 const (
 	// EventStarted is the system/init line. It carries the session id.
 	EventStarted EventKind = "started"
-	// EventUsage is an assistant line of the main conversation with a usage object.
+	// EventUsage is an assistant line of the main conversation with a usage object that
+	// is not all zero.
 	EventUsage EventKind = "usage"
 	// EventResult is the final result line.
 	EventResult EventKind = "result"
@@ -131,6 +132,11 @@ func ParseLine(line []byte) (Event, bool) {
 		}
 		var m wireMessage
 		if len(w.Message) == 0 || json.Unmarshal(w.Message, &m) != nil || m.Usage == nil {
+			return Event{}, false
+		}
+		// A line with an all zero usage carries no measurement, for example a synthetic
+		// message. It must not reset the context size.
+		if m.Usage.usage() == (Usage{}) {
 			return Event{}, false
 		}
 		return Event{Kind: EventUsage, SessionID: w.SessionID, Usage: m.Usage.usage()}, true

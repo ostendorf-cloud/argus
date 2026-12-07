@@ -1,0 +1,247 @@
+// Wire types of the owner API. They mirror internal/api/api.go field by field.
+// Times are RFC 3339 strings in UTC.
+
+export interface Me {
+  subject: string
+  name: string
+  email: string
+}
+
+export interface AuthConfig {
+  oidc: boolean
+  token: boolean
+}
+
+export interface TokenLogin {
+  token: string
+}
+
+export interface Settings {
+  global_pause: boolean
+}
+
+export interface Repository {
+  id: string
+  name: string
+  default_branch: string
+  paused: boolean
+  concept_updated_at: string | null
+  created_at: string
+}
+
+export interface NewRepository {
+  name: string
+  default_branch: string
+}
+
+export interface RepositoryPatch {
+  paused?: boolean | null
+  default_branch?: string | null
+}
+
+export interface Concept {
+  text: string
+  updated_at: string | null
+}
+
+export interface Limits {
+  max_changed_lines: number
+  max_context_tokens: number
+  max_rework_rounds: number
+  max_attempts: number
+  max_ci_reruns: number
+}
+
+export type Phase =
+  | 'triage'
+  | 'ready'
+  | 'running'
+  | 'waiting_ci'
+  | 'waiting_owner'
+  | 'done'
+  | 'cancelled'
+
+export type StepName = 'implement' | 'precheck' | 'review' | 'rework' | 'merge'
+
+export interface Usage {
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens: number
+  cache_creation_tokens: number
+  estimated_cost_usd: number
+  wall_seconds: number
+}
+
+export interface WorkItem {
+  id: string
+  repository_id: string
+  repository_name: string
+  title: string
+  /** 0 low, 1 normal, 2 high. */
+  priority: number
+  phase: Phase | string
+  next_step: StepName | string
+  rework_rounds: number
+  attempts: number
+  paused: boolean
+  head_sha: string
+  branch: string
+  pr_number: number
+  pr_url: string
+  card_reason: string
+  created_at: string
+  started_at: string | null
+  usage: Usage
+}
+
+export interface NewWorkItem {
+  repository_id: string
+  title: string
+  body: string
+  priority: number | null
+  planned_paths: string[]
+  generated_paths: string[]
+  limits: Limits
+}
+
+export interface RunResult {
+  summary?: string
+  verdict?: string
+  findings?: string[]
+  question?: string
+}
+
+export interface Run {
+  id: string
+  work_item_id: string
+  step: string
+  device_id: string
+  device_name: string
+  session_id: string
+  model: string
+  /** running, succeeded, failed, lost, over_budget or cancelled. */
+  status: string
+  started_at: string
+  finished_at: string | null
+  usage: Usage
+  context_tokens: number
+  result: RunResult
+  error: string
+}
+
+export type CardReason = 'question' | 'budget' | 'attempts' | 'rework_cap' | 'unavailable'
+
+export interface Card {
+  id: string
+  work_item_id: string
+  work_item_title: string
+  repository_name: string
+  reason: CardReason | string
+  question: string
+  answer: string | null
+  opened_at: string
+  answered_at: string | null
+  withdrawn_at: string | null
+}
+
+export interface Answer {
+  answer: string
+}
+
+export interface Decision {
+  id: string
+  repository_name: string
+  work_item_id: string
+  question: string
+  answer: string
+  decided_at: string
+}
+
+export interface AuditEntry {
+  at: string
+  event: string
+  sha: string
+  reason: string
+}
+
+// Go encodes a nil slice as null, so the list fields may be null.
+export interface WorkItemDetail extends WorkItem {
+  body: string
+  planned_paths: string[] | null
+  generated_paths: string[] | null
+  feedback: string
+  limits: Limits
+  runs: Run[] | null
+  cards: Card[] | null
+  audit: AuditEntry[] | null
+}
+
+export interface PauseRequest {
+  paused: boolean
+}
+
+export interface Inventory {
+  os: string
+  arch: string
+  cpu_cores: number
+  runner_version: string
+  claude_version: string
+  git_version: string
+  mise_version: string
+}
+
+export interface Device {
+  id: string
+  name: string
+  slots: number
+  busy: number
+  online: boolean
+  revoked: boolean
+  last_seen_at: string | null
+  inventory: Inventory
+  created_at: string
+}
+
+export interface DevicePatch {
+  slots?: number | null
+}
+
+export interface EnrolmentToken {
+  token: string
+  expires_at: string
+  command: string
+}
+
+export interface UsageBucket {
+  key: string
+  label: string
+  runs: number
+  usage: Usage
+}
+
+export interface UsageReport {
+  days: UsageBucket[] | null
+  by_repository: UsageBucket[] | null
+  by_step: UsageBucket[] | null
+  by_model: UsageBucket[] | null
+  by_work_item: UsageBucket[] | null
+  recent_runs: Run[] | null
+}
+
+export interface PushKey {
+  public_key: string
+}
+
+export interface PushSubscriptionBody {
+  endpoint: string
+  keys: {
+    p256dh: string
+    auth: string
+  }
+}
+
+export interface PushMessage {
+  title: string
+  body: string
+  url: string
+}

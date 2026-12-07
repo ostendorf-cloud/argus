@@ -1,0 +1,57 @@
+import { reactive, ref } from 'vue'
+import { ApiError } from './api/client'
+import type { Me, Settings } from './api/types'
+
+export interface ErrorNotice {
+  id: number
+  message: string
+  count: number
+}
+
+let nextErrorId = 1
+
+/** Errors the banner shows until the owner dismisses them. */
+export const errors = reactive<ErrorNotice[]>([])
+
+export function errorMessage(cause: unknown): string {
+  if (cause instanceof Error && cause.message !== '') return cause.message
+  return String(cause)
+}
+
+/**
+ * Puts an error into the banner. A 401 is not shown: the app goes to the login instead.
+ * The same text twice is one notice with a counter, so polling cannot flood the page.
+ */
+export function reportError(cause: unknown): void {
+  if (cause instanceof ApiError && cause.status === 401) return
+  const message = errorMessage(cause)
+  const existing = errors.find((notice) => notice.message === message)
+  if (existing) {
+    existing.count++
+    return
+  }
+  errors.push({ id: nextErrorId++, message, count: 1 })
+}
+
+export function dismissError(id: number): void {
+  const index = errors.findIndex((notice) => notice.id === id)
+  if (index >= 0) errors.splice(index, 1)
+}
+
+export function clearErrors(): void {
+  errors.splice(0, errors.length)
+}
+
+/** Runs an API call and reports its error. Returns undefined when it failed. */
+export async function attempt<T>(call: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await call()
+  } catch (cause) {
+    reportError(cause)
+    return undefined
+  }
+}
+
+export const me = ref<Me | null>(null)
+export const settings = ref<Settings | null>(null)
+export const openCardCount = ref<number | null>(null)

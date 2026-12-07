@@ -1,0 +1,235 @@
+// Package server is the Argus server: the owner API, the runner protocol, the reconcile
+// loop that drives work items through CI, pre-checks and merge, and the briefs.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ostendorf-cloud/argus/internal/github"
+	"github.com/ostendorf-cloud/argus/internal/store"
+	"github.com/ostendorf-cloud/argus/internal/webpush"
+)
+
+// maxBody is the largest request body the server reads.
+const maxBody = 1 << 20
+
+// GitHub is what the server needs from GitHub. *github.Client implements it.
+// repo is always "owner/repo".
+type GitHub interface {
+	RepoToken(ctx context.Context, repo string, write bool) (github.Token, error)
+	FindPR(ctx context.Context, repo, branch string) (github.PR, bool, error)
+	CreateDraftPR(ctx context.Context, repo, head, base, title, body string) (github.PR, error)
+	GetPR(ctx context.Context, repo string, number int) (github.PR, error)
+	Diff(ctx context.Context, repo string, number int) (string, error)
+	CI(ctx context.Context, repo, sha string) (github.CIResult, error)
+	RerunFailed(ctx context.Context, repo, sha string) error
+	MarkReady(ctx context.Context, repo string, number int) error
+	Merge(ctx context.Context, repo string, number int, sha string) error
+}
+
+// Pusher sends one web push message. It returns webpush.ErrGone for a dead subscription.
+type Pusher interface {
+	Send(ctx context.Context, sub webpush.Subscription, payload []byte) error
+}
+
+// Auth is the owner login. *auth.Auth implements it.
+type Auth interface {
+	Register(mux *http.ServeMux)
+	Require(next http.Handler) http.Handler
+}
+
+// Config holds the settings of the server.
+type Config struct {
+	// PublicURL is the external root of the server, without a trailing slash.
+	PublicURL string
+	// ModelImplement is the model of implement and rework sessions, ModelReview the one of
+	// review sessions. Empty means the default of the CLI.
+	ModelImplement string
+	ModelReview    string
+	// Tick is the pause between two passes of the reconcile loop.
+	Tick time.Duration
+	// Lease is how long a run lives without a heartbeat.
+	Lease time.Duration
+	// MaxWallTime is the wall time limit of one session.
+	MaxWallTime time.Duration
+	// CIGrace is how long a commit may have no check at all before CI counts as unavailable.
+	CIGrace time.Duration
+	// PushPublicKey is the VAPID public key, base64url without padding.
+	PushPublicKey string
+}
+
+// Deps are the collaborators of the server.
+type Deps struct {
+	Store  *store.Store
+	GitHub GitHub
+	Push   Pusher
+	Auth   Auth
+	// Web holds the built web app with index.html in its root.
+	Web fs.FS
+	// Now is the clock. Nil means time.Now.
+	Now func() time.Time
+	// Log nil means slog.Default.
+	Log *slog.Logger
+}
+
+// Server holds the HTTP handlers and the reconcile loop.
+type Server struct {
+	cfg   Config
+	store *store.Store
+	gh    GitHub
+	push  Pusher
+	auth  Auth
+	web   fs.FS
+	now   func() time.Time
+	log   *slog.Logger
+	// assignMu serialises the assignment of work items to devices.
+	assignMu sync.Mutex
+	// replays remembers the signatures of the runner requests the server accepted.
+	replays replayGuard
+	// background tracks the web push deliveries, which outlive their request.
+	background sync.WaitGroup
+
+	// The rest is the memory of the reconcile loop. Only Tick touches it, and a restart
+	// that empties it costs one more pass.
+	// greenSeen maps a work item to the head commit CI was green for in the pass before.
+	greenSeen map[string]string
+	// failingSince maps a work item to the time its GitHub calls started to fail.
+	failingSince map[string]time.Time
+}
+
+// Wait blocks until every background delivery has ended. Call it after the HTTP server
+// and the loop have stopped.
+func (s *Server) Wait() { s.background.Wait() }
+
+// New returns a server. It starts nothing: serve Handler and call Run.
+func New(cfg Config, d Deps) *Server {
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	if d.Log == nil {
+		d.Log = slog.Default()
+	}
+	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
+	return &Server{cfg: cfg, store: d.Store, gh: d.GitHub, push: d.Push, auth: d.Auth, web: d.Web, now: d.Now, log: d.Log,
+		greenSeen: map[string]string{}, failingSince: map[string]time.Time{}}
+}
+
+// Handler returns the routes of the server.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	s.auth.Register(mux)
+
+	owner := http.NewServeMux()
+	s.ownerRoutes(owner)
+	owner.HandleFunc("/", notFound)
+	mux.Handle("/api/v1/", s.auth.Require(owner))
+	mux.HandleFunc("/api/", notFound)
+
+	mux.HandleFunc("POST /runner/v1/enrol", s.enrol)
+	mux.HandleFunc("POST /runner/v1/poll", s.signed(s.poll))
+	mux.HandleFunc("POST /runner/v1/runs/{id}/heartbeat", s.signed(s.heartbeat))
+	mux.HandleFunc("POST /runner/v1/runs/{id}/token", s.signed(s.token))
+	mux.HandleFunc("POST /runner/v1/runs/{id}/finish", s.signed(s.finish))
+	mux.HandleFunc("/runner/", notFound)
+
+	mux.HandleFunc("/", s.static)
+	return http.MaxBytesHandler(mux, maxBody)
+}
+
+// static serves the web app. An unknown path without a file extension gets index.html,
+// so the routes of the single page app survive a reload.
+func (s *Server) static(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+	if name == "" {
+		name = "index.html"
+	}
+	if st, err := fs.Stat(s.web, name); err == nil && !st.IsDir() && name != "index.html" {
+		http.ServeFileFS(w, r, s.web, name)
+		return
+	}
+	if path.Ext(name) != "" && name != "index.html" {
+		http.NotFound(w, r)
+		return
+	}
+	if _, err := fs.Stat(s.web, "index.html"); err != nil {
+		http.Error(w, "web app not built", http.StatusServiceUnavailable)
+		return
+	}
+	// The page names hashed assets, so it must never come from a cache.
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeFileFS(w, r, s.web, "index.html")
+}
+
+// ---- helpers ------------------------------------------------------------------------
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func notFound(w http.ResponseWriter, _ *http.Request) {
+	writeError(w, http.StatusNotFound, "not found")
+}
+
+// bodyError answers a body that could not be read or parsed.
+func bodyError(w http.ResponseWriter, err error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge, "request body is too large")
+		return
+	}
+	writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+}
+
+// decode reads the JSON body into v. It answers the request and returns false on an error.
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		bodyError(w, err)
+		return false
+	}
+	return true
+}
+
+// fail answers a store error. Anything unexpected is logged and hidden from the client.
+func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, store.ErrExists):
+		writeError(w, http.StatusConflict, "already exists")
+	default:
+		s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+	}
+}
+
+// mapSlice converts a slice. The result is never nil, so it encodes as a JSON array.
+func mapSlice[T, U any](in []T, f func(T) U) []U {
+	out := make([]U, 0, len(in))
+	for _, v := range in {
+		out = append(out, f(v))
+	}
+	return out
+}
