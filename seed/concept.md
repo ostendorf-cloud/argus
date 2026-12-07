@@ -267,6 +267,16 @@ These came from the existing workflow notes and were not derived fresh.
 
 ## Backlog
 
+### Intake by chat and by voice
+
+Asked for by the owner on 2026-12-07. This is the intake and grill step of stage 2.
+
+- The owner drops in an idea as free text or by voice, the way one writes to an assistant.
+- An agent works the idea out and discusses it with the owner in a chat until the plan is clear.
+- The result is a work item with a plan. The form stays as the direct way.
+- Open: whether the chat runs as sessions on a device like every other step, and how a chat turn maps to a run with a budget.
+- Dictation into the text fields of the web app exists already. It uses the speech recognition of the browser.
+
 ### Pipeline definition from a configuration repository
 
 Decided by the owner on 2026-12-07. Not built yet.
