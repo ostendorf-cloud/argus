@@ -20,5 +20,6 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/argus-server ./cmd
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/argus-server /argus-server
 EXPOSE 8080
-USER nonroot:nonroot
+# Numeric, so Kubernetes can verify runAsNonRoot. 65532 is the nonroot user of the base image.
+USER 65532:65532
 ENTRYPOINT ["/argus-server"]

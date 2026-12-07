@@ -65,6 +65,7 @@ helm upgrade --install argus charts/argus \
 ```
 
 The OIDC redirect URI is the public URL plus `/auth/callback`.
+A new package on ghcr.io may be private. Then make it public or set `imagePullSecrets`.
 
 ### Devices
 

@@ -29,12 +29,15 @@ spec:
       {{- end }}
       securityContext:
         runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       containers:
         - name: server
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # Without a tag the image is the moving tag of the chart, which must be pulled every time.
+          imagePullPolicy: {{ if .Values.image.tag }}{{ .Values.image.pullPolicy }}{{ else }}Always{{ end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -53,6 +56,9 @@ spec:
               value: {{ .Values.oidc.issuer | quote }}
             - name: ARGUS_OIDC_CLIENT_ID
               value: {{ required "oidc.clientID is required with oidc.issuer" .Values.oidc.clientID | quote }}
+            {{- if not (or .Values.oidc.ownerSubject .Values.oidc.ownerEmail) }}
+            {{- fail "oidc.ownerSubject or oidc.ownerEmail is required with oidc.issuer" }}
+            {{- end }}
             {{- with .Values.oidc.ownerSubject }}
             - name: ARGUS_OWNER_SUBJECT
               value: {{ . | quote }}
@@ -64,7 +70,8 @@ spec:
             {{- end }}
             {{- if .Values.github.appID }}
             - name: ARGUS_GITHUB_APP_ID
-              value: {{ .Values.github.appID | quote }}
+              # int64 first: a number from a values file would render as 1.234567e+06.
+              value: {{ .Values.github.appID | int64 | quote }}
             - name: ARGUS_GITHUB_APP_PRIVATE_KEY_FILE
               value: /etc/argus/github/github-app-private-key.pem
             {{- end }}
@@ -72,9 +79,15 @@ spec:
             - name: ARGUS_{{ $name }}
               value: {{ $value | quote }}
             {{- end }}
-          envFrom:
-            - secretRef:
-                name: {{ $secret }}
+            # Listed one by one, so the private key file of the Secret never becomes a variable.
+            {{- range list "ARGUS_DATABASE_URL" "ARGUS_OIDC_CLIENT_SECRET" "ARGUS_OWNER_TOKEN" "ARGUS_GITHUB_TOKEN" }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: {{ . }}
+                  optional: {{ ne . "ARGUS_DATABASE_URL" }}
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
