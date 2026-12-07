@@ -643,10 +643,10 @@ describe('create dialogs', () => {
     expect(dialog.classes()).toContain('center')
     const origin = window.location.origin
     expect(dialog.find('[data-test="install-command"]').text()).toBe(
-      `curl -fsSL ${INSTALL_SCRIPT_URL} | sh -s -- --server ${origin} --token tok123`,
+      `curl -fsSL ${INSTALL_SCRIPT_URL} | ARGUS_ENROL_TOKEN=tok123 sh -s -- --server ${origin}`,
     )
     expect(dialog.find('[data-test="manual-command"]').text()).toBe(
-      `argus-runner enrol --server ${origin} --token tok123`,
+      `ARGUS_ENROL_TOKEN=tok123 argus-runner enrol --server ${origin}`,
     )
     expect(dialog.findAll('.way button')).toHaveLength(2)
   })
@@ -658,8 +658,8 @@ describe('create dialogs', () => {
     const dialog = app.find('dialog[aria-label="Add device"]')
 
     await dialog.find('[data-test="enrol-name"]').setValue('mini office')
-    expect(dialog.find('[data-test="install-command"]').text().endsWith(`--token tok123 --name 'mini office'`)).toBe(true)
-    expect(dialog.find('[data-test="manual-command"]').text().endsWith(`--token tok123 --name 'mini office'`)).toBe(true)
+    expect(dialog.find('[data-test="install-command"]').text().endsWith(`--name 'mini office'`)).toBe(true)
+    expect(dialog.find('[data-test="manual-command"]').text().endsWith(`--name 'mini office'`)).toBe(true)
   })
 })
 

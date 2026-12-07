@@ -773,7 +773,7 @@ func TestEnrolmentTokenIsSingleUse(t *testing.T) {
 	e := newEnv(t)
 	var token api.EnrolmentToken
 	e.must(http.StatusOK, http.MethodPost, "/api/v1/enrolment-tokens", nil, &token)
-	if token.Command != "argus-runner enrol --server https://argus.example --token "+token.Token ||
+	if token.Command != "ARGUS_ENROL_TOKEN="+token.Token+" argus-runner enrol --server https://argus.example" ||
 		token.ExpiresAt.Sub(e.clock.Now()) != time.Hour || len(token.Token) != 43 {
 		t.Fatalf("token = %+v", token)
 	}

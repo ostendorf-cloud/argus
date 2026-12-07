@@ -577,14 +577,16 @@ func deviceName(name string) (string, bool) {
 	if n := utf8.RuneCountInString(name); n < 1 || n > maxDeviceName || !utf8.ValidString(name) {
 		return "", false
 	}
-	if strings.ContainsFunc(name, unicode.IsControl) {
+	// Control and format characters: the second group holds the bidi overrides, which can
+	// make a name read as another one.
+	if strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) {
 		return "", false
 	}
 	return name, true
 }
 
 // Limits of a stored inventory. A device reports it with every poll, and nothing it sends
-// may grow the row beyond a few kilobytes.
+// may grow the row beyond about a hundred kilobytes.
 const (
 	maxChecks          = 32
 	maxInventoryField  = 128
@@ -639,7 +641,8 @@ func (s *Server) createEnrolmentToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, api.EnrolmentToken{Token: token, ExpiresAt: expires,
-		Command: "argus-runner enrol --server " + s.cfg.PublicURL + " --token " + token})
+		// The token goes through the environment, so it never shows in the process list.
+		Command: "ARGUS_ENROL_TOKEN=" + token + " argus-runner enrol --server " + s.cfg.PublicURL})
 }
 
 // ---- usage --------------------------------------------------------------------------

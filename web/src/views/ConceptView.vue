@@ -77,7 +77,8 @@ function scrollTo(id: string): void {
 
 // Only ids this view made are looked up, so a hash can address a heading and nothing else.
 function scrollToHash(): void {
-  const id = decodeURIComponent(route.hash.slice(1))
+  // The router has decoded the hash already.
+  const id = route.hash.slice(1)
   if (id.startsWith(HEADING_PREFIX)) scrollTo(id)
 }
 
