@@ -38,7 +38,7 @@ esac`
 
 func checksByID(t *testing.T, checks []api.Check) map[string]api.Check {
 	t.Helper()
-	want := []string{"git", "claude", "claude_login", "sandbox", "mise", "container_runtime"}
+	want := []string{"git", "claude", "claude_login", "sandbox", "signing", "mise", "container_runtime"}
 	byID := map[string]api.Check{}
 	for i, c := range checks {
 		if i >= len(want) || c.ID != want[i] {
@@ -54,16 +54,26 @@ func checksByID(t *testing.T, checks []api.Check) map[string]api.Check {
 
 func TestDoctorHealthyLinuxDevice(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "device-secret")
+	// The key is made with the real ssh-keygen, before the PATH holds only fakes.
+	state := t.TempDir()
+	pub, err := EnsureSigningKey(context.Background(), state)
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := fakeTools(t, map[string]string{
-		"git":    `echo "git version 2.47.1"`,
-		"claude": fakeClaudeCLI(`{"loggedIn": true, "authMethod": "claude.ai"}`, "0"),
-		"bwrap":  "exit 0",
-		"socat":  "exit 0",
-		"mise":   `echo "2026.1.0 linux-x64"`,
-		"podman": `echo "podman version 5.0.0"`,
+		"git":        `echo "git version 2.47.1"`,
+		"claude":     fakeClaudeCLI(`{"loggedIn": true, "authMethod": "claude.ai"}`, "0"),
+		"bwrap":      "exit 0",
+		"socat":      "exit 0",
+		"ssh-keygen": "exit 0",
+		"mise":       `echo "2026.1.0 linux-x64"`,
+		"podman":     `echo "podman version 5.0.0"`,
 	})
-	checks := doctor(context.Background(), "linux", "")
+	checks := doctor(context.Background(), "linux", "", state)
 	byID := checksByID(t, checks)
+	if byID["signing"].Version != "ssh-ed25519" {
+		t.Fatalf("signing = %+v", byID["signing"])
+	}
 	for id, c := range byID {
 		if !c.OK || c.Detail != "" {
 			t.Errorf("%s = %+v, want ok without a detail", id, c)
@@ -84,15 +94,76 @@ func TestDoctorHealthyLinuxDevice(t *testing.T) {
 		t.Fatalf("environment of the login check: %v\n%s", err, env)
 	}
 
-	inv := CollectInventory(context.Background(), "test", "")
-	if inv.GitVersion != "2.47.1" || inv.ClaudeVersion != "2.1.332 (Claude Code)" || inv.MiseVersion != "2026.1.0 linux-x64" || len(inv.Checks) != 6 {
+	inv := CollectInventory(context.Background(), "test", "", state)
+	if inv.GitVersion != "2.47.1" || inv.ClaudeVersion != "2.1.332 (Claude Code)" || inv.MiseVersion != "2026.1.0 linux-x64" || len(inv.Checks) != 7 {
 		t.Fatalf("inventory = %+v", inv)
+	}
+	if inv.SigningKey != pub || !strings.HasPrefix(pub, "ssh-ed25519 AAAA") {
+		t.Fatalf("signing key in the inventory = %q, key = %q", inv.SigningKey, pub)
+	}
+}
+
+func TestDoctorSigning(t *testing.T) {
+	state := t.TempDir()
+	// ssh-keygen is there, the key is not.
+	if c := signingCheck(state); c.OK || !strings.Contains(c.Detail, "argus-runner signing-key") {
+		t.Fatalf("without a key = %+v", c)
+	}
+	if _, err := EnsureSigningKey(context.Background(), state); err != nil {
+		t.Fatal(err)
+	}
+	if c := signingCheck(state); !c.OK || c.Detail != "" || !c.Required {
+		t.Fatalf("with a key = %+v", c)
+	}
+	fakeTools(t, nil)
+	if c := signingCheck(state); c.OK || !strings.Contains(c.Detail, "OpenSSH") {
+		t.Fatalf("without ssh-keygen = %+v", c)
+	}
+	if _, err := EnsureSigningKey(context.Background(), t.TempDir()); err == nil || !strings.Contains(err.Error(), "ssh-keygen is missing") {
+		t.Fatalf("key without ssh-keygen: %v", err)
+	}
+}
+
+func TestEnsureSigningKey(t *testing.T) {
+	// No agent and no home directory take part: the key is a file in the state directory.
+	t.Setenv("SSH_AUTH_SOCK", "")
+	t.Setenv("HOME", t.TempDir())
+	state := filepath.Join(t.TempDir(), "state")
+	if _, err := SigningKey(state); err == nil {
+		t.Fatal("a key in an empty directory")
+	}
+	pub, err := EnsureSigningKey(context.Background(), state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(filepath.Join(state, signingKeyFile))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("private key: %v, %v", fi, err)
+	}
+	private, _ := os.ReadFile(filepath.Join(state, signingKeyFile))
+	if !strings.Contains(string(private), "OPENSSH PRIVATE KEY") || strings.Contains(pub, "PRIVATE") {
+		t.Fatal("the key files are not an OpenSSH pair")
+	}
+	// A second call keeps the key: it is registered at GitHub.
+	if again, err := EnsureSigningKey(context.Background(), state); err != nil || again != pub {
+		t.Fatalf("second call = %q, %v", again, err)
+	}
+	// A lost public half comes back from the private key.
+	if err := os.Remove(filepath.Join(state, signingKeyFile+".pub")); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := EnsureSigningKey(context.Background(), state)
+	if err != nil || strings.Fields(restored)[1] != strings.Fields(pub)[1] {
+		t.Fatalf("restored = %q, %v, want the key of %q", restored, err, pub)
+	}
+	if left, _ := os.ReadDir(os.Getenv("HOME")); len(left) != 0 {
+		t.Fatalf("the home directory was written to: %v", left)
 	}
 }
 
 func TestDoctorEmptyDevice(t *testing.T) {
 	fakeTools(t, nil)
-	checks := doctor(context.Background(), "linux", "")
+	checks := doctor(context.Background(), "linux", "", t.TempDir())
 	for id, c := range checksByID(t, checks) {
 		if c.OK || c.Version != "" {
 			t.Errorf("%s = %+v, want a failure", id, c)
@@ -103,7 +174,7 @@ func TestDoctorEmptyDevice(t *testing.T) {
 		}
 	}
 	failed := RequiredFailures(checks)
-	if len(failed) != 4 || failed[0].ID != "git" || failed[3].ID != "sandbox" {
+	if len(failed) != 5 || failed[0].ID != "git" || failed[3].ID != "sandbox" || failed[4].ID != "signing" {
 		t.Fatalf("required failures = %+v", failed)
 	}
 }
@@ -122,7 +193,7 @@ func TestDoctorLogin(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, map[string]string{"claude": fakeClaudeCLI(tt.status, tt.exit)})
-			c := checksByID(t, doctor(context.Background(), "darwin", ""))["claude_login"]
+			c := checksByID(t, doctor(context.Background(), "darwin", "", t.TempDir()))["claude_login"]
 			if c.OK != tt.ok || !strings.Contains(c.Detail, tt.detail) || (tt.detail == "") != (c.Detail == "") {
 				t.Fatalf("check = %+v", c)
 			}
@@ -165,7 +236,7 @@ func TestGitVersionOK(t *testing.T) {
 		}
 	}
 	fakeTools(t, map[string]string{"git": `echo "git version 2.39.3 (Apple Git-146)"`})
-	if c := checksByID(t, doctor(context.Background(), "darwin", ""))["git"]; c.OK || !strings.Contains(c.Detail, "2.45.1") || !strings.Contains(c.Detail, "--skip-checks") || c.Version == "" {
+	if c := checksByID(t, doctor(context.Background(), "darwin", "", t.TempDir()))["git"]; c.OK || !strings.Contains(c.Detail, "2.45.1") || !strings.Contains(c.Detail, "--skip-checks") || c.Version == "" {
 		t.Fatalf("old git = %+v", c)
 	}
 }

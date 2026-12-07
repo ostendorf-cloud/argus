@@ -45,14 +45,15 @@ func (r *Runner) sessionSettings() string {
 	repos := filepath.Join(r.opts.Dir, "repos")
 	key := filepath.Join(r.opts.Dir, keyFile)
 	config := filepath.Join(r.opts.Dir, configFile)
+	signing := filepath.Join(r.opts.Dir, signingKeyFile)
 	rule := func(path string) string { return "Read(/" + filepath.ToSlash(path) + ")" }
 	b, err := json.Marshal(struct {
 		Permissions permissions `json:"permissions"`
 		Sandbox     sandbox     `json:"sandbox"`
 	}{
-		permissions{Deny: []string{"Bash(git push *)", rule(repos + "/**"), rule(key), rule(config)}},
+		permissions{Deny: []string{"Bash(git push *)", rule(repos + "/**"), rule(key), rule(config), rule(signing)}},
 		sandbox{Enabled: true, FailIfUnavailable: true, AutoAllowBashIfSandboxed: true,
-			Filesystem: filesystem{DenyRead: []string{repos, key, config}}},
+			Filesystem: filesystem{DenyRead: []string{repos, key, config, signing}}},
 	})
 	if err != nil {
 		panic(err) // strings and booleans always marshal
@@ -239,7 +240,7 @@ func (r *Runner) currentInventory(ctx context.Context) api.Inventory {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.inventoryAt.IsZero() || time.Since(r.inventoryAt) >= inventoryInterval {
-		r.inventory = CollectInventory(ctx, r.opts.Version, r.opts.ClaudePath)
+		r.inventory = CollectInventory(ctx, r.opts.Version, r.opts.ClaudePath, r.opts.Dir)
 		r.inventoryAt = time.Now()
 	}
 	return r.inventory

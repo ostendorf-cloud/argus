@@ -79,7 +79,15 @@ const defaultLimits: Limits = {
 // ---- state --------------------------------------------------------------------------
 
 let loggedIn = true
-const settings = { global_pause: false }
+
+// What GET /api/v1/config answers. A test or a check sets another locale, also one the
+// app does not have, to see what the app makes of it.
+let defaultLocale = 'en-US'
+export function setMockDefaultLocale(tag: string): void {
+  defaultLocale = tag
+}
+// The identity is read only, as on the server: a PUT changes the pause and nothing else.
+const settings = { global_pause: false, git_identity: { name: 'Mock Owner', email: 'owner@example.org' } }
 let counter = 100
 const nextId = (prefix: string): string => `${prefix}_${(counter++).toString(36)}`
 
@@ -104,7 +112,7 @@ const concepts: Record<string, Concept> = {
       '',
       '## Principles',
       '',
-      '1. The scheduler is code. No agent decides order, merge, repository scope or budget.',
+      '1. The scheduler is code. No session decides order, merge, repository scope or budget.',
       '2. State lives in the database. A session never has to remember anything across steps.',
       '3. One step, one fresh session, one small brief.',
       '4. A question to the owner is a card in the inbox, never text in a chat.',
@@ -115,14 +123,14 @@ const concepts: Record<string, Concept> = {
       '',
       '| Step | Actor | Owner is called |',
       '|---|---|---|',
-      '| Implement | Agent | Only on a blocker |',
+      '| Implement | Session | Only on a blocker |',
       '| Pre-checks | Code | No |',
-      '| Review | Agent | No |',
+      '| Review | Session | No |',
       '| Merge | Scheduler | No |',
       '',
       '### Pre-checks in code',
       '',
-      'These run before a review agent starts. A failure goes back to implement without a review.',
+      'These run before a review session starts. A failure goes back to implement without a review.',
       '',
       '- CI is green on the head commit.',
       '- The diff touches test files when it touches code.',
@@ -164,9 +172,12 @@ const devices: Device[] = [
         { id: 'claude', required: true, ok: true, version: '2.1.332' },
         { id: 'claude_login', required: true, ok: true },
         { id: 'sandbox', required: true, ok: true, version: 'seatbelt' },
+        { id: 'signing', required: true, ok: true, version: 'ssh-ed25519' },
         { id: 'mise', required: true, ok: true, version: '2026.12.0' },
         { id: 'container_runtime', required: false, ok: true, version: 'podman 5.6.1' },
       ],
+      // A made up key in the OpenSSH one line form. It belongs to nothing.
+      signing_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockMockMockMockMockMockMockMockMockMockMock1 argus-runner@studio',
     },
   },
   {
@@ -179,10 +190,12 @@ const devices: Device[] = [
         { id: 'claude', required: true, ok: true, version: '2.1.330' },
         { id: 'claude_login', required: true, ok: false, detail: 'Claude Code is not logged in. Run `claude` once on the device and log in.' },
         { id: 'sandbox', required: true, ok: true, version: 'bubblewrap 0.11.0' },
+        { id: 'signing', required: true, ok: false, detail: 'git could not sign a test commit with the key of this device.' },
         { id: 'mise', required: true, ok: true, version: '2026.11.4' },
         { id: 'container_runtime', required: false, ok: false, detail: 'Neither podman nor docker was found on the PATH.' },
         { id: 'disk_space', required: false, ok: true, version: '212 GB free' },
       ],
+      signing_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockMockMockMockMockMockMockMockMockMockMock2 argus-runner@mini-office',
     },
   },
   {
@@ -342,7 +355,7 @@ const items: Stored[] = [
   const question = items[2] as Stored
   audit(question.id, 25 * HOUR, 'start', 'implement starts on studio')
   makeRun(question, 'implement', 25 * HOUR - 2000, 'succeeded', { result: { summary: 'Stopped to ask the owner.', question: 'The imprint names two companies. Which one is the publisher of the new site?' } })
-  audit(question.id, 24.6 * HOUR, 'escalate', 'the agent asked the owner, a card opens')
+  audit(question.id, 24.6 * HOUR, 'escalate', 'the session asked the owner, a card opens')
 
   const ci = items[3] as Stored
   audit(ci.id, 4 * HOUR, 'start', 'implement starts on studio')
@@ -500,6 +513,8 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
   }
 
   if (!path.startsWith('/api/v1/')) return fail(404, `no route ${method} ${path}`)
+  // The one route under /api/v1 that needs no session.
+  if (path === '/api/v1/config' && method === 'GET') return ok({ default_locale: defaultLocale })
   if (!loggedIn) return fail(401, 'not logged in')
   if (method !== 'GET' && method !== 'HEAD' && !csrf) return fail(403, 'the header X-Argus-CSRF is missing')
 

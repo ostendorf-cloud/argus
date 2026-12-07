@@ -1,5 +1,14 @@
 import { createRouter, createWebHistory, type RouteRecordRaw, type RouterHistory } from 'vue-router'
-import { isLocale, locales, preferredLocale, setLocale, t, type MessageKey } from './i18n'
+import {
+  canonicalLocale,
+  isLocale,
+  locales,
+  looksLikeLocale,
+  preferredLocale,
+  setLocale,
+  t,
+  type MessageKey,
+} from './i18n'
 import ConceptView from './views/ConceptView.vue'
 import DecisionsView from './views/DecisionsView.vue'
 import DevicesView from './views/DevicesView.vue'
@@ -17,7 +26,7 @@ declare module 'vue-router' {
   }
 }
 
-// Every route lives under its language: /en/inbox, /de/inbox.
+// Every route lives under its locale: /en-US/inbox, /de-DE/inbox.
 const localePattern = locales.map((entry) => entry.code).join('|')
 
 const pages: RouteRecordRaw[] = [
@@ -61,21 +70,32 @@ const pages: RouteRecordRaw[] = [
 
 export const routes: RouteRecordRaw[] = [
   { path: `/:locale(${localePattern})`, children: pages },
-  // A path without a language, such as /inbox from a push notification or /work/42 from
-  // a link of the server: the same path under the language of the owner.
-  {
-    path: '/:pathMatch(.*)*',
-    redirect: (to) => ({
-      path: `/${preferredLocale()}${to.path === '/' ? '/inbox' : to.path}`,
-      query: to.query,
-      hash: to.hash,
-    }),
-  },
+  // Everything that does not start with a locale exactly as the app writes it.
+  { path: '/:pathMatch(.*)*', redirect: (to) => ({ path: canonicalPath(to.path), query: to.query, hash: to.hash }) },
 ]
+
+/**
+ * The same page under a canonical locale. The order is: the locale the path names when
+ * the app has it, else the stored choice, else the languages of the browser, else the
+ * default of the server.
+ *
+ * A first segment that names a locale in another spelling is replaced: /de, /de-de,
+ * /de_DE and /de-AT all become /de-DE. One that names a language the app does not have,
+ * such as /fr-FR, is dropped. A path without a locale, such as /inbox from a push
+ * notification or /work/42 from a link of the server, is kept as it is. In both cases
+ * the locale of the owner goes in front.
+ */
+export function canonicalPath(path: string): string {
+  const segments = path.split('/').filter((segment) => segment !== '')
+  const named = canonicalLocale(segments[0])
+  const rest = named || looksLikeLocale(segments[0]) ? segments.slice(1) : segments
+  return `/${named ?? preferredLocale()}/${rest.length > 0 ? rest.join('/') : 'inbox'}`
+}
 
 /** The history is a parameter so that a test can run the real routes in memory. */
 export function createAppRouter(history: RouterHistory = createWebHistory()) {
-  const router = createRouter({ history, routes })
+  // Case matters: /de-de is not a route but a spelling that redirects to /de-DE.
+  const router = createRouter({ history, routes, sensitive: true })
   // Before the view renders, so its first paint is in the language of the path.
   router.beforeEach((to) => {
     if (isLocale(to.params.locale)) setLocale(to.params.locale)

@@ -1,12 +1,14 @@
 // Deutsch. Du-Form, und ein deutsches Wort, wo es ein übliches gibt.
 // Fachbegriffe, die auch im Deutschen so heißen, bleiben: Repository, Pull Request,
 // Token, Commit, Branch, Runner.
-import type { LocaleModule } from '../index'
+//
+// Der Typ kommt aus en-US: Fehlt hier ein Schlüssel oder ist einer zu viel, schlägt die
+// Typprüfung fehl.
+import type { MessageSchema } from '../index'
 
-const locale: LocaleModule = {
-  code: 'de',
-  name: 'Deutsch',
-  messages: {
+// Die Datei ist ein einziges "export default { ... }": So kann der Build die Texte
+// vorab kompilieren.
+export default {
     // Navigation und Namen der Ansichten
     'nav.login': 'Anmelden',
     'nav.inbox': 'Posteingang',
@@ -65,6 +67,12 @@ const locale: LocaleModule = {
       'Solange die Pause an ist, startet in keinem Repository ein neuer Schritt. Karten kannst du weiter beantworten und Aufgaben weiter anlegen. Ein Hinweis oben auf jeder Seite zeigt, dass die Pause an ist.',
     'settings.pauseNarrower':
       'Wenn du weniger anhalten willst: Pausiere ein einzelnes Repository unter Repositorys oder eine einzelne Aufgabe auf ihrer Seite.',
+    'settings.identityTitle': 'Commit-Identität',
+    'settings.identityText':
+      'Sie wird auf dem Server mit ARGUS_GIT_AUTHOR_NAME und ARGUS_GIT_AUTHOR_EMAIL festgelegt. Jeder Commit von Argus trägt sie als Autor und Committer, mit einem Sign-off.',
+    'settings.identityName': 'Name',
+    'settings.identityEmail': 'E-Mail',
+    'settings.identityMissing': 'Nicht festgelegt',
     'settings.notifications': 'Benachrichtigungen',
     'settings.notificationsText':
       'Eine Push-Benachrichtigung meldet dir, wenn eine Karte aufgeht. Sie gilt je Browser. Schalte sie also auf jedem Gerät an, das sich melden soll.',
@@ -170,7 +178,7 @@ const locale: LocaleModule = {
     'workForm.priority': 'Priorität',
     'workForm.title': 'Titel',
     'workForm.plan': 'Plan',
-    'workForm.planHint': 'Markdown. Umsetzung und Review bekommen genau diesen Text.',
+    'workForm.planHint': 'Markdown. Die Sessions für Umsetzung und Review bekommen genau diesen Text.',
     'workForm.plannedPaths': 'Geplante Pfade',
     'workForm.plannedPathsHint': 'Einer je Zeile. Die Änderung muss innerhalb dieser Pfade bleiben.',
     'workForm.generatedPaths': 'Erzeugte Pfade',
@@ -299,6 +307,14 @@ const locale: LocaleModule = {
     'check.claude': 'Claude Code',
     'check.claude_login': 'Claude-Anmeldung',
     'check.sandbox': 'Sandbox',
+    'check.signing': 'Commit-Signatur',
+    'device.signingKey': 'Signaturschlüssel',
+    'device.signingCopy': 'Schlüssel kopieren',
+    'device.signingCopyFailed': 'Das Kopieren ist fehlgeschlagen. Markiere den Schlüssel und kopiere ihn von Hand.',
+    'device.signingUse': 'Der Runner signiert jeden Commit mit diesem Schlüssel.',
+    'device.signingRegister':
+      'Hinterlege ihn einmal bei GitHub unter Settings, „SSH and GPG keys“, „New SSH key“, mit dem Schlüsseltyp „Signing Key“, und zwar in dem Konto, dem die E-Mail-Adresse der Commits gehört.',
+    'device.signingWithout': 'Ohne ihn zeigt GitHub die Commits als nicht verifiziert an, und Argus führt sie nicht zusammen.',
     'check.mise': 'mise',
     'check.container_runtime': 'Container-Laufzeit',
 
@@ -316,7 +332,7 @@ const locale: LocaleModule = {
     'usage.cacheRead': 'Cache gelesen',
     'usage.cacheCreation': 'Cache geschrieben',
     'usage.runsLabel': 'Läufe',
-    'usage.sessionTime': 'Sitzungszeit',
+    'usage.sessionTime': 'Session-Zeit',
     'usage.totalsNote': 'Summen der letzten {days}. Die Kosten sind eine Schätzung, keine Rechnung.',
     'usage.tokensPerDay': 'Tokens je Tag',
     'usage.tokenKinds': 'Arten von Tokens',
@@ -361,24 +377,16 @@ const locale: LocaleModule = {
     'login.token': 'Zugangstoken',
     'login.submitToken': 'Mit Token anmelden',
     'login.noMethod': 'Der Server bietet keinen Weg zur Anmeldung an. Prüfe seine Konfiguration.',
-  },
-  plurals: {
-    'error.times': { one: '{count}-mal', other: '{count}-mal' },
-    'inbox.openCards': { one: '{count} offene Karte', other: '{count} offene Karten' },
-    'work.count': { one: '{count} Aufgabe', other: '{count} Aufgaben' },
-    'usage.tokens': { one: '{count} Token', other: '{count} Tokens' },
-    'usage.runs': { one: '{count} Lauf', other: '{count} Läufe' },
-    'usage.days': { one: '{count} Tag', other: '{count} Tage' },
-    'usage.contextIntro': {
-      one: 'Der letzte beendete Lauf.',
-      other: 'Die letzten {count} beendeten Läufe, der älteste links.',
-    },
-    'usage.contextOver': {
-      one: '{count} liegt über der Linie von {limit} Tokens.',
-      other: '{count} liegen über der Linie von {limit} Tokens.',
-    },
-    'device.cores': { one: '{count} Kern', other: '{count} Kerne' },
-  },
-}
 
-export default locale
+    // Gezählte Texte: eins | viele
+    'count.errorTimes': '{count}-mal | {count}-mal',
+    'count.openCards': '{count} offene Karte | {count} offene Karten',
+    'count.workItems': '{count} Aufgabe | {count} Aufgaben',
+    'count.tokens': '{count} Token | {count} Tokens',
+    'count.runs': '{count} Lauf | {count} Läufe',
+    'count.days': '{count} Tag | {count} Tage',
+    'count.contextIntro': 'Der letzte beendete Lauf. | Die letzten {count} beendeten Läufe, der älteste links.',
+    'count.contextOver':
+      '{count} liegt über der Linie von {limit} Tokens. | {count} liegen über der Linie von {limit} Tokens.',
+    'count.cores': '{count} Kern | {count} Kerne',
+} satisfies MessageSchema

@@ -8,6 +8,16 @@ imagePullSecrets: []
 # The frontend, /api, /auth and /runner must share this one origin, see ingress.
 publicURL: ""
 
+# The identity of every commit Argus makes: author, committer and sign-off. Both required.
+# The email must be a verified address of the GitHub account that holds the signing keys
+# of the devices.
+git:
+  authorName: ""
+  authorEmail: ""
+
+# The fallback locale of the web app, language and region. Empty means en-US.
+defaultLocale: ""
+
 # Login. Set the issuer and client id, and bind the single owner by subject or verified email.
 oidc:
   issuer: ""

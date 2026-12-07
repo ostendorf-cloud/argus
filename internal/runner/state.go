@@ -130,6 +130,9 @@ func Enrol(ctx context.Context, o EnrolOptions) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	// The signing key is kept across enrolments: it is registered at GitHub. A device that
+	// cannot create one still enrols, and its inventory says what is missing.
+	_, _ = EnsureSigningKey(ctx, o.Dir)
 	c := newClient(o.Server, "", nil)
 	var resp api.EnrolResponse
 	req := api.EnrolRequest{
@@ -137,7 +140,7 @@ func Enrol(ctx context.Context, o EnrolOptions) (Config, error) {
 		Name:      o.Name,
 		PublicKey: pub,
 		Slots:     o.Slots,
-		Inventory: CollectInventory(ctx, o.Version, o.ClaudePath),
+		Inventory: CollectInventory(ctx, o.Version, o.ClaudePath, o.Dir),
 	}
 	if err := c.post(ctx, "/runner/v1/enrol", req, &resp); err != nil {
 		return Config{}, fmt.Errorf("enrol: %w", err)

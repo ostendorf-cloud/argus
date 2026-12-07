@@ -7,16 +7,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/store"
 	"github.com/ostendorf-cloud/argus/internal/webpush"
 )
+
+// DefaultLocale is the locale of the web app when the configuration names none.
+const DefaultLocale = "en-US"
 
 // maxBody is the largest request body the server reads.
 const maxBody = 1 << 20
@@ -32,7 +38,8 @@ type GitHub interface {
 	CI(ctx context.Context, repo, sha string) (github.CIResult, error)
 	RerunFailed(ctx context.Context, repo, sha string) error
 	MarkReady(ctx context.Context, repo string, number int) error
-	Merge(ctx context.Context, repo string, number int, sha string) error
+	Commits(ctx context.Context, repo string, number int) ([]github.Commit, error)
+	Merge(ctx context.Context, repo string, number int, sha, title, message string) error
 }
 
 // Pusher sends one web push message. It returns webpush.ErrGone for a dead subscription.
@@ -64,6 +71,12 @@ type Config struct {
 	CIGrace time.Duration
 	// PushPublicKey is the VAPID public key, base64url without padding.
 	PushPublicKey string
+	// DefaultLocale is the locale the web app falls back to. It must pass ValidLocale.
+	// Empty means "en-US".
+	DefaultLocale string
+	// GitIdentity is the author and committer of every commit Argus makes and the name in
+	// its sign-off. It must pass ValidGitIdentity.
+	GitIdentity api.GitIdentity
 }
 
 // Deps are the collaborators of the server.
@@ -115,6 +128,9 @@ func New(cfg Config, d Deps) *Server {
 		d.Log = slog.Default()
 	}
 	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
+	if cfg.DefaultLocale == "" {
+		cfg.DefaultLocale = DefaultLocale
+	}
 	return &Server{cfg: cfg, store: d.Store, gh: d.GitHub, push: d.Push, auth: d.Auth, now: d.Now, log: d.Log,
 		greenSeen: map[string]string{}, failingSince: map[string]time.Time{}}
 }
@@ -132,6 +148,9 @@ func (s *Server) Handler() http.Handler {
 	s.ownerRoutes(owner)
 	owner.HandleFunc("/", notFound)
 	mux.Handle("/api/v1/", s.auth.Require(owner))
+	// The one route under /api/v1 without a session. Its pattern is more specific than the
+	// prefix above, so it wins for GET.
+	mux.HandleFunc("GET /api/v1/config", s.publicConfig)
 	mux.HandleFunc("/api/", notFound)
 
 	mux.HandleFunc("POST /runner/v1/enrol", s.enrol)
@@ -144,6 +163,29 @@ func (s *Server) Handler() http.Handler {
 	// The web app is its own image. The server answers nothing else.
 	mux.HandleFunc("/", notFound)
 	return http.MaxBytesHandler(mux, maxBody)
+}
+
+// localeTag is a language and a region in canonical case, such as "en-US".
+var localeTag = regexp.MustCompile(`^[a-z]{2,3}-[A-Z]{2}$`)
+
+// ValidLocale checks the default locale of the web app: a BCP 47 tag of a language and a
+// region in canonical case.
+func ValidLocale(tag string) error {
+	if localeTag.MatchString(tag) {
+		return nil
+	}
+	if regexp.MustCompile(`^[A-Za-z]{2,3}$`).MatchString(tag) {
+		// No region is guessed from the language: "en" could be en-US or en-GB.
+		return fmt.Errorf("the locale %q names no region, write language and region, for example \"de-DE\" or \"en-US\"", tag)
+	}
+	return fmt.Errorf("the locale %q is not a language and a region like \"en-US\"", tag)
+}
+
+// publicConfig answers what the web app needs before anyone is logged in.
+func (s *Server) publicConfig(w http.ResponseWriter, _ *http.Request) {
+	// The value changes with a deployment, so the browser asks again every time.
+	w.Header().Set("Cache-Control", "no-cache")
+	writeJSON(w, http.StatusOK, api.PublicConfig{DefaultLocale: s.cfg.DefaultLocale})
 }
 
 // ---- helpers ------------------------------------------------------------------------

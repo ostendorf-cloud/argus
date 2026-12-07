@@ -60,7 +60,7 @@ function onCreated(): void {
           {{ t('work.filterAll') }}
         </button>
       </div>
-      <p v-if="items" class="muted small num">{{ tn('work.count', items.length) }}</p>
+      <p v-if="items" class="muted small num">{{ tn('count.workItems', items.length) }}</p>
     </div>
 
     <SkeletonList v-if="items === null" :rows="6" :label="t('work.loading')" />
@@ -108,7 +108,7 @@ function onCreated(): void {
             <td
               :data-label="t('work.colCost')"
               class="right num nowrap"
-              :title="tn('usage.tokens', totalTokens(item.usage))"
+              :title="tn('count.tokens', totalTokens(item.usage))"
             >
               {{ formatCost(item.usage.estimated_cost_usd) }}
             </td>

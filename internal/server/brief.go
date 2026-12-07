@@ -105,7 +105,9 @@ func buildBrief(in briefInput) string {
 - Add or update tests for the behaviour you change.
 - Do not weaken, disable or bypass a linter, a test or a CI check.
 - Keep the change below %d changed lines, generated files not counted.
-- Commit all work locally with clear commit messages. Do not push: you have no GitHub credential and maybe no network.
+- Commit all work locally. Do not push: you have no GitHub credential and maybe no network.
+- Write each commit message as one conventional commit subject, plus a body when it helps.
+- Add no co-author line and no tool attribution line to a commit message.
 - To ask the owner, run `+"`argus ask \"<question>\"`"+` and stop working right after it.
 - When everything is committed, finish with `+"`argus report --summary \"<text>\"`"+`.
 `), in.MaxChangedLines))

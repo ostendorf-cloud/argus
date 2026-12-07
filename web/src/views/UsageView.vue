@@ -84,7 +84,7 @@ const totals = computed(() => {
 
 const tiles = computed(() => {
   const { usage, runs } = totals.value
-  const tokens = (value: number) => ({ text: formatTokens(value), title: tn('usage.tokens', value) })
+  const tokens = (value: number) => ({ text: formatTokens(value), title: tn('count.tokens', value) })
   return [
     { name: t('work.colCost'), text: formatCost(usage.estimated_cost_usd), title: t('usage.costNote') },
     { name: t('usage.allTokens'), ...tokens(totalTokens(usage)) },
@@ -103,7 +103,7 @@ const tokenDays = computed<BarItem[]>(() =>
     label: formatDayLabel(bucket.key),
     title: formatDay(bucket.key),
     values: tokenValues(bucket.usage),
-    note: tn('usage.runs', bucket.runs),
+    note: tn('count.runs', bucket.runs),
   })),
 )
 
@@ -113,7 +113,7 @@ const costDays = computed<BarItem[]>(() =>
     label: formatDayLabel(bucket.key),
     title: formatDay(bucket.key),
     values: [bucket.usage.estimated_cost_usd],
-    note: tn('usage.runs', bucket.runs),
+    note: tn('count.runs', bucket.runs),
   })),
 )
 
@@ -152,7 +152,7 @@ function ranking(
         metric.value === 'cost'
           ? formatCost(value(bucket))
           : t('usage.tokensCompact', { tokens: formatTokens(value(bucket)) }),
-      detail: tn('usage.runs', bucket.runs),
+      detail: tn('count.runs', bucket.runs),
       to: to?.(bucket),
     }))
 }
@@ -180,7 +180,7 @@ const byWorkItem = computed(() =>
           :key="range"
           type="button"
           :aria-pressed="days === range"
-          :aria-label="tn('usage.days', range)"
+          :aria-label="tn('count.days', range)"
           @click="days = range"
         >
           {{ t('usage.rangeShort', { days: range }) }}
@@ -209,7 +209,7 @@ const byWorkItem = computed(() =>
             <dd class="num" :title="tile.title || undefined">{{ tile.text }}</dd>
           </div>
         </dl>
-        <p class="muted small">{{ t('usage.totalsNote', { days: tn('usage.days', days) }) }}</p>
+        <p class="muted small">{{ t('usage.totalsNote', { days: tn('count.days', days) }) }}</p>
       </div>
 
       <div class="charts">
@@ -271,13 +271,13 @@ const byWorkItem = computed(() =>
         <section class="card stack" aria-labelledby="context-heading">
           <h2 id="context-heading">{{ t('usage.contextPerRun') }}</h2>
           <p class="muted small">
-            {{ tn('usage.contextIntro', contextRuns.length) }}
-            {{ tn('usage.contextOver', overLimit, { limit: formatInt(CONTEXT_LIMIT) }) }}
+            {{ tn('count.contextIntro', contextRuns.length) }}
+            {{ tn('count.contextOver', overLimit, { limit: formatInt(CONTEXT_LIMIT) }) }}
           </p>
           <BarChart
             :series="contextSeries"
             :items="contextRuns"
-            :format-value="(value: number) => tn('usage.tokens', value)"
+            :format-value="(value: number) => tn('count.tokens', value)"
             :format-tick="formatTokens"
             :limit="{ value: CONTEXT_LIMIT, label: formatInt(CONTEXT_LIMIT) }"
             :show-labels="false"

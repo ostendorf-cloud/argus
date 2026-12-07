@@ -1,3 +1,4 @@
+import vueI18n from '@intlify/unplugin-vue-i18n/vite'
 import vue from '@vitejs/plugin-vue'
 import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
@@ -23,7 +24,11 @@ function mockApi(): Plugin {
     name: 'argus-mock-api',
     apply: 'serve',
     async configureServer(server) {
-      const { handle } = await import('./mock/handler.ts')
+      const { handle, setMockDefaultLocale } = await import('./mock/handler.ts')
+      // ARGUS_MOCK_DEFAULT_LOCALE=de-DE pnpm dev:mock answers that as the default locale.
+      const wanted = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env
+        .ARGUS_MOCK_DEFAULT_LOCALE
+      if (wanted) setMockDefaultLocale(wanted)
       server.middlewares.use((request: unknown, response: unknown, next: () => void) => {
         const req = request as MockRequest
         const res = response as MockReply
@@ -60,7 +65,21 @@ function mockApi(): Plugin {
 const backend = 'http://localhost:8080'
 
 export default defineConfig(({ mode }) => ({
-  plugins: [vue(), ...(mode === 'mock' ? [mockApi()] : [])],
+  plugins: [
+    vue(),
+    // The locale files are compiled at build time and vue-i18n ships without its message
+    // compiler. Nothing is compiled in the browser, so the strict Content-Security-Policy
+    // of the image (script-src 'self', no eval) holds.
+    vueI18n({
+      include: [new URL('./src/i18n/locales/**', import.meta.url).pathname],
+      runtimeOnly: true,
+      dropMessageCompiler: true,
+      compositionOnly: true,
+      // A text with markup in it is a mistake here: texts are never rendered as HTML.
+      strictMessage: true,
+    }),
+    ...(mode === 'mock' ? [mockApi()] : []),
+  ],
   build: {
     outDir: 'dist',
     emptyOutDir: true,

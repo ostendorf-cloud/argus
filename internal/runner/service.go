@@ -194,7 +194,7 @@ func NewService(stateDir string, stdout io.Writer) (Service, error) {
 			if err := os.Setenv("PATH", path); err != nil {
 				return nil
 			}
-			return Doctor(context.Background(), "")
+			return Doctor(context.Background(), "", stateDir)
 		},
 	}, nil
 }

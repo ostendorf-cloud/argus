@@ -97,7 +97,7 @@ func TestEnrolCommand(t *testing.T) {
 	if code, _, stderr := invoke("argus-runner", "enrol", "--server", srv.URL, "--force"); code != 0 || got.Token != "env-tok" {
 		t.Fatalf("enrol with the token in the environment: code %d, stderr %q, token %q", code, stderr, got.Token)
 	}
-	if len(got.Inventory.Checks) != 6 {
+	if len(got.Inventory.Checks) != 7 {
 		t.Fatalf("inventory checks = %+v", got.Inventory.Checks)
 	}
 
@@ -131,6 +131,41 @@ func TestEnrolCommand(t *testing.T) {
 	}
 	if code, _, stderr := invoke("argus-runner", "service", "restart"); code != 1 || !strings.Contains(stderr, "install, uninstall or status") {
 		t.Fatalf("unknown service command: code %d, stderr %q", code, stderr)
+	}
+}
+
+func TestSigningKeyCommand(t *testing.T) {
+	// The key is a file in the state directory. No home directory and no agent take part.
+	state := filepath.Join(t.TempDir(), "argus")
+	home := t.TempDir()
+	t.Setenv("ARGUS_HOME", state)
+	t.Setenv("HOME", home)
+	t.Setenv("SSH_AUTH_SOCK", "")
+
+	code, first, stderr := invoke("argus-runner", "signing-key")
+	if code != 0 || !strings.Contains(first, "\nssh-ed25519 AAAA") || !strings.Contains(first, "SSH and GPG keys") || !strings.Contains(first, "signing") {
+		t.Fatalf("signing-key: code %d, stdout %q, stderr %q", code, first, stderr)
+	}
+	if strings.Contains(first, "PRIVATE") {
+		t.Fatal("the private key was printed")
+	}
+	fi, err := os.Stat(filepath.Join(state, "signing_key"))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("private key: %v, %v", fi, err)
+	}
+	// The key stays the same: it is registered at GitHub.
+	if code, second, _ := invoke("argus-runner", "signing-key"); code != 0 || second != first {
+		t.Fatalf("second call: code %d, stdout %q, want %q", code, second, first)
+	}
+	if left, _ := os.ReadDir(home); len(left) != 0 {
+		t.Fatalf("the home directory was written to: %v", left)
+	}
+
+	// Without ssh-keygen the command says what to install.
+	t.Setenv("ARGUS_HOME", filepath.Join(t.TempDir(), "other"))
+	t.Setenv("PATH", t.TempDir())
+	if code, _, stderr := invoke("argus-runner", "signing-key"); code != 1 || !strings.Contains(stderr, "OpenSSH") {
+		t.Fatalf("without ssh-keygen: code %d, stderr %q", code, stderr)
 	}
 }
 

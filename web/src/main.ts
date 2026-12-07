@@ -1,7 +1,8 @@
 import { createApp } from 'vue'
 import App from './App.vue'
 import { onUnauthorized } from './api/client'
-import { lp } from './i18n'
+import { i18n, lp } from './i18n'
+import { loadPublicConfig } from './lib/config'
 import { registerServiceWorker } from './lib/push'
 import { loadTheme } from './lib/theme'
 import { createAppRouter } from './router'
@@ -13,7 +14,7 @@ loadTheme()
 
 const router = createAppRouter()
 
-// Any 401 of the API leads to the login, in the language of the page.
+// Any 401 of the API leads to the login, in the locale of the page.
 onUnauthorized(() => {
   resetSession()
   if (router.currentRoute.value.name !== 'login') void router.replace(lp('/login'))
@@ -24,6 +25,12 @@ app.config.errorHandler = (cause) => {
   console.error(cause)
   reportError(cause)
 }
+app.use(i18n)
+
+// The router starts its first navigation when it is installed. A path without a locale
+// needs the default of the server by then, so the configuration comes first. It cannot
+// hold the start up for long and it cannot fail.
+await loadPublicConfig()
 app.use(router)
 app.mount('#app')
 

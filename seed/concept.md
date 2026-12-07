@@ -367,6 +367,18 @@ Step 1 starts after the first real run of the static pipeline.
 5. Backup and restore of the database, because knowledge lives only in Argus.
 6. The claims Argus trusts from Keycloak and how the single owner account is bound.
 
+## Glossary
+
+Fixed by the owner on 2026-12-07. Code, texts and documentation use these words in this sense only.
+
+| Word | Meaning |
+|---|---|
+| Runner | The Argus service on a device. It fetches jobs, starts sessions and pushes their work. |
+| Session | One run of the AI CLI, for example one `claude` process. One step is one session. |
+| Agent | A subagent inside a session. Argus does not start agents itself. |
+
+Older parts of this document still say "agent" where they mean a session, for example in the pipeline table and in "Agent CLI". They are read in the sense above and get reworded with the documentation.
+
 ## Terms
 
 The owner runs the unmodified `claude` binary under their own subscription login on their own devices.

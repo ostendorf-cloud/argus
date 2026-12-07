@@ -1,8 +1,12 @@
-// English. This file defines the keys: every other language is typed against it.
-// Texts the server sends, such as error messages, card questions and audit reasons, are
-// data and are not in here.
+// English (United States). This file is the schema: every other locale is typed against
+// it. Texts the server sends, such as error messages, card questions and audit reasons,
+// are data and are not in here.
+//
+// The texts are vue-i18n messages: {name} is a placeholder, and a key under "count." holds
+// its plural forms separated by " | ", in the order of the plural categories of the
+// language. The build compiles them, so the file is one plain object and nothing else.
 
-const messages = {
+export default {
   // Navigation and names of the views
   'nav.login': 'Log in',
   'nav.inbox': 'Inbox',
@@ -61,6 +65,12 @@ const messages = {
     'While the pause is on, the scheduler starts no new step in any repository. You can still answer cards and add work. A banner at the top of every page shows that the pause is on.',
   'settings.pauseNarrower':
     'To hold back less, pause one repository under Repositories or one work item on its page.',
+  'settings.identityTitle': 'Commit identity',
+  'settings.identityText':
+    'It is configured on the server with ARGUS_GIT_AUTHOR_NAME and ARGUS_GIT_AUTHOR_EMAIL. Every commit Argus makes carries it as author and committer, with a sign-off.',
+  'settings.identityName': 'Name',
+  'settings.identityEmail': 'Email',
+  'settings.identityMissing': 'Not configured',
   'settings.notifications': 'Notifications',
   'settings.notificationsText':
     'A push notification tells you when a card opens. It is set per browser, so switch it on on every device that should ring.',
@@ -165,7 +175,7 @@ const messages = {
   'workForm.priority': 'Priority',
   'workForm.title': 'Title',
   'workForm.plan': 'Plan',
-  'workForm.planHint': 'Markdown. The implementer and the reviewer get exactly this text.',
+  'workForm.planHint': 'Markdown. The sessions that implement and review get exactly this text.',
   'workForm.plannedPaths': 'Planned paths',
   'workForm.plannedPathsHint': 'One per line. The diff has to stay inside these paths.',
   'workForm.generatedPaths': 'Generated paths',
@@ -293,6 +303,14 @@ const messages = {
   'check.claude': 'Claude Code',
   'check.claude_login': 'Claude login',
   'check.sandbox': 'Sandbox',
+  'check.signing': 'Commit signing',
+  'device.signingKey': 'Signing key',
+  'device.signingCopy': 'Copy key',
+  'device.signingCopyFailed': 'Copying failed. Select the key and copy it by hand.',
+  'device.signingUse': 'The runner signs every commit with this key.',
+  'device.signingRegister':
+    'Register it once at GitHub under Settings, "SSH and GPG keys", "New SSH key", with the key type "Signing Key", on the account that owns the commit email.',
+  'device.signingWithout': 'Without it GitHub shows the commits as unverified, and Argus will not merge them.',
   'check.mise': 'mise',
   'check.container_runtime': 'Container runtime',
 
@@ -355,24 +373,16 @@ const messages = {
   'login.token': 'Access token',
   'login.submitToken': 'Log in with token',
   'login.noMethod': 'The server offers no way to log in. Check its configuration.',
-}
 
-const plurals = {
-  'error.times': { one: '{count} time', other: '{count} times' },
-  'inbox.openCards': { one: '{count} open card', other: '{count} open cards' },
-  'work.count': { one: '{count} work item', other: '{count} work items' },
-  'usage.tokens': { one: '{count} token', other: '{count} tokens' },
-  'usage.runs': { one: '{count} run', other: '{count} runs' },
-  'usage.days': { one: '{count} day', other: '{count} days' },
-  'usage.contextIntro': {
-    one: 'The last finished run.',
-    other: 'The last {count} finished runs, oldest on the left.',
-  },
-  'usage.contextOver': {
-    one: '{count} is over the line of {limit} tokens.',
-    other: '{count} are over the line of {limit} tokens.',
-  },
-  'device.cores': { one: '{count} core', other: '{count} cores' },
+  // Counted texts: one | other
+  'count.errorTimes': '{count} time | {count} times',
+  'count.openCards': '{count} open card | {count} open cards',
+  'count.workItems': '{count} work item | {count} work items',
+  'count.tokens': '{count} token | {count} tokens',
+  'count.runs': '{count} run | {count} runs',
+  'count.days': '{count} day | {count} days',
+  'count.contextIntro': 'The last finished run. | The last {count} finished runs, oldest on the left.',
+  'count.contextOver':
+    '{count} is over the line of {limit} tokens. | {count} are over the line of {limit} tokens.',
+  'count.cores': '{count} core | {count} cores',
 }
-
-export default { code: 'en', name: 'English', messages, plurals }

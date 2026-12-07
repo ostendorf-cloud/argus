@@ -604,7 +604,8 @@ func TestMerge(t *testing.T) {
 	for _, tc := range cases {
 		mux.HandleFunc(fmt.Sprintf("PUT /repos/octo/widget/pulls/%d/merge", tc.number), func(w http.ResponseWriter, r *http.Request) {
 			body := readJSON(t, r)
-			if body["merge_method"] != "squash" || body["sha"] != "headsha" || len(body) != 2 {
+			if body["merge_method"] != "squash" || body["sha"] != "headsha" || body["commit_title"] != "Title (#7)" ||
+				body["commit_message"] != "Body\n\nSigned-off-by: A <a@example.com>" || len(body) != 4 {
 				t.Errorf("merge body = %v", body)
 			}
 			writeJSON(t, w, tc.status, tc.body)
@@ -613,7 +614,7 @@ func TestMerge(t *testing.T) {
 	c := tokenClient(t, mux)
 	for _, tc := range cases {
 		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
-			err := c.Merge(context.Background(), testRepo, tc.number, "headsha")
+			err := c.Merge(context.Background(), testRepo, tc.number, "headsha", "Title (#7)", "Body\n\nSigned-off-by: A <a@example.com>")
 			if tc.ok != (err == nil) {
 				t.Fatalf("error = %v, want ok %v", err, tc.ok)
 			}
@@ -628,8 +629,77 @@ func TestMerge(t *testing.T) {
 			}
 		})
 	}
-	if err := c.Merge(context.Background(), testRepo, 200, ""); err == nil {
-		t.Error("Merge without a sha succeeded")
+	// Without a title or a message GitHub would write the squash commit itself.
+	for _, args := range [][3]string{{"", "T", "M"}, {"headsha", "", "M"}, {"headsha", "T", ""}} {
+		if err := c.Merge(context.Background(), testRepo, 200, args[0], args[1], args[2]); err == nil {
+			t.Errorf("Merge(%q, %q, %q) succeeded", args[0], args[1], args[2])
+		}
+	}
+}
+
+func TestCommits(t *testing.T) {
+	commit := func(i int, verified bool, reason string) map[string]any {
+		return map[string]any{"sha": fmt.Sprintf("sha%03d", i), "commit": map[string]any{
+			"message":      fmt.Sprintf("feat: change %d\n\nSigned-off-by: A <a@example.com>", i),
+			"author":       map[string]any{"name": "A", "email": "a@example.com"},
+			"committer":    map[string]any{"name": "C", "email": "c@example.com"},
+			"verification": map[string]any{"verified": verified, "reason": reason, "signature": nil, "payload": nil},
+		}}
+	}
+	pages := map[int][][]map[string]any{1: {{commit(1, true, "valid"), commit(2, false, "unsigned"), commit(3, false, "gpgverify_unavailable")}}}
+	// 150 commits come in two pages, 250 are more than GitHub lists.
+	for number, total := range map[int]int{2: 150, 3: 250} {
+		var all []map[string]any
+		for i := range total {
+			all = append(all, commit(i, true, "valid"))
+		}
+		for len(all) > 0 {
+			n := min(len(all), 100)
+			pages[number] = append(pages[number], all[:n])
+			all = all[n:]
+		}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/octo/widget/pulls/{n}/commits", func(w http.ResponseWriter, r *http.Request) {
+		number, _ := strconv.Atoi(r.PathValue("n"))
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if r.URL.Query().Get("per_page") != "100" || page < 1 {
+			t.Errorf("query = %s", r.URL.RawQuery)
+		}
+		list, ok := pages[number]
+		switch {
+		case !ok:
+			writeJSON(t, w, 404, map[string]any{"message": "Not Found"})
+		case page > len(list):
+			writeJSON(t, w, 200, []any{})
+		default:
+			writeJSON(t, w, 200, list[page-1])
+		}
+	})
+	c := tokenClient(t, mux)
+	ctx := context.Background()
+
+	got, err := c.Commits(ctx, testRepo, 1)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("Commits = %+v, %v", got, err)
+	}
+	want := Commit{SHA: "sha002", Message: "feat: change 2\n\nSigned-off-by: A <a@example.com>", AuthorName: "A",
+		AuthorEmail: "a@example.com", CommitterName: "C", CommitterEmail: "c@example.com", Reason: "unsigned"}
+	if got[1] != want || !got[0].Verified || got[0].Reason != "valid" {
+		t.Errorf("commits = %+v", got)
+	}
+	// Only a failure of the verification service leaves the result open.
+	if got[0].VerificationPending() || got[1].VerificationPending() || !got[2].VerificationPending() {
+		t.Errorf("pending = %v %v %v, want false false true", got[0].VerificationPending(), got[1].VerificationPending(), got[2].VerificationPending())
+	}
+	if got, err := c.Commits(ctx, testRepo, 2); err != nil || len(got) != 150 || got[149].SHA != "sha149" {
+		t.Errorf("two pages: %d commits, %v", len(got), err)
+	}
+	if _, err := c.Commits(ctx, testRepo, 3); !errors.Is(err, ErrTooManyCommits) {
+		t.Errorf("250 commits: error = %v, want ErrTooManyCommits", err)
+	}
+	if _, err := c.Commits(ctx, testRepo, 9); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown pull request: error = %v, want ErrNotFound", err)
 	}
 }
 

@@ -20,9 +20,12 @@
 //	    Starts the failed jobs of every failed workflow run of the commit again.
 //	MarkReady(ctx, repo, number) error
 //	    Turns a draft pull request into a ready one. A pull request that is ready already is no error.
-//	Merge(ctx, repo, number, sha) error
-//	    Squash merges when the head still is sha. ErrMergeBlocked when GitHub refuses the
-//	    merge for a reason a new commit can fix: a conflict, a moved head, a failed rule.
+//	Commits(ctx, repo, number) ([]Commit, error)
+//	    The commits of the pull request with author, committer and signature verification.
+//	Merge(ctx, repo, number, sha, title, message) error
+//	    Squash merges when the head still is sha, with title and message as the squash
+//	    commit. ErrMergeBlocked when GitHub refuses the merge for a reason a new commit can
+//	    fix: a conflict, a moved head, a failed rule.
 package github
 
 import (
@@ -49,7 +52,9 @@ type Token struct {
 
 // PR is a pull request.
 type PR struct {
-	Number  int
+	Number int
+	// Title is the subject of the squash commit GitHub would write by default.
+	Title   string
 	NodeID  string
 	URL     string
 	HeadSHA string
@@ -85,6 +90,29 @@ type CIResult struct {
 	// into the audit log and the rework brief.
 	Summary string
 }
+
+// Commit is one commit of a pull request.
+type Commit struct {
+	SHA     string
+	Message string
+	// Author and committer as git recorded them.
+	AuthorName, AuthorEmail       string
+	CommitterName, CommitterEmail string
+	// Verified is true when GitHub considers the signature of the commit valid.
+	Verified bool
+	// Reason is GitHub's reason for Verified: "valid", "unsigned", "unknown_key",
+	// "unverified_email" and so on.
+	Reason string
+}
+
+// VerificationPending reports whether GitHub could not check the signature yet: its
+// verification service failed or was unavailable. The result is unknown then, not bad.
+func (c Commit) VerificationPending() bool {
+	return !c.Verified && (c.Reason == "gpgverify_error" || c.Reason == "gpgverify_unavailable")
+}
+
+// ErrTooManyCommits means the pull request has more commits than GitHub lists.
+var ErrTooManyCommits = errors.New("pull request has too many commits to list")
 
 // ErrMergeBlocked means GitHub refused the merge and a new commit can fix it.
 var ErrMergeBlocked = errors.New("merge blocked")

@@ -35,6 +35,9 @@ const usage = `usage:
       Checks what the device needs: git, claude and its login, the sandbox, mise, containers.
   argus-runner service install|uninstall|status [--no-start]
       Runs the runner at every login: a launchd agent on macOS, a systemd user unit on Linux.
+  argus-runner signing-key
+      Prints the public key the runner signs commits with, and creates the key when missing.
+      Register it at GitHub as a signing key.
   argus-runner version
   argus-runner agent ask|report ...
       The agent CLI of a session, also reachable as ` + "`argus`" + `.
@@ -70,6 +73,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = doctor(ctx, stdout)
 	case "service":
 		err = service(args[1:], stdout)
+	case "signing-key":
+		err = signingKey(ctx, stdout)
 	case "version":
 		_, _ = fmt.Fprintln(stdout, version)
 	default:
@@ -112,7 +117,31 @@ func enrol(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	_, _ = fmt.Fprintf(stdout, "Enrolled as device %s with %d slots. State is in %s.\n", cfg.DeviceID, cfg.Slots, dir)
 	_, _ = fmt.Fprintln(stdout, "Start the runner now with `argus-runner run`, or at every login with `argus-runner service install`.")
+	// The key was created by the enrolment. Without ssh-keygen there is none, and doctor
+	// says so.
+	if pub, err := runner.SigningKey(dir); err == nil {
+		printSigningKey(stdout, pub)
+	}
 	return nil
+}
+
+// signingKey creates the signing key of the device when it is missing and prints the
+// public key with where to register it.
+func signingKey(ctx context.Context, stdout io.Writer) error {
+	dir, err := runner.StateDir()
+	if err != nil {
+		return err
+	}
+	pub, err := runner.EnsureSigningKey(ctx, dir)
+	if err != nil {
+		return err
+	}
+	printSigningKey(stdout, pub)
+	return nil
+}
+
+func printSigningKey(w io.Writer, pub string) {
+	_, _ = fmt.Fprintf(w, "\nThe runner signs its commits with this key:\n\n%s\n\n%s\n", pub, runner.SigningKeyHint)
 }
 
 func serve(ctx context.Context, args []string, stderr io.Writer) error {
@@ -129,8 +158,13 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("%w. Enrol it first with `argus-runner enrol`", err)
 	}
+	// A device enrolled before the runner signed commits gets its key here. A failure shows
+	// in the signing check.
+	if _, err := runner.EnsureSigningKey(ctx, dir); err != nil {
+		_, _ = fmt.Fprintln(stderr, "argus-runner: no signing key:", err)
+	}
 	if !*skipChecks {
-		checks := runner.Doctor(ctx, "")
+		checks := runner.Doctor(ctx, "", dir)
 		if len(runner.RequiredFailures(checks)) > 0 {
 			printChecks(stderr, checks)
 			return errors.New("a required check failed, so sessions would fail too. Fix it, or start with --skip-checks")
@@ -151,7 +185,11 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 
 // doctor prints what the device has and fails when a required check fails.
 func doctor(ctx context.Context, stdout io.Writer) error {
-	inv := runner.CollectInventory(ctx, version, "")
+	dir, err := runner.StateDir()
+	if err != nil {
+		return err
+	}
+	inv := runner.CollectInventory(ctx, version, "", dir)
 	_, _ = fmt.Fprintf(stdout, "argus-runner %s on %s/%s, %d CPU cores\n\n", inv.RunnerVersion, inv.OS, inv.Arch, inv.CPUCores)
 	printChecks(stdout, inv.Checks)
 	if failed := runner.RequiredFailures(inv.Checks); len(failed) > 0 {

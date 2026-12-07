@@ -73,8 +73,11 @@ type gitCall struct {
 	token string
 	// local allows the file transport and nothing else: a fetch between cache and clone.
 	local bool
-	// fsck checks fetched objects. Set for objects a session wrote.
-	fsck bool
+	// config holds more settings for this one call, as "key=value". env holds more
+	// environment, as "NAME=value". stdin is the standard input of the command.
+	config []string
+	env    []string
+	stdin  string
 }
 
 // git runs one git command and returns its trimmed standard output.
@@ -82,8 +85,8 @@ func (r *Runner) git(ctx context.Context, c gitCall, args ...string) (string, er
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	full := append([]string{}, gitHardening...)
-	if c.fsck {
-		full = append(full, "-c", "fetch.fsckObjects=true")
+	for _, kv := range c.config {
+		full = append(full, "-c", kv)
 	}
 	cmd := exec.CommandContext(ctx, r.opts.GitPath, append(full, args...)...)
 	cmd.Dir = r.opts.Dir
@@ -97,6 +100,8 @@ func (r *Runner) git(ctx context.Context, c gitCall, args ...string) (string, er
 		"GIT_ATTR_NOSYSTEM=1",
 		"GIT_ASKPASS=",
 		"SSH_ASKPASS=",
+		// Signing uses the key file of the device, never an agent of the user.
+		"SSH_AUTH_SOCK=",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_OPTIONAL_LOCKS=0",
 		"GIT_NO_LAZY_FETCH=1",
@@ -118,6 +123,10 @@ func (r *Runner) git(ctx context.Context, c gitCall, args ...string) (string, er
 			"GIT_CONFIG_KEY_0="+headerKey,
 			"GIT_CONFIG_VALUE_0=AUTHORIZATION: basic "+basicAuth(c.token),
 		)
+	}
+	cmd.Env = append(cmd.Env, c.env...)
+	if c.stdin != "" {
+		cmd.Stdin = strings.NewReader(c.stdin)
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -292,7 +301,7 @@ func (r *Runner) collect(ctx context.Context, job api.Job) (string, error) {
 	lock.Lock()
 	defer lock.Unlock()
 	ref := runRef(job.RunID)
-	if _, err := r.git(ctx, gitCall{dir: cache, local: true, fsck: true},
+	if _, err := r.git(ctx, gitCall{dir: cache, local: true, config: []string{"fetch.fsckObjects=true"}},
 		"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", r.workPath(job.RunID), "+HEAD:"+ref); err != nil {
 		return "", err
 	}

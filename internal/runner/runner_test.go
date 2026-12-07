@@ -32,6 +32,9 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// testIdentity is the git identity the fake server configures for every job.
+var testIdentity = api.GitIdentity{Name: "Owner Name", Email: "owner@example.com"}
+
 const (
 	jobToken   = "job-token-1234567890"
 	freshToken = "fresh-token-0987654321"
@@ -111,6 +114,33 @@ case "$mode" in
     # Tries to make the runner report a file of the device as its question.
     echo "device secret" > "$FAKE_DIR/secret"
     ln -s "$FAKE_DIR/secret" "$ARGUS_OUT/question.md" ;;
+  attribution)
+    # Two commits as an agent would leave them: a foreign author, a co-author trailer, a
+    # generated-with line, no sign-off of the owner.
+    echo one >> file.txt
+    git add -A
+    GIT_AUTHOR_DATE="1000000000 +0700" git commit -q --author "Some Model <model@example.com>" -m "feat: first change
+
+The body stays as it is.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Some Model <model@example.com>" || exit 8
+    echo two >> file.txt
+    GIT_AUTHOR_DATE="1100000000 -0300" git commit -q -a -m "fix: second change
+
+Refs: #12
+Signed-off-by: Other Person <other@example.com>
+co-authored-by: Another Model <another@example.com>
+Generated with Claude Code" || exit 8 ;;
+  merge)
+    echo main-side >> file.txt
+    git add -A && git commit -q -m "feat: change" || exit 8
+    git checkout -q -b side HEAD~1
+    echo side > side.txt
+    git add -A && git commit -q -m "feat: side" || exit 8
+    git checkout -q argus/wi-1
+    git merge -q --no-ff -m "Merge branch 'side'" side || exit 8 ;;
   hostile-loop)
     # Keeps rewriting everything in its own clone while another run finishes.
     i=0
@@ -347,6 +377,11 @@ func newEnv(t *testing.T, mode string) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The device key signs the commits. No agent of the user takes part.
+	t.Setenv("SSH_AUTH_SOCK", "")
+	if _, err := EnsureSigningKey(context.Background(), e.state); err != nil {
+		t.Fatal(err)
+	}
 	e.runner.passEnv = []string{"FAKE_DIR", "FAKE_MODE", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"}
 	// What a device may hold and no session may see.
 	for _, name := range []string{"GH_TOKEN", "SSH_AUTH_SOCK", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "AWS_SECRET_ACCESS_KEY", "MISE_GITHUB_TOKEN"} {
@@ -371,6 +406,7 @@ func (e *env) job(step string) api.Job {
 		BaseBranch:   "main",
 		Branch:       "argus/wi-1",
 		Prompt:       "- do the work\n",
+		Identity:     testIdentity,
 		Model:        "sonnet",
 		LeaseSeconds: 1,
 		Git:          api.GitToken{Token: jobToken},
@@ -527,7 +563,7 @@ func TestImplementPushesBranch(t *testing.T) {
 		t.Fatalf("usage = %+v, context = %d", fin.Usage, fin.ContextTokens)
 	}
 	// The commit is Argus' and never holds the output directory.
-	if author := gitCmd(t, e.remote, "log", "-1", "--format=%an <%ae> %cn <%ce>", fin.HeadSHA); author != "Argus <argus@users.noreply.github.com> Argus <argus@users.noreply.github.com>" {
+	if author := gitCmd(t, e.remote, "log", "-1", "--format=%an <%ae> %cn <%ce>", fin.HeadSHA); author != "Owner Name <owner@example.com> Owner Name <owner@example.com>" {
 		t.Fatalf("author = %q", author)
 	}
 	if files := gitCmd(t, e.remote, "ls-tree", "-r", "--name-only", fin.HeadSHA); files != "README.md\nfile.txt" {
@@ -540,16 +576,17 @@ func TestImplementPushesBranch(t *testing.T) {
 	}
 	args := e.read(filepath.Join(e.fakeDir, "args"))
 	repos, keyPath, configPath := filepath.Join(e.state, "repos"), filepath.Join(e.state, keyFile), filepath.Join(e.state, configFile)
-	wantSettings := `{"permissions":{"deny":["Bash(git push *)","Read(/` + repos + `/**)","Read(/` + keyPath + `)","Read(/` + configPath + `)"]},` +
+	signingPath := filepath.Join(e.state, signingKeyFile)
+	wantSettings := `{"permissions":{"deny":["Bash(git push *)","Read(/` + repos + `/**)","Read(/` + keyPath + `)","Read(/` + configPath + `)","Read(/` + signingPath + `)"]},` +
 		`"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,` +
-		`"filesystem":{"denyRead":["` + repos + `","` + keyPath + `","` + configPath + `"]}}}`
+		`"filesystem":{"denyRead":["` + repos + `","` + keyPath + `","` + configPath + `","` + signingPath + `"]}}}`
 	for _, want := range []string{"--settings\n" + wantSettings, "--permission-mode\nacceptEdits", "--model\nsonnet"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("session arguments lack %q:\n%s", want, args)
 		}
 	}
 	sessionEnv := e.read(filepath.Join(e.fakeDir, "env"))
-	for _, want := range []string{"ARGUS_OUT=" + filepath.Join(e.state, "work", "run-implement", ".argus"), "GIT_AUTHOR_NAME=Argus",
+	for _, want := range []string{"ARGUS_OUT=" + filepath.Join(e.state, "work", "run-implement", ".argus"), "GIT_AUTHOR_NAME=Owner Name", "GIT_COMMITTER_EMAIL=owner@example.com",
 		"PATH=" + filepath.Join(e.state, "bin") + ":", "HOME=" + os.Getenv("HOME"), "MISE_ENV=argus-test", "GIT_CONFIG_KEY_0=commit.gpgsign"} {
 		if !strings.Contains(sessionEnv, want) {
 			t.Fatalf("session environment lacks %q", want)
@@ -983,6 +1020,203 @@ func TestFinishRetries(t *testing.T) {
 	fin := e.runJob(e.job(stepImplement))
 	if s := e.server.snapshot(); len(s.finishes) != 3 || fin.Outcome != api.OutcomeAsked {
 		t.Fatalf("finish calls = %d, finish = %+v", len(s.finishes), fin)
+	}
+}
+
+// verifyCommit checks the signature of a pushed commit against the key of the device.
+func (e *env) verifyCommit(sha string) {
+	e.t.Helper()
+	pub, err := SigningKey(e.state)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	signers := filepath.Join(e.t.TempDir(), "allowed_signers")
+	if err := os.WriteFile(signers, []byte(testIdentity.Email+" namespaces=\"git\" "+pub+"\n"), 0o644); err != nil {
+		e.t.Fatal(err)
+	}
+	if raw := gitCmd(e.t, e.remote, "cat-file", "commit", sha); !strings.Contains(raw, "\ngpgsig -----BEGIN SSH SIGNATURE-----\n") {
+		e.t.Fatalf("commit %s has no signature:\n%s", sha, raw)
+	}
+	out := gitCmd(e.t, e.remote, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+signers, "verify-commit", sha)
+	if !strings.Contains(out, `Good "git" signature for `+testIdentity.Email) {
+		e.t.Fatalf("verify-commit %s: %s", sha, out)
+	}
+	// Another key does not verify it, so the check above means something.
+	other := filepath.Join(e.t.TempDir(), "other")
+	otherPub, err := EnsureSigningKey(context.Background(), other)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := os.WriteFile(signers, []byte(testIdentity.Email+" namespaces=\"git\" "+otherPub+"\n"), 0o644); err != nil {
+		e.t.Fatal(err)
+	}
+	cmd := exec.Command("git", "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+signers, "verify-commit", sha)
+	cmd.Dir = e.remote
+	if out, err := cmd.CombinedOutput(); err == nil {
+		e.t.Fatalf("commit %s verifies against a foreign key: %s", sha, out)
+	}
+}
+
+// The owner rules on what is pushed: the identity of the job, no attribution, a sign-off,
+// a signature of the device, the files and the author dates of the session.
+func TestPushedCommitsFollowTheOwnerRules(t *testing.T) {
+	e := newEnv(t, "attribution")
+	base := e.remoteHead("main")
+	fin := e.runJob(e.job(stepImplement))
+	if fin.Outcome != api.OutcomeSucceeded || fin.HeadSHA != e.remoteHead("argus/wi-1") {
+		t.Fatalf("finish = %+v", fin)
+	}
+	commits := strings.Fields(gitCmd(t, e.remote, "rev-list", "--reverse", base+".."+fin.HeadSHA))
+	if len(commits) != 2 {
+		t.Fatalf("pushed commits = %v, want the two of the session", commits)
+	}
+	wantMessages := []string{
+		"feat: first change\n\nThe body stays as it is.\n\nSigned-off-by: Owner Name <owner@example.com>\n",
+		"fix: second change\n\nRefs: #12\nSigned-off-by: Other Person <other@example.com>\nSigned-off-by: Owner Name <owner@example.com>\n",
+	}
+	wantDates := []string{"1000000000 +0700", "1100000000 -0300"}
+	wantFiles := []string{"widget\n|one\n", "widget\n|one\ntwo\n"}
+	for i, sha := range commits {
+		who := gitCmd(t, e.remote, "show", "-s", "--format=%an <%ae>|%cn <%ce>|%ad", "--date=raw", sha)
+		if who != "Owner Name <owner@example.com>|Owner Name <owner@example.com>|"+wantDates[i] {
+			t.Errorf("commit %d: identity and author date = %q", i, who)
+		}
+		// %B ends without the last newline of the message.
+		if message := gitCmd(t, e.remote, "show", "-s", "--format=%B", sha) + "\n"; message != wantMessages[i] {
+			t.Errorf("commit %d: message = %q, want %q", i, message, wantMessages[i])
+		}
+		files := gitCmd(t, e.remote, "show", sha+":README.md") + "\n|" + gitCmd(t, e.remote, "show", sha+":file.txt") + "\n"
+		if files != wantFiles[i] {
+			t.Errorf("commit %d: files = %q, want %q", i, files, wantFiles[i])
+		}
+		e.verifyCommit(sha)
+	}
+	if parent := gitCmd(t, e.remote, "rev-parse", commits[0]+"^"); parent != base {
+		t.Fatalf("the first commit has the parent %s, want the base", parent)
+	}
+	log := gitCmd(t, e.remote, "log", "--format=%an%n%ae%n%cn%n%ce%n%B", base+".."+fin.HeadSHA)
+	for _, banned := range []string{"Some Model", "model@example.com", "Another Model", "Generated with", "Co-authored-by", "Co-Authored-By", "\U0001F916"} {
+		if strings.Contains(log, banned) {
+			t.Errorf("the pushed commits still hold %q:\n%s", banned, log)
+		}
+	}
+	e.checkClean()
+}
+
+func TestMergeCommitFailsTheRun(t *testing.T) {
+	e := newEnv(t, "merge")
+	fin := e.runJob(e.job(stepImplement))
+	if fin.Outcome != api.OutcomeFailed || !strings.Contains(fin.Error, "merge commit") || !strings.Contains(fin.Error, "linear") {
+		t.Fatalf("finish = %+v", fin)
+	}
+	if e.remoteHas("argus/wi-1") {
+		t.Fatal("the branch was pushed")
+	}
+	e.checkClean()
+}
+
+func TestDeviceWithoutSigningKeyFailsClosed(t *testing.T) {
+	for _, missing := range []string{signingKeyFile, signingKeyFile + ".pub"} {
+		t.Run(missing, func(t *testing.T) {
+			e := newEnv(t, "commit")
+			if err := os.Remove(filepath.Join(e.state, missing)); err != nil {
+				t.Fatal(err)
+			}
+			fin := e.runJob(e.job(stepImplement))
+			if fin.Outcome != api.OutcomeFailed || !strings.Contains(fin.Error, "signing key") || !strings.Contains(fin.Error, "argus-runner signing-key") {
+				t.Fatalf("finish = %+v", fin)
+			}
+			// It fails before a session costs anything, and nothing is pushed.
+			if _, err := os.Stat(filepath.Join(e.fakeDir, "prompt")); err == nil {
+				t.Fatal("a session ran on a device that cannot sign")
+			}
+			if e.remoteHas("argus/wi-1") {
+				t.Fatal("the branch was pushed")
+			}
+		})
+	}
+	// A key that vanishes during the session still stops the push.
+	e := newEnv(t, "commit")
+	job := e.job(stepImplement)
+	start, err := e.runner.prepare(context.Background(), job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(e.state, signingKeyFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.runner.signCommits(context.Background(), job, start, start); err == nil || !strings.Contains(err.Error(), "signing key") {
+		t.Fatalf("sign without a key: %v", err)
+	}
+}
+
+func TestJobIdentity(t *testing.T) {
+	for name, id := range map[string]api.GitIdentity{
+		"none":              {},
+		"no email":          {Name: "Owner Name"},
+		"no name":           {Email: "owner@example.com"},
+		"blank name":        {Name: "  ", Email: "owner@example.com"},
+		"newline in name":   {Name: "Owner\nCo-authored-by: x <x@example.com>", Email: "owner@example.com"},
+		"bracket in name":   {Name: "Owner <x>", Email: "owner@example.com"},
+		"newline in email":  {Name: "Owner", Email: "owner@example.com\n"},
+		"bracket in email":  {Name: "Owner", Email: "<owner@example.com>"},
+		"email without at":  {Name: "Owner", Email: "owner.example.com"},
+		"email with two at": {Name: "Owner", Email: "owner@example@com"},
+		"email with space":  {Name: "Owner", Email: "owner @example.com"},
+		"email ends in at":  {Name: "Owner", Email: "owner@"},
+	} {
+		if err := validateIdentity(id); err == nil {
+			t.Errorf("%s: identity %+v accepted", name, id)
+		}
+	}
+	if err := validateIdentity(api.GitIdentity{Name: "Jürgen O'Neil-Smith", Email: "j.oneil+argus@users.noreply.github.com"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A job without an identity is refused before git or a session runs, for every step.
+	for _, step := range []string{stepImplement, stepRework, stepReview} {
+		e := newEnv(t, "commit")
+		job := e.job(step)
+		job.Identity = api.GitIdentity{}
+		fin := e.runJob(job)
+		if fin.Outcome != api.OutcomeFailed || !strings.Contains(fin.Error, "no git identity") {
+			t.Fatalf("%s: finish = %+v", step, fin)
+		}
+		if _, err := os.Stat(e.gitLog); err == nil {
+			t.Fatalf("%s: git ran for a job without an identity", step)
+		}
+	}
+}
+
+func TestCleanMessage(t *testing.T) {
+	id := api.GitIdentity{Name: "Owner Name", Email: "owner@example.com"}
+	const signOff = "Signed-off-by: Owner Name <owner@example.com>\n"
+	tests := []struct{ name, in, want string }{
+		{"subject only", "feat: x", "feat: x\n\n" + signOff},
+		{"subject and body", "feat: x\n\nWhy it is needed.\n", "feat: x\n\nWhy it is needed.\n\n" + signOff},
+		{"joins a trailer block", "feat: x\n\nBody.\n\nRefs: #1\n", "feat: x\n\nBody.\n\nRefs: #1\n" + signOff},
+		{"already signed off", "feat: x\n\n" + signOff, "feat: x\n\n" + signOff},
+		{"signed off in another case", "feat: x\n\nsigned-off-by: owner name <OWNER@example.com>\n", "feat: x\n\n" + signOff},
+		{"signed off with an indent", "feat: x\n\n  Signed-off-by: Owner Name <owner@example.com>\n", "feat: x\n\n" + signOff},
+		{"signed off in the middle of the body", "feat: x\n\nSigned-off-by: Owner Name <owner@example.com>\n\nMore.\n", "feat: x\n\nMore.\n\n" + signOff},
+		{"signed off with extra spaces and a foreign sign-off", "feat: x\n\nSigned-off-by: Other <o@example.com>\nSigned-off-by:  Owner  Name <owner@example.com>\n", "feat: x\n\nSigned-off-by: Other <o@example.com>\n" + signOff},
+		{"robot emoji in prose stays", "feat: x\n\nThe \U0001F916 icon is new.\n", "feat: x\n\nThe \U0001F916 icon is new.\n\n" + signOff},
+		{"robot emoji with a tool name", "feat: x\n\n\U0001F916 Claude\n", "feat: x\n\n" + signOff},
+		{"co-author with space before the colon", "feat: x\n\nCo-authored-by : Bot <bot@example.com>\n", "feat: x\n\n" + signOff},
+		{"foreign sign-off stays", "feat: x\n\nSigned-off-by: Other <o@example.com>\n", "feat: x\n\nSigned-off-by: Other <o@example.com>\n" + signOff},
+		{"co-author", "feat: x\n\nBody.\n\nCo-authored-by: Bot <bot@example.com>\n", "feat: x\n\nBody.\n\n" + signOff},
+		{"co-author in capitals with spaces", "feat: x\n\n  CO-AUTHORED-BY : Bot <bot@example.com>\n", "feat: x\n\n" + signOff},
+		{"generated with emoji", "feat: x\n\nBody.\n\n\U0001F916 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n", "feat: x\n\nBody.\n\n" + signOff},
+		{"generated without emoji", "feat: x\n\ngenerated with Claude Code\n", "feat: x\n\n" + signOff},
+		{"attribution between paragraphs", "feat: x\n\nOne.\n\nGenerated with Claude Code\n\nTwo.\n", "feat: x\n\nOne.\n\nTwo.\n\n" + signOff},
+		{"body text is kept", "feat: x\n\nThe file is generated without a tool.\nSee co-authored-by in the docs.\n", "feat: x\n\nThe file is generated without a tool.\nSee co-authored-by in the docs.\n\n" + signOff},
+		{"windows line ends", "feat: x\r\n\r\nBody.\r\n", "feat: x\n\nBody.\n\n" + signOff},
+		{"only attribution", "\U0001F916 Generated with Tool\n", signOff},
+	}
+	for _, tt := range tests {
+		if got := cleanMessage(tt.in, id); got != tt.want {
+			t.Errorf("%s:\n got %q\nwant %q", tt.name, got, tt.want)
+		}
 	}
 }
 

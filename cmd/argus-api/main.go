@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/auth"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/server"
@@ -49,6 +50,9 @@ type config struct {
 //	ARGUS_MODEL_IMPLEMENT, ARGUS_MODEL_REVIEW   default empty, the default of the CLI
 //	ARGUS_TICK 15s, ARGUS_LEASE 90s, ARGUS_MAX_WALL_TIME 45m, ARGUS_CI_GRACE 10m
 //	ARGUS_PUSH_SUBJECT                 VAPID contact, default the public URL
+//	ARGUS_DEFAULT_LOCALE               fallback locale of the web app, language and region, default "en-US"
+//	ARGUS_GIT_AUTHOR_NAME           name of the author and committer of every commit, required
+//	ARGUS_GIT_AUTHOR_EMAIL             their email, required. Both also sign the commits off.
 func loadConfig(getenv func(string) string, readFile func(string) ([]byte, error)) (config, error) {
 	var errs []error
 	required := func(name string) string {
@@ -94,7 +98,20 @@ func loadConfig(getenv func(string) string, readFile func(string) ([]byte, error
 			Lease:          duration("ARGUS_LEASE", 90*time.Second),
 			MaxWallTime:    duration("ARGUS_MAX_WALL_TIME", 45*time.Minute),
 			CIGrace:        duration("ARGUS_CI_GRACE", 10*time.Minute),
+			// No default: nobody else's name may end up in the commits of a deployment.
+			GitIdentity: api.GitIdentity{Name: required("ARGUS_GIT_AUTHOR_NAME"), Email: required("ARGUS_GIT_AUTHOR_EMAIL")},
 		},
+	}
+	if c.server.DefaultLocale = getenv("ARGUS_DEFAULT_LOCALE"); c.server.DefaultLocale == "" {
+		c.server.DefaultLocale = server.DefaultLocale
+	}
+	if err := server.ValidLocale(c.server.DefaultLocale); err != nil {
+		errs = append(errs, fmt.Errorf("ARGUS_DEFAULT_LOCALE: %w", err))
+	}
+	if id := c.server.GitIdentity; id.Name != "" && id.Email != "" {
+		if err := server.ValidGitIdentity(id); err != nil {
+			errs = append(errs, fmt.Errorf("ARGUS_GIT_AUTHOR_NAME and ARGUS_GIT_AUTHOR_EMAIL: %w", err))
+		}
 	}
 	if c.listen == "" {
 		c.listen = ":8080"

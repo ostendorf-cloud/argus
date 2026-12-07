@@ -78,7 +78,7 @@ function isActive(to: string): boolean {
               :class="{ dot: props.collapsed }"
             >
               <span aria-hidden="true">{{ openCardCount }}</span>
-              <span class="sr-only">, {{ tn('inbox.openCards', openCardCount) }}</span>
+              <span class="sr-only">, {{ tn('count.openCards', openCardCount) }}</span>
             </span>
           </RouterLink>
         </li>

@@ -13,6 +13,7 @@ import (
 // prJSON is the part of a REST pull request this package reads.
 type prJSON struct {
 	Number   int     `json:"number"`
+	Title    string  `json:"title"`
 	NodeID   string  `json:"node_id"`
 	HTMLURL  string  `json:"html_url"`
 	State    string  `json:"state"`
@@ -36,6 +37,7 @@ type prJSON struct {
 func (p prJSON) pr() PR {
 	return PR{
 		Number:  p.Number,
+		Title:   p.Title,
 		NodeID:  p.NodeID,
 		URL:     p.HTMLURL,
 		HeadSHA: p.Head.SHA,
@@ -169,17 +171,77 @@ func (c *Client) MarkReady(ctx context.Context, repo string, number int) error {
 	return fmt.Errorf("mark %s#%d ready: %s", repo, number, msg)
 }
 
-// Merge squash merges the pull request when its head still is sha. It returns
-// ErrMergeBlocked with GitHub's message when GitHub answers 405, 409 or 422.
-func (c *Client) Merge(ctx context.Context, repo string, number int, sha string) error {
+// commitJSON is the part of a commit of a pull request this package reads.
+type commitJSON struct {
+	SHA    string `json:"sha"`
+	Commit struct {
+		Message   string `json:"message"`
+		Author    person `json:"author"`
+		Committer person `json:"committer"`
+		// Verification is what GitHub found about the signature of the commit.
+		Verification struct {
+			Verified bool   `json:"verified"`
+			Reason   string `json:"reason"`
+		} `json:"verification"`
+	} `json:"commit"`
+}
+
+// person is the author or committer as git recorded it.
+type person struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+// Commits lists the commits of the pull request, oldest first, with what GitHub found
+// about their signatures. GitHub lists at most 250: a pull request that reaches that
+// number gets ErrTooManyCommits, because the rest cannot be seen.
+func (c *Client) Commits(ctx context.Context, repo string, number int) ([]Commit, error) {
+	r, err := parseRepo(repo)
+	if err != nil {
+		return nil, err
+	}
+	var all []Commit
+	for page := 1; len(all) < maxPRCommits; page++ {
+		var list []commitJSON
+		path := pathf(r, fmt.Sprintf("/pulls/%d/commits", number), pageQuery(page, nil))
+		if err := c.call(ctx, r, http.MethodGet, path, nil, &list); err != nil {
+			return nil, fmt.Errorf("commits of %s#%d: %w", repo, number, err)
+		}
+		for _, x := range list {
+			all = append(all, Commit{
+				SHA: x.SHA, Message: x.Commit.Message,
+				AuthorName: x.Commit.Author.Name, AuthorEmail: x.Commit.Author.Email,
+				CommitterName: x.Commit.Committer.Name, CommitterEmail: x.Commit.Committer.Email,
+				Verified: x.Commit.Verification.Verified, Reason: x.Commit.Verification.Reason,
+			})
+		}
+		if len(list) < perPage && len(all) < maxPRCommits {
+			return all, nil
+		}
+	}
+	return nil, fmt.Errorf("commits of %s#%d: %w", repo, number, ErrTooManyCommits)
+}
+
+// mergeMethod is how every pull request is merged. Squash is a rule of the owner, not a
+// choice per call: one signed commit per pull request on the default branch.
+const mergeMethod = "squash"
+
+// maxPRCommits is the most commits GitHub lists for one pull request.
+const maxPRCommits = 250
+
+// Merge squash merges the pull request when its head still is sha. title and message
+// become the subject and the body of the squash commit, both are required: without them
+// GitHub would build the commit from the pull request and the messages of its commits.
+// It returns ErrMergeBlocked with GitHub's message when GitHub answers 405, 409 or 422.
+func (c *Client) Merge(ctx context.Context, repo string, number int, sha, title, message string) error {
 	r, err := parseRepo(repo)
 	if err != nil {
 		return err
 	}
-	if sha == "" {
-		return errors.New("merge: the head sha is required")
+	if sha == "" || title == "" || message == "" {
+		return errors.New("merge: the head sha, the commit title and the commit message are required")
 	}
-	in := map[string]string{"merge_method": "squash", "sha": sha}
+	in := map[string]string{"merge_method": mergeMethod, "sha": sha, "commit_title": title, "commit_message": message}
 	var out struct {
 		Merged  bool   `json:"merged"`
 		Message string `json:"message"`

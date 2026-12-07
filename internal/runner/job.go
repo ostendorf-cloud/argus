@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/commitrules"
 	"github.com/ostendorf-cloud/argus/internal/session"
 )
 
@@ -49,6 +51,9 @@ func validateJob(job api.Job) error {
 	case !validRef(job.BaseBranch):
 		return fmt.Errorf("job has an invalid base branch %q", job.BaseBranch)
 	}
+	if err := validateIdentity(job.Identity); err != nil {
+		return err
+	}
 	switch job.Step {
 	case stepImplement, stepRework:
 		if !validRef(job.Branch) {
@@ -60,6 +65,19 @@ func validateJob(job api.Job) error {
 		}
 	default:
 		return fmt.Errorf("job has an unknown step %q", job.Step)
+	}
+	return nil
+}
+
+// validateIdentity refuses an identity that cannot stand in a commit header or a
+// sign-off line. Every commit of a job carries it, so a job without one is refused.
+func validateIdentity(id api.GitIdentity) error {
+	if strings.TrimSpace(id.Name) == "" || strings.TrimSpace(id.Email) == "" {
+		return errors.New("job has no git identity: set the name and the email of the commits in the configuration of the server")
+	}
+	// The same rules as the server applies to the configured identity.
+	if err := commitrules.ValidIdentity(id.Name, id.Email); err != nil {
+		return fmt.Errorf("the git identity of the job is invalid: %w", err)
 	}
 	return nil
 }
@@ -204,6 +222,16 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	if err := validateJob(job); err != nil {
 		return fail("%v", err)
 	}
+	// A device that cannot sign fails before a session spends anything.
+	if job.Step != stepReview {
+		if _, err := SigningKey(r.opts.Dir); err != nil {
+			return fail("%v, so its commits cannot be signed. Run `argus-runner signing-key` on the device", err)
+		}
+		// git signs with ssh-keygen, and a missing tool must show before tokens are spent.
+		if _, err := exec.LookPath("ssh-keygen"); err != nil {
+			return fail("ssh-keygen is missing on the device, so its commits cannot be signed: install OpenSSH")
+		}
+	}
 	// Only now are the paths of the job safe to remove.
 	defer r.removeClone(job)
 	start, err := r.prepare(ctx, job)
@@ -228,12 +256,13 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		KillGrace:        r.killGrace,
 		// The session gets no git credential. It commits locally, the runner pushes.
 		Env: map[string]string{
-			"ARGUS_OUT":           out,
-			"PATH":                r.binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
-			"GIT_AUTHOR_NAME":     "Argus",
-			"GIT_AUTHOR_EMAIL":    "argus@users.noreply.github.com",
-			"GIT_COMMITTER_NAME":  "Argus",
-			"GIT_COMMITTER_EMAIL": "argus@users.noreply.github.com",
+			"ARGUS_OUT": out,
+			"PATH":      r.binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+			// What the session sees is what the pushed commits will carry.
+			"GIT_AUTHOR_NAME":     job.Identity.Name,
+			"GIT_AUTHOR_EMAIL":    job.Identity.Email,
+			"GIT_COMMITTER_NAME":  job.Identity.Name,
+			"GIT_COMMITTER_EMAIL": job.Identity.Email,
 			"GIT_TERMINAL_PROMPT": "0",
 			// A signing key of the device is out of reach in the sandbox, and the commits are
 			// Argus' own, not the owner's.
@@ -299,6 +328,13 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	} else if names != "" {
 		return fail("session committed the %s directory", outDirName)
 	}
+	// Only commits the runner made itself are pushed: the identity of the job, cleaned
+	// messages, a sign-off and the signature of the device.
+	signed, err := r.signCommits(ctx, job, start, head)
+	if err != nil {
+		return fail("%v", err)
+	}
+	head = signed
 	// The token of the job may have expired during the session.
 	var token api.GitToken
 	if err := r.client.post(ctx, "/runner/v1/runs/"+job.RunID+"/token", nil, &token); err != nil {
