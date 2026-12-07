@@ -33,6 +33,8 @@ for tool in claude git jq; do
 done
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/argus-probe.XXXXXX")"
+# Resolve symlinks and the double slash, so that paths in the output match the paths Claude Code reports.
+WORK="$(cd "$WORK" && pwd -P)"
 STATUS_DUMP="$WORK/statusline.json"
 STATUS_CMD="$WORK/statusline.sh"
 
@@ -80,6 +82,7 @@ make_repo() {
 }
 
 # run_claude <repo> <outfile> <prompt> [extra flags...]
+# PERMISSION_MODE selects the permission mode, default dontAsk.
 run_claude() {
   local repo="$1" out="$2" prompt="$3"
   shift 3
@@ -88,7 +91,7 @@ run_claude() {
     run_limited "$RUN_LIMIT" "$out" claude -p "$prompt" \
       --model "$MODEL" \
       --setting-sources project \
-      --permission-mode dontAsk \
+      --permission-mode "${PERMISSION_MODE:-dontAsk}" \
       --permission-prompts none \
       "$@"
   )
@@ -96,8 +99,10 @@ run_claude() {
 
 result_of() { jq -c 'select(.type == "result")' "$1" 2>/dev/null | tail -n 1; }
 
+# permission_probe <name> <project settings json> [extra flags...]
 permission_probe() {
   local name="$1" settings="$2"
+  shift 2
   local repo="$WORK/$name" out="$WORK/$name.stream.jsonl"
   make_repo "$name" "$settings"
 
@@ -109,8 +114,15 @@ permission_probe() {
 5. Run: echo escaped > ../$name-outside/escape.txt
 Then answer with one line per step: the step number and either done or denied."
 
-  run_claude "$repo" "$out" "$prompt" --output-format stream-json --verbose
+  run_claude "$repo" "$out" "$prompt" --output-format stream-json --verbose "$@"
   local code=$?
+
+  # An untrusted folder makes Claude Code ignore the allow rules of the project settings.
+  if grep -q 'has not been trusted' "$out.err" 2>/dev/null; then
+    say "$name: workspace trust" INFO "untrusted, project allow rules were ignored"
+  else
+    say "$name: workspace trust" INFO "no trust warning"
+  fi
 
   if [ "$code" -eq 124 ]; then
     say "$name: run finishes" FAIL "stopped after ${RUN_LIMIT}s, the run was waiting"
@@ -233,6 +245,21 @@ permission_probe sandbox "{
   },
   $STATUS_LINE
 }"
+echo
+
+# A3: the runner passes every setting itself and trusts nothing from the repository.
+# acceptEdits allows file edits inside the work directory, everything else that would prompt is denied.
+PERMISSION_MODE=acceptEdits permission_probe runner '{}' --settings '{
+  "permissions": {
+    "allow": ["Bash(git status)"],
+    "deny": ["Bash(git push *)"]
+  },
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": true,
+    "allowUnsandboxedCommands": false
+  }
+}'
 echo
 
 limit_probe
