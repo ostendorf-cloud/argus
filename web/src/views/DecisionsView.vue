@@ -2,6 +2,9 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { api } from '../api/client'
 import type { Decision } from '../api/types'
+import EmptyState from '../components/EmptyState.vue'
+import PageHeader from '../components/PageHeader.vue'
+import SkeletonList from '../components/SkeletonList.vue'
 import { formatDateTime } from '../lib/format'
 import { usePolling } from '../lib/poll'
 import { reportError } from '../state'
@@ -40,20 +43,33 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="page">
-    <div class="page-head">
-      <h1>Decisions</h1>
-    </div>
+  <PageHeader title="Decisions" description="Every answer you gave, newest first." />
 
+  <div class="page narrow">
     <form class="field" role="search" @submit.prevent="searchNow">
       <label for="decision-q">Search questions and answers</label>
       <input id="decision-q" v-model="q" type="search" autocomplete="off" />
     </form>
 
-    <p v-if="decisions === null" class="card empty" role="status">Loading decisions.</p>
-    <p v-else-if="decisions.length === 0" class="card empty">
-      {{ q.trim() === '' ? 'No decision is recorded yet.' : 'No decision matches the search.' }}
-    </p>
+    <SkeletonList v-if="decisions === null" :rows="4" label="Loading decisions" />
+
+    <EmptyState
+      v-else-if="decisions.length === 0 && q.trim() !== ''"
+      icon="decisions"
+      title="No decision matches the search"
+      hint="Try fewer or other words."
+    >
+      <button type="button" class="btn" @click="q = ''">Clear the search</button>
+    </EmptyState>
+
+    <EmptyState
+      v-else-if="decisions.length === 0"
+      icon="decisions"
+      title="No decision is recorded yet"
+      hint="An answer to a card in the inbox becomes a decision."
+    >
+      <RouterLink class="btn" to="/inbox">Open the inbox</RouterLink>
+    </EmptyState>
 
     <ul v-else class="rows">
       <li v-for="decision in decisions" :key="decision.id">

@@ -89,6 +89,16 @@ export function runTone(status: string): Tone {
   }
 }
 
+/** A question is ordinary work. Every other reason means something went off the path. */
+export function reasonTone(reason: string): Tone {
+  return reason === 'question' ? 'active' : 'warn'
+}
+
+export function deviceState(device: { online: boolean; revoked: boolean }): { text: string; tone: Tone } {
+  if (device.revoked) return { text: 'Revoked', tone: 'bad' }
+  return device.online ? { text: 'Online', tone: 'good' } : { text: 'Offline', tone: 'neutral' }
+}
+
 export function priorityLabel(priority: number): string {
   return ['Low', 'Normal', 'High'][priority] ?? String(priority)
 }

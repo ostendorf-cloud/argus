@@ -81,6 +81,15 @@ export function formatDateTime(iso: string | null | undefined): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
+/** Up to two letters for an avatar: "Ada Lovelace" gives "AL". Falls back to the email. */
+export function initials(name: string, email = ''): string {
+  const words = name.trim().split(/\s+/).filter((word) => word !== '')
+  const first = words[0]
+  if (first === undefined) return email.trim().charAt(0).toUpperCase() || '?'
+  const last = words.length > 1 ? (words[words.length - 1] ?? '') : ''
+  return (first.charAt(0) + last.charAt(0)).toUpperCase()
+}
+
 /** One path per line becomes a clean list. */
 export function splitLines(text: string): string[] {
   return text

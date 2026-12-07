@@ -1,28 +1,42 @@
+/*
+ * Theme. The light values are the default. The dark values exist twice on purpose:
+ * once for "follow the system" and once for the explicit choice. data-theme on the root
+ * element wins over prefers-color-scheme in both directions. Keep the two blocks equal.
+ */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
-  --bg: #f6f7f9;
+  --bg: #ffffff;
+  --bg-side: #f7f8fa;
   --surface: #ffffff;
-  --surface-2: #eef0f3;
-  --border: #d5dae1;
-  --border-strong: #aeb6c1;
-  --text: #16191d;
+  --surface-2: #f1f3f6;
+  --surface-3: #e6e9ee;
+  --border: #dfe3e9;
+  --border-strong: #b4bcc7;
+  --text: #14171c;
   --muted: #56606c;
   --accent: #1b64be;
   --accent-hover: #17539e;
+  --accent-soft: #e4eefb;
+  --accent-soft-text: #0f4a96;
   --on-accent: #ffffff;
   --focus: #1b64be;
 
   --good-bg: #dff3e3;
   --good-text: #0b5a1a;
+  --good-dot: #0f8a2a;
   --warn-bg: #fdecc4;
   --warn-text: #6b4700;
+  --warn-dot: #b97a00;
   --bad-bg: #fbdcdc;
   --bad-text: #8f1a1b;
+  --bad-dot: #cf3233;
   --active-bg: #dbe9fb;
   --active-text: #0f4a96;
+  --active-dot: #257de0;
   --neutral-bg: #e8ebef;
   --neutral-text: #3b444f;
+  --neutral-dot: #7b8592;
   --danger: #b3261e;
   --danger-hover: #8f1a1b;
 
@@ -34,36 +48,50 @@
   --chart-grid: #e3e6ea;
   --chart-limit: #b3261e;
 
-  --radius: 8px;
+  --shadow-lg: 0 10px 38px rgb(15 20 30 / 0.16), 0 2px 8px rgb(15 20 30 / 0.08);
+  --radius: 10px;
+  --radius-sm: 7px;
   --gap: 12px;
+  --bar-height: 56px;
   --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #131518;
-    --surface: #1b1e23;
-    --surface-2: #252930;
-    --border: #323842;
-    --border-strong: #56606c;
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+
+    --bg: #111317;
+    --bg-side: #15181d;
+    --surface: #191c21;
+    --surface-2: #22262d;
+    --surface-3: #2c313a;
+    --border: #2a2f37;
+    --border-strong: #4a535f;
     --text: #e9ecf0;
     --muted: #a3acb8;
     --accent: #6aabf1;
     --accent-hover: #84b9f3;
+    --accent-soft: #162c47;
+    --accent-soft-text: #9dc8f7;
     --on-accent: #0d1117;
     --focus: #84b9f3;
 
     --good-bg: #12381b;
     --good-text: #8fdc9c;
+    --good-dot: #3ec25a;
     --warn-bg: #40300a;
     --warn-text: #f4cf7a;
+    --warn-dot: #e2a71f;
     --bad-bg: #471b1c;
     --bad-text: #f5a3a3;
+    --bad-dot: #ee6b6c;
     --active-bg: #142f50;
     --active-text: #9dc8f7;
+    --active-dot: #4c9bf0;
     --neutral-bg: #2a2f37;
     --neutral-text: #c5ccd5;
+    --neutral-dot: #8f99a6;
     --danger: #f08080;
     --danger-hover: #f5a3a3;
 
@@ -73,7 +101,56 @@
     --series-4: #d28e05;
     --chart-grid: #2c3139;
     --chart-limit: #f08080;
+
+    --shadow-lg: 0 12px 40px rgb(0 0 0 / 0.55), 0 2px 8px rgb(0 0 0 / 0.4);
   }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg: #111317;
+  --bg-side: #15181d;
+  --surface: #191c21;
+  --surface-2: #22262d;
+  --surface-3: #2c313a;
+  --border: #2a2f37;
+  --border-strong: #4a535f;
+  --text: #e9ecf0;
+  --muted: #a3acb8;
+  --accent: #6aabf1;
+  --accent-hover: #84b9f3;
+  --accent-soft: #162c47;
+  --accent-soft-text: #9dc8f7;
+  --on-accent: #0d1117;
+  --focus: #84b9f3;
+
+  --good-bg: #12381b;
+  --good-text: #8fdc9c;
+  --good-dot: #3ec25a;
+  --warn-bg: #40300a;
+  --warn-text: #f4cf7a;
+  --warn-dot: #e2a71f;
+  --bad-bg: #471b1c;
+  --bad-text: #f5a3a3;
+  --bad-dot: #ee6b6c;
+  --active-bg: #142f50;
+  --active-text: #9dc8f7;
+  --active-dot: #4c9bf0;
+  --neutral-bg: #2a2f37;
+  --neutral-text: #c5ccd5;
+  --neutral-dot: #8f99a6;
+  --danger: #f08080;
+  --danger-hover: #f5a3a3;
+
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
+  --chart-grid: #2c3139;
+  --chart-limit: #f08080;
+
+  --shadow-lg: 0 12px 40px rgb(0 0 0 / 0.55), 0 2px 8px rgb(0 0 0 / 0.4);
 }
 
 *,
@@ -84,15 +161,21 @@
 
 html {
   -webkit-text-size-adjust: 100%;
+  height: 100%;
 }
 
 body {
   margin: 0;
+  min-height: 100%;
   background: var(--bg);
   color: var(--text);
   font-family: var(--font);
-  font-size: 15px;
+  font-size: 14.5px;
   line-height: 1.45;
+}
+
+#app {
+  min-height: 100dvh;
 }
 
 h1,
@@ -104,15 +187,17 @@ h3 {
 }
 
 h1 {
-  font-size: 1.35rem;
+  font-size: 1.05rem;
+  font-weight: 650;
 }
 
 h2 {
-  font-size: 1.05rem;
+  font-size: 1rem;
+  font-weight: 650;
 }
 
 h3 {
-  font-size: 0.95rem;
+  font-size: 0.92rem;
 }
 
 p {
@@ -165,22 +250,88 @@ pre,
   border: 0;
 }
 
-/* Layout */
-
-.page {
-  max-width: 1120px;
-  margin: 0 auto;
-  padding: 16px 16px 48px;
-  display: grid;
-  gap: 16px;
+.icon {
+  flex: none;
 }
 
-.page-head {
+/* Page: a header bar and a body. The body has a width that fits its kind of content. */
+
+.page-header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px 16px;
+  min-height: var(--bar-height);
+  padding: 8px 24px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.page-header .ph-text {
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.page-header h1 {
+  overflow-wrap: anywhere;
+}
+
+.page-header .ph-description {
+  color: var(--muted);
+  font-size: 0.87rem;
+}
+
+.page-header .ph-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* In the drawer layout the top bar already shows the title. */
+.shell.narrow .page-header {
+  position: static;
+  padding: 8px 16px;
+}
+
+.shell.narrow .page-header:not(.keep-title) h1 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.shell.narrow .page-header.bare {
+  display: none;
+}
+
+.page {
+  width: 100%;
+  max-width: 1040px;
+  /* Left aligned, so the content starts under the title of the header. */
+  margin: 0;
+  padding: 20px 24px 56px;
+  display: grid;
+  gap: 16px;
+  align-content: start;
+}
+
+.page.wide {
+  max-width: 1320px;
+}
+
+.page.narrow {
+  max-width: 760px;
+}
+
+.shell.narrow .page {
+  padding: 16px 16px 48px;
 }
 
 .row {
@@ -199,21 +350,27 @@ pre,
   justify-content: space-between;
 }
 
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 14px;
+  padding: 16px;
   min-width: 0;
 }
 
-.empty {
-  padding: 28px 14px;
-  text-align: center;
-  color: var(--muted);
+.card > .card-title {
+  margin-bottom: 2px;
 }
 
-/* Lists of things: one block per entry, a title line and a meta line. */
+/* Lists of things: one block per entry. */
 
 .rows {
   list-style: none;
@@ -225,7 +382,7 @@ pre,
 }
 
 .rows > li {
-  padding: 10px 14px;
+  padding: 12px 16px;
   display: grid;
   gap: 4px;
   min-width: 0;
@@ -233,11 +390,6 @@ pre,
 
 .rows > li + li {
   border-top: 1px solid var(--border);
-}
-
-.rows .title {
-  font-weight: 600;
-  overflow-wrap: anywhere;
 }
 
 .meta {
@@ -253,11 +405,141 @@ pre,
   overflow-wrap: anywhere;
 }
 
-/* Badges */
+/*
+ * Data table. In a narrow container every row becomes a card and every cell a line with
+ * its column name in front, taken from data-label.
+ */
+
+.table-card {
+  container-type: inline-size;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+table.data {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+table.data th,
+table.data td {
+  padding: 10px 16px;
+  text-align: left;
+  vertical-align: middle;
+}
+
+table.data thead th {
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+}
+
+table.data tbody tr + tr > * {
+  border-top: 1px solid var(--border);
+}
+
+table.data tbody th {
+  font-weight: 400;
+}
+
+/* The first column names the row and gets the room. The others take what they need. */
+table.data thead th:first-child {
+  min-width: 200px;
+}
+
+table.data thead th.fit {
+  width: 1%;
+}
+
+table.data .right {
+  text-align: right;
+}
+
+table.data .nowrap {
+  white-space: nowrap;
+}
+
+table.data .primary {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+table.data .sub {
+  display: block;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+@container (max-width: 760px) {
+  table.data,
+  table.data tbody,
+  table.data tr,
+  table.data th,
+  table.data td {
+    display: block;
+  }
+
+  table.data thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+
+  table.data tbody tr {
+    padding: 12px 16px;
+    display: grid;
+    gap: 6px;
+  }
+
+  table.data tbody tr + tr {
+    border-top: 1px solid var(--border);
+  }
+
+  table.data tbody tr + tr > * {
+    border-top: 0;
+  }
+
+  table.data th,
+  table.data td {
+    padding: 0;
+  }
+
+  table.data .right {
+    text-align: left;
+  }
+
+  table.data td[data-label] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+  }
+
+  table.data td[data-label]::before {
+    content: attr(data-label);
+    flex: none;
+    width: 104px;
+    color: var(--muted);
+    font-size: 0.82rem;
+  }
+}
+
+/* Status badge: one colour system for phases, run states, devices and card reasons. */
 
 .badge {
-  display: inline-block;
-  padding: 1px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px 2px 8px;
   border-radius: 999px;
   font-size: 0.78rem;
   font-weight: 600;
@@ -267,9 +549,22 @@ pre,
   color: var(--neutral-text);
 }
 
+.badge::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--neutral-dot);
+}
+
 .badge.good {
   background: var(--good-bg);
   color: var(--good-text);
+}
+
+.badge.good::before {
+  background: var(--good-dot);
 }
 
 .badge.warn {
@@ -277,14 +572,26 @@ pre,
   color: var(--warn-text);
 }
 
+.badge.warn::before {
+  background: var(--warn-dot);
+}
+
 .badge.bad {
   background: var(--bad-bg);
   color: var(--bad-text);
 }
 
+.badge.bad::before {
+  background: var(--bad-dot);
+}
+
 .badge.active {
   background: var(--active-bg);
   color: var(--active-text);
+}
+
+.badge.active::before {
+  background: var(--active-dot);
 }
 
 /* Controls */
@@ -302,13 +609,14 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 36px;
-  padding: 6px 12px;
+  min-height: 34px;
+  padding: 5px 12px;
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--text);
   font-weight: 600;
+  font-size: 0.92rem;
   cursor: pointer;
   text-decoration: none;
   white-space: nowrap;
@@ -349,6 +657,30 @@ textarea {
 .btn.small {
   min-height: 30px;
   padding: 3px 9px;
+  font-size: 0.87rem;
+}
+
+.btn.ghost {
+  border-color: transparent;
+  background: transparent;
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
 }
 
 .field {
@@ -376,9 +708,9 @@ select,
 textarea {
   width: 100%;
   min-height: 36px;
-  padding: 6px 9px;
+  padding: 6px 10px;
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--text);
 }
@@ -397,36 +729,58 @@ textarea.code {
 .form-grid {
   display: grid;
   gap: var(--gap);
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+}
+
+.form-error {
+  color: var(--bad-text);
+  background: var(--bad-bg);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
 }
 
 .segmented {
   display: inline-flex;
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
 }
 
 .segmented button {
-  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
   padding: 4px 12px;
   border: 0;
   background: var(--surface);
   cursor: pointer;
   font-weight: 600;
+  font-size: 0.9rem;
 }
 
 .segmented button + button {
   border-left: 1px solid var(--border-strong);
 }
 
-.segmented button[aria-pressed='true'] {
+.segmented button[aria-pressed='true'],
+.segmented button[aria-checked='true'] {
   background: var(--accent);
   color: var(--on-accent);
 }
 
 .segmented button:focus-visible {
   outline-offset: -3px;
+}
+
+.segmented.fill {
+  display: flex;
+}
+
+.segmented.fill button {
+  flex: 1 1 auto;
+  padding: 4px 8px;
 }
 
 /* A switch is a checkbox with the switch role. */
@@ -450,7 +804,7 @@ textarea.code {
   margin: 0;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
-  background: var(--surface-2);
+  background: var(--surface-3);
   cursor: pointer;
   transition: background 0.12s;
 }
@@ -501,7 +855,7 @@ textarea.code {
   padding: 10px 12px;
   background: var(--surface-2);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -548,7 +902,7 @@ textarea.code {
 .markdown pre {
   padding: 10px 12px;
   background: var(--surface-2);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   overflow-x: auto;
 }
 
@@ -587,7 +941,7 @@ textarea.code {
 .facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr));
-  gap: 10px 16px;
+  gap: 12px 16px;
   margin: 0;
 }
 
@@ -613,4 +967,26 @@ details > summary {
 
 details[open] > summary {
   margin-bottom: 10px;
+}
+
+/* Chart swatches: a class per series, because the page allows no inline style. */
+
+.swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--series-1);
+}
+
+.swatch.s2 {
+  background: var(--series-2);
+}
+
+.swatch.s3 {
+  background: var(--series-3);
+}
+
+.swatch.s4 {
+  background: var(--series-4);
 }

@@ -16,18 +16,16 @@ import { dismissError, errors } from '../state'
 
 <style scoped>
 .error-banner {
-  position: sticky;
-  top: 0;
-  z-index: 20;
+  flex: none;
+  max-height: 40dvh;
+  overflow-y: auto;
   background: var(--bad-bg);
   color: var(--bad-text);
-  border-bottom: 1px solid var(--bad-text);
+  border-bottom: 1px solid var(--bad-dot);
 }
 
 .error-line {
-  max-width: 1120px;
-  margin: 0 auto;
-  padding: 8px 16px;
+  padding: 8px 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -35,10 +33,16 @@ import { dismissError, errors } from '../state'
 }
 
 .error-line + .error-line {
-  border-top: 1px solid color-mix(in srgb, var(--bad-text) 30%, transparent);
+  border-top: 1px solid var(--bad-dot);
 }
 
 .error-line .btn {
   flex: none;
+}
+
+@media (max-width: 899px) {
+  .error-line {
+    padding: 8px 16px;
+  }
 }
 </style>

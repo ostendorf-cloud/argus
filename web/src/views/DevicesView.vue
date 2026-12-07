@@ -2,8 +2,14 @@
 import { ref } from 'vue'
 import { api } from '../api/client'
 import type { Device, EnrolmentToken } from '../api/types'
+import AppIcon from '../components/AppIcon.vue'
+import EmptyState from '../components/EmptyState.vue'
+import ModalDialog from '../components/ModalDialog.vue'
+import PageHeader from '../components/PageHeader.vue'
+import SkeletonList from '../components/SkeletonList.vue'
 import { formatDateTime, formatRelative } from '../lib/format'
 import { usePolling } from '../lib/poll'
+import { deviceState } from '../lib/status'
 import { reportError } from '../state'
 
 const devices = ref<Device[] | null>(null)
@@ -105,91 +111,130 @@ async function copyCommand(): Promise<void> {
 </script>
 
 <template>
-  <div class="page">
-    <div class="page-head">
-      <h1>Devices</h1>
-      <button type="button" class="btn primary" :disabled="busy" @click="addDevice">Add device</button>
-    </div>
+  <PageHeader title="Devices" description="The runners that execute the steps, with their slots and tool versions.">
+    <template #actions>
+      <button type="button" class="btn primary" :disabled="busy" data-test="add-device" @click="addDevice">
+        <AppIcon name="plus" :size="18" />
+        Add device
+      </button>
+    </template>
+  </PageHeader>
 
-    <section v-if="enrolment" class="card stack" aria-labelledby="enrol-heading">
-      <h2 id="enrol-heading">Run this on the new device</h2>
-      <p class="small">
-        The command is shown only once. Its token is valid until
-        {{ formatDateTime(enrolment.expires_at) }}.
-      </p>
+  <div class="page wide">
+    <SkeletonList v-if="devices === null" :rows="3" label="Loading devices" />
+
+    <EmptyState
+      v-else-if="devices.length === 0"
+      icon="devices"
+      title="No device is registered"
+      hint="Work runs on your own devices. Add one to get a command that enrols it."
+    >
+      <button type="button" class="btn primary" :disabled="busy" @click="addDevice">Add device</button>
+    </EmptyState>
+
+    <div v-else class="table-card">
+      <table class="data">
+        <thead>
+          <tr>
+            <th scope="col">Device</th>
+            <th scope="col" class="fit">State</th>
+            <th scope="col" class="fit">Busy</th>
+            <th scope="col">Versions</th>
+            <th scope="col" class="fit">Last seen</th>
+            <th scope="col" class="fit">Slots</th>
+            <th scope="col" class="fit"><span class="sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="device in devices" :key="device.id" :class="{ revoked: device.revoked }">
+            <th scope="row">
+              <span class="primary name">{{ device.name }}</span>
+              <span class="sub">{{ platform(device) }}</span>
+            </th>
+            <td data-label="State">
+              <span class="badge" :class="deviceState(device).tone">{{ deviceState(device).text }}</span>
+            </td>
+            <td data-label="Busy" class="num nowrap">{{ device.busy }} of {{ device.slots }}</td>
+            <td data-label="Versions">
+              <span class="versions">
+                <span v-for="version in versions(device)" :key="version.name" class="nowrap">
+                  {{ version.name }}
+                  <span v-if="version.value" class="mono">{{ version.value }}</span>
+                  <strong v-else class="missing">not found</strong>
+                </span>
+              </span>
+            </td>
+            <td data-label="Last seen" class="nowrap muted" :title="formatDateTime(device.last_seen_at)">
+              {{ formatRelative(device.last_seen_at) }}
+            </td>
+            <td data-label="Slots">
+              <span v-if="!device.revoked" class="row slot-edit">
+                <input
+                  class="slots"
+                  type="number"
+                  min="0"
+                  step="1"
+                  inputmode="numeric"
+                  :aria-label="`Slots of ${device.name}`"
+                  :value="slotValue(device)"
+                  @input="onSlotInput(device, $event)"
+                  @keydown.enter.prevent="saveSlots(device)"
+                />
+                <button type="button" class="btn small" :disabled="!slotChanged(device)" @click="saveSlots(device)">
+                  Save
+                </button>
+              </span>
+              <span v-else class="muted num">{{ device.slots }}</span>
+            </td>
+            <td class="right nowrap">
+              <button v-if="!device.revoked" type="button" class="btn small danger" @click="revoke(device)">
+                Revoke
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <ModalDialog :open="enrolment !== null" label="Add device" @close="enrolment = null">
+    <div v-if="enrolment" class="stack">
+      <p>Run this command on the new device. It registers the device with this server.</p>
       <pre class="codeblock" tabindex="0">{{ enrolment.command }}</pre>
       <div class="row">
-        <button type="button" class="btn" @click="copyCommand">Copy command</button>
+        <button type="button" class="btn primary" @click="copyCommand">Copy command</button>
         <span v-if="copied" class="small" role="status">Copied.</span>
-        <button type="button" class="btn" @click="enrolment = null">Done, hide it</button>
       </div>
-    </section>
-
-    <p v-if="devices === null" class="card empty" role="status">Loading devices.</p>
-    <p v-else-if="devices.length === 0" class="card empty">
-      No device is registered. Add one to run work.
-    </p>
-
-    <ul v-else class="rows">
-      <li v-for="device in devices" :key="device.id" :class="{ revoked: device.revoked }">
-        <div class="row spread">
-          <span class="title">{{ device.name }}</span>
-          <span class="row">
-            <span v-if="device.revoked" class="badge bad">Revoked</span>
-            <span v-else class="badge" :class="device.online ? 'good' : 'neutral'">
-              {{ device.online ? 'Online' : 'Offline' }}
-            </span>
-          </span>
-        </div>
-        <div class="meta">
-          <span class="num">{{ device.busy }} of {{ device.slots }} slots busy</span>
-          <span :title="formatDateTime(device.last_seen_at)">last seen {{ formatRelative(device.last_seen_at) }}</span>
-          <span>{{ platform(device) }}</span>
-        </div>
-        <div class="meta">
-          <span v-for="version in versions(device)" :key="version.name">
-            {{ version.name }}
-            <span v-if="version.value" class="mono">{{ version.value }}</span>
-            <strong v-else class="missing">not found</strong>
-          </span>
-        </div>
-        <div v-if="!device.revoked" class="row controls">
-          <label :for="`slots-${device.id}`" class="small">Slots</label>
-          <input
-            :id="`slots-${device.id}`"
-            class="slots"
-            type="number"
-            min="0"
-            step="1"
-            inputmode="numeric"
-            :value="slotValue(device)"
-            @input="onSlotInput(device, $event)"
-            @keydown.enter.prevent="saveSlots(device)"
-          />
-          <button type="button" class="btn small" :disabled="!slotChanged(device)" @click="saveSlots(device)">
-            Save slots
-          </button>
-          <button type="button" class="btn small danger" @click="revoke(device)">Revoke</button>
-        </div>
-      </li>
-    </ul>
-  </div>
+      <p class="muted small">
+        The command is shown only once. Its token is valid until {{ formatDateTime(enrolment.expires_at) }}.
+      </p>
+      <div><button type="button" class="btn" @click="enrolment = null">Done</button></div>
+    </div>
+  </ModalDialog>
 </template>
 
 <style scoped>
-.revoked .title {
+.revoked .name {
   color: var(--muted);
   text-decoration: line-through;
 }
 
-.slots {
-  width: 76px;
-  min-height: 30px;
-  padding: 3px 8px;
+.versions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  font-size: 0.87rem;
 }
 
-.controls {
-  margin-top: 2px;
+.slot-edit {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.slots {
+  width: 68px;
+  min-height: 30px;
+  padding: 3px 8px;
 }
 
 .missing {

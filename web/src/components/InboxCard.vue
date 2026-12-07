@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { api } from '../api/client'
 import type { Card } from '../api/types'
 import { formatDateTime, formatRelative } from '../lib/format'
-import { isContinueReason, reasonLabel } from '../lib/status'
+import { isContinueReason, reasonLabel, reasonTone } from '../lib/status'
 import { reportError } from '../state'
 
 // An absent boolean prop is false in Vue, so the default has to be spelled out.
@@ -47,7 +47,7 @@ async function send(answer: string): Promise<void> {
         </h2>
       </div>
       <div class="row">
-        <span class="badge" :class="card.reason === 'question' ? 'active' : 'warn'">{{
+        <span class="badge" :class="reasonTone(card.reason)">{{
           reasonLabel(card.reason)
         }}</span>
         <span class="muted small" :title="formatDateTime(card.opened_at)">{{

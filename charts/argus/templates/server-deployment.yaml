@@ -1,0 +1,132 @@
+{{- $secret := required "existingSecret is required" .Values.existingSecret -}}
+{{- if and .Values.github.privateKeyFile (not .Values.github.appID) }}
+{{- fail "github.appID is required with github.privateKeyFile" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "argus.serverName" . }}
+  labels:
+    {{- include "argus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  # One replica only: the scheduler loop and the replay guard live in the process.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "argus.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: server
+  template:
+    metadata:
+      labels:
+        {{- include "argus.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: server
+      {{- with .Values.server.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.server.serviceAccountName }}
+      serviceAccountName: {{ . }}
+      {{- end }}
+      automountServiceAccountToken: {{ .Values.server.automountServiceAccountToken }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: server
+          {{- include "argus.image" (dict "root" . "image" .Values.server.image) | nindent 10 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: ARGUS_LISTEN
+              value: ":8080"
+            - name: ARGUS_PUBLIC_URL
+              value: {{ required "publicURL is required" .Values.publicURL | quote }}
+            {{- if .Values.oidc.issuer }}
+            - name: ARGUS_OIDC_ISSUER
+              value: {{ .Values.oidc.issuer | quote }}
+            - name: ARGUS_OIDC_CLIENT_ID
+              value: {{ required "oidc.clientID is required with oidc.issuer" .Values.oidc.clientID | quote }}
+            {{- if not (or .Values.oidc.ownerSubject .Values.oidc.ownerEmail) }}
+            {{- fail "oidc.ownerSubject or oidc.ownerEmail is required with oidc.issuer" }}
+            {{- end }}
+            {{- with .Values.oidc.ownerSubject }}
+            - name: ARGUS_OWNER_SUBJECT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.oidc.ownerEmail }}
+            - name: ARGUS_OWNER_EMAIL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.github.appID }}
+            - name: ARGUS_GITHUB_APP_ID
+              # int64 first: a number from a values file would render as 1.234567e+06.
+              value: {{ .Values.github.appID | int64 | quote }}
+            {{- if .Values.github.privateKeyFile }}
+            # The chart mounts nothing here: something else, for example the Vault agent
+            # injector, puts the file into the pod.
+            - name: ARGUS_GITHUB_APP_PRIVATE_KEY_FILE
+              value: {{ .Values.github.privateKeyFile | quote }}
+            {{- else }}
+            - name: ARGUS_GITHUB_APP_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: ARGUS_GITHUB_APP_PRIVATE_KEY
+            {{- end }}
+            {{- end }}
+            {{- range $name, $value := .Values.settings }}
+            - name: ARGUS_{{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+            # Listed one by one, so no other key of the Secret becomes a variable.
+            {{- range list "ARGUS_DATABASE_URL" "ARGUS_OIDC_CLIENT_SECRET" "ARGUS_OWNER_TOKEN" "ARGUS_GITHUB_TOKEN" }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: {{ . }}
+                  optional: {{ ne . "ARGUS_DATABASE_URL" }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+          {{- with .Values.server.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with .Values.server.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

@@ -2,8 +2,12 @@
 import { computed, ref, watch } from 'vue'
 import { api, ApiError } from '../api/client'
 import type { Card, WorkItemDetail } from '../api/types'
+import AppIcon from '../components/AppIcon.vue'
+import EmptyState from '../components/EmptyState.vue'
 import InboxCard from '../components/InboxCard.vue'
 import MarkdownText from '../components/MarkdownText.vue'
+import PageHeader from '../components/PageHeader.vue'
+import SkeletonList from '../components/SkeletonList.vue'
 import {
   formatCost,
   formatDateTime,
@@ -84,33 +88,34 @@ async function cancel(): Promise<void> {
 </script>
 
 <template>
-  <div class="page">
-    <p><RouterLink to="/work">All work items</RouterLink></p>
+  <PageHeader :title="item?.title ?? (missing ? 'Not found' : 'Work item')" keep-title>
+    <template #above>
+      <p class="crumbs small">
+        <RouterLink to="/work">Work</RouterLink>
+        <span v-if="item" class="muted"> / {{ item.repository_name }}</span>
+      </p>
+    </template>
+    <template v-if="item && !finished" #actions>
+      <button type="button" class="btn" :disabled="busy" @click="setPaused(!item.paused)">
+        <AppIcon :name="item.paused ? 'play' : 'pause'" :size="18" />
+        {{ item.paused ? 'Resume' : 'Pause' }}
+      </button>
+      <button type="button" class="btn danger" :disabled="busy" @click="cancel">Cancel</button>
+    </template>
+  </PageHeader>
 
-    <p v-if="missing" class="card empty">This work item does not exist.</p>
-    <p v-else-if="item === null" class="card empty" role="status">Loading the work item.</p>
+  <div class="page">
+    <EmptyState
+      v-if="missing"
+      icon="work"
+      title="This work item does not exist"
+      hint="Check the link, or pick the item from the list."
+    >
+      <RouterLink class="btn" to="/work">Back to the work</RouterLink>
+    </EmptyState>
+    <SkeletonList v-else-if="item === null" :rows="5" label="Loading the work item" />
 
     <template v-else>
-      <div class="page-head">
-        <div class="head-text">
-          <p class="muted small">{{ item.repository_name }}</p>
-          <h1>{{ item.title }}</h1>
-        </div>
-        <div class="row">
-          <button
-            v-if="!finished"
-            type="button"
-            class="btn"
-            :disabled="busy"
-            @click="setPaused(!item.paused)"
-          >
-            {{ item.paused ? 'Resume' : 'Pause' }}
-          </button>
-          <button v-if="!finished" type="button" class="btn danger" :disabled="busy" @click="cancel">
-            Cancel
-          </button>
-        </div>
-      </div>
 
       <section class="card stack" aria-label="Status">
         <div class="row">
@@ -234,7 +239,7 @@ async function cancel(): Promise<void> {
 
       <section class="stack" aria-labelledby="timeline-heading">
         <h2 id="timeline-heading">Timeline</h2>
-        <p v-if="timeline.length === 0" class="card empty">Nothing happened yet.</p>
+        <p v-if="timeline.length === 0" class="card muted">Nothing happened yet.</p>
         <ol v-else class="timeline">
           <li v-for="entry in timeline" :key="entry.key" :class="entry.kind">
             <template v-if="entry.kind === 'audit'">
@@ -291,13 +296,8 @@ async function cancel(): Promise<void> {
 </template>
 
 <style scoped>
-.head-text {
-  min-width: 0;
-  flex: 1 1 240px;
-}
-
-h1 {
-  overflow-wrap: anywhere;
+.crumbs {
+  margin-bottom: 2px;
 }
 
 .timeline {

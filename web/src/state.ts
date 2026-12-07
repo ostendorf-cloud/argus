@@ -1,5 +1,5 @@
 import { reactive, ref } from 'vue'
-import { ApiError } from './api/client'
+import { api, ApiError } from './api/client'
 import type { Me, Settings } from './api/types'
 
 export interface ErrorNotice {
@@ -55,3 +55,29 @@ export async function attempt<T>(call: () => Promise<T>): Promise<T | undefined>
 export const me = ref<Me | null>(null)
 export const settings = ref<Settings | null>(null)
 export const openCardCount = ref<number | null>(null)
+
+/** True while a change of the global pause is on its way. Polling then keeps its hands off. */
+export const savingPause = ref(false)
+
+/** Switches the global pause. Returns false when the server refused, and reports why. */
+export async function setGlobalPause(paused: boolean): Promise<boolean> {
+  if (savingPause.value) return false
+  savingPause.value = true
+  try {
+    settings.value = await api.putSettings({ global_pause: paused })
+    return true
+  } catch (cause) {
+    reportError(cause)
+    return false
+  } finally {
+    savingPause.value = false
+  }
+}
+
+/** Forgets everything that belongs to the session. */
+export function resetSession(): void {
+  me.value = null
+  settings.value = null
+  openCardCount.value = null
+  clearErrors()
+}

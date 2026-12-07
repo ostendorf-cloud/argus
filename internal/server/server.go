@@ -1,15 +1,14 @@
 // Package server is the Argus server: the owner API, the runner protocol, the reconcile
-// loop that drives work items through CI, pre-checks and merge, and the briefs.
+// loop that drives work items through CI, pre-checks and merge, and the briefs. It serves
+// no web app: that is its own image behind the same origin.
 package server
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"log/slog"
 	"net/http"
-	"path"
 	"strings"
 	"sync"
 	"time"
@@ -73,8 +72,6 @@ type Deps struct {
 	GitHub GitHub
 	Push   Pusher
 	Auth   Auth
-	// Web holds the built web app with index.html in its root.
-	Web fs.FS
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 	// Log nil means slog.Default.
@@ -88,7 +85,6 @@ type Server struct {
 	gh    GitHub
 	push  Pusher
 	auth  Auth
-	web   fs.FS
 	now   func() time.Time
 	log   *slog.Logger
 	// assignMu serialises the assignment of work items to devices.
@@ -119,7 +115,7 @@ func New(cfg Config, d Deps) *Server {
 		d.Log = slog.Default()
 	}
 	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
-	return &Server{cfg: cfg, store: d.Store, gh: d.GitHub, push: d.Push, auth: d.Auth, web: d.Web, now: d.Now, log: d.Log,
+	return &Server{cfg: cfg, store: d.Store, gh: d.GitHub, push: d.Push, auth: d.Auth, now: d.Now, log: d.Log,
 		greenSeen: map[string]string{}, failingSince: map[string]time.Time{}}
 }
 
@@ -145,36 +141,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /runner/v1/runs/{id}/finish", s.signed(s.finish))
 	mux.HandleFunc("/runner/", notFound)
 
-	mux.HandleFunc("/", s.static)
+	// The web app is its own image. The server answers nothing else.
+	mux.HandleFunc("/", notFound)
 	return http.MaxBytesHandler(mux, maxBody)
-}
-
-// static serves the web app. An unknown path without a file extension gets index.html,
-// so the routes of the single page app survive a reload.
-func (s *Server) static(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-	if name == "" {
-		name = "index.html"
-	}
-	if st, err := fs.Stat(s.web, name); err == nil && !st.IsDir() && name != "index.html" {
-		http.ServeFileFS(w, r, s.web, name)
-		return
-	}
-	if path.Ext(name) != "" && name != "index.html" {
-		http.NotFound(w, r)
-		return
-	}
-	if _, err := fs.Stat(s.web, "index.html"); err != nil {
-		http.Error(w, "web app not built", http.StatusServiceUnavailable)
-		return
-	}
-	// The page names hashed assets, so it must never come from a cache.
-	w.Header().Set("Cache-Control", "no-cache")
-	http.ServeFileFS(w, r, s.web, "index.html")
 }
 
 // ---- helpers ------------------------------------------------------------------------
