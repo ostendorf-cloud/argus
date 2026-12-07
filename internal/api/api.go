@@ -411,8 +411,8 @@ type Job struct {
 	// is refused by the runner.
 	Identity   GitIdentity `json:"identity"`
 	RunID      string      `json:"run_id"`
-	WorkItemID string `json:"work_item_id"`
-	Title      string `json:"title"`
+	WorkItemID string      `json:"work_item_id"`
+	Title      string      `json:"title"`
 	// Step is implement, rework or review.
 	Step string `json:"step"`
 	// Repository is "owner/repo". CloneURL is its https URL without a credential.
