@@ -285,9 +285,12 @@ First rules, stated by the owner on 2026-12-07. All three are enforceable in cod
 |---|---|---|
 | Commits carry only the owner's name. No co-author trailer, no generated-with line. | Enforced | The runner sets the git identity from a setting and refuses to push a commit with such a trailer. |
 | Every commit is signed off. | Enforced | The runner adds or requires `Signed-off-by`. The server puts it into the squash commit. |
+| Every commit is cryptographically signed. | Enforced | The squash commit on the default branch is signed by GitHub. A branch commit is signed on the device, see the open point below. |
 | Pull requests are squash merged. | Enforced | The merge method is a setting, default squash. |
 
-Not built yet. Today the runner commits as "Argus" without a sign-off, and the server squashes without one.
+Not built yet. Today the runner commits as "Argus" without a sign-off and without a signature, and the server squashes without a sign-off.
+
+Open point: how a session commit gets signed. The session runs in a sandbox without the owner's key, and that is intended. Options: the runner signs the commits after the session with a key of the device that the owner registers at GitHub, or only the squash commit counts and branch commits stay unsigned. The owner decides.
 
 ## Backlog
 
