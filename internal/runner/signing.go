@@ -8,10 +8,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/commitrules"
 )
 
 // The owner rules the runner enforces on every commit it pushes: only the configured
@@ -86,53 +90,71 @@ func SigningKey(dir string) (string, error) {
 }
 
 var (
-	// coAuthorRE matches a co-author trailer in any case.
-	coAuthorRE = regexp.MustCompile(`(?i)^\s*co-authored-by\s*:`)
-	// generatedRE matches an attribution line such as "Generated with Claude Code" or
-	// "🤖 Generated with [Claude Code](https://...)".
-	generatedRE = regexp.MustCompile(`(?i)^\s*(\x{1F916}\s*)?generated with\s+\S`)
-	trailerRE   = regexp.MustCompile(`^[A-Za-z0-9-]+: \S`)
-	rawDateRE   = regexp.MustCompile(`^\d+ [+-]\d{4}$`)
+	trailerRE = regexp.MustCompile(`^[A-Za-z0-9-]+: \S`)
+	rawDateRE = regexp.MustCompile(`^\d+ [+-]\d{4}$`)
 )
 
-// cleanMessage applies the owner rules to a commit message: no co-author trailer, no
-// generated-with line, and a sign-off of the identity. The rest stays as it is.
-func cleanMessage(message string, id api.GitIdentity) string {
-	signOff := "Signed-off-by: " + id.Name + " <" + id.Email + ">"
-	var lines []string
-	signed, dropped := false, false
-	for _, line := range strings.Split(strings.ReplaceAll(message, "\r\n", "\n"), "\n") {
-		if coAuthorRE.MatchString(line) || generatedRE.MatchString(line) {
+const (
+	// maxMessageBytes is the largest commit object the runner reads into memory.
+	maxMessageBytes = 1 << 20
+	// maxSessionCommits is the most commits one session may leave.
+	maxSessionCommits = 500
+)
+
+// dropLines removes the lines for which drop is true. A removed line leaves no double blank
+// line behind, and the result starts and ends with text.
+func dropLines(lines []string, drop func(string) bool) []string {
+	blank := func(s string) bool { return strings.TrimSpace(s) == "" }
+	var out []string
+	dropped := false
+	for _, line := range lines {
+		if drop(line) {
 			dropped = true
 			continue
 		}
-		// A removed line leaves no double blank line behind.
-		if dropped && line == "" && len(lines) > 0 && lines[len(lines)-1] == "" {
+		if dropped && blank(line) && len(out) > 0 && blank(out[len(out)-1]) {
 			continue
 		}
 		dropped = false
-		if strings.EqualFold(strings.TrimSpace(line), signOff) {
-			signed = true
-		}
-		lines = append(lines, line)
+		out = append(out, line)
 	}
-	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
-		lines = lines[:len(lines)-1]
+	for len(out) > 0 && blank(out[0]) {
+		out = out[1:]
 	}
-	if !signed {
-		// The sign-off joins a trailer block that ends the message. A subject line alone is
-		// no trailer block.
-		inTrailers := len(lines) > 0
-		i := len(lines) - 1
-		for ; i >= 0 && lines[i] != ""; i-- {
-			inTrailers = inTrailers && trailerRE.MatchString(lines[i])
-		}
-		inTrailers = inTrailers && i >= 0
-		if len(lines) > 0 && !inTrailers {
-			lines = append(lines, "")
-		}
-		lines = append(lines, signOff)
+	for len(out) > 0 && blank(out[len(out)-1]) {
+		out = out[:len(out)-1]
 	}
+	return out
+}
+
+// cleanMessage applies the owner rules to a commit message: no line the shared rules call
+// attribution, no sign-off of the identity in a wrong spelling, and the exact sign-off as
+// a trailer. Sign-offs of other people and the rest of the message stay as they are.
+func cleanMessage(message string, id api.GitIdentity) string {
+	signOff := commitrules.SignOff(id.Name, id.Email)
+	exact := func(line string) bool { return strings.TrimRightFunc(line, unicode.IsSpace) == signOff }
+	lines := strings.Split(strings.ReplaceAll(message, "\r\n", "\n"), "\n")
+	lines = dropLines(lines, func(line string) bool {
+		return commitrules.IsAttribution(line) ||
+			(commitrules.IsSignOffOf(line, id.Name, id.Email) && !exact(line))
+	})
+	if commitrules.HasSignOffTrailer(strings.Join(lines, "\n"), id.Name, id.Email) {
+		return strings.Join(lines, "\n") + "\n"
+	}
+	// A sign-off elsewhere in the body is no trailer. It goes, and the trailer is appended.
+	lines = dropLines(lines, exact)
+	// The sign-off joins a trailer block that ends the message. A subject line alone is no
+	// trailer block.
+	inTrailers := len(lines) > 0
+	i := len(lines) - 1
+	for ; i >= 0 && strings.TrimSpace(lines[i]) != ""; i-- {
+		inTrailers = inTrailers && trailerRE.MatchString(lines[i])
+	}
+	inTrailers = inTrailers && i >= 0
+	if len(lines) > 0 && !inTrailers {
+		lines = append(lines, "")
+	}
+	lines = append(lines, signOff)
 	return strings.Join(lines, "\n") + "\n"
 }
 
@@ -154,6 +176,8 @@ func parseCommit(sha, raw string) (sessionCommit, error) {
 	for _, line := range strings.Split(head, "\n") {
 		key, value, _ := strings.Cut(line, " ")
 		switch key {
+		case "encoding":
+			return c, fmt.Errorf("commit %s declares the encoding %q. Only UTF-8 messages without an encoding header are accepted", short(sha), value)
 		case "tree":
 			c.tree = value
 		case "parent":
@@ -167,6 +191,9 @@ func parseCommit(sha, raw string) (sessionCommit, error) {
 	}
 	if !fullSHARE.MatchString(c.tree) || !rawDateRE.MatchString(c.authorDate) {
 		return c, fmt.Errorf("commit %s has no readable tree or author date", sha)
+	}
+	if !utf8.ValidString(message) {
+		return c, fmt.Errorf("the message of commit %s is not valid UTF-8", short(sha))
 	}
 	return c, nil
 }
@@ -182,6 +209,14 @@ func (r *Runner) signCommits(ctx context.Context, job api.Job, start, head strin
 		return "", fmt.Errorf("%w, so its commits cannot be signed. Run `argus-runner signing-key` on the device", err)
 	}
 	c := gitCall{dir: r.cachePath(job.Repository)}
+	// The count comes before any message is read into memory.
+	count, err := r.git(ctx, c, "rev-list", "--count", start+".."+head)
+	if err != nil {
+		return "", err
+	}
+	if n, convErr := strconv.Atoi(count); convErr != nil || n > maxSessionCommits {
+		return "", fmt.Errorf("the session left %s commits, the limit is %d. Squash them or split the work", count, maxSessionCommits)
+	}
 	list, err := r.git(ctx, c, "rev-list", "--reverse", start+".."+head)
 	if err != nil {
 		return "", err
@@ -198,6 +233,13 @@ func (r *Runner) signCommits(ctx context.Context, job api.Job, start, head strin
 	}
 	parent := start
 	for _, sha := range strings.Fields(list) {
+		sizeText, err := r.git(ctx, c, "cat-file", "-s", sha)
+		if err != nil {
+			return "", err
+		}
+		if size, convErr := strconv.Atoi(sizeText); convErr != nil || size > maxMessageBytes {
+			return "", fmt.Errorf("commit %s is %s bytes, the limit is %d. Shorten its message", short(sha), sizeText, maxMessageBytes)
+		}
 		raw, err := r.git(ctx, c, "cat-file", "commit", sha)
 		if err != nil {
 			return "", err
@@ -211,7 +253,12 @@ func (r *Runner) signCommits(ctx context.Context, job api.Job, start, head strin
 		}
 		call := sign
 		call.env = append(append([]string{}, sign.env...), "GIT_AUTHOR_DATE="+commit.authorDate)
-		call.stdin = cleanMessage(commit.message, job.Identity)
+		message := cleanMessage(commit.message, job.Identity)
+		// Nothing the server rejects may be pushed: history cannot be rewritten afterwards.
+		if p := commitrules.Check(message, job.Identity.Name, job.Identity.Email); p.Any() {
+			return "", fmt.Errorf("the cleaned message of commit %s would still fail the owner rules (%s)", short(sha), p)
+		}
+		call.stdin = message
 		parent, err = r.git(ctx, call, "commit-tree", "-S", "-p", parent, commit.tree)
 		if err != nil {
 			return "", fmt.Errorf("sign the commit %s with the key of the device: %w", short(sha), err)

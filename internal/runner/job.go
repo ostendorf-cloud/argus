@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/commitrules"
 	"github.com/ostendorf-cloud/argus/internal/session"
 )
 
@@ -73,12 +75,9 @@ func validateIdentity(id api.GitIdentity) error {
 	if strings.TrimSpace(id.Name) == "" || strings.TrimSpace(id.Email) == "" {
 		return errors.New("job has no git identity: set the name and the email of the commits in the configuration of the server")
 	}
-	if strings.ContainsAny(id.Name+id.Email, "<>\r\n") {
-		return errors.New("the git identity of the job holds a line break or an angle bracket")
-	}
-	if strings.Count(id.Email, "@") != 1 || strings.ContainsAny(id.Email, " \t") ||
-		strings.HasPrefix(id.Email, "@") || strings.HasSuffix(id.Email, "@") {
-		return fmt.Errorf("the git identity of the job has the invalid email %q", id.Email)
+	// The same rules as the server applies to the configured identity.
+	if err := commitrules.ValidIdentity(id.Name, id.Email); err != nil {
+		return fmt.Errorf("the git identity of the job is invalid: %w", err)
 	}
 	return nil
 }
@@ -227,6 +226,10 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	if job.Step != stepReview {
 		if _, err := SigningKey(r.opts.Dir); err != nil {
 			return fail("%v, so its commits cannot be signed. Run `argus-runner signing-key` on the device", err)
+		}
+		// git signs with ssh-keygen, and a missing tool must show before tokens are spent.
+		if _, err := exec.LookPath("ssh-keygen"); err != nil {
+			return fail("ssh-keygen is missing on the device, so its commits cannot be signed: install OpenSSH")
 		}
 	}
 	// Only now are the paths of the job safe to remove.

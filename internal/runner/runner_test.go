@@ -132,7 +132,7 @@ Co-Authored-By: Some Model <model@example.com>" || exit 8
 Refs: #12
 Signed-off-by: Other Person <other@example.com>
 co-authored-by: Another Model <another@example.com>
-Generated with Some Tool" || exit 8 ;;
+Generated with Claude Code" || exit 8 ;;
   merge)
     echo main-side >> file.txt
     git add -A && git commit -q -m "feat: change" || exit 8
@@ -1196,13 +1196,19 @@ func TestCleanMessage(t *testing.T) {
 		{"subject and body", "feat: x\n\nWhy it is needed.\n", "feat: x\n\nWhy it is needed.\n\n" + signOff},
 		{"joins a trailer block", "feat: x\n\nBody.\n\nRefs: #1\n", "feat: x\n\nBody.\n\nRefs: #1\n" + signOff},
 		{"already signed off", "feat: x\n\n" + signOff, "feat: x\n\n" + signOff},
-		{"signed off in another case", "feat: x\n\nsigned-off-by: owner name <OWNER@example.com>\n", "feat: x\n\nsigned-off-by: owner name <OWNER@example.com>\n"},
+		{"signed off in another case", "feat: x\n\nsigned-off-by: owner name <OWNER@example.com>\n", "feat: x\n\n" + signOff},
+		{"signed off with an indent", "feat: x\n\n  Signed-off-by: Owner Name <owner@example.com>\n", "feat: x\n\n" + signOff},
+		{"signed off in the middle of the body", "feat: x\n\nSigned-off-by: Owner Name <owner@example.com>\n\nMore.\n", "feat: x\n\nMore.\n\n" + signOff},
+		{"signed off with extra spaces and a foreign sign-off", "feat: x\n\nSigned-off-by: Other <o@example.com>\nSigned-off-by:  Owner  Name <owner@example.com>\n", "feat: x\n\nSigned-off-by: Other <o@example.com>\n" + signOff},
+		{"robot emoji in prose stays", "feat: x\n\nThe \U0001F916 icon is new.\n", "feat: x\n\nThe \U0001F916 icon is new.\n\n" + signOff},
+		{"robot emoji with a tool name", "feat: x\n\n\U0001F916 Claude\n", "feat: x\n\n" + signOff},
+		{"co-author with space before the colon", "feat: x\n\nCo-authored-by : Bot <bot@example.com>\n", "feat: x\n\n" + signOff},
 		{"foreign sign-off stays", "feat: x\n\nSigned-off-by: Other <o@example.com>\n", "feat: x\n\nSigned-off-by: Other <o@example.com>\n" + signOff},
 		{"co-author", "feat: x\n\nBody.\n\nCo-authored-by: Bot <bot@example.com>\n", "feat: x\n\nBody.\n\n" + signOff},
 		{"co-author in capitals with spaces", "feat: x\n\n  CO-AUTHORED-BY : Bot <bot@example.com>\n", "feat: x\n\n" + signOff},
 		{"generated with emoji", "feat: x\n\nBody.\n\n\U0001F916 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n", "feat: x\n\nBody.\n\n" + signOff},
-		{"generated without emoji", "feat: x\n\ngenerated with Some Tool\n", "feat: x\n\n" + signOff},
-		{"attribution between paragraphs", "feat: x\n\nOne.\n\nGenerated with Tool\n\nTwo.\n", "feat: x\n\nOne.\n\nTwo.\n\n" + signOff},
+		{"generated without emoji", "feat: x\n\ngenerated with Claude Code\n", "feat: x\n\n" + signOff},
+		{"attribution between paragraphs", "feat: x\n\nOne.\n\nGenerated with Claude Code\n\nTwo.\n", "feat: x\n\nOne.\n\nTwo.\n\n" + signOff},
 		{"body text is kept", "feat: x\n\nThe file is generated without a tool.\nSee co-authored-by in the docs.\n", "feat: x\n\nThe file is generated without a tool.\nSee co-authored-by in the docs.\n\n" + signOff},
 		{"windows line ends", "feat: x\r\n\r\nBody.\r\n", "feat: x\n\nBody.\n\n" + signOff},
 		{"only attribution", "\U0001F916 Generated with Tool\n", signOff},
