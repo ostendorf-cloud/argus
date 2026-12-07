@@ -46,7 +46,7 @@ run = "pnpm test"
 [tasks.build]
 description = "Build the server and the runner into bin/"
 run = [
-  "go build -trimpath -o bin/argus-server ./cmd/argus-server",
+  "go build -trimpath -o bin/argus-api ./cmd/argus-api",
   "go build -trimpath -o bin/argus-runner ./cmd/argus-runner",
 ]
 

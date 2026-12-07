@@ -13,7 +13,7 @@ Stage 1 is under construction. Nothing is released yet.
 ## Run it
 
 Argus has two parts that deploy apart: the API and the frontend.
-The API is the binary `argus-server`. It answers `/api`, `/auth` and `/runner`.
+The API is the binary `argus-api`. It answers `/api`, `/auth` and `/runner`.
 The frontend is the web app in `web/`, static files behind nginx.
 The browser needs both behind one origin. The compose file and the chart below do that.
 
@@ -37,7 +37,7 @@ export ARGUS_OWNER_EMAIL='owner@example.com'
 export ARGUS_GITHUB_APP_ID='123456'
 export ARGUS_GITHUB_APP_PRIVATE_KEY_FILE='/path/to/app.pem'
 # ... or as PEM text in ARGUS_GITHUB_APP_PRIVATE_KEY. Setting both is an error.
-bin/argus-server
+bin/argus-api
 ```
 
 The server serves no web app. During development `pnpm dev` in `web/` serves it and proxies the three prefixes to `localhost:8080`.
