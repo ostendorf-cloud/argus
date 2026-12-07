@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"path"
 	"sort"
 	"strings"
 
@@ -43,6 +44,9 @@ func Order(items []core.WorkItem) []core.WorkItem {
 
 // Assign decides which work items start now and where.
 // items are all work items that are not done or cancelled.
+// Assign changes nothing. The caller must apply EventStepStarted for every assignment
+// before it calls Assign again. Until then the item is still ready, holds no path
+// and its device slot is still free.
 func Assign(items []core.WorkItem, devices []core.Device, pauses Pauses) []Assignment {
 	if pauses.Global {
 		return nil
@@ -95,11 +99,20 @@ func blocked(w core.WorkItem, holders []core.WorkItem) bool {
 		if !w.Started() {
 			return true
 		}
-		if h.Started() && h.StartedAt.Before(*w.StartedAt) {
+		if h.Started() && startedFirst(h, w) {
 			return true
 		}
 	}
 	return false
+}
+
+// startedFirst reports whether a started before b. Equal start times break by ID,
+// so exactly one of two overlapping items goes on.
+func startedFirst(a, b core.WorkItem) bool {
+	if !a.StartedAt.Equal(*b.StartedAt) {
+		return a.StartedAt.Before(*b.StartedAt)
+	}
+	return a.ID < b.ID
 }
 
 // overlap reports whether two path sets can touch the same files.
@@ -118,21 +131,41 @@ func overlap(a, b []string) bool {
 	return false
 }
 
-// within reports whether path is dir itself or lies below it.
-func within(path, dir string) bool {
-	path = strings.Trim(path, "/")
-	dir = strings.Trim(dir, "/")
-	return dir == "" || path == dir || strings.HasPrefix(path, dir+"/")
+// within reports whether p is dir itself or lies below it.
+func within(p, dir string) bool {
+	p, dir = normalise(p), normalise(dir)
+	return dir == "" || p == dir || strings.HasPrefix(p, dir+"/")
+}
+
+// normalise turns a planned path into a clean path relative to the repository root.
+// A trailing /** or /* names the directory. The repository root is the empty string.
+func normalise(p string) string {
+	p = strings.TrimSpace(p)
+	for {
+		trimmed := strings.TrimSuffix(strings.TrimSuffix(p, "/"), "/**")
+		trimmed = strings.TrimSuffix(trimmed, "/*")
+		if trimmed == p {
+			break
+		}
+		p = trimmed
+	}
+	if p == "**" || p == "*" {
+		return ""
+	}
+	// Cleaning a rooted path also drops any ".." above the root.
+	return strings.Trim(path.Clean("/"+p), "/")
 }
 
 // pick returns the device with the most free slots that can work on the repository.
+// Devices with equal free slots tie on the lowest device ID, so the result does not
+// depend on the order of the slice.
 func pick(w core.WorkItem, devices []core.Device, free map[string]int) string {
 	best := ""
 	for _, d := range devices {
 		if free[d.ID] <= 0 || !d.Repositories[w.RepositoryID] {
 			continue
 		}
-		if best == "" || free[d.ID] > free[best] {
+		if best == "" || free[d.ID] > free[best] || (free[d.ID] == free[best] && d.ID < best) {
 			best = d.ID
 		}
 	}

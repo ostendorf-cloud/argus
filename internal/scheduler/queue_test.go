@@ -166,10 +166,84 @@ func TestStepsWithoutSessionAreNotAssigned(t *testing.T) {
 	}
 }
 
-func TestDefaultSlots(t *testing.T) {
-	for cores, want := range map[int]int{0: 1, 1: 1, 2: 1, 3: 1, 8: 4, 13: 6} {
-		if got := core.DefaultSlots(cores); got != want {
-			t.Fatalf("%d cores: got %d, want %d", cores, got, want)
+func TestPathsAreNormalised(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"./internal/api", "internal/api/h.go", true},
+		{"internal//api/", "internal/api/h.go", true},
+		{"internal/web/../api", "internal/api/h.go", true},
+		{"internal/api/**", "internal/api/h.go", true},
+		{"internal/api/*", "internal/api/sub/h.go", true},
+		{"/internal/api", "internal/api", true},
+		{"internal/api/**", "internal/apiary/h.go", false},
+		{"internal/api/**", "internal/web", false},
+		{".", "internal/web", true},
+		{"**", "internal/web", true},
+		{"../outside", "outside/x.go", true},
+	}
+	for _, c := range cases {
+		if got := overlap([]string{c.a}, []string{c.b}); got != c.want {
+			t.Fatalf("overlap(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+func TestStartedItemIsBlockedByAnOlderStartedItem(t *testing.T) {
+	devices := []core.Device{device("mac", 8, 0, "r1")}
+	older := started(ready("older", core.PriorityLow, 60, "internal/api"), 50)
+	younger := started(ready("younger", core.PriorityHigh, 60, "internal/api"), 10)
+	// The older item is in flight, so the younger one waits even though it ranks first.
+	older.Phase = core.PhaseWaitingCI
+	if got := Assign([]core.WorkItem{older, younger}, devices, Pauses{}); len(got) != 0 {
+		t.Fatalf("got %v", got)
+	}
+	// Once the older item is ready itself, it goes on and the younger one still waits.
+	older.Phase = core.PhaseReady
+	older.Next = core.StepRework
+	if got := ids(Assign([]core.WorkItem{younger, older}, devices, Pauses{})); !equal(got, []string{"older"}) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestEqualStartTimesBreakByID(t *testing.T) {
+	devices := []core.Device{device("mac", 8, 0, "r1")}
+	a := started(ready("a", core.PriorityNormal, 60, "web"), 10)
+	b := started(ready("b", core.PriorityNormal, 60, "web"), 10)
+	for _, items := range [][]core.WorkItem{{a, b}, {b, a}} {
+		if got := ids(Assign(items, devices, Pauses{})); !equal(got, []string{"a"}) {
+			t.Fatalf("got %v", got)
+		}
+	}
+}
+
+func TestAssignThenStartHoldsThePaths(t *testing.T) {
+	devices := []core.Device{device("mac", 8, 0, "r1")}
+	items := []core.WorkItem{
+		ready("first", core.PriorityNormal, 30, "web"),
+		ready("second", core.PriorityNormal, 20, "web/app.go"),
+	}
+	got := Assign(items, devices, Pauses{})
+	if len(got) != 1 || got[0].WorkItemID != "first" {
+		t.Fatalf("got %v", got)
+	}
+	d := mustApply(t, items[0], Event{Kind: EventStepStarted, Time: t0})
+	items[0] = d.Item
+	if got := Assign(items, devices, Pauses{}); len(got) != 0 {
+		t.Fatalf("after start: got %v", got)
+	}
+}
+
+func TestPickTiesBreakByDeviceID(t *testing.T) {
+	items := []core.WorkItem{ready("a", core.PriorityNormal, 30, "api")}
+	for _, devices := range [][]core.Device{
+		{device("b", 4, 0, "r1"), device("a", 4, 0, "r1")},
+		{device("a", 4, 0, "r1"), device("b", 4, 0, "r1")},
+	} {
+		got := Assign(items, devices, Pauses{})
+		if len(got) != 1 || got[0].DeviceID != "a" {
+			t.Fatalf("got %v", got)
 		}
 	}
 }

@@ -3,7 +3,9 @@
 package scheduler
 
 import (
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/core"
 )
@@ -12,7 +14,12 @@ import (
 type EventKind string
 
 const (
+	// EventTriaged: the owner accepted a work item from triage.
+	EventTriaged EventKind = "triaged"
+	// EventStepStarted: a device took the step. The caller sends it for every assignment.
+	EventStepStarted EventKind = "step_started"
 	// EventStepSucceeded: an implement or rework session finished and its commits are pushed.
+	// SHA is the new head commit.
 	EventStepSucceeded EventKind = "step_succeeded"
 	// EventStepFailed: a session ended with an error.
 	EventStepFailed EventKind = "step_failed"
@@ -24,12 +31,14 @@ const (
 	EventAsked EventKind = "asked"
 	// EventOwnerAnswered: the owner answered the open card.
 	EventOwnerAnswered EventKind = "owner_answered"
-	// EventCI: CI reported a result for the head commit.
+	// EventCI: CI reported a result for the commit in SHA.
 	EventCI EventKind = "ci"
-	// EventPrecheck: the code pre-checks of the diff finished.
+	// EventPrecheck: the code pre-checks of the diff at SHA finished.
 	EventPrecheck EventKind = "precheck"
-	// EventReview: the review session returned a verdict.
+	// EventReview: the review session returned a verdict for the commit in SHA.
 	EventReview EventKind = "review"
+	// EventActionFailed: a merge, mark-ready or CI rerun action failed. Action says which.
+	EventActionFailed EventKind = "action_failed"
 	// EventMerged: the pull request is merged.
 	EventMerged EventKind = "merged"
 	// EventMergeBlocked: the merge was refused, for example by a conflict.
@@ -63,6 +72,12 @@ type Event struct {
 	Gate      core.Gate
 	CIFailure CIFailure
 	Verdict   Verdict
+	// SHA is the commit the event is about.
+	SHA string
+	// Action names the failed action of an EventActionFailed.
+	Action ActionKind
+	// Time is when the event happened. Apply never reads the clock, the caller sets it.
+	Time time.Time
 	// Reason is free text for the audit log, the card and the next brief.
 	Reason string
 }
@@ -85,7 +100,9 @@ const (
 
 // Action is one side effect the caller has to carry out.
 type Action struct {
-	Kind   ActionKind
+	Kind ActionKind
+	// SHA is the commit the action must act on. The caller refuses it when the head moved.
+	SHA    string
 	Reason string
 }
 
@@ -97,7 +114,7 @@ type Decision struct {
 	Reason string
 }
 
-// Apply returns the decision for one event. It never performs I/O.
+// Apply returns the decision for one event. It never performs I/O and never reads the clock.
 // An event that does not fit the state of the work item is an error and changes nothing.
 func Apply(w core.WorkItem, e Event) (Decision, error) {
 	if w.Phase == core.PhaseDone || w.Phase == core.PhaseCancelled {
@@ -109,17 +126,19 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		w.Phase = core.PhaseCancelled
 		return Decision{Item: w, Reason: "cancelled by the owner"}, nil
 
+	case EventTriaged:
+		if w.Phase != core.PhaseTriage {
+			return invalid(w, e)
+		}
+		w.Phase = core.PhaseReady
+		w.Next = core.StepImplement
+		return Decision{Item: w, Reason: "triaged, implement follows"}, nil
+
 	case EventOwnerAnswered:
 		if w.Phase != core.PhaseWaitingOwner {
 			return invalid(w, e)
 		}
-		w.Phase = core.PhaseReady
-		w.Attempts = 0
-		if !w.Next.NeedsSession() {
-			// The card interrupted a step the scheduler does itself. It starts again with CI.
-			w.Phase = core.PhaseWaitingCI
-		}
-		return Decision{Item: w, Reason: "owner answered, " + string(w.Next) + " continues"}, nil
+		return answered(w), nil
 	}
 
 	if w.Phase == core.PhaseWaitingOwner || w.Phase == core.PhaseTriage {
@@ -127,33 +146,48 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 	}
 
 	switch e.Kind {
+	case EventStepStarted:
+		if w.Phase != core.PhaseReady || !w.Next.NeedsSession() {
+			return invalid(w, e)
+		}
+		if e.Time.IsZero() {
+			return Decision{Item: w}, errors.New("event step_started needs a time")
+		}
+		w.Phase = core.PhaseRunning
+		if w.StartedAt == nil {
+			t := e.Time
+			w.StartedAt = &t
+		}
+		return Decision{Item: w, Reason: "step " + string(w.Next) + " started"}, nil
+
 	case EventAsked:
 		if w.Phase != core.PhaseRunning {
 			return invalid(w, e)
 		}
-		return card(w, "question from the agent: "+e.Reason), nil
+		return card(w, core.CardQuestion, "question from the agent: "+e.Reason), nil
 
 	case EventOverBudget:
 		if w.Phase != core.PhaseRunning {
 			return invalid(w, e)
 		}
-		return card(w, "step "+string(w.Next)+" exceeded its budget: "+e.Reason), nil
+		return card(w, core.CardBudget, "step "+string(w.Next)+" exceeded its budget: "+e.Reason), nil
 
 	case EventStepFailed, EventLeaseExpired:
 		if w.Phase != core.PhaseRunning {
 			return invalid(w, e)
 		}
-		w.Attempts++
-		if w.Attempts >= w.Limits.MaxAttempts {
-			return card(w, fmt.Sprintf("step %s failed %d times: %s", w.Next, w.Attempts, e.Reason)), nil
-		}
-		w.Phase = core.PhaseReady
-		return Decision{Item: w, Reason: fmt.Sprintf("%s, attempt %d of %d follows", e.Kind, w.Attempts+1, w.Limits.MaxAttempts)}, nil
+		return retry(w, core.CardAttempts, fmt.Sprintf("%s in step %s: %s", e.Kind, w.Next, e.Reason)), nil
 
 	case EventStepSucceeded:
 		if w.Phase != core.PhaseRunning || (w.Next != core.StepImplement && w.Next != core.StepRework) {
 			return invalid(w, e)
 		}
+		if e.SHA == "" {
+			return Decision{Item: w}, errors.New("event step_succeeded needs the new head commit")
+		}
+		w.HeadSHA = e.SHA
+		// A new commit voids every earlier approval.
+		w.ApprovedSHA = ""
 		w.Next = core.StepPrecheck
 		w.Phase = core.PhaseWaitingCI
 		w.Attempts = 0
@@ -167,29 +201,37 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		if w.Phase != core.PhaseRunning || w.Next != core.StepPrecheck {
 			return invalid(w, e)
 		}
+		if err := checkHead(w, e); err != nil {
+			return Decision{Item: w}, err
+		}
 		switch e.Gate {
 		case core.GateGreen:
 			w.Next = core.StepReview
 			w.Phase = core.PhaseReady
+			w.Attempts = 0
 			return Decision{Item: w, Reason: "pre-checks green, review follows"}, nil
 		case core.GateRed:
 			return rework(w, "pre-check failed: "+e.Reason), nil
 		default:
-			return card(w, "pre-checks unavailable: "+e.Reason), nil
+			return retry(w, core.CardUnavailable, "pre-checks unavailable: "+e.Reason), nil
 		}
 
 	case EventReview:
 		if w.Phase != core.PhaseRunning || w.Next != core.StepReview {
 			return invalid(w, e)
 		}
+		if err := checkHead(w, e); err != nil {
+			return Decision{Item: w}, err
+		}
 		switch e.Verdict {
 		case VerdictApprove:
+			w.ApprovedSHA = e.SHA
 			w.Next = core.StepMerge
 			w.Phase = core.PhaseWaitingCI
 			w.Attempts = 0
 			return Decision{
 				Item:    w,
-				Actions: []Action{{Kind: ActionMarkReady, Reason: "review approved"}},
+				Actions: []Action{{Kind: ActionMarkReady, SHA: w.HeadSHA, Reason: "review approved"}},
 				Reason:  "review approved, merge follows when CI is green on the head commit",
 			}, nil
 		case VerdictRework:
@@ -198,15 +240,18 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 			return invalid(w, e)
 		}
 
+	case EventActionFailed:
+		return applyActionFailed(w, e)
+
 	case EventMerged:
-		if w.Next != core.StepMerge {
+		if w.Phase != core.PhaseRunning || w.Next != core.StepMerge {
 			return invalid(w, e)
 		}
 		w.Phase = core.PhaseDone
 		return Decision{Item: w, Reason: "merged"}, nil
 
 	case EventMergeBlocked:
-		if w.Next != core.StepMerge {
+		if w.Phase != core.PhaseRunning || w.Next != core.StepMerge {
 			return invalid(w, e)
 		}
 		return rework(w, "merge blocked: "+e.Reason), nil
@@ -215,27 +260,67 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 	return invalid(w, e)
 }
 
+// answered continues a work item after the owner answered its card.
+func answered(w core.WorkItem) Decision {
+	reason := w.CardReason
+	w.CardReason = ""
+	w.Attempts = 0
+	switch {
+	case reason == core.CardReworkCap:
+		// The owner granted more rounds. Continuing with the same gate would only repeat the
+		// verdict on the same commit, so an agent reworks.
+		w.ReworkRounds = 0
+		w.CIReruns = 0
+		w.Next = core.StepRework
+		w.Phase = core.PhaseReady
+	case w.Next.NeedsSession():
+		w.Phase = core.PhaseReady
+	default:
+		// The card interrupted a step the scheduler does itself. It starts again with CI.
+		w.Phase = core.PhaseWaitingCI
+	}
+	return Decision{Item: w, Reason: "owner answered, " + string(w.Next) + " continues"}
+}
+
+// checkHead rejects a result for a commit that is not the head.
+func checkHead(w core.WorkItem, e Event) error {
+	if e.SHA != w.HeadSHA {
+		return fmt.Errorf("event %s is for commit %q, head of work item %s is %q, ignored", e.Kind, e.SHA, w.ID, w.HeadSHA)
+	}
+	return nil
+}
+
 // applyCI handles a CI result. CI matters twice: before the pre-checks and before the merge.
 func applyCI(w core.WorkItem, e Event) (Decision, error) {
 	if w.Phase != core.PhaseWaitingCI {
 		return invalid(w, e)
 	}
+	if err := checkHead(w, e); err != nil {
+		return Decision{Item: w}, err
+	}
 	switch e.Gate {
 	case core.GateGreen:
-		w.Phase = core.PhaseRunning
-		w.Attempts = 0
-		if w.Next == core.StepMerge {
+		// Attempts stays: a pre-check or merge that failed before must still count to the cap.
+		switch w.Next {
+		case core.StepMerge:
+			if w.ApprovedSHA == "" || w.ApprovedSHA != w.HeadSHA {
+				return Decision{Item: w}, fmt.Errorf("work item %s has no approve on head commit %q, no merge", w.ID, w.HeadSHA)
+			}
+			w.Phase = core.PhaseRunning
 			return Decision{
 				Item:    w,
-				Actions: []Action{{Kind: ActionMerge, Reason: "approve verdict and green CI on the head commit"}},
+				Actions: []Action{{Kind: ActionMerge, SHA: w.HeadSHA, Reason: "approve verdict and green CI on the head commit"}},
 				Reason:  "CI green, merging",
 			}, nil
+		case core.StepPrecheck:
+			w.Phase = core.PhaseRunning
+			return Decision{
+				Item:    w,
+				Actions: []Action{{Kind: ActionRunPrechecks, SHA: w.HeadSHA}},
+				Reason:  "CI green, running pre-checks",
+			}, nil
 		}
-		return Decision{
-			Item:    w,
-			Actions: []Action{{Kind: ActionRunPrechecks}},
-			Reason:  "CI green, running pre-checks",
-		}, nil
+		return invalid(w, e)
 
 	case core.GateRed:
 		// A failure outside the change gets a rerun first. A failure in the change, or a
@@ -244,37 +329,79 @@ func applyCI(w core.WorkItem, e Event) (Decision, error) {
 			w.CIReruns++
 			return Decision{
 				Item:    w,
-				Actions: []Action{{Kind: ActionRerunCI, Reason: e.Reason}},
+				Actions: []Action{{Kind: ActionRerunCI, SHA: w.HeadSHA, Reason: e.Reason}},
 				Reason:  fmt.Sprintf("CI failed outside the change, rerun %d of %d", w.CIReruns, w.Limits.MaxCIReruns),
 			}, nil
 		}
 		return rework(w, "CI failed: "+e.Reason), nil
 
 	default:
-		w.Attempts++
-		if w.Attempts >= w.Limits.MaxAttempts {
-			return card(w, "CI result unavailable: "+e.Reason), nil
-		}
-		return Decision{Item: w, Reason: "CI result unavailable, checking again"}, nil
+		return retry(w, core.CardUnavailable, "CI result unavailable: "+e.Reason), nil
 	}
+}
+
+// applyActionFailed retries a failed action through the next CI poll, up to the attempt cap.
+func applyActionFailed(w core.WorkItem, e Event) (Decision, error) {
+	switch e.Action {
+	case ActionMerge:
+		if w.Phase != core.PhaseRunning || w.Next != core.StepMerge {
+			return invalid(w, e)
+		}
+	case ActionMarkReady:
+		if w.Phase != core.PhaseWaitingCI || w.Next != core.StepMerge {
+			return invalid(w, e)
+		}
+	case ActionRerunCI:
+		if w.Phase != core.PhaseWaitingCI {
+			return invalid(w, e)
+		}
+	default:
+		return invalid(w, e)
+	}
+	if err := checkHead(w, e); err != nil {
+		return Decision{Item: w}, err
+	}
+	d := retry(w, core.CardAttempts, fmt.Sprintf("action %s failed: %s", e.Action, e.Reason))
+	if e.Action == ActionMarkReady && d.Item.Phase == core.PhaseWaitingCI {
+		// No CI poll follows a failed mark-ready on its own, so ask for it again at once.
+		d.Actions = append(d.Actions, Action{Kind: ActionMarkReady, SHA: w.HeadSHA, Reason: "retry after failure"})
+	}
+	return d, nil
+}
+
+// retry counts one failed try of the current step. A session step goes back to ready.
+// A step without a session goes back to waiting_ci, so the next CI poll triggers it again.
+// At the cap the owner is called with the given reason kind.
+func retry(w core.WorkItem, kind core.CardReason, why string) Decision {
+	w.Attempts++
+	if w.Attempts >= w.Limits.MaxAttempts {
+		return card(w, kind, fmt.Sprintf("step %s failed %d times: %s", w.Next, w.Attempts, why))
+	}
+	w.Phase = core.PhaseWaitingCI
+	if w.Next.NeedsSession() {
+		w.Phase = core.PhaseReady
+	}
+	return Decision{Item: w, Reason: fmt.Sprintf("%s, attempt %d of %d follows", why, w.Attempts+1, w.Limits.MaxAttempts)}
 }
 
 // rework sends the work item back to an agent, or to the owner when the cap is reached.
 func rework(w core.WorkItem, reason string) Decision {
 	if w.ReworkRounds >= w.Limits.MaxReworkRounds {
-		return card(w, fmt.Sprintf("rework cap of %d rounds reached, last reason: %s", w.Limits.MaxReworkRounds, reason))
+		return card(w, core.CardReworkCap, fmt.Sprintf("rework cap of %d rounds reached, last reason: %s", w.Limits.MaxReworkRounds, reason))
 	}
 	w.ReworkRounds++
 	w.Next = core.StepRework
 	w.Phase = core.PhaseReady
 	w.Attempts = 0
 	w.CIReruns = 0
+	w.ApprovedSHA = ""
 	return Decision{Item: w, Reason: fmt.Sprintf("rework round %d of %d: %s", w.ReworkRounds, w.Limits.MaxReworkRounds, reason)}
 }
 
-// card stops the work item and calls the owner.
-func card(w core.WorkItem, reason string) Decision {
+// card stops the work item and calls the owner. The kind decides how the answer continues.
+func card(w core.WorkItem, kind core.CardReason, reason string) Decision {
 	w.Phase = core.PhaseWaitingOwner
+	w.CardReason = kind
 	return Decision{
 		Item:    w,
 		Actions: []Action{{Kind: ActionOpenCard, Reason: reason}},

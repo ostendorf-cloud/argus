@@ -96,16 +96,34 @@ type WorkItem struct {
 	// PlannedPaths are the paths the plan expects to change. Empty means unknown.
 	PlannedPaths []string
 	ReworkRounds int
-	// Attempts counts runs of the current step that were lost or failed.
+	// Attempts counts failed tries of the current step: lost or failed runs, failed actions
+	// and unavailable results.
 	Attempts int
 	// CIReruns counts reruns of CI on the current head commit.
-	CIReruns  int
-	Paused    bool
-	CreatedAt time.Time
+	CIReruns int
+	// HeadSHA is the head commit of the pull request. Every gate result is bound to it.
+	HeadSHA string
+	// ApprovedSHA is the commit a review approved. A merge needs ApprovedSHA == HeadSHA.
+	ApprovedSHA string
+	// CardReason is why the open card was opened. It is empty when no card is open.
+	CardReason CardReason
+	Paused     bool
+	CreatedAt  time.Time
 	// StartedAt is set when the first step started.
 	StartedAt *time.Time
 	Limits    Limits
 }
+
+// CardReason names why a work item waits for the owner.
+type CardReason string
+
+const (
+	CardQuestion    CardReason = "question"
+	CardBudget      CardReason = "budget"
+	CardAttempts    CardReason = "attempts"
+	CardReworkCap   CardReason = "rework_cap"
+	CardUnavailable CardReason = "unavailable"
+)
 
 // Started reports whether any step of the work item has run.
 func (w WorkItem) Started() bool { return w.StartedAt != nil }
