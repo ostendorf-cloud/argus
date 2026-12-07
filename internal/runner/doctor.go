@@ -95,11 +95,21 @@ func signingCheck(stateDir string) api.Check {
 		return c
 	}
 	pub, err := SigningKey(stateDir)
+	if _, provided := signingKeyPath(stateDir); provided {
+		if err != nil {
+			c.Detail = err.Error()
+			return c
+		}
+		// A detail on a passing check reads as "unknown" in the table, so the origin of the
+		// key goes into the found column.
+		c.OK, c.Version = true, strings.Fields(pub)[0]+" (provided)"
+		return c
+	}
 	if err != nil {
 		c.Detail = "Create the signing key with `argus-runner signing-key` and register the printed key at GitHub as a signing key."
 		return c
 	}
-	c.OK, c.Version = true, strings.Fields(pub)[0]
+	c.OK, c.Version = true, strings.Fields(pub)[0]+" (generated)"
 	return c
 }
 

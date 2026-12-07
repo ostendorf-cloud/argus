@@ -71,7 +71,7 @@ func TestDoctorHealthyLinuxDevice(t *testing.T) {
 	})
 	checks := doctor(context.Background(), "linux", "", state)
 	byID := checksByID(t, checks)
-	if byID["signing"].Version != "ssh-ed25519" {
+	if byID["signing"].Version != "ssh-ed25519 (generated)" {
 		t.Fatalf("signing = %+v", byID["signing"])
 	}
 	for id, c := range byID {

@@ -200,3 +200,175 @@ func TestMissingSSHKeygenFailsBeforeTheSession(t *testing.T) {
 		t.Fatal("a session ran on a device without ssh-keygen")
 	}
 }
+
+// providedKey writes an OpenSSH private key with the real ssh-keygen and returns its path and
+// public key. The passphrase may be empty.
+func providedKey(t *testing.T, passphrase string) (string, string) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SSH_AUTH_SOCK", "")
+	path := filepath.Join(t.TempDir(), "id_shared")
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", passphrase, "-C", "shared", "-f", path).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen: %v: %s", err, out)
+	}
+	pub, err := os.ReadFile(path + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path, strings.TrimSpace(string(pub))
+}
+
+func TestProvidedSigningKeyIsUsed(t *testing.T) {
+	path, pub := providedKey(t, "")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	infoBefore, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(SigningKeyEnv, path)
+
+	// The runner reports the provided key and creates nothing in the state directory.
+	state := filepath.Join(t.TempDir(), "state")
+	got, err := EnsureSigningKey(context.Background(), state)
+	if err != nil || got != pub {
+		t.Fatalf("EnsureSigningKey = %q, %v, want %q", got, err, pub)
+	}
+	if _, err := os.Stat(state); err == nil {
+		t.Fatal("the state directory was created for a provided key")
+	}
+	if c := signingCheck(state); !c.OK || !c.Required || c.Version != "ssh-ed25519 (provided)" {
+		t.Fatalf("check = %+v", c)
+	}
+	if inv := CollectInventory(context.Background(), "test", "", state); inv.SigningKey != pub {
+		t.Fatalf("inventory key = %q, want %q", inv.SigningKey, pub)
+	}
+
+	// A job signs with it: the pushed commit verifies against the provided public key.
+	e := newEnv(t, "commit")
+	fin := e.runJob(e.job(stepImplement))
+	if fin.Outcome != api.OutcomeSucceeded {
+		t.Fatalf("finish = %+v", fin)
+	}
+	if _, err := os.Stat(filepath.Join(e.state, signingKeyFile)); err == nil {
+		t.Fatal("the runner generated a key next to the provided one")
+	}
+	signers := filepath.Join(t.TempDir(), "allowed_signers")
+	if err := os.WriteFile(signers, []byte(testIdentity.Email+" namespaces=\"git\" "+pub+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := gitCmd(t, e.remote, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+signers, "verify-commit", fin.HeadSHA)
+	if !strings.Contains(out, `Good "git" signature for `+testIdentity.Email) {
+		t.Fatalf("verify-commit: %s", out)
+	}
+
+	// The file is left as it was.
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("the provided key file changed: %v", err)
+	}
+	infoAfter, err := os.Stat(path)
+	if err != nil || infoAfter.Mode() != infoBefore.Mode() || !infoAfter.ModTime().Equal(infoBefore.ModTime()) {
+		t.Fatalf("mode or time of the provided key file changed: %v", err)
+	}
+	if _, err := os.Stat(path + ".pub"); err != nil {
+		t.Fatalf("the public half is gone: %v", err)
+	}
+
+	// The session may not read it.
+	settings := e.runner.sessionSettings()
+	// A symlinked temporary directory, as on macOS, adds the resolved path to both lists.
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := 2
+	if resolved != path {
+		want = 4
+	}
+	if !strings.Contains(settings, `"Read(/`+path+`)"`) || !strings.Contains(settings, `"Read(/`+resolved+`)"`) || strings.Count(settings, path) != want {
+		t.Fatalf("the settings do not deny the provided key: %s", settings)
+	}
+}
+
+func TestProvidedSigningKeyIsNeverReplaced(t *testing.T) {
+	wide, _ := providedKey(t, "")
+	if err := os.Chmod(wide, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	passphrase, _ := providedKey(t, "secret")
+	notAKey := filepath.Join(t.TempDir(), "notes")
+	if err := os.WriteFile(notAKey, []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, path, want string }{
+		{"missing", filepath.Join(t.TempDir(), "absent"), "no such file"},
+		{"relative", "id_shared", "must be absolute"},
+		{"directory", t.TempDir(), "not a regular file"},
+		{"wide permissions", wide, "0640"},
+		{"passphrase", passphrase, "passphrase"},
+		{"not a key", notAKey, "no OpenSSH private key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SSH_AUTH_SOCK", "")
+			t.Setenv("HOME", t.TempDir())
+			e := newEnv(t, "commit")
+			generated, err := os.ReadFile(filepath.Join(e.state, signingKeyFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(SigningKeyEnv, tc.path)
+			_, ensureErr := EnsureSigningKey(context.Background(), e.state)
+			_, readErr := SigningKey(e.state)
+			for name, err := range map[string]error{"EnsureSigningKey": ensureErr, "SigningKey": readErr} {
+				if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), SigningKeyEnv) {
+					t.Fatalf("%s error = %v, want one that names %s and holds %q", name, err, SigningKeyEnv, tc.want)
+				}
+			}
+			if c := signingCheck(e.state); c.OK || !strings.Contains(c.Detail, tc.want) {
+				t.Fatalf("check = %+v", c)
+			}
+			if inv := CollectInventory(context.Background(), "test", "", e.state); inv.SigningKey != "" {
+				t.Fatalf("inventory key = %q", inv.SigningKey)
+			}
+			// No fallback to the generated key: the job fails before a session starts.
+			fin := e.runJob(e.job(stepImplement))
+			if fin.Outcome != api.OutcomeFailed || !strings.Contains(fin.Error, SigningKeyEnv) || strings.Contains(fin.Error, "argus-runner signing-key") {
+				t.Fatalf("finish = %+v", fin)
+			}
+			if _, err := os.Stat(filepath.Join(e.fakeDir, "prompt")); err == nil {
+				t.Fatal("a session ran with a bad provided key")
+			}
+			if e.remoteHas("argus/wi-1") {
+				t.Fatal("the branch was pushed")
+			}
+			if again, _ := os.ReadFile(filepath.Join(e.state, signingKeyFile)); string(again) != string(generated) {
+				t.Fatal("the generated key changed")
+			}
+		})
+	}
+}
+
+func TestServiceDefinitionsCarryTheProvidedKey(t *testing.T) {
+	spec := ServiceSpec{Binary: "/usr/bin/argus-runner", StateDir: "/home/u/.config/argus", Path: "/usr/bin", SigningKeyFile: "/home/u/50%/key&"}
+	if plist := LaunchdPlist(spec); !strings.Contains(plist, "<key>ARGUS_SIGNING_KEY_FILE</key>\n\t\t<string>/home/u/50%/key&amp;</string>") {
+		t.Fatalf("plist lacks the key:\n%s", plist)
+	}
+	unit, err := SystemdUnit(spec)
+	if err != nil || !strings.Contains(unit, `Environment="ARGUS_SIGNING_KEY_FILE=/home/u/50%%/key&"`+"\n") {
+		t.Fatalf("unit = %v\n%s", err, unit)
+	}
+	spec.SigningKeyFile = `/home/u/"key`
+	if _, err := SystemdUnit(spec); err == nil {
+		t.Fatal("a quote in the key path was accepted")
+	}
+	spec.SigningKeyFile = ""
+	if plist := LaunchdPlist(spec); strings.Contains(plist, SigningKeyEnv) {
+		t.Fatalf("plist names the key without one:\n%s", plist)
+	}
+	if unit, _ := SystemdUnit(spec); strings.Contains(unit, SigningKeyEnv) {
+		t.Fatalf("unit names the key without one:\n%s", unit)
+	}
+}

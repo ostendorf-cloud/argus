@@ -31,10 +31,78 @@ const signingKeyFile = "signing_key"
 const SigningKeyHint = "Register this key at GitHub: Settings, SSH and GPG keys, New SSH key, and select the key type signing. " +
 	"Use the account whose email the commits of Argus carry, or GitHub shows them as unverified."
 
+// SigningKeyEnv names the private SSH key the owner provides instead of the key the runner
+// creates. Like ARGUS_HOME it comes from the environment, and `service install` carries it
+// into the service definition.
+const SigningKeyEnv = "ARGUS_SIGNING_KEY_FILE"
+
+// ProvidedSigningKeyFile is the path of the provided signing key, or empty when the runner
+// creates its own key.
+func ProvidedSigningKeyFile() string { return strings.TrimSpace(os.Getenv(SigningKeyEnv)) }
+
+// signingKeyPath is the private key git signs with: the provided file, or the key in the
+// state directory.
+func signingKeyPath(dir string) (path string, provided bool) {
+	if p := ProvidedSigningKeyFile(); p != "" {
+		return p, true
+	}
+	return filepath.Join(dir, signingKeyFile), false
+}
+
+// signingFix is the sentence that follows "cannot be signed".
+func signingFix(provided bool) string {
+	if provided {
+		return " Fix the file named by " + SigningKeyEnv + " or unset it"
+	}
+	return " Run `argus-runner signing-key` on the device"
+}
+
+// providedSigningKey checks the provided key file and returns its public key. The runner
+// never writes to the file: `ssh-keygen -y` only reads it. An empty passphrase makes a
+// protected key fail instead of prompting.
+func providedSigningKey(ctx context.Context, path string) (string, error) {
+	fail := func(format string, args ...any) (string, error) {
+		return "", fmt.Errorf("%s=%s: %s", SigningKeyEnv, path, fmt.Sprintf(format, args...))
+	}
+	if !filepath.IsAbs(path) {
+		return fail("the path must be absolute")
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return fail("%v", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fail("not a regular file")
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return fail("the permissions are %04o, run `chmod 600` on it", fi.Mode().Perm())
+	}
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		return fail("ssh-keygen is missing: install OpenSSH, git signs commits with it")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ssh-keygen", "-y", "-P", "", "-f", path)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		return fail("ssh-keygen cannot read it without a passphrase: the file is no OpenSSH private key, or it is passphrase protected. The runner signs unattended and needs an unencrypted key")
+	}
+	pub := strings.TrimSpace(string(out))
+	if fields := strings.Fields(pub); len(fields) < 2 || !strings.HasPrefix(fields[0], "ssh-") {
+		return fail("the key is not an OpenSSH key of type ssh-*")
+	}
+	return pub, nil
+}
+
 // EnsureSigningKey creates the signing key of the device when it is missing and returns
 // the public key in the OpenSSH one line form. The key has no passphrase: the runner signs
-// unattended, and the file is readable for the user only.
+// unattended, and the file is readable for the user only. A provided key is only checked:
+// it is never created, written or removed, and a bad one is no reason to create another.
 func EnsureSigningKey(ctx context.Context, dir string) (string, error) {
+	if path, provided := signingKeyPath(dir); provided {
+		return providedSigningKey(ctx, path)
+	}
 	key := filepath.Join(dir, signingKeyFile)
 	if pub, err := SigningKey(dir); err == nil {
 		return pub, nil
@@ -74,6 +142,9 @@ func EnsureSigningKey(ctx context.Context, dir string) (string, error) {
 // SigningKey returns the public signing key of the device. It fails when the device has
 // no complete key pair.
 func SigningKey(dir string) (string, error) {
+	if path, provided := signingKeyPath(dir); provided {
+		return providedSigningKey(context.Background(), path)
+	}
 	key := filepath.Join(dir, signingKeyFile)
 	if fi, err := os.Stat(key); err != nil || !fi.Mode().IsRegular() {
 		return "", errors.New("the device has no signing key")
@@ -203,10 +274,10 @@ func parseCommit(sha, raw string) (sessionCommit, error) {
 // messages, each signed with the key of the device. It returns the new head. The history
 // of a session must be linear.
 func (r *Runner) signCommits(ctx context.Context, job api.Job, start, head string) (string, error) {
-	keyFile := filepath.Join(r.opts.Dir, signingKeyFile)
+	keyFile, provided := signingKeyPath(r.opts.Dir)
 	pub, err := SigningKey(r.opts.Dir)
 	if err != nil {
-		return "", fmt.Errorf("%w, so its commits cannot be signed. Run `argus-runner signing-key` on the device", err)
+		return "", fmt.Errorf("%w, so its commits cannot be signed.%s", err, signingFix(provided))
 	}
 	c := gitCall{dir: r.cachePath(job.Repository)}
 	// The count comes before any message is read into memory.

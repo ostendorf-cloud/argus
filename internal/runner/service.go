@@ -36,6 +36,9 @@ type ServiceSpec struct {
 	StateDir string
 	// Path is the PATH of the service. A service does not get the PATH of a login shell.
 	Path string
+	// SigningKeyFile is passed as ARGUS_SIGNING_KEY_FILE when the owner provides the signing
+	// key. Empty means the runner creates its own.
+	SigningKeyFile string
 }
 
 // ServicePath builds the PATH of the service. It holds the directory of the runner, the
@@ -76,6 +79,10 @@ func LaunchdPlist(s ServiceSpec) string {
 		return b.String()
 	}
 	log := esc(filepath.Join(s.StateDir, logFile))
+	signing := ""
+	if s.SigningKeyFile != "" {
+		signing = "\n\t\t<key>" + SigningKeyEnv + "</key>\n\t\t<string>" + esc(s.SigningKeyFile) + "</string>"
+	}
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -92,7 +99,7 @@ func LaunchdPlist(s ServiceSpec) string {
 		<key>ARGUS_HOME</key>
 		<string>` + esc(s.StateDir) + `</string>
 		<key>PATH</key>
-		<string>` + esc(s.Path) + `</string>
+		<string>` + esc(s.Path) + `</string>` + signing + `
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>
@@ -120,12 +127,20 @@ func LaunchdPlist(s ServiceSpec) string {
 // is refused: a unit file is line based, and the escape rules for those are not worth a
 // path nobody has.
 func SystemdUnit(s ServiceSpec) (string, error) {
-	for name, value := range map[string]string{"the path of argus-runner": s.Binary, "ARGUS_HOME": s.StateDir, "PATH": s.Path} {
+	checked := map[string]string{"the path of argus-runner": s.Binary, "ARGUS_HOME": s.StateDir, "PATH": s.Path}
+	if s.SigningKeyFile != "" {
+		checked[SigningKeyEnv] = s.SigningKeyFile
+	}
+	for name, value := range checked {
 		if i := strings.IndexFunc(value, func(r rune) bool { return unicode.IsControl(r) || r == '"' || r == '\\' }); i >= 0 {
 			return "", fmt.Errorf("%s holds the character %q, which a systemd unit cannot carry safely: %q", name, value[i], value)
 		}
 	}
 	percent := func(v string) string { return strings.ReplaceAll(v, "%", "%%") }
+	signing := ""
+	if s.SigningKeyFile != "" {
+		signing = "Environment=\"" + SigningKeyEnv + "=" + percent(s.SigningKeyFile) + "\"\n"
+	}
 	return `[Unit]
 Description=Argus runner
 
@@ -133,7 +148,7 @@ Description=Argus runner
 ExecStart="` + strings.ReplaceAll(percent(s.Binary), "$", "$$") + `" run
 Environment="ARGUS_HOME=` + percent(s.StateDir) + `"
 Environment="PATH=` + percent(s.Path) + `"
-Restart=on-failure
+` + signing + `Restart=on-failure
 RestartSec=30
 
 [Install]
@@ -180,7 +195,7 @@ func NewService(stateDir string, stdout io.Writer) (Service, error) {
 		GOOS:   runtime.GOOS,
 		Home:   home,
 		UID:    os.Getuid(),
-		Spec:   ServiceSpec{Binary: bin, StateDir: stateDir, Path: ServicePath(exec.LookPath, bin, home)},
+		Spec:   ServiceSpec{Binary: bin, StateDir: stateDir, Path: ServicePath(exec.LookPath, bin, home), SigningKeyFile: ProvidedSigningKeyFile()},
 		Stdout: stdout,
 		Sleep:  time.Sleep,
 		Run: func(name string, args ...string) (string, error) {

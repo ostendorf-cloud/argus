@@ -47,13 +47,27 @@ func (r *Runner) sessionSettings() string {
 	config := filepath.Join(r.opts.Dir, configFile)
 	signing := filepath.Join(r.opts.Dir, signingKeyFile)
 	rule := func(path string) string { return "Read(/" + filepath.ToSlash(path) + ")" }
+	deny := []string{"Bash(git push *)", rule(repos + "/**"), rule(key), rule(config), rule(signing)}
+	denyRead := []string{repos, key, config, signing}
+	// A provided signing key lies anywhere. It is denied by its own path and by the target
+	// of a symlink, because a sandbox rule may match the resolved path.
+	if provided := ProvidedSigningKeyFile(); provided != "" {
+		paths := []string{provided}
+		if resolved, err := filepath.EvalSymlinks(provided); err == nil && resolved != provided {
+			paths = append(paths, resolved)
+		}
+		for _, p := range paths {
+			deny = append(deny, rule(p))
+			denyRead = append(denyRead, p)
+		}
+	}
 	b, err := json.Marshal(struct {
 		Permissions permissions `json:"permissions"`
 		Sandbox     sandbox     `json:"sandbox"`
 	}{
-		permissions{Deny: []string{"Bash(git push *)", rule(repos + "/**"), rule(key), rule(config), rule(signing)}},
+		permissions{Deny: deny},
 		sandbox{Enabled: true, FailIfUnavailable: true, AutoAllowBashIfSandboxed: true,
-			Filesystem: filesystem{DenyRead: []string{repos, key, config, signing}}},
+			Filesystem: filesystem{DenyRead: denyRead}},
 	})
 	if err != nil {
 		panic(err) // strings and booleans always marshal

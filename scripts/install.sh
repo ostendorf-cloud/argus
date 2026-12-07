@@ -77,6 +77,9 @@ Environment:
   ARGUS_DOWNLOAD_BASE  URL of a directory with the release files, instead of GitHub.
                        Must be https. Plain http is accepted for localhost only.
   ARGUS_HOME           State directory of the runner, if not the default.
+  ARGUS_SIGNING_KEY_FILE
+                       Absolute path of an unencrypted OpenSSH key the runner signs
+                       commits with, instead of a key it creates. The service gets it.
 
 Downloads use https only. The binary is checked against checksums.txt of the same
 release. That proves the download is complete and unbroken. It does not prove who built
