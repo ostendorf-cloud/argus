@@ -30,6 +30,8 @@ const (
 var (
 	nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	shaRE  = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
+	// fullSHARE is an object name as git prints it: SHA-1 or SHA-256.
+	fullSHARE = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 )
 
 // validateJob rejects a job whose fields would leave the state directory or read as a git
@@ -122,7 +124,7 @@ func (r *Runner) runJob(ctx context.Context, job api.Job) {
 
 	hbCtx, stopHeartbeat := context.WithCancel(ctx)
 	var hb sync.WaitGroup
-	hb.Go(func() { r.heartbeatLoop(hbCtx, job, p, &gone, cancel, log) })
+	hb.Go(func() { r.heartbeatLoop(hbCtx, job, &gone, p.heartbeat, cancel, log) })
 
 	fin := r.execute(jobCtx, job, p, log)
 
@@ -136,12 +138,16 @@ func (r *Runner) runJob(ctx context.Context, job api.Job) {
 	r.finish(job.RunID, fin, log)
 }
 
-// heartbeatLoop renews the lease. A cancel answer or a 409 stops the session.
-func (r *Runner) heartbeatLoop(ctx context.Context, job api.Job, p *progress, gone *atomic.Bool, stop context.CancelFunc, log *slog.Logger) {
+// heartbeatLoop renews the lease. A cancel answer or a 409 stops the session. So does a
+// lease that ran out because no heartbeat got through: the server then hands the step out
+// again, and this run is gone.
+func (r *Runner) heartbeatLoop(ctx context.Context, job api.Job, gone *atomic.Bool, state func() api.HeartbeatRequest,
+	stop context.CancelFunc, log *slog.Logger) {
 	every := time.Duration(job.LeaseSeconds) * time.Second / 3
 	if every <= 0 {
 		every = defaultHeartbeat
 	}
+	lease, renewed := 3*every, time.Now()
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -151,15 +157,28 @@ func (r *Runner) heartbeatLoop(ctx context.Context, job api.Job, p *progress, go
 		case <-t.C:
 		}
 		var resp api.HeartbeatResponse
-		err := r.client.post(ctx, "/runner/v1/runs/"+job.RunID+"/heartbeat", p.heartbeat(), &resp)
+		// A request must not outlive the lease it is meant to renew.
+		reqCtx, cancel := context.WithDeadline(ctx, renewed.Add(lease))
+		err := r.client.post(reqCtx, "/runner/v1/runs/"+job.RunID+"/heartbeat", state(), &resp)
+		cancel()
+		if err == nil {
+			renewed = time.Now()
+		}
 		switch {
 		case isStatus(err, 409):
 			gone.Store(true)
 			stop()
 			return
 		case err != nil:
-			if ctx.Err() == nil {
-				log.Warn("heartbeat failed", "error", err)
+			if ctx.Err() != nil {
+				return
+			}
+			log.Warn("heartbeat failed", "error", err)
+			if time.Since(renewed) >= lease {
+				log.Error("the lease ran out without a heartbeat, stopping the session")
+				gone.Store(true)
+				stop()
+				return
 			}
 		case resp.Cancel:
 			log.Info("server cancelled the run")
@@ -185,12 +204,13 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		return fail("%v", err)
 	}
 	// Only now are the paths of the job safe to remove.
-	defer r.removeWorktree(job)
-	startSHA, err := r.prepare(ctx, job)
+	var co checkout
+	defer func() { r.removeWorktree(job, co.gitDir) }()
+	co, err := r.prepare(ctx, job)
 	if err != nil {
 		return fail("prepare the worktree: %v", err)
 	}
-	wt := r.workPath(job.RunID)
+	cache, wt := r.cachePath(job.Repository), r.workPath(job.RunID)
 	out := filepath.Join(wt, outDirName)
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return fail("%v", err)
@@ -200,7 +220,8 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		WorkDir:          wt,
 		Prompt:           job.Prompt,
 		Model:            job.Model,
-		SettingsJSON:     sessionSettings,
+		SettingsJSON:     r.sessionSettings(),
+		BaseEnv:          r.sessionBaseEnv(),
 		MaxContextTokens: job.MaxContextTokens,
 		MaxWallTime:      time.Duration(job.MaxWallSeconds) * time.Second,
 		ClaudePath:       r.opts.ClaudePath,
@@ -248,21 +269,33 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		return fail("%s%s", head, shorten(detail, maxErrorChars-len(head)))
 	}
 
+	// From here on the worktree and the cache are what a session left behind. Git reads
+	// them as data only, see gitHardening.
 	report, hasReport := readReport(out)
+	if changed, err := guardConfig(cache); err != nil {
+		return fail("%v", err)
+	} else if changed {
+		return fail("session changed the git configuration of the repository cache")
+	}
 	if job.Step == stepReview {
-		return r.finishReview(ctx, job, wt, startSHA, report, fin, fail)
+		return r.finishReview(ctx, job, co, report, fin, fail)
 	}
 
-	if status, err := r.git(ctx, wt, "", "", "status", "--porcelain"); err != nil {
-		return fail("%v", err)
-	} else if status != "" {
-		return fail("session left uncommitted changes")
-	}
-	head, err := r.git(ctx, wt, "", "", "rev-parse", "refs/heads/"+job.Branch)
+	head, err := r.git(ctx, gitCall{cache: cache}, "rev-parse", "--verify", "refs/heads/"+job.Branch+"^{commit}")
 	if err != nil {
 		return fail("%v", err)
 	}
-	if head == startSHA {
+	if !fullSHARE.MatchString(head) {
+		return fail("branch %q does not point at a commit", job.Branch)
+	}
+	// The commit to push must hold exactly the files of the worktree. That also covers a
+	// branch moved from outside of this session.
+	if differs, err := r.worktreeDiffers(ctx, job, head, true); err != nil {
+		return fail("%v", err)
+	} else if differs {
+		return fail("session left uncommitted changes")
+	}
+	if head == co.start {
 		return fail("no commit")
 	}
 	// The token of the job may have expired during the session.
@@ -270,10 +303,13 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	if err := r.client.post(ctx, "/runner/v1/runs/"+job.RunID+"/token", nil, &token); err != nil {
 		return fail("get a push token: %v", err)
 	}
-	remote := r.cloneURL(job)
-	ref := "refs/heads/" + job.Branch
-	// A plain push: the remote rejects anything that is not a fast forward.
-	if _, err := r.git(ctx, wt, remote, token.Token, "push", "--quiet", remote, ref+":"+ref); err != nil {
+	remote, err := r.remote(job)
+	if err != nil {
+		return fail("%v", err)
+	}
+	// A plain push of that one commit from the cache: the remote rejects anything that is
+	// not a fast forward.
+	if _, err := r.git(ctx, gitCall{cache: cache, token: token.Token}, "push", "--quiet", "--", remote, head+":refs/heads/"+job.Branch); err != nil {
 		return fail("push failed: %s", scrub(err.Error(), token.Token))
 	}
 	fin.Outcome, fin.HeadSHA = api.OutcomeSucceeded, head
@@ -284,24 +320,23 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 }
 
 // finishReview checks that a review only reviewed and gave a verdict.
-func (r *Runner) finishReview(ctx context.Context, job api.Job, wt, startSHA string, report api.RunResult,
+func (r *Runner) finishReview(ctx context.Context, job api.Job, co checkout, report api.RunResult,
 	fin api.FinishRequest, fail func(string, ...any) api.FinishRequest) api.FinishRequest {
-	head, err := r.git(ctx, wt, "", "", "rev-parse", "HEAD")
-	if err != nil {
-		return fail("%v", err)
-	}
-	if head != startSHA {
+	// The HEAD file of the worktree is read as plain text, not through git. A review
+	// starts detached, so any commit or checkout changes it.
+	head, err := os.ReadFile(filepath.Join(co.gitDir, "HEAD"))
+	if err != nil || strings.TrimSpace(string(head)) != co.start {
 		return fail("review made a commit")
 	}
-	if status, err := r.git(ctx, wt, "", "", "status", "--porcelain", "--untracked-files=no"); err != nil {
+	if differs, err := r.worktreeDiffers(ctx, job, co.start, false); err != nil {
 		return fail("%v", err)
-	} else if status != "" {
+	} else if differs {
 		return fail("review changed tracked files")
 	}
 	if !validVerdict(report.Verdict) {
 		return fail("review gave no verdict")
 	}
-	fin.Outcome, fin.HeadSHA = api.OutcomeSucceeded, startSHA
+	fin.Outcome, fin.HeadSHA = api.OutcomeSucceeded, co.start
 	fin.Result = api.RunResult{Summary: report.Summary, Verdict: report.Verdict, Findings: report.Findings}
 	return fin
 }

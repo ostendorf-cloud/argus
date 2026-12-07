@@ -3,10 +3,13 @@ package runner
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,8 +24,62 @@ const (
 )
 
 // sessionSettings is passed to every session with --settings. The sandbox decides about
-// shell commands, and a push stays denied: only the runner holds a credential.
-const sessionSettings = `{"permissions":{"deny":["Bash(git push *)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false}}`
+// shell commands, and a push stays denied: only the runner holds a credential. The device
+// key is denied twice, because sandbox paths bind shell commands and Read rules bind the
+// file tools. A Read rule takes `//` for an absolute path.
+func (r *Runner) sessionSettings() string {
+	type filesystem struct {
+		DenyRead []string `json:"denyRead"`
+	}
+	type sandbox struct {
+		Enabled                  bool       `json:"enabled"`
+		FailIfUnavailable        bool       `json:"failIfUnavailable"`
+		AutoAllowBashIfSandboxed bool       `json:"autoAllowBashIfSandboxed"`
+		AllowUnsandboxedCommands bool       `json:"allowUnsandboxedCommands"`
+		Filesystem               filesystem `json:"filesystem"`
+	}
+	type permissions struct {
+		Deny []string `json:"deny"`
+	}
+	key := filepath.Join(r.opts.Dir, keyFile)
+	b, err := json.Marshal(struct {
+		Permissions permissions `json:"permissions"`
+		Sandbox     sandbox     `json:"sandbox"`
+	}{
+		permissions{Deny: []string{"Bash(git push *)", "Read(/" + filepath.ToSlash(key) + ")"}},
+		sandbox{Enabled: true, FailIfUnavailable: true, AutoAllowBashIfSandboxed: true, Filesystem: filesystem{DenyRead: []string{key}}},
+	})
+	if err != nil {
+		panic(err) // strings and booleans always marshal
+	}
+	return string(b)
+}
+
+// sessionEnvNames and sessionEnvPrefixes list what a session inherits from the runner.
+// Everything else stays out: agent sockets, tokens and cloud credentials of the device.
+// claude finds its login through HOME, or CLAUDE_CONFIG_DIR, and the keychain of the user.
+// ANTHROPIC_* and CLAUDE_CODE_OAUTH_TOKEN are credentials and are not passed on.
+var (
+	sessionEnvNames    = []string{"HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "CLAUDE_CONFIG_DIR"}
+	sessionEnvPrefixes = []string{"LC_", "XDG_", "MISE_"}
+)
+
+// sessionBaseEnv is the environment a session starts from.
+func (r *Runner) sessionBaseEnv() []string {
+	env := []string{}
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		keep := slices.Contains(sessionEnvNames, name) || slices.Contains(r.passEnv, name)
+		for _, prefix := range sessionEnvPrefixes {
+			// mise takes tokens for GitHub and other hosts from its own variables.
+			keep = keep || strings.HasPrefix(name, prefix) && !strings.Contains(name, "TOKEN")
+		}
+		if keep {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
 
 // Options configure a Runner.
 type Options struct {
@@ -57,6 +114,8 @@ type Runner struct {
 	// Tests shorten these.
 	retryBase time.Duration
 	killGrace time.Duration
+	// passEnv names more variables a session inherits. Only tests set it.
+	passEnv []string
 }
 
 // New checks the options and returns a Runner.
@@ -64,6 +123,12 @@ func New(o Options) (*Runner, error) {
 	if o.Dir == "" || o.Config.ServerURL == "" || o.Config.DeviceID == "" || len(o.Key) != ed25519.PrivateKeySize {
 		return nil, errors.New("runner: state directory, server, device id and key are required")
 	}
+	// Git and the session settings need absolute paths.
+	dir, err := filepath.Abs(o.Dir)
+	if err != nil {
+		return nil, err
+	}
+	o.Dir = dir
 	if o.Config.Slots < 1 {
 		o.Config.Slots = 1
 	}

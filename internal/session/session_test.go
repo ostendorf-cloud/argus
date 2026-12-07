@@ -26,6 +26,7 @@ func fakeClaude(t *testing.T, fixture, mode string) Spec {
 printf '%s\n' "$@" > "$ARGS_FILE"
 echo $$ > "$PID_FILE"
 cat > "$PROMPT_FILE"
+[ -z "$ENV_FILE" ] || env > "$ENV_FILE"
 cat "$FIXTURE"
 case "$MODE" in
   exit3) exit 3 ;;
@@ -141,6 +142,29 @@ func TestRunWithoutSettings(t *testing.T) {
 		if a == "--settings" {
 			t.Fatal("--settings passed without settings")
 		}
+	}
+}
+
+func TestRunBaseEnv(t *testing.T) {
+	t.Setenv("SESSION_TEST_LEAK", "secret")
+	envFile := filepath.Join(t.TempDir(), "env")
+
+	s := fakeClaude(t, "testdata/normal.jsonl", "")
+	s.Env["ENV_FILE"] = envFile
+	run(t, context.Background(), s)
+	if b, _ := os.ReadFile(envFile); !strings.Contains(string(b), "SESSION_TEST_LEAK=secret") {
+		t.Fatal("without BaseEnv the process does not inherit the environment")
+	}
+
+	s = fakeClaude(t, "testdata/normal.jsonl", "")
+	s.Env["ENV_FILE"] = envFile
+	s.BaseEnv = []string{"PATH=" + os.Getenv("PATH"), "KEPT=yes"}
+	if res, _ := run(t, context.Background(), s); res.Stop != StopCompleted {
+		t.Fatalf("stop = %s", res.Stop)
+	}
+	b, _ := os.ReadFile(envFile)
+	if env := string(b); strings.Contains(env, "SESSION_TEST_LEAK") || !strings.Contains(env, "KEPT=yes") || !strings.Contains(env, "MODE=") {
+		t.Fatalf("environment = %q", env)
 	}
 }
 

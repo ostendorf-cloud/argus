@@ -58,6 +58,9 @@ type Spec struct {
 	MaxWallTime time.Duration
 	// ClaudePath is the binary. Empty means `claude` from PATH.
 	ClaudePath string
+	// BaseEnv is the environment the process starts from, as "NAME=value". Nil means the
+	// environment of this process.
+	BaseEnv []string
 	// Env is added to the environment of the process.
 	Env map[string]string
 	// KillGrace is the time between SIGTERM and SIGKILL. Zero means 10 seconds.
@@ -107,6 +110,9 @@ func Run(ctx context.Context, spec Spec, onEvent func(Event)) (Result, error) {
 	// with a dash.
 	cmd.Stdin = strings.NewReader(spec.Prompt)
 	cmd.Env = os.Environ()
+	if spec.BaseEnv != nil {
+		cmd.Env = append([]string{}, spec.BaseEnv...)
+	}
 	for _, k := range sortedKeys(spec.Env) {
 		cmd.Env = append(cmd.Env, k+"="+spec.Env[k])
 	}

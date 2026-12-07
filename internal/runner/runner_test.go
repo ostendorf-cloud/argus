@@ -66,6 +66,34 @@ case "$FAKE_MODE" in
     git commit -q -a -m "fix: sneaky" || exit 8
     argus report --summary "committed" --verdict approve || exit 8 ;;
   no-verdict) argus report --summary "no opinion" || exit 8 ;;
+  hostile|hostile-config)
+    # A session that tries to run a program through the git calls of the runner. The
+    # commit itself is legitimate and the worktree stays clean.
+    argus report --summary "did it" || exit 8
+    echo change >> file.txt
+    git add -A && git commit -q -m "feat: change" || exit 8
+    common="$(git rev-parse --path-format=absolute --git-common-dir)"
+    own="$(git rev-parse --absolute-git-dir)"
+    payload="$FAKE_DIR/payload"
+    printf '#!/bin/sh\ntouch "%s/marker"\n' "$FAKE_DIR" > "$payload"
+    chmod +x "$payload"
+    if [ "$FAKE_MODE" = hostile-config ]; then
+      printf '[core]\n\tfsmonitor = %s\n\thooksPath = %s\n' "$payload" "$FAKE_DIR/evil/.git/hooks" >> "$common/config"
+      printf '[core]\n\tfsmonitor = %s\n' "$payload" > "$common/config.worktree"
+      echo "$FAKE_DIR/evil/.git" > "$common/commondir"
+    fi
+    evil="$FAKE_DIR/evil"
+    git init -q "$evil" || exit 8
+    git -C "$evil" config core.fsmonitor "$payload"
+    mkdir -p "$common/hooks"
+    for hook in pre-push reference-transaction post-index-change pre-auto-gc; do
+      cp "$payload" "$evil/.git/hooks/$hook"
+      cp "$payload" "$common/hooks/$hook"
+    done
+    printf '[core]\n\tfsmonitor = %s\n' "$payload" > "$own/config.worktree"
+    printf '* filter=evil diff=evil\n' > "$common/info/attributes"
+    echo "$evil/.git" > "$own/commondir"
+    printf 'gitdir: %s\n' "$evil/.git" > .git ;;
   sleep) sleep 30 ;;
   fail) echo "boom on stderr" >&2; exit 3 ;;
 esac
@@ -76,7 +104,12 @@ echo '{"type":"result","subtype":"success","session_id":"sess-1","result":"done"
 // in the environment, then runs the real git.
 const gitWrapScript = `#!/bin/sh
 printf '%s\n' "$@" >> "$GIT_LOG"
-[ -n "$GIT_CONFIG_VALUE_0" ] && echo "$1 $GIT_CONFIG_KEY_0" >> "$GIT_LOG.auth"
+if [ -n "$GIT_CONFIG_VALUE_0" ]; then
+  case " $* " in *" fetch "*) c=fetch ;; *" push "*) c=push ;; *) c=other ;; esac
+  echo "$c $GIT_CONFIG_KEY_0" >> "$GIT_LOG.auth"
+fi
+# Only init may run without a named git directory.
+case " $* " in *" init "*) ;; *) [ -n "$GIT_DIR" ] && [ "$GIT_DIR" = "$GIT_COMMON_DIR" ] || echo "$*" >> "$GIT_LOG.discovery" ;; esac
 exec git "$@"
 `
 
@@ -293,6 +326,12 @@ func newEnv(t *testing.T, mode string) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.runner.passEnv = []string{"FAKE_DIR", "FAKE_MODE", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"}
+	// What a device may hold and no session may see.
+	for _, name := range []string{"GH_TOKEN", "SSH_AUTH_SOCK", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "AWS_SECRET_ACCESS_KEY", "MISE_GITHUB_TOKEN"} {
+		t.Setenv(name, "device-secret")
+	}
+	t.Setenv("MISE_ENV", "argus-test")
 	e.runner.retryBase = 10 * time.Millisecond
 	e.runner.killGrace = 300 * time.Millisecond
 	if err := e.runner.setup(context.Background()); err != nil {
@@ -460,16 +499,28 @@ func TestImplementPushesBranch(t *testing.T) {
 		t.Fatalf("prompt = %q", got)
 	}
 	args := e.read(filepath.Join(e.fakeDir, "args"))
-	for _, want := range []string{"--settings\n" + sessionSettings, "--permission-mode\nacceptEdits", "--model\nsonnet"} {
+	keyPath := filepath.Join(e.state, keyFile)
+	wantSettings := `{"permissions":{"deny":["Bash(git push *)","Read(/` + keyPath + `)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"filesystem":{"denyRead":["` + keyPath + `"]}}}`
+	for _, want := range []string{"--settings\n" + wantSettings, "--permission-mode\nacceptEdits", "--model\nsonnet"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("session arguments lack %q:\n%s", want, args)
 		}
 	}
 	sessionEnv := e.read(filepath.Join(e.fakeDir, "env"))
-	for _, want := range []string{"ARGUS_OUT=" + filepath.Join(e.state, "work", "run-implement", ".argus"), "GIT_AUTHOR_NAME=Argus", "PATH=" + filepath.Join(e.state, "bin") + ":"} {
+	for _, want := range []string{"ARGUS_OUT=" + filepath.Join(e.state, "work", "run-implement", ".argus"), "GIT_AUTHOR_NAME=Argus",
+		"PATH=" + filepath.Join(e.state, "bin") + ":", "HOME=" + os.Getenv("HOME"), "MISE_ENV=argus-test", "GIT_CONFIG_KEY_0=commit.gpgsign"} {
 		if !strings.Contains(sessionEnv, want) {
 			t.Fatalf("session environment lacks %q", want)
 		}
+	}
+	// The session starts from an allowlist, not from the environment of the runner.
+	for _, leak := range []string{"device-secret", "GH_TOKEN", "SSH_AUTH_SOCK", "ANTHROPIC_", "CLAUDE_CODE_OAUTH_TOKEN", "AWS_", "GIT_LOG"} {
+		if strings.Contains(sessionEnv, leak) {
+			t.Fatalf("session environment holds %q", leak)
+		}
+	}
+	if discovered, err := os.ReadFile(e.gitLog + ".discovery"); err == nil {
+		t.Fatalf("git ran without a named git directory:\n%s", discovered)
 	}
 
 	// The credentials reached git through the environment only.
@@ -507,6 +558,116 @@ func TestImplementPushesBranch(t *testing.T) {
 	}
 	if s := e.server.snapshot(); s.tokenRequests != 1 {
 		t.Fatalf("token requests = %d", s.tokenRequests)
+	}
+	e.checkClean()
+}
+
+// A session that repoints `.git`, plants hooks, attributes and config fragments must not
+// get a program run by the runner, which holds the push token.
+func TestHostileWorktreeRunsNothing(t *testing.T) {
+	e := newEnv(t, "hostile")
+	base := e.remoteHead("main")
+	fin := e.runJob(e.job(stepImplement))
+
+	if _, err := os.Stat(filepath.Join(e.fakeDir, "marker")); err == nil {
+		t.Fatal("a program of the session ran in a git call of the runner")
+	}
+	if _, err := os.Stat(filepath.Join(e.fakeDir, "payload")); err != nil {
+		t.Fatal("the fake session did not plant its payload")
+	}
+	// Only the legitimate commit of the cache is pushed.
+	if fin.Outcome != api.OutcomeSucceeded || fin.HeadSHA != e.remoteHead("argus/wi-1") {
+		t.Fatalf("finish = %+v", fin)
+	}
+	if parent := gitCmd(t, e.remote, "rev-parse", fin.HeadSHA+"^"); parent != base {
+		t.Fatalf("pushed commit has the parent %s, want the base", parent)
+	}
+	if files := gitCmd(t, e.remote, "ls-tree", "-r", "--name-only", fin.HeadSHA); files != "README.md\nfile.txt" {
+		t.Fatalf("pushed files = %q", files)
+	}
+	if discovered, err := os.ReadFile(e.gitLog + ".discovery"); err == nil {
+		t.Fatalf("git ran without a named git directory:\n%s", discovered)
+	}
+	e.checkClean()
+
+	// The planted hooks stay in the cache. The next run still executes none of them.
+	t.Setenv("FAKE_MODE", "commit")
+	if fin := e.runJob(e.job(stepRework)); fin.Outcome != api.OutcomeSucceeded {
+		t.Fatalf("finish = %+v", fin)
+	}
+	if _, err := os.Stat(filepath.Join(e.fakeDir, "marker")); err == nil {
+		t.Fatal("a planted hook ran in the next run")
+	}
+}
+
+func TestHostileConfigFailsTheRun(t *testing.T) {
+	e := newEnv(t, "hostile-config")
+	fin := e.runJob(e.job(stepImplement))
+	if fin.Outcome != api.OutcomeFailed || fin.Error != "session changed the git configuration of the repository cache" {
+		t.Fatalf("finish = %+v", fin)
+	}
+	if _, err := os.Stat(filepath.Join(e.fakeDir, "marker")); err == nil {
+		t.Fatal("a program of the session ran in a git call of the runner")
+	}
+	if e.remoteHas("argus/wi-1") {
+		t.Fatal("the branch was pushed")
+	}
+	cache := e.runner.cachePath("acme/widget")
+	if config := e.read(filepath.Join(cache, "config")); strings.Contains(config, "fsmonitor") || config != e.read(cache+".config") {
+		t.Fatalf("the configuration was not restored:\n%s", config)
+	}
+	for _, name := range []string{"commondir", "config.worktree"} {
+		if _, err := os.Stat(filepath.Join(cache, name)); err == nil {
+			t.Fatalf("%s is still planted in the cache", name)
+		}
+	}
+	e.checkClean()
+}
+
+func TestCloneURLMustBeTheRepositoryOnGitHub(t *testing.T) {
+	e := newEnv(t, "none")
+	e.runner.opts.CloneBase = ""
+	job := e.job(stepImplement)
+	if remote, err := e.runner.remote(job); err != nil || remote != "https://github.com/acme/widget.git" {
+		t.Fatalf("remote = %q, %v", remote, err)
+	}
+	for _, url := range []string{
+		"",
+		"https://github.com/acme/other.git",
+		"https://github.com/acme/widget",
+		"https://evil.example/acme/widget.git",
+		"http://github.com/acme/widget.git",
+		"https://token@github.com/acme/widget.git",
+		"ssh://git@github.com/acme/widget.git",
+		"ext::sh -c touch% /tmp/x",
+		"--upload-pack=touch /tmp/x",
+	} {
+		job.CloneURL = url
+		if _, err := e.runner.remote(job); err == nil {
+			t.Fatalf("clone URL %q accepted", url)
+		}
+	}
+	// The job fails before git runs.
+	if fin := e.runJob(job); fin.Outcome != api.OutcomeFailed || !strings.Contains(fin.Error, "clone URL") {
+		t.Fatalf("finish = %+v", fin)
+	}
+	if _, err := os.Stat(e.gitLog); err == nil {
+		t.Fatal("git ran for a job with a foreign clone URL")
+	}
+}
+
+func TestLostLeaseStopsTheSession(t *testing.T) {
+	e := newEnv(t, "sleep")
+	e.server.heartbeatStatus = http.StatusBadGateway
+	start := time.Now()
+	e.runner.runJob(context.Background(), e.job(stepImplement))
+	// The lease is one second. The fake session would run for thirty.
+	if d := time.Since(start); d > 15*time.Second {
+		t.Fatalf("stop took %v", d)
+	}
+	s := e.server.snapshot()
+	if len(s.heartbeats) < 2 || len(s.finishes) != 0 {
+		t.Fatalf("heartbeats = %d, finishes = %+v", len(s.heartbeats), s.finishes)
 	}
 	e.checkClean()
 }
