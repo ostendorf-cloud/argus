@@ -35,8 +35,12 @@ on:
 
 permissions: {}
 
+# One release at a time, whatever the tag: the plan of a second tag must see the first one
+# published, or two tags pushed together could both move "latest". GitHub keeps only one
+# waiting run per group, so a third tag pushed meanwhile replaces the waiting one. Rerun
+# the workflow for the dropped tag then.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 env:
