@@ -1,0 +1,91 @@
+// Package github is the GitHub client of the Argus server. It uses only the standard library.
+//
+// The server calls these methods of *Client. repo is always "owner/repo".
+//
+//	RepoToken(ctx, repo) (Token, error)
+//	    A short lived token for git fetch and push of this one repository, for the runner.
+//	    App mode: an installation token limited to the repository with contents write.
+//	    Token mode: the configured token.
+//	FindPR(ctx, repo, branch) (PR, bool, error)
+//	    The open pull request whose head is branch, if any.
+//	CreateDraftPR(ctx, repo, head, base, title, body) (PR, error)
+//	GetPR(ctx, repo, number) (PR, error)
+//	Diff(ctx, repo, number) (string, error)
+//	    The unified diff of the pull request.
+//	CI(ctx, repo, sha) (CIResult, error)
+//	    The combined result of all check runs and commit statuses of the commit.
+//	RerunFailed(ctx, repo, sha) error
+//	    Starts the failed jobs of every failed workflow run of the commit again.
+//	MarkReady(ctx, repo, number) error
+//	    Turns a draft pull request into a ready one. A pull request that is ready already is no error.
+//	Merge(ctx, repo, number, sha) error
+//	    Squash merges when the head still is sha. ErrMergeBlocked when GitHub refuses the
+//	    merge for a reason a new commit can fix: a conflict, a moved head, a failed rule.
+package github
+
+import (
+	"errors"
+	"time"
+)
+
+// Config selects the credentials. Exactly one of the two modes must be set.
+type Config struct {
+	// AppID and PrivateKeyPEM select App mode. The key is the PEM the App settings offer.
+	AppID         string
+	PrivateKeyPEM []byte
+	// Token selects token mode: one static token for everything. For development.
+	Token string
+	// BaseURL is the API root. Empty means https://api.github.com. Tests point it at a fake.
+	BaseURL string
+}
+
+// Token is a credential for git over https with user "x-access-token".
+type Token struct {
+	Value     string
+	ExpiresAt time.Time
+}
+
+// PR is a pull request.
+type PR struct {
+	Number  int
+	NodeID  string
+	URL     string
+	HeadSHA string
+	Head    string
+	Base    string
+	Draft   bool
+	// State is "open" or "closed".
+	State  string
+	Merged bool
+}
+
+// CIState is the combined state of a commit.
+type CIState string
+
+const (
+	// CIPending: at least one check is queued or running.
+	CIPending CIState = "pending"
+	// CIGreen: every check finished and none failed.
+	CIGreen CIState = "green"
+	// CIRed: at least one check failed and none is still running.
+	CIRed CIState = "red"
+	// CINone: the commit has no check run and no status at all.
+	CINone CIState = "none"
+)
+
+// CIResult is the combined CI result of one commit.
+type CIResult struct {
+	State CIState
+	// Infrastructure is true when every failure is outside the change: cancelled, timed out,
+	// startup failure or stale. A failed test or build makes it false.
+	Infrastructure bool
+	// Summary names the failed checks, one per line, with their conclusion and URL. It goes
+	// into the audit log and the rework brief.
+	Summary string
+}
+
+// ErrMergeBlocked means GitHub refused the merge and a new commit can fix it.
+var ErrMergeBlocked = errors.New("merge blocked")
+
+// ErrNotFound means the repository, pull request or commit does not exist or is not visible.
+var ErrNotFound = errors.New("not found on GitHub")
