@@ -120,7 +120,8 @@ func Enrol(ctx context.Context, o EnrolOptions) (Config, error) {
 		if err != nil {
 			return Config{}, fmt.Errorf("read the hostname, pass --name: %w", err)
 		}
-		o.Name = host
+		// macOS reports the Bonjour name.
+		o.Name = strings.TrimSuffix(host, ".local")
 	}
 	if o.Slots < 1 {
 		o.Slots = core.DefaultSlots(runtime.NumCPU())

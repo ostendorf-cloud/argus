@@ -10,3 +10,5 @@ node_modules/
 .DS_Store
 .ledger/
 .claude/
+# State of the runner started by scripts/dev-runner.sh
+.argus-dev/

@@ -99,18 +99,24 @@ func (c *client) post(ctx context.Context, path string, in, out any) error {
 
 // CollectInventory describes the device. A tool that is not found leaves its version empty.
 func CollectInventory(ctx context.Context, version, claudePath string) api.Inventory {
-	if claudePath == "" {
-		claudePath = "claude"
-	}
-	return api.Inventory{
+	inv := api.Inventory{
 		OS:            runtime.GOOS,
 		Arch:          runtime.GOARCH,
 		CPUCores:      runtime.NumCPU(),
 		RunnerVersion: version,
-		ClaudeVersion: toolVersion(ctx, claudePath),
-		GitVersion:    toolVersion(ctx, "git"),
-		MiseVersion:   toolVersion(ctx, "mise"),
+		Checks:        Doctor(ctx, claudePath),
 	}
+	for _, c := range inv.Checks {
+		switch c.ID {
+		case "git":
+			inv.GitVersion = c.Version
+		case "claude":
+			inv.ClaudeVersion = c.Version
+		case "mise":
+			inv.MiseVersion = c.Version
+		}
+	}
+	return inv
 }
 
 // toolVersion is the first line of `<bin> --version`, or empty.
