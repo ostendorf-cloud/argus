@@ -35,7 +35,7 @@ case "$1" in
   enrol) mkdir -p "$ARGUS_HOME" && : > "$ARGUS_HOME/config.json" ;;
   service)
     printf 'PATH=%s\n' "$PATH" >> "$FAKE_LOG"
-    if [ -n "${FAKE_SERVICE_FAILS:-}" ]; then echo "The service is NOT started."; exit 1; fi ;;
+    if [ -n "${FAKE_SERVICE_FAILS:-}" ]; then echo "The service is NOT installed."; exit 1; fi ;;
 esac
 `
 
@@ -198,7 +198,7 @@ func TestInstallScriptReportsAServiceThatDoesNotStart(t *testing.T) {
 	if err == nil {
 		t.Fatalf("install ended as a success:\n%s", out)
 	}
-	for _, text := range []string{"The service is NOT started.", "the autostart service is not running", "The installation is not complete"} {
+	for _, text := range []string{"The service is NOT installed.", "the autostart service is not running", "The installation is not complete"} {
 		if !strings.Contains(out, text) {
 			t.Errorf("output lacks %q:\n%s", text, out)
 		}

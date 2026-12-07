@@ -233,6 +233,17 @@ func (s Service) Install() error {
 			return err
 		}
 	}
+	// The check comes before the file: launchd loads every definition in its directory at
+	// the next login, so a file left behind would start the restart loop after all.
+	if !s.NoStart {
+		if failed := RequiredFailures(s.Check(s.Spec.Path)); len(failed) > 0 {
+			s.say("The service is NOT installed. With the PATH of the service, %s, the runner would refuse to run:", s.Spec.Path)
+			for _, c := range failed {
+				s.say("  %s: %s", c.ID, c.Detail)
+			}
+			return errors.New("a required check fails for the service. Fix it, see `argus-runner doctor`, then run `argus-runner service install` again")
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -248,13 +259,6 @@ func (s Service) Install() error {
 	if s.NoStart {
 		s.say("Not started. Start it with: %s", start)
 		return nil
-	}
-	if failed := RequiredFailures(s.Check(s.Spec.Path)); len(failed) > 0 {
-		s.say("The service is NOT started. With the PATH of the service, %s, the runner would refuse to run:", s.Spec.Path)
-		for _, c := range failed {
-			s.say("  %s: %s", c.ID, c.Detail)
-		}
-		return errors.New("a required check fails for the service. Fix it, see `argus-runner doctor`, then run `argus-runner service install` again")
 	}
 
 	if s.GOOS == "darwin" {

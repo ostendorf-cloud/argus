@@ -270,13 +270,13 @@ func TestServiceInstallChecksTheServicePath(t *testing.T) {
 			if checkedWith != s.Spec.Path || len(calls) != 0 {
 				t.Fatalf("checked with %q, service manager calls %q", checkedWith, calls)
 			}
-			if !strings.Contains(out, "NOT started") || !strings.Contains(out, "claude: Install Claude Code.") || strings.Contains(out, "is started") || strings.Contains(out, "mise:") {
+			if !strings.Contains(out, "NOT installed") || !strings.Contains(out, "claude: Install Claude Code.") || strings.Contains(out, "is started") || strings.Contains(out, "mise:") {
 				t.Fatalf("output:\n%s", out)
 			}
-			// The definition is written, so fixing the device and installing again is enough.
+			// No definition is left behind: launchd would load it at the next login.
 			file, _ := s.File()
-			if _, err := os.Stat(file); err != nil {
-				t.Fatal(err)
+			if _, err := os.Stat(file); !os.IsNotExist(err) {
+				t.Fatalf("the definition exists after a refused install: %v", err)
 			}
 		})
 	}
