@@ -1,15 +1,19 @@
 <script setup lang="ts">
+import { t, tn } from '../i18n'
 import { dismissError, errors } from '../state'
 </script>
 
 <template>
   <div v-if="errors.length > 0" class="error-banner" role="alert">
     <div v-for="notice in errors" :key="notice.id" class="error-line">
+      <!-- The message is server text and stays as it came. -->
       <p class="prewrap">
-        <strong>Error:</strong> {{ notice.message }}
-        <span v-if="notice.count > 1" class="num">({{ notice.count }} times)</span>
+        <strong>{{ t('error.prefix') }}</strong> {{ notice.message }}
+        <span v-if="notice.count > 1" class="num">({{ tn('error.times', notice.count) }})</span>
       </p>
-      <button type="button" class="btn small" @click="dismissError(notice.id)">Dismiss</button>
+      <button type="button" class="btn small" @click="dismissError(notice.id)">
+        {{ t('action.dismiss') }}
+      </button>
     </div>
   </div>
 </template>
@@ -25,11 +29,11 @@ import { dismissError, errors } from '../state'
 }
 
 .error-line {
-  padding: 8px 24px;
+  padding: var(--s2) var(--page-x);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--s3);
 }
 
 .error-line + .error-line {
@@ -38,11 +42,5 @@ import { dismissError, errors } from '../state'
 
 .error-line .btn {
   flex: none;
-}
-
-@media (max-width: 899px) {
-  .error-line {
-    padding: 8px 16px;
-  }
 }
 </style>

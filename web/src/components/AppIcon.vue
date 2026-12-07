@@ -60,6 +60,18 @@ const shapes = {
   plus: { paths: ['M12 5v14', 'M5 12h14'] },
   pause: { paths: ['M9 5v14', 'M15 5v14'] },
   play: { paths: ['M7 5l12 7-12 7V5z'] },
+  check: { paths: ['M5 12.5l4.5 4.5L19 7.5'] },
+  minus: { paths: ['M6 12h12'] },
+  alert: { paths: ['M12 4l9 16H3l9-16z', 'M12 10v4.5', 'M12 17.2v.3'] },
+  edit: { paths: ['M4 20h4l10-10-4-4L4 16v4z', 'M13 7l4 4'] },
+  copy: {
+    paths: [
+      'M10 9h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z',
+      'M6 15H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v1',
+    ],
+  },
+  book: { paths: ['M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2V4z', 'M5 18a2 2 0 0 1 2-2h12'] },
+  back: { paths: ['M19 12H5', 'M11 6l-6 6 6 6'] },
 } satisfies Record<string, Shape>
 
 export type IconName = keyof typeof shapes

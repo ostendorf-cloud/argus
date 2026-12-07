@@ -2,11 +2,12 @@
 import { computed } from 'vue'
 import { renderMarkdown } from '../lib/markdown'
 
-const props = defineProps<{ source: string }>()
-const html = computed(() => renderMarkdown(props.source))
+// "html" takes text that is already rendered and sanitised, as renderDocument returns it.
+const props = defineProps<{ source?: string; html?: string; prose?: boolean }>()
+const rendered = computed(() => props.html ?? renderMarkdown(props.source ?? ''))
 </script>
 
 <template>
-  <!-- The HTML went through DOMPurify in renderMarkdown. -->
-  <div class="markdown" v-html="html"></div>
+  <!-- The HTML went through DOMPurify in lib/markdown. -->
+  <div class="markdown" :class="{ prose }" v-html="rendered"></div>
 </template>

@@ -188,6 +188,18 @@ export interface Inventory {
   claude_version: string
   git_version: string
   mise_version: string
+  /** The result of `argus-runner doctor`, in display order. An older runner sends none. */
+  checks?: Check[] | null
+}
+
+export interface Check {
+  /** git, claude, claude_login, sandbox, mise, container_runtime, or a newer id. */
+  id: string
+  required: boolean
+  ok: boolean
+  version?: string
+  /** One English sentence on what is wrong. Empty when ok. */
+  detail?: string
 }
 
 export interface Device {
@@ -204,6 +216,8 @@ export interface Device {
 
 export interface DevicePatch {
   slots?: number | null
+  /** 1 to 64 characters, unique in the workspace. A taken name answers 409. */
+  name?: string | null
 }
 
 export interface EnrolmentToken {

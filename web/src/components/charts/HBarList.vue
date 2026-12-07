@@ -2,6 +2,7 @@
 // Horizontal bars for a ranking. Every row carries its label and value as text,
 // so the list reads without the bars as well.
 import { computed } from 'vue'
+import { t } from '../../i18n'
 import { linear } from '../../lib/scale'
 
 export interface HBarItem {
@@ -26,7 +27,7 @@ const rows = computed(() => {
 </script>
 
 <template>
-  <p v-if="items.length === 0" class="muted small none">No data in this range.</p>
+  <p v-if="items.length === 0" class="muted small none">{{ t('chart.noData') }}</p>
   <ul v-else class="hbars" :aria-label="description">
     <li v-for="row in rows" :key="row.key">
       <div class="line">

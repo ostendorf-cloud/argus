@@ -1,12 +1,14 @@
 <script setup lang="ts">
 // The account block at the foot of the sidebar. It opens a small panel with the
-// notification control, the theme and the logout.
+// notification control, the theme, the language and the logout.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
+import { lp, t } from '../i18n'
 import { initials } from '../lib/format'
 import { me, reportError, resetSession } from '../state'
 import AppIcon from './AppIcon.vue'
+import LanguageChoice from './LanguageChoice.vue'
 import PushToggle from './PushToggle.vue'
 import ThemeChoice from './ThemeChoice.vue'
 
@@ -19,7 +21,7 @@ const root = ref<HTMLElement | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
 
-const name = computed(() => me.value?.name || me.value?.subject || 'Account')
+const name = computed(() => me.value?.name || me.value?.subject || t('account.fallbackName'))
 const email = computed(() => me.value?.email ?? '')
 const avatar = computed(() => initials(me.value?.name ?? '', email.value))
 
@@ -50,8 +52,9 @@ function onPointerDown(event: Event): void {
 
 onMounted(() => document.addEventListener('pointerdown', onPointerDown))
 onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerDown))
+// A change of the language keeps the page and keeps the panel open.
 watch(
-  () => route.fullPath,
+  () => `${String(route.name)}|${String(route.params.id ?? '')}`,
   () => close(false),
 )
 
@@ -64,7 +67,7 @@ async function logout(): Promise<void> {
   }
   open.value = false
   resetSession()
-  await router.replace({ name: 'login' })
+  await router.replace(lp('/login'))
 }
 </script>
 
@@ -76,7 +79,7 @@ async function logout(): Promise<void> {
       ref="panel"
       class="account-panel"
       role="group"
-      aria-label="Account"
+      :aria-label="t('account.label')"
       tabindex="-1"
     >
       <div class="who">
@@ -88,23 +91,28 @@ async function logout(): Promise<void> {
       </div>
 
       <section class="block" aria-labelledby="account-notifications">
-        <h3 id="account-notifications">Notifications</h3>
+        <h3 id="account-notifications">{{ t('settings.notifications') }}</h3>
         <PushToggle />
       </section>
 
       <section class="block" aria-labelledby="account-theme">
-        <h3 id="account-theme">Theme</h3>
+        <h3 id="account-theme">{{ t('theme.label') }}</h3>
         <ThemeChoice />
       </section>
 
+      <section class="block" aria-labelledby="account-language">
+        <h3 id="account-language">{{ t('language.label') }}</h3>
+        <LanguageChoice />
+      </section>
+
       <div class="block actions">
-        <RouterLink class="btn ghost item" to="/settings">
+        <RouterLink class="btn ghost item" :to="lp('/settings')">
           <AppIcon name="settings" :size="18" />
-          Settings
+          {{ t('nav.settings') }}
         </RouterLink>
         <button type="button" class="btn ghost item" data-test="logout" @click="logout">
           <AppIcon name="logout" :size="18" />
-          Log out
+          {{ t('account.logout') }}
         </button>
       </div>
     </div>
@@ -115,7 +123,7 @@ async function logout(): Promise<void> {
       class="account-trigger"
       aria-controls="account-panel"
       :aria-expanded="open"
-      :aria-label="`Account: ${name}`"
+      :aria-label="t('account.trigger', { name })"
       :title="props.collapsed ? name : undefined"
       @click="toggle"
     >
@@ -137,9 +145,10 @@ async function logout(): Promise<void> {
 .account-trigger {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--s3);
   width: 100%;
-  padding: 6px 8px;
+  min-height: var(--target);
+  padding: var(--s2);
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -155,19 +164,19 @@ async function logout(): Promise<void> {
 
 .collapsed .account-trigger {
   justify-content: center;
-  padding: 6px 0;
+  padding: var(--s2) 0;
 }
 
 .avatar {
   flex: none;
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   background: var(--accent-soft);
   color: var(--accent-soft-text);
-  font-size: 0.75rem;
+  font-size: 0.78rem;
   font-weight: 700;
   letter-spacing: 0.02em;
 }
@@ -176,7 +185,7 @@ async function logout(): Promise<void> {
   display: grid;
   min-width: 0;
   flex: 1;
-  line-height: 1.25;
+  line-height: 1.3;
   color: var(--text);
 }
 
@@ -189,12 +198,14 @@ async function logout(): Promise<void> {
 .account-panel {
   position: absolute;
   left: 0;
-  bottom: calc(100% + 8px);
+  bottom: calc(100% + var(--s2));
   z-index: 40;
   /* As wide as the sidebar allows, and never narrower than its content needs. */
   width: 100%;
-  min-width: 264px;
+  min-width: 280px;
   max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 96px);
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -208,31 +219,36 @@ async function logout(): Promise<void> {
 .who {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 12px;
+  gap: var(--s3);
+  padding: var(--s4);
 }
 
 .block {
   display: grid;
-  gap: 8px;
-  padding: 12px;
+  gap: var(--s2);
+  padding: var(--s4);
   border-top: 1px solid var(--border);
 }
 
+/* The panel is narrow: the choices show their words and leave the icons out. */
+.block :deep(.segmented .icon) {
+  display: none;
+}
+
 .block h3 {
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   color: var(--muted);
   font-weight: 600;
 }
 
 .actions {
   gap: 2px;
-  padding: 6px;
+  padding: var(--s2);
 }
 
 .item {
   justify-content: flex-start;
-  gap: 10px;
+  gap: var(--s3);
   width: 100%;
   font-weight: 500;
 }

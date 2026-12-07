@@ -2,6 +2,7 @@
 // What the sidebar shows. The shell puts it into the fixed sidebar on a wide screen and
 // into the drawer on a narrow one.
 import { useRoute } from 'vue-router'
+import { lp, t, tn, type MessageKey } from '../i18n'
 import { openCardCount } from '../state'
 import AccountMenu from './AccountMenu.vue'
 import AppIcon, { type IconName } from './AppIcon.vue'
@@ -12,37 +13,34 @@ const emit = defineEmits<{ toggleCollapse: []; closeDrawer: [] }>()
 
 const route = useRoute()
 
-const links: { to: string; label: string; icon: IconName }[] = [
-  { to: '/inbox', label: 'Inbox', icon: 'inbox' },
-  { to: '/work', label: 'Work', icon: 'work' },
-  { to: '/repositories', label: 'Repositories', icon: 'repositories' },
-  { to: '/devices', label: 'Devices', icon: 'devices' },
-  { to: '/usage', label: 'Usage', icon: 'usage' },
-  { to: '/decisions', label: 'Decisions', icon: 'decisions' },
+const links: { to: string; label: MessageKey; icon: IconName }[] = [
+  { to: '/inbox', label: 'nav.inbox', icon: 'inbox' },
+  { to: '/work', label: 'nav.work', icon: 'work' },
+  { to: '/repositories', label: 'nav.repositories', icon: 'repositories' },
+  { to: '/devices', label: 'nav.devices', icon: 'devices' },
+  { to: '/usage', label: 'nav.usage', icon: 'usage' },
+  { to: '/decisions', label: 'nav.decisions', icon: 'decisions' },
 ]
 
 // A sub page such as /work/42 keeps its section marked.
 function isActive(to: string): boolean {
-  return route.path === to || route.path.startsWith(`${to}/`)
-}
-
-function countLabel(count: number): string {
-  return `${count} open ${count === 1 ? 'card' : 'cards'}`
+  const path = lp(to)
+  return route.path === path || route.path.startsWith(`${path}/`)
 }
 </script>
 
 <template>
   <div class="side" :class="{ collapsed: props.collapsed }">
     <div class="side-head">
-      <RouterLink to="/inbox" class="brand" aria-label="Argus, go to the inbox">
-        <LogoMark :size="24" />
+      <RouterLink :to="lp('/inbox')" class="brand" :aria-label="t('shell.brandLink')">
+        <LogoMark :size="26" />
         <span v-if="!props.collapsed" class="brand-name">Argus</span>
       </RouterLink>
       <button
         v-if="props.inDrawer"
         type="button"
         class="icon-btn"
-        aria-label="Close navigation"
+        :aria-label="t('shell.closeNavigation')"
         data-test="drawer-close"
         @click="emit('closeDrawer')"
       >
@@ -52,9 +50,9 @@ function countLabel(count: number): string {
         v-else
         type="button"
         class="icon-btn collapse"
-        :aria-label="props.collapsed ? 'Expand sidebar' : 'Collapse sidebar'"
+        :aria-label="props.collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')"
         :aria-pressed="props.collapsed"
-        :title="props.collapsed ? 'Expand sidebar' : 'Collapse sidebar'"
+        :title="props.collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')"
         data-test="collapse"
         @click="emit('toggleCollapse')"
       >
@@ -62,25 +60,25 @@ function countLabel(count: number): string {
       </button>
     </div>
 
-    <nav class="side-nav" aria-label="Main">
+    <nav class="side-nav" :aria-label="t('shell.mainNavigation')" data-test="main-nav">
       <ul>
         <li v-for="link in links" :key="link.to">
           <RouterLink
-            :to="link.to"
+            :to="lp(link.to)"
             class="nav-link"
             :class="{ active: isActive(link.to) }"
             :aria-current="isActive(link.to) ? 'page' : undefined"
-            :title="props.collapsed ? link.label : undefined"
+            :title="props.collapsed ? t(link.label) : undefined"
           >
             <AppIcon :name="link.icon" />
-            <span :class="{ 'sr-only': props.collapsed }">{{ link.label }}</span>
+            <span :class="{ 'sr-only': props.collapsed }">{{ t(link.label) }}</span>
             <span
               v-if="link.to === '/inbox' && openCardCount"
               class="count num"
               :class="{ dot: props.collapsed }"
             >
               <span aria-hidden="true">{{ openCardCount }}</span>
-              <span class="sr-only">, {{ countLabel(openCardCount) }}</span>
+              <span class="sr-only">, {{ tn('inbox.openCards', openCardCount) }}</span>
             </span>
           </RouterLink>
         </li>
@@ -89,14 +87,15 @@ function countLabel(count: number): string {
 
     <div class="side-foot">
       <RouterLink
-        to="/settings"
+        :to="lp('/settings')"
         class="nav-link"
         :class="{ active: isActive('/settings') }"
         :aria-current="isActive('/settings') ? 'page' : undefined"
-        :title="props.collapsed ? 'Settings' : undefined"
+        :title="props.collapsed ? t('nav.settings') : undefined"
+        data-test="settings-link"
       >
         <AppIcon name="settings" />
-        <span :class="{ 'sr-only': props.collapsed }">Settings</span>
+        <span :class="{ 'sr-only': props.collapsed }">{{ t('nav.settings') }}</span>
       </RouterLink>
       <AccountMenu :collapsed="props.collapsed" />
     </div>
@@ -117,35 +116,35 @@ function countLabel(count: number): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--s2);
   min-height: var(--bar-height);
-  padding: 0 10px 0 14px;
+  padding: 0 var(--s3) 0 var(--s4);
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
-  padding: 4px;
+  gap: var(--s3);
+  padding: var(--s1);
   border-radius: var(--radius-sm);
   color: var(--text);
   font-weight: 700;
-  font-size: 1.02rem;
+  font-size: 1.1rem;
   text-decoration: none;
 }
 
 .collapsed .side-head {
   flex-direction: column;
   justify-content: center;
-  gap: 2px;
-  padding: 10px 0 2px;
+  gap: var(--s1);
+  padding: var(--s3) 0 var(--s1);
 }
 
 .side-nav {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 6px 10px;
+  padding: var(--s3);
 }
 
 .side-nav ul {
@@ -153,16 +152,16 @@ function countLabel(count: number): string {
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 2px;
+  gap: var(--s1);
 }
 
 .nav-link {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 36px;
-  padding: 6px 10px;
+  gap: var(--s3);
+  min-height: var(--target);
+  padding: var(--s2) var(--s3);
   border-radius: var(--radius-sm);
   color: var(--muted);
   font-weight: 550;
@@ -185,26 +184,26 @@ function countLabel(count: number): string {
 
 .collapsed .nav-link {
   justify-content: center;
-  padding: 6px 0;
+  padding: var(--s2) 0;
 }
 
 .count {
   margin-left: auto;
-  min-width: 20px;
-  padding: 0 6px;
+  min-width: 22px;
+  padding: 0 7px;
   border-radius: 999px;
   background: var(--accent);
   color: var(--on-accent);
-  font-size: 0.74rem;
+  font-size: 0.76rem;
   font-weight: 700;
-  line-height: 20px;
+  line-height: 22px;
   text-align: center;
 }
 
 .count.dot {
   position: absolute;
-  top: -3px;
-  right: 0;
+  top: -2px;
+  right: 2px;
   min-width: 16px;
   padding: 0 4px;
   font-size: 0.66rem;
@@ -214,8 +213,8 @@ function countLabel(count: number): string {
 .side-foot {
   flex: none;
   display: grid;
-  gap: 6px;
-  padding: 8px 10px 10px;
+  gap: var(--s2);
+  padding: var(--s3);
   border-top: 1px solid var(--border);
 }
 </style>

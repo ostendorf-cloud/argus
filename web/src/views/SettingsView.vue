@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import LanguageChoice from '../components/LanguageChoice.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PushToggle from '../components/PushToggle.vue'
 import ThemeChoice from '../components/ThemeChoice.vue'
+import { t } from '../i18n'
 import { savingPause, setGlobalPause, settings } from '../state'
 
 // The shell polls the settings, so this view only shows and changes them.
@@ -13,11 +15,11 @@ async function onPause(event: Event): Promise<void> {
 </script>
 
 <template>
-  <PageHeader title="Settings" description="Switches of the workspace and of this browser." />
+  <PageHeader :title="t('nav.settings')" :description="t('settings.description')" width="narrow" />
   <div class="page narrow">
     <section class="card stack" aria-labelledby="settings-pause">
       <div class="row spread">
-        <h2 id="settings-pause">Global pause</h2>
+        <h2 id="settings-pause">{{ t('settings.pauseTitle') }}</h2>
         <label class="switch">
           <input
             type="checkbox"
@@ -25,41 +27,42 @@ async function onPause(event: Event): Promise<void> {
             data-test="global-pause"
             :checked="settings?.global_pause ?? false"
             :disabled="settings === null || savingPause"
+            :aria-label="t('settings.pauseTitle')"
             @change="onPause"
           />
-          <span>{{ settings?.global_pause ? 'On' : 'Off' }}</span>
+          <span aria-hidden="true">{{ settings?.global_pause ? t('state.on') : t('state.off') }}</span>
         </label>
       </div>
-      <p class="muted">
-        While the pause is on, the scheduler starts no new step in any repository. You can still
-        answer cards and add work. A banner at the top of every page shows that the pause is on.
-      </p>
-      <p class="muted small">
-        To hold back less, pause one repository under Repositories or one work item on its page.
-      </p>
+      <p class="muted">{{ t('settings.pauseText') }}</p>
+      <p class="muted small">{{ t('settings.pauseNarrower') }}</p>
     </section>
 
     <section class="card stack" aria-labelledby="settings-push">
-      <h2 id="settings-push">Notifications</h2>
-      <p class="muted">
-        A push notification tells you when a card opens. It is set per browser, so switch it on
-        on every device that should ring.
-      </p>
+      <h2 id="settings-push">{{ t('settings.notifications') }}</h2>
+      <p class="muted">{{ t('settings.notificationsText') }}</p>
       <PushToggle />
     </section>
 
     <section class="card stack" aria-labelledby="settings-theme">
-      <h2 id="settings-theme">Theme</h2>
-      <p class="muted">System follows the setting of this device. The choice is kept in this browser.</p>
-      <div class="theme-choice">
+      <h2 id="settings-theme">{{ t('theme.label') }}</h2>
+      <p class="muted">{{ t('settings.themeText') }}</p>
+      <div class="choice">
         <ThemeChoice />
+      </div>
+    </section>
+
+    <section class="card stack" aria-labelledby="settings-language" data-test="settings-language">
+      <h2 id="settings-language">{{ t('language.label') }}</h2>
+      <p class="muted">{{ t('settings.languageText') }}</p>
+      <div class="choice">
+        <LanguageChoice />
       </div>
     </section>
   </div>
 </template>
 
 <style scoped>
-.theme-choice {
-  max-width: 340px;
+.choice {
+  max-width: 380px;
 }
 </style>

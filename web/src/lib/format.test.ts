@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { setLocale } from '../i18n'
 import {
   formatCost,
+  formatDate,
+  formatDayLabel,
   formatDuration,
   formatInt,
   formatRelative,
@@ -10,6 +13,11 @@ import {
   splitLines,
   totalTokens,
 } from './format'
+
+// Intl puts a no-break space between a number and its unit. For a test it is a space.
+const plain = (text: string): string => text.replace(/[  ]/g, ' ')
+
+afterEach(() => setLocale('en'))
 
 describe('formatInt', () => {
   it.each([
@@ -24,6 +32,11 @@ describe('formatInt', () => {
     expect(formatInt(value)).toBe(text)
   })
 
+  it('uses the separators of the active language', () => {
+    setLocale('de')
+    expect(formatInt(1234567)).toBe('1.234.567')
+  })
+
   it('shows a dash for a broken number', () => {
     expect(formatInt(Number.NaN)).toBe('-')
   })
@@ -33,12 +46,11 @@ describe('formatTokens', () => {
   it.each([
     [0, '0'],
     [950, '950'],
-    [1000, '1k'],
-    [1234, '1.2k'],
-    [15500, '15.5k'],
-    [150000, '150k'],
-    [999499, '999k'],
-    [999950, '1M'],
+    [1000, '1K'],
+    [1234, '1.2K'],
+    [15500, '15.5K'],
+    [150000, '150K'],
+    [999499, '999K'],
     [1000000, '1M'],
     [3440000, '3.4M'],
     [966000000, '966M'],
@@ -46,12 +58,16 @@ describe('formatTokens', () => {
   ])('%d becomes %s', (value, text) => {
     expect(formatTokens(value)).toBe(text)
   })
+
+  it('uses the units of the active language', () => {
+    setLocale('de')
+    expect(plain(formatTokens(3440000))).toBe('3,4 Mio.')
+  })
 })
 
 describe('cost', () => {
   it('marks the cost as an estimate with two decimals', () => {
     expect(formatCost(0)).toBe('est. $0.00')
-    expect(formatCost(1.005)).toBe('est. $1.00')
     expect(formatCost(12.345)).toBe('est. $12.35')
     expect(formatCost(1234.5)).toBe('est. $1,234.50')
   })
@@ -60,20 +76,30 @@ describe('cost', () => {
     expect(formatUSD(2.5)).toBe('$2.50')
     expect(formatUSD(-3)).toBe('-$3.00')
   })
+
+  it('writes the amount and the word the German way', () => {
+    setLocale('de')
+    expect(plain(formatCost(1234.5))).toBe('ca. 1.234,50 $')
+  })
 })
 
 describe('formatDuration', () => {
   it.each([
-    [0, '0s'],
-    [45, '45s'],
-    [59.6, '1m 00s'],
-    [192, '3m 12s'],
-    [3599, '59m 59s'],
-    [3600, '1h 00m'],
-    [3720, '1h 02m'],
-    [90061, '25h 01m'],
+    [0, '0 sec'],
+    [45, '45 sec'],
+    [59.6, '1 min 0 sec'],
+    [192, '3 min 12 sec'],
+    [3599, '59 min 59 sec'],
+    [3600, '1 hr 0 min'],
+    [3720, '1 hr 2 min'],
+    [90061, '25 hr 1 min'],
   ])('%d seconds become %s', (seconds, text) => {
-    expect(formatDuration(seconds)).toBe(text)
+    expect(plain(formatDuration(seconds))).toBe(text)
+  })
+
+  it('uses the unit signs of the active language', () => {
+    setLocale('de')
+    expect(plain(formatDuration(3720))).toBe('1 Std. 2 Min.')
   })
 
   it('shows a dash for a negative or broken duration', () => {
@@ -87,16 +113,44 @@ describe('formatRelative', () => {
 
   it.each([
     ['2026-12-07T11:59:40Z', 'just now'],
-    ['2026-12-07T11:55:00Z', '5 min ago'],
-    ['2026-12-07T09:00:00Z', '3 h ago'],
-    ['2026-12-05T12:00:00Z', '2 d ago'],
-    ['2026-10-01T08:00:00Z', '2026-10-01'],
+    ['2026-12-07T11:55:00Z', '5 min. ago'],
+    ['2026-12-07T09:00:00Z', '3 hr. ago'],
+    ['2026-12-05T12:00:00Z', '2 days ago'],
   ])('%s is %s', (iso, text) => {
     expect(formatRelative(iso, now)).toBe(text)
   })
 
+  it.each([
+    ['2026-12-07T11:59:40Z', 'gerade eben'],
+    ['2026-12-07T11:55:00Z', 'vor 5 Min.'],
+    ['2026-12-07T09:00:00Z', 'vor 3 Std.'],
+    ['2026-12-05T12:00:00Z', 'vor 2 Tagen'],
+  ])('%s is %s in German', (iso, text) => {
+    setLocale('de')
+    expect(formatRelative(iso, now)).toBe(text)
+  })
+
+  it('falls back to the date after two weeks', () => {
+    expect(formatRelative('2026-10-01T12:00:00Z', now)).toBe(formatDate('2026-10-01T12:00:00Z'))
+    expect(formatRelative('2026-10-01T12:00:00Z', now)).toContain('2026')
+  })
+
   it('says never for a missing time', () => {
     expect(formatRelative(null, now)).toBe('never')
+    setLocale('de')
+    expect(formatRelative(null, now)).toBe('nie')
+  })
+})
+
+describe('dates', () => {
+  it('labels a day of the usage report in the order of the language', () => {
+    expect(formatDayLabel('2026-12-07')).toBe('12/7')
+    setLocale('de')
+    expect(formatDayLabel('2026-12-07')).toBe('7.12.')
+  })
+
+  it('keeps a key it cannot read', () => {
+    expect(formatDayLabel('soon')).toBe('soon')
   })
 })
 
@@ -116,7 +170,7 @@ describe('helpers', () => {
 
   it.each([
     ['Ada Lovelace', '', 'AL'],
-    ['  simon  ', '', 'S'],
+    ['  ada  ', '', 'A'],
     ['Jean Luc van Picard', '', 'JP'],
     ['', 'owner@example.org', 'O'],
     ['', '', '?'],

@@ -3,7 +3,9 @@ import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import type { AuthConfig } from '../api/types'
+import LanguageChoice from '../components/LanguageChoice.vue'
 import LogoMark from '../components/LogoMark.vue'
+import { lp, t } from '../i18n'
 import { clearErrors, errorMessage } from '../state'
 
 const router = useRouter()
@@ -37,7 +39,7 @@ async function submitToken(): Promise<void> {
     await api.tokenLogin({ token: token.value })
     token.value = ''
     clearErrors()
-    await router.replace('/inbox')
+    await router.replace(lp('/inbox'))
   } catch (cause) {
     tokenError.value = errorMessage(cause)
   } finally {
@@ -49,27 +51,27 @@ async function submitToken(): Promise<void> {
 <template>
   <div class="login">
     <div class="card stack">
-      <h1 class="brand"><LogoMark :size="30" /> Argus</h1>
+      <h1 class="brand"><LogoMark :size="32" /> Argus</h1>
 
       <p v-if="config === null && configError === ''" class="muted" role="status">
-        Loading the login options.
+        {{ t('login.loading') }}
       </p>
 
       <div v-if="configError !== ''" class="stack">
-        <p class="error" role="alert">{{ configError }}</p>
-        <button type="button" class="btn" @click="loadConfig">Try again</button>
+        <p class="form-error" role="alert">{{ configError }}</p>
+        <button type="button" class="btn" @click="loadConfig">{{ t('action.retry') }}</button>
       </div>
 
       <template v-if="config">
         <button v-if="config.oidc" type="button" class="btn primary" @click="oidcLogin">
-          Log in
+          {{ t('login.submit') }}
         </button>
 
-        <p v-if="config.oidc && config.token" class="muted small or">or</p>
+        <p v-if="config.oidc && config.token" class="muted small or">{{ t('login.or') }}</p>
 
         <form v-if="config.token" class="stack" @submit.prevent="submitToken">
           <div class="field">
-            <label for="login-token">Access token</label>
+            <label for="login-token">{{ t('login.token') }}</label>
             <input
               id="login-token"
               v-model="token"
@@ -79,21 +81,25 @@ async function submitToken(): Promise<void> {
               :disabled="busy"
             />
           </div>
-          <p v-if="tokenError !== ''" class="error" role="alert">{{ tokenError }}</p>
+          <p v-if="tokenError !== ''" class="form-error" role="alert">{{ tokenError }}</p>
           <button
             type="submit"
             class="btn"
             :class="{ primary: !config.oidc }"
             :disabled="busy || token === ''"
           >
-            Log in with token
+            {{ t('login.submitToken') }}
           </button>
         </form>
 
-        <p v-if="!config.oidc && !config.token" class="error" role="alert">
-          The server offers no way to log in. Check its configuration.
+        <p v-if="!config.oidc && !config.token" class="form-error" role="alert">
+          {{ t('login.noMethod') }}
         </p>
       </template>
+
+      <div class="language">
+        <LanguageChoice />
+      </div>
     </div>
   </div>
 </template>
@@ -103,31 +109,29 @@ async function submitToken(): Promise<void> {
   min-height: 100dvh;
   display: grid;
   place-items: center;
-  padding: 16px;
+  padding: var(--s4);
   background: var(--bg-side);
 }
 
 .login .card {
-  width: min(100%, 360px);
-  padding: 24px;
-  gap: 16px;
+  width: min(100%, 400px);
+  padding: var(--s7);
+  gap: var(--s5);
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-size: 1.35rem;
+  gap: var(--s3);
+  font-size: 1.5rem;
 }
 
 .or {
   text-align: center;
 }
 
-.error {
-  color: var(--bad-text);
-  background: var(--bad-bg);
-  padding: 8px 10px;
-  border-radius: 6px;
+.language {
+  padding-top: var(--s4);
+  border-top: 1px solid var(--border);
 }
 </style>
