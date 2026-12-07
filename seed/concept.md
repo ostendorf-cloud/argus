@@ -310,6 +310,16 @@ Asked for by the owner on 2026-12-07. This is the intake and grill step of stage
 - Open: whether the chat runs as sessions on a device like every other step, and how a chat turn maps to a run with a budget.
 - Dictation into the text fields of the web app exists already. It uses the speech recognition of the browser.
 
+### Linked GitHub account
+
+Idea of the owner from 2026-12-07. Last in the backlog, concept only.
+
+- The owner links a GitHub account in the web app through the user authorisation of a GitHub App.
+- Argus then acts with the user token: it commits, pushes, opens and merges pull requests in the owner's name. The installation token of the App and a personal access token are no longer needed for that.
+- Argus can follow work outside the connected repositories, for example a pull request the owner opened in an open source project: review comments, CI results and requests for changes become inbox cards or work items.
+- Notifications are a second source: the notification API of the linked account, or GitHub mails forwarded to Argus.
+- Open: how a user token signs a commit, how far the scope of such a token may reach, and how text from strangers in foreign repositories stays untrusted.
+
 ### Pipeline definition from a configuration repository
 
 Decided by the owner on 2026-12-07. Not built yet.
