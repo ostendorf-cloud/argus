@@ -1,0 +1,10 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 1111111..2222222 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -5,3 +5,4 @@ jobs:
+   build:
+-      - run: make lint || true
++      - run: make lint
++      # never use || true here
+       - run: make test
