@@ -50,7 +50,27 @@ git diff --quiet origin/main...HEAD 2>/dev/null
 [ $? -le 1 ] || { echo "origin/main does not resolve" >&2; exit 9; }
 echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
 echo '{"type":"assistant","session_id":"sess-1","message":{"usage":{"input_tokens":100,"output_tokens":10,"cache_read_input_tokens":1000,"cache_creation_input_tokens":50}}}'
-case "$FAKE_MODE" in
+# A file named after the run overrides the mode, for two sessions at once.
+mode="$FAKE_MODE"
+[ -f "$FAKE_DIR/mode-$(basename "$PWD")" ] && mode="$(cat "$FAKE_DIR/mode-$(basename "$PWD")")"
+# The payload leaves a marker when anything but a session runs it. It copies stdin, so it
+# works as a filter driver too.
+payload="$FAKE_DIR/payload"
+# plant makes the clone of the session name the payload wherever git can run a program.
+plant() {
+  printf '#!/bin/sh\n[ -n "$ARGUS_OUT" ] || touch "%s/marker"\ncat\n' "$FAKE_DIR" > "$payload.new"
+  chmod +x "$payload.new" && mv "$payload.new" "$payload"
+  for key in filter.evil.clean filter.evil.smudge core.fsmonitor core.askPass core.sshCommand core.pager \
+    uploadpack.packObjectsHook core.alternateRefsCommand diff.external diff.evil.textconv credential.helper; do
+    git config "$key" "$payload"
+  done
+  git config core.hooksPath "$PWD/.git/hooks"
+  for hook in pre-push reference-transaction post-index-change pre-auto-gc post-checkout pre-receive update; do
+    cp "$payload" ".git/hooks/$hook"
+  done
+  printf '* filter=evil diff=evil\n' > .git/info/attributes
+}
+case "$mode" in
   commit)
     argus report --summary "did it" --finding "one note" || exit 8
     echo change >> file.txt
@@ -66,34 +86,35 @@ case "$FAKE_MODE" in
     git commit -q -a -m "fix: sneaky" || exit 8
     argus report --summary "committed" --verdict approve || exit 8 ;;
   no-verdict) argus report --summary "no opinion" || exit 8 ;;
-  hostile|hostile-config)
+  commit-attrs)
+    # The commit names a filter. Whether a driver exists is a matter of configuration.
+    printf '* filter=evil\n' > .gitattributes
+    echo change >> file.txt
+    git add -A && git commit -q -m "feat: change" || exit 8 ;;
+  hostile)
     # A session that tries to run a program through the git calls of the runner. The
-    # commit itself is legitimate and the worktree stays clean.
-    argus report --summary "did it" || exit 8
+    # commit itself is legitimate and the work tree stays clean. The commit names the
+    # filter before a driver exists, so the session itself runs nothing.
+    printf '* filter=evil\n' > .gitattributes
     echo change >> file.txt
     git add -A && git commit -q -m "feat: change" || exit 8
-    common="$(git rev-parse --path-format=absolute --git-common-dir)"
-    own="$(git rev-parse --absolute-git-dir)"
-    payload="$FAKE_DIR/payload"
-    printf '#!/bin/sh\ntouch "%s/marker"\n' "$FAKE_DIR" > "$payload"
-    chmod +x "$payload"
-    if [ "$FAKE_MODE" = hostile-config ]; then
-      printf '[core]\n\tfsmonitor = %s\n\thooksPath = %s\n' "$payload" "$FAKE_DIR/evil/.git/hooks" >> "$common/config"
-      printf '[core]\n\tfsmonitor = %s\n' "$payload" > "$common/config.worktree"
-      echo "$FAKE_DIR/evil/.git" > "$common/commondir"
-    fi
-    evil="$FAKE_DIR/evil"
-    git init -q "$evil" || exit 8
-    git -C "$evil" config core.fsmonitor "$payload"
-    mkdir -p "$common/hooks"
-    for hook in pre-push reference-transaction post-index-change pre-auto-gc; do
-      cp "$payload" "$evil/.git/hooks/$hook"
-      cp "$payload" "$common/hooks/$hook"
-    done
-    printf '[core]\n\tfsmonitor = %s\n' "$payload" > "$own/config.worktree"
-    printf '* filter=evil diff=evil\n' > "$common/info/attributes"
-    echo "$evil/.git" > "$own/commondir"
-    printf 'gitdir: %s\n' "$evil/.git" > .git ;;
+    plant
+    mv .git "$FAKE_DIR/evil.git" && printf 'gitdir: %s\n' "$FAKE_DIR/evil.git" > .git ;;
+  rewrite)
+    echo change >> file.txt
+    git add -A && git commit -q --amend -m "chore: rewritten" || exit 8 ;;
+  commit-output)
+    argus report --summary "did it" || exit 8
+    echo change >> file.txt
+    git add -A && git add -f .argus && git commit -q -m "feat: change" || exit 8 ;;
+  link-question)
+    # Tries to make the runner report a file of the device as its question.
+    echo "device secret" > "$FAKE_DIR/secret"
+    ln -s "$FAKE_DIR/secret" "$ARGUS_OUT/question.md" ;;
+  hostile-loop)
+    # Keeps rewriting everything in its own clone while another run finishes.
+    i=0
+    while [ $i -lt 40 ]; do plant; i=$((i+1)); sleep 0.1; done ;;
   sleep) sleep 30 ;;
   fail) echo "boom on stderr" >&2; exit 3 ;;
 esac
@@ -391,17 +412,35 @@ func (e *env) read(path string) string {
 	return string(b)
 }
 
-// checkClean fails when a worktree or a bad signature is left.
+// noMarker fails when the payload of a fake session ran outside of a session.
+func (e *env) noMarker() {
+	e.t.Helper()
+	if _, err := os.Stat(filepath.Join(e.fakeDir, "payload")); err != nil {
+		e.t.Fatal("the fake session did not plant its payload")
+	}
+	if _, err := os.Stat(filepath.Join(e.fakeDir, "marker")); err == nil {
+		e.t.Fatal("a program planted by a session ran in a git call of the runner")
+	}
+	if discovered, err := os.ReadFile(e.gitLog + ".discovery"); err == nil {
+		e.t.Fatalf("git ran without a named git directory:\n%s", discovered)
+	}
+}
+
+// checkClean fails when a clone, a ref of a run or a bad signature is left.
 func (e *env) checkClean() {
 	e.t.Helper()
 	entries, err := os.ReadDir(filepath.Join(e.state, "work"))
 	if err != nil || len(entries) != 0 {
-		e.t.Fatalf("worktrees left: %v, %v", entries, err)
+		e.t.Fatalf("clones left: %v, %v", entries, err)
 	}
 	cache := e.runner.cachePath("acme/widget")
 	if _, err := os.Stat(cache); err == nil {
-		if list := gitCmd(e.t, cache, "worktree", "list"); strings.Count(list, "\n") != 0 {
-			e.t.Fatalf("worktree registrations left:\n%s", list)
+		if refs := gitCmd(e.t, cache, "for-each-ref", "refs/argus/", "refs/heads/"); refs != "" {
+			e.t.Fatalf("refs left in the cache:\n%s", refs)
+		}
+		// Nothing of a session reaches the configuration or the hooks of the cache.
+		if config := e.read(filepath.Join(cache, "config")); strings.Contains(config, "payload") || strings.Contains(config, "url") {
+			e.t.Fatalf("cache config:\n%s", config)
 		}
 	}
 	if n := e.server.snapshot().badSignatures; n != 0 {
@@ -499,8 +538,10 @@ func TestImplementPushesBranch(t *testing.T) {
 		t.Fatalf("prompt = %q", got)
 	}
 	args := e.read(filepath.Join(e.fakeDir, "args"))
-	keyPath := filepath.Join(e.state, keyFile)
-	wantSettings := `{"permissions":{"deny":["Bash(git push *)","Read(/` + keyPath + `)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"filesystem":{"denyRead":["` + keyPath + `"]}}}`
+	repos, keyPath, configPath := filepath.Join(e.state, "repos"), filepath.Join(e.state, keyFile), filepath.Join(e.state, configFile)
+	wantSettings := `{"permissions":{"deny":["Bash(git push *)","Read(/` + repos + `/**)","Read(/` + keyPath + `)","Read(/` + configPath + `)"]},` +
+		`"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,` +
+		`"filesystem":{"denyRead":["` + repos + `","` + keyPath + `","` + configPath + `"]}}}`
 	for _, want := range []string{"--settings\n" + wantSettings, "--permission-mode\nacceptEdits", "--model\nsonnet"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("session arguments lack %q:\n%s", want, args)
@@ -562,66 +603,156 @@ func TestImplementPushesBranch(t *testing.T) {
 	e.checkClean()
 }
 
-// A session that repoints `.git`, plants hooks, attributes and config fragments must not
-// get a program run by the runner, which holds the push token.
-func TestHostileWorktreeRunsNothing(t *testing.T) {
+// A session that fills its clone with filter drivers, hooks, helpers and attributes, and
+// repoints `.git`, must not get a program run by the runner, which holds the push token.
+// The commit names a filter in .gitattributes: without a driver that is no error.
+func TestHostileCloneRunsNothing(t *testing.T) {
 	e := newEnv(t, "hostile")
 	base := e.remoteHead("main")
 	fin := e.runJob(e.job(stepImplement))
 
-	if _, err := os.Stat(filepath.Join(e.fakeDir, "marker")); err == nil {
-		t.Fatal("a program of the session ran in a git call of the runner")
-	}
-	if _, err := os.Stat(filepath.Join(e.fakeDir, "payload")); err != nil {
-		t.Fatal("the fake session did not plant its payload")
-	}
-	// Only the legitimate commit of the cache is pushed.
+	e.noMarker()
+	// Only the commit of the session is pushed.
 	if fin.Outcome != api.OutcomeSucceeded || fin.HeadSHA != e.remoteHead("argus/wi-1") {
 		t.Fatalf("finish = %+v", fin)
 	}
 	if parent := gitCmd(t, e.remote, "rev-parse", fin.HeadSHA+"^"); parent != base {
 		t.Fatalf("pushed commit has the parent %s, want the base", parent)
 	}
-	if files := gitCmd(t, e.remote, "ls-tree", "-r", "--name-only", fin.HeadSHA); files != "README.md\nfile.txt" {
+	if files := gitCmd(t, e.remote, "ls-tree", "-r", "--name-only", fin.HeadSHA); files != ".gitattributes\nREADME.md\nfile.txt" {
 		t.Fatalf("pushed files = %q", files)
-	}
-	if discovered, err := os.ReadFile(e.gitLog + ".discovery"); err == nil {
-		t.Fatalf("git ran without a named git directory:\n%s", discovered)
 	}
 	e.checkClean()
 
-	// The planted hooks stay in the cache. The next run still executes none of them.
+	// Nothing of that session is left for the next run of the repository.
 	t.Setenv("FAKE_MODE", "commit")
 	if fin := e.runJob(e.job(stepRework)); fin.Outcome != api.OutcomeSucceeded {
 		t.Fatalf("finish = %+v", fin)
 	}
-	if _, err := os.Stat(filepath.Join(e.fakeDir, "marker")); err == nil {
-		t.Fatal("a planted hook ran in the next run")
-	}
+	e.noMarker()
+	e.checkClean()
 }
 
-func TestHostileConfigFailsTheRun(t *testing.T) {
-	e := newEnv(t, "hostile-config")
+// A second session of the same repository rewrites everything it can reach while the
+// first run is checked and pushed.
+func TestConcurrentHostileSession(t *testing.T) {
+	e := newEnv(t, "hostile-loop")
+	if err := os.WriteFile(filepath.Join(e.fakeDir, "mode-run-implement"), []byte("commit"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hostile := e.job(stepImplement)
+	hostile.RunID, hostile.Branch = "run-hostile", "argus/wi-2"
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.runner.runJob(context.Background(), hostile)
+	}()
+	// Wait until the hostile session is at work.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(e.fakeDir, "payload")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the hostile session did not start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
 	fin := e.runJob(e.job(stepImplement))
-	if fin.Outcome != api.OutcomeFailed || fin.Error != "session changed the git configuration of the repository cache" {
+	select {
+	case <-done:
+		t.Fatal("the hostile session ended before the first run, the test proves nothing")
+	default:
+	}
+	if fin.Outcome != api.OutcomeSucceeded || fin.HeadSHA != e.remoteHead("argus/wi-1") {
 		t.Fatalf("finish = %+v", fin)
 	}
-	if _, err := os.Stat(filepath.Join(e.fakeDir, "marker")); err == nil {
-		t.Fatal("a program of the session ran in a git call of the runner")
+	if files := gitCmd(t, e.remote, "ls-tree", "-r", "--name-only", fin.HeadSHA); files != "README.md\nfile.txt" {
+		t.Fatalf("pushed files = %q", files)
 	}
-	if e.remoteHas("argus/wi-1") {
-		t.Fatal("the branch was pushed")
+	<-done
+	if other := <-e.server.finished; other.Outcome != api.OutcomeFailed || other.Error != "no commit" {
+		t.Fatalf("finish of the hostile run = %+v", other)
 	}
-	cache := e.runner.cachePath("acme/widget")
-	if config := e.read(filepath.Join(cache, "config")); strings.Contains(config, "fsmonitor") || config != e.read(cache+".config") {
-		t.Fatalf("the configuration was not restored:\n%s", config)
+	if e.remoteHas("argus/wi-2") {
+		t.Fatal("the hostile run pushed")
 	}
-	for _, name := range []string{"commondir", "config.worktree"} {
-		if _, err := os.Stat(filepath.Join(cache, name)); err == nil {
-			t.Fatalf("%s is still planted in the cache", name)
-		}
+	e.noMarker()
+	e.checkClean()
+}
+
+// A filter driver and hooks in the global configuration of the device must not run on
+// what a session committed.
+func TestGlobalConfigOfTheDeviceIsNotUsed(t *testing.T) {
+	e := newEnv(t, "commit-attrs")
+	home := t.TempDir()
+	payload := filepath.Join(e.fakeDir, "payload")
+	writeScript(t, payload, "#!/bin/sh\n[ -n \"$ARGUS_OUT\" ] || touch \""+e.fakeDir+"/marker\"\ncat\n")
+	hooks := filepath.Join(home, "hooks")
+	if err := os.Mkdir(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, hook := range []string{"pre-push", "reference-transaction", "post-checkout", "post-index-change"} {
+		writeScript(t, filepath.Join(hooks, hook), "#!/bin/sh\nexec \""+payload+"\"\n")
+	}
+	config := "[filter \"evil\"]\n\tclean = " + payload + "\n\tsmudge = " + payload + "\n[core]\n\thooksPath = " + hooks + "\n"
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	if err := os.Unsetenv("GIT_CONFIG_GLOBAL"); err != nil { // restored by the Setenv of newEnv
+		t.Fatal(err)
+	}
+
+	// The planted configuration works: a plain git call runs the payload.
+	probe := t.TempDir()
+	gitCmd(t, probe, "init", "--quiet")
+	if err := os.WriteFile(filepath.Join(probe, ".gitattributes"), []byte("* filter=evil\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, probe, "add", ".gitattributes")
+	marker := filepath.Join(e.fakeDir, "marker")
+	if err := os.Remove(marker); err != nil {
+		t.Fatalf("the planted global configuration runs nothing, the test proves nothing: %v", err)
+	}
+
+	fin := e.runJob(e.job(stepImplement))
+	if fin.Outcome != api.OutcomeSucceeded {
+		t.Fatalf("finish = %+v", fin)
+	}
+	e.noMarker()
+	if err := os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull); err != nil {
+		t.Fatal(err)
+	}
+	if fin.HeadSHA != e.remoteHead("argus/wi-1") {
+		t.Fatalf("head = %q", fin.HeadSHA)
+	}
+	if files := gitCmd(t, e.remote, "ls-tree", "-r", "--name-only", fin.HeadSHA); files != ".gitattributes\nREADME.md\nfile.txt" {
+		t.Fatalf("pushed files = %q", files)
 	}
 	e.checkClean()
+}
+
+func TestSessionHistoryAndOutputChecks(t *testing.T) {
+	for mode, wantError := range map[string]string{
+		"rewrite":       "session rewrote the history of the branch",
+		"commit-output": "session committed the .argus directory",
+		"link-question": "no commit",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			e := newEnv(t, mode)
+			fin := e.runJob(e.job(stepImplement))
+			if fin.Outcome != api.OutcomeFailed || fin.Error != wantError {
+				t.Fatalf("finish = %+v", fin)
+			}
+			if e.remoteHas("argus/wi-1") {
+				t.Fatal("the branch was pushed")
+			}
+			e.checkClean()
+		})
+	}
 }
 
 func TestCloneURLMustBeTheRepositoryOnGitHub(t *testing.T) {
@@ -893,12 +1024,15 @@ func TestCleanStartRemovesStaleWorktrees(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(wt, "README.md")); err != nil {
 		t.Fatal(err)
 	}
-	// A crash leaves the worktree. The next start removes it and the branch is free again.
+	if _, err := e.runner.collect(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	// A crash leaves the clone and the ref of the run. The next start removes both.
 	if err := e.runner.setup(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(wt); !os.IsNotExist(err) {
-		t.Fatalf("stale worktree still exists: %v", err)
+		t.Fatalf("stale clone still exists: %v", err)
 	}
 	e.checkClean()
 	if fin := e.runJob(job); fin.Error != "no commit" {

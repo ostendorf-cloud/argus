@@ -53,7 +53,8 @@ func Verify(r *http.Request, key ed25519.PublicKey, body []byte, now time.Time) 
 	if d := now.Sub(time.Unix(sec, 0)); d > MaxClockSkew || d < -MaxClockSkew {
 		return fmt.Errorf("signature time is %s away from the server clock", d.Round(time.Second))
 	}
-	sig, err := base64.StdEncoding.DecodeString(r.Header.Get(HeaderSignature))
+	// Strict: one signature has exactly one text form, so a replay guard can key on the text.
+	sig, err := base64.StdEncoding.Strict().DecodeString(r.Header.Get(HeaderSignature))
 	if err != nil {
 		return errors.New("signature is not base64")
 	}

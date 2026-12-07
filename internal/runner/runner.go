@@ -24,9 +24,9 @@ const (
 )
 
 // sessionSettings is passed to every session with --settings. The sandbox decides about
-// shell commands, and a push stays denied: only the runner holds a credential. The device
-// key is denied twice, because sandbox paths bind shell commands and Read rules bind the
-// file tools. A Read rule takes `//` for an absolute path.
+// shell commands, and a push stays denied: only the runner holds a credential. The caches
+// and the enrolment are denied twice, because sandbox paths bind shell commands and Read
+// rules bind the file tools. A Read rule takes `//` for an absolute path.
 func (r *Runner) sessionSettings() string {
 	type filesystem struct {
 		DenyRead []string `json:"denyRead"`
@@ -41,13 +41,18 @@ func (r *Runner) sessionSettings() string {
 	type permissions struct {
 		Deny []string `json:"deny"`
 	}
+	// A session needs its clone and `argus`, nothing else of the state directory.
+	repos := filepath.Join(r.opts.Dir, "repos")
 	key := filepath.Join(r.opts.Dir, keyFile)
+	config := filepath.Join(r.opts.Dir, configFile)
+	rule := func(path string) string { return "Read(/" + filepath.ToSlash(path) + ")" }
 	b, err := json.Marshal(struct {
 		Permissions permissions `json:"permissions"`
 		Sandbox     sandbox     `json:"sandbox"`
 	}{
-		permissions{Deny: []string{"Bash(git push *)", "Read(/" + filepath.ToSlash(key) + ")"}},
-		sandbox{Enabled: true, FailIfUnavailable: true, AutoAllowBashIfSandboxed: true, Filesystem: filesystem{DenyRead: []string{key}}},
+		permissions{Deny: []string{"Bash(git push *)", rule(repos + "/**"), rule(key), rule(config)}},
+		sandbox{Enabled: true, FailIfUnavailable: true, AutoAllowBashIfSandboxed: true,
+			Filesystem: filesystem{DenyRead: []string{repos, key, config}}},
 	})
 	if err != nil {
 		panic(err) // strings and booleans always marshal

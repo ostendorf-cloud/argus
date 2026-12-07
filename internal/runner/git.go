@@ -16,56 +16,95 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/api"
 )
 
+// The git design of the runner:
+//
+//   - The cache <state>/repos/<owner>/<repo>.git belongs to the runner. No session can
+//     write it, and the session settings deny reading it. Only the cache ever sees a
+//     credential.
+//   - Each run gets its own repository: an independent clone in <state>/work/<run id>
+//     with its own objects. The session may do anything to it.
+//   - After the session the clone is hostile input. The runner never uses it as git
+//     directory and never reads its configuration or hooks. It fetches HEAD from the clone
+//     into the cache and checks the files of the work tree against that commit, with the
+//     cache as git directory and a scratch index.
+//   - No git call of the runner reads the global or system configuration of the device,
+//     so no filter driver, helper or hook of the device runs on what a session wrote.
+//
+// One assumption remains: the fetch from the clone starts `git upload-pack` in the clone,
+// and that process reads the configuration of the clone. Git builds upload-pack for
+// untrusted repositories: uploadpack.packObjectsHook, the one setting that would run a
+// program there, counts only in protected configuration (`git help config`, checked
+// against git 2.56.1). upload-pack runs no hook.
+
 const (
 	gitTimeout = 15 * time.Minute
-	// fetchSpec keeps the remote branches under origin/, so a fetch never moves a branch
-	// that a worktree has checked out and `origin/<base>` resolves in every worktree.
-	fetchSpec   = "+refs/heads/*:refs/remotes/origin/*"
+	// originSpec keeps the branches of GitHub under origin/ in the cache. cloneSpec copies
+	// them into the clone of a run, where `origin/<base>` must resolve for the agent.
+	originSpec  = "+refs/heads/*:refs/remotes/origin/*"
+	cloneSpec   = "+refs/remotes/origin/*:refs/remotes/origin/*"
 	excludeLine = "/" + outDirName + "/"
 	// gitHost is the only host a job may name and the only host that gets the credential.
 	gitHost   = "https://github.com/"
 	headerKey = "http." + gitHost + ".extraheader"
 )
 
-// A session can write into its worktree and, through the sandbox rule for linked
-// worktrees, into the repository cache. Both are untrusted once a session ran. So the
-// runner never lets git discover a repository: every call names the cache as git
-// directory and as common directory, and switches off what would run a program from there.
+// gitHardening switches off what would run a program named by a configuration. The
+// repositories the runner names as git directory are its own, so this is a second line.
 var gitHardening = []string{
 	"--no-pager",
 	"-c", "core.hooksPath=" + os.DevNull,
 	"-c", "core.fsmonitor=false",
 	"-c", "core.sshCommand=false",
+	"-c", "core.askPass=",
+	"-c", "core.attributesFile=",
 	"-c", "credential.helper=",
 	"-c", "protocol.ext.allow=never",
 }
 
 // gitCall says which repository a git command works on.
 type gitCall struct {
-	// cache is the git directory. Empty only for `git init`.
-	cache string
-	// workTree and index are set for the checks of a worktree after its session.
+	// dir is the git directory: the cache, or the clone of a run before its session.
+	// Empty only for `git init`.
+	dir string
+	// workTree is the work tree of a clone. index replaces the index of dir.
 	workTree string
 	index    string
 	// token is passed through the environment only: never in argv, never in a config file.
 	token string
+	// local allows the file transport and nothing else: a fetch between cache and clone.
+	local bool
+	// fsck checks fetched objects. Set for objects a session wrote.
+	fsck bool
 }
 
 // git runs one git command and returns its trimmed standard output.
 func (r *Runner) git(ctx context.Context, c gitCall, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, r.opts.GitPath, append(append([]string{}, gitHardening...), args...)...)
+	full := append([]string{}, gitHardening...)
+	if c.fsck {
+		full = append(full, "-c", "fetch.fsckObjects=true")
+	}
+	cmd := exec.CommandContext(ctx, r.opts.GitPath, append(full, args...)...)
 	cmd.Dir = r.opts.Dir
 	protocols := "https"
-	if r.opts.CloneBase != "" {
+	if c.local || r.opts.CloneBase != "" {
 		protocols = "file"
 	}
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_ALLOW_PROTOCOL="+protocols)
-	if c.cache != "" {
-		cmd.Dir = c.cache
-		// GIT_COMMON_DIR overrules a `commondir` file planted in the cache.
-		cmd.Env = append(cmd.Env, "GIT_DIR="+c.cache, "GIT_COMMON_DIR="+c.cache)
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_ATTR_NOSYSTEM=1",
+		"GIT_ASKPASS=",
+		"SSH_ASKPASS=",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_NO_LAZY_FETCH=1",
+		"GIT_ALLOW_PROTOCOL="+protocols,
+	)
+	if c.dir != "" {
+		// Naming both directories means git discovers nothing from the work tree.
+		cmd.Env = append(cmd.Env, "GIT_DIR="+c.dir, "GIT_COMMON_DIR="+c.dir)
 	}
 	if c.workTree != "" {
 		cmd.Env = append(cmd.Env, "GIT_WORK_TREE="+c.workTree)
@@ -88,6 +127,12 @@ func (r *Runner) git(ctx context.Context, c gitCall, args ...string) (string, er
 		return "", fmt.Errorf("git %s: %w: %s", args[0], err, shorten(msg, 1000))
 	}
 	return strings.TrimSpace(stdout.String()), nil
+}
+
+// exitedWith reports whether err is a git command that ended with this exit code.
+func exitedWith(err error, code int) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == code
 }
 
 func basicAuth(token string) string {
@@ -131,7 +176,10 @@ func (r *Runner) indexPath(runID string) string {
 	return filepath.Join(r.opts.Dir, "tmp", runID+".index")
 }
 
-// repoLock returns the lock that guards fetch and worktree changes of one repository.
+// runRef is where the cache keeps the commit a session produced, until the run ends.
+func runRef(runID string) string { return "refs/argus/runs/" + runID }
+
+// repoLock returns the lock that guards the changes of one cache.
 func (r *Runner) repoLock(repository string) *sync.Mutex {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -143,20 +191,12 @@ func (r *Runner) repoLock(repository string) *sync.Mutex {
 	return l
 }
 
-// checkout is the worktree of a job as the runner created it.
-type checkout struct {
-	// start is the commit the session starts from.
-	start string
-	// gitDir is the administrative directory of the worktree inside the cache.
-	gitDir string
-}
-
-// prepare updates the repository cache and creates the worktree of the job.
-func (r *Runner) prepare(ctx context.Context, job api.Job) (checkout, error) {
-	var co checkout
+// prepare updates the cache and creates the clone of the run. It returns the commit the
+// session starts from.
+func (r *Runner) prepare(ctx context.Context, job api.Job) (string, error) {
 	remote, err := r.remote(job)
 	if err != nil {
-		return co, err
+		return "", err
 	}
 	cache, wt := r.cachePath(job.Repository), r.workPath(job.RunID)
 	lock := r.repoLock(job.Repository)
@@ -165,124 +205,67 @@ func (r *Runner) prepare(ctx context.Context, job api.Job) (checkout, error) {
 
 	if _, err := os.Stat(filepath.Join(cache, "HEAD")); err != nil {
 		if err := os.MkdirAll(filepath.Dir(cache), 0o755); err != nil {
-			return co, err
+			return "", err
 		}
 		if _, err := r.git(ctx, gitCall{}, "init", "--quiet", "--bare", cache); err != nil {
-			return co, err
+			return "", err
 		}
 	}
-	if changed, err := guardConfig(cache); err != nil {
-		return co, err
-	} else if changed {
-		r.log.Warn("the git configuration of the cache was changed, restored", "repository", job.Repository)
-	}
-	// The runner uses neither hooks nor attributes of the cache. What an earlier session
-	// planted there must not reach the git calls of the next session.
-	if err := os.RemoveAll(filepath.Join(cache, "hooks")); err != nil {
-		return co, err
-	}
-	if err := os.Remove(filepath.Join(cache, "info", "attributes")); err != nil && !os.IsNotExist(err) {
-		return co, err
-	}
+	// The checks after the session ignore the output directory through the cache.
 	if err := ensureExclude(cache); err != nil {
-		return co, err
+		return "", err
 	}
-	c := gitCall{cache: cache}
-	if _, err := r.git(ctx, gitCall{cache: cache, token: job.Git.Token}, "fetch", "--quiet", "--prune", "--no-tags", "--", remote, fetchSpec); err != nil {
-		return co, err
+	inCache := gitCall{dir: cache}
+	if _, err := r.git(ctx, gitCall{dir: cache, token: job.Git.Token}, "fetch", "--quiet", "--prune", "--no-tags", "--", remote, originSpec); err != nil {
+		return "", err
 	}
-	if _, err := r.git(ctx, c, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+job.BaseBranch); err != nil {
-		return co, fmt.Errorf("base branch %q does not exist on the remote", job.BaseBranch)
-	}
-	if err := os.MkdirAll(filepath.Dir(wt), 0o755); err != nil {
-		return co, err
+	if _, err := r.git(ctx, inCache, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+job.BaseBranch); err != nil {
+		return "", fmt.Errorf("base branch %q does not exist on the remote", job.BaseBranch)
 	}
 	start := job.HeadSHA
-	if job.Step == stepReview {
-		if _, err := r.git(ctx, c, "worktree", "add", "--quiet", "--detach", wt, start); err != nil {
-			return co, err
-		}
-	} else {
+	if job.Step != stepReview {
 		start = "refs/remotes/origin/" + job.Branch
-		if _, err := r.git(ctx, c, "show-ref", "--verify", "--quiet", start); err != nil {
+		if _, err := r.git(ctx, inCache, "show-ref", "--verify", "--quiet", start); err != nil {
 			start = "refs/remotes/origin/" + job.BaseBranch
 		}
-		// -B resets a local branch an earlier run left behind.
-		if _, err := r.git(ctx, c, "worktree", "add", "--quiet", "--no-track", "-B", job.Branch, wt, start); err != nil {
-			return co, err
-		}
 	}
-	if co.gitDir, err = worktreeGitDir(cache, wt); err != nil {
-		return co, err
-	}
-	co.start, err = r.git(ctx, c, "rev-parse", "--verify", start+"^{commit}")
-	return co, err
-}
-
-// worktreeGitDir reads where git registered a fresh worktree. It is read before the
-// session, while the `.git` file is still the one git wrote.
-func worktreeGitDir(cache, wt string) (string, error) {
-	b, err := os.ReadFile(filepath.Join(wt, ".git"))
+	startSHA, err := r.git(ctx, inCache, "rev-parse", "--verify", start+"^{commit}")
 	if err != nil {
 		return "", err
 	}
-	dir, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
-	if !ok {
-		return "", errors.New("the worktree has no gitdir file")
-	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(dir))
-	if err != nil {
+
+	// The clone is still the runner's own here, so it may be the git directory. It gets
+	// its own copy of every object: nothing links it to the cache.
+	if err := os.MkdirAll(filepath.Dir(wt), 0o755); err != nil {
 		return "", err
 	}
-	want, err := filepath.EvalSymlinks(filepath.Join(cache, "worktrees"))
-	if err != nil {
+	if _, err := r.git(ctx, gitCall{}, "init", "--quiet", wt); err != nil {
 		return "", err
 	}
-	if parent != want {
-		return "", fmt.Errorf("the worktree is registered in %q, outside the cache", dir)
+	clone := gitCall{dir: filepath.Join(wt, ".git"), workTree: wt, local: true}
+	if _, err := r.git(ctx, clone, "fetch", "--quiet", "--no-tags", "--", cache, cloneSpec); err != nil {
+		return "", err
 	}
-	return filepath.Join(cache, "worktrees", filepath.Base(dir)), nil
+	// origin names GitHub without a credential, never the cache.
+	if _, err := r.git(ctx, clone, "remote", "add", "origin", remote); err != nil {
+		return "", err
+	}
+	if err := ensureExclude(clone.dir); err != nil {
+		return "", err
+	}
+	checkout := []string{"checkout", "--quiet", "--detach", startSHA}
+	if job.Step != stepReview {
+		checkout = []string{"checkout", "--quiet", "--no-track", "-B", job.Branch, startSHA}
+	}
+	if _, err := r.git(ctx, clone, checkout...); err != nil {
+		return "", err
+	}
+	return startSHA, nil
 }
 
-// guardConfig keeps the configuration of a cache as the runner created it. A copy next to
-// the cache, where no session can write, is the reference. It reports whether the
-// configuration had been changed.
-func guardConfig(cache string) (changed bool, err error) {
-	// Git reads neither file in a cache of the runner unless somebody planted it.
-	for _, name := range []string{"commondir", "config.worktree"} {
-		if os.Remove(filepath.Join(cache, name)) == nil {
-			changed = true
-		}
-	}
-	path, reference := filepath.Join(cache, "config"), cache+".config"
-	var have []byte
-	if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() {
-		if have, err = os.ReadFile(path); err != nil {
-			return changed, err
-		}
-	}
-	want, err := os.ReadFile(reference)
-	if os.IsNotExist(err) {
-		if have == nil {
-			return changed, fmt.Errorf("%s is not a regular file", path)
-		}
-		return changed, os.WriteFile(reference, have, 0o600)
-	}
-	if err != nil {
-		return changed, err
-	}
-	if have != nil && bytes.Equal(have, want) {
-		return changed, nil
-	}
-	if err := os.RemoveAll(path); err != nil {
-		return true, err
-	}
-	return true, os.WriteFile(path, want, 0o644)
-}
-
-// ensureExclude keeps the output directory of the agent CLI out of every commit.
-func ensureExclude(cache string) error {
-	path := filepath.Join(cache, "info", "exclude")
+// ensureExclude keeps the output directory of the agent CLI out of commits and checks.
+func ensureExclude(gitDir string) error {
+	path := filepath.Join(gitDir, "info", "exclude")
 	b, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return err
@@ -301,10 +284,41 @@ func ensureExclude(cache string) error {
 	return os.WriteFile(path, append(b, excludeLine+"\n"...), 0o644)
 }
 
-// worktreeDiffers reports whether the files of the worktree differ from the tree of
+// collect fetches the commit the session left at HEAD from the clone into the cache and
+// returns it. See the note at the top of this file for why a fetch is safe here.
+func (r *Runner) collect(ctx context.Context, job api.Job) (string, error) {
+	cache := r.cachePath(job.Repository)
+	lock := r.repoLock(job.Repository)
+	lock.Lock()
+	defer lock.Unlock()
+	ref := runRef(job.RunID)
+	if _, err := r.git(ctx, gitCall{dir: cache, local: true, fsck: true},
+		"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", r.workPath(job.RunID), "+HEAD:"+ref); err != nil {
+		return "", err
+	}
+	sha, err := r.git(ctx, gitCall{dir: cache}, "rev-parse", "--verify", ref+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	if !fullSHARE.MatchString(sha) {
+		return "", fmt.Errorf("HEAD of the session is %q, not a commit", sha)
+	}
+	return sha, nil
+}
+
+// descends reports whether commit has start in its history.
+func (r *Runner) descends(ctx context.Context, job api.Job, start, commit string) (bool, error) {
+	_, err := r.git(ctx, gitCall{dir: r.cachePath(job.Repository)}, "merge-base", "--is-ancestor", start, commit)
+	if exitedWith(err, 1) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// worktreeDiffers reports whether the files of the work tree differ from the tree of
 // commit. With untracked set, a file that is neither committed nor ignored is a difference
-// too. It reads the files of the worktree only as data: the index is a scratch file of the
-// runner, and the administrative files the session could reach are not used.
+// too. The cache is the git directory and the index is a scratch file, so the files of the
+// clone are read as data only. A filter that .gitattributes names has no driver here.
 func (r *Runner) worktreeDiffers(ctx context.Context, job api.Job, commit string, untracked bool) (bool, error) {
 	index := r.indexPath(job.RunID)
 	if err := os.MkdirAll(filepath.Dir(index), 0o700); err != nil {
@@ -314,13 +328,12 @@ func (r *Runner) worktreeDiffers(ctx context.Context, job api.Job, commit string
 		_ = os.Remove(index)
 		_ = os.Remove(index + ".lock")
 	}()
-	c := gitCall{cache: r.cachePath(job.Repository), workTree: r.workPath(job.RunID), index: index}
+	c := gitCall{dir: r.cachePath(job.Repository), workTree: r.workPath(job.RunID), index: index}
 	if _, err := r.git(ctx, c, "read-tree", commit); err != nil {
 		return false, err
 	}
 	if _, err := r.git(ctx, c, "diff", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules", commit, "--"); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		if exitedWith(err, 1) {
 			return true, nil
 		}
 		return false, err
@@ -332,30 +345,26 @@ func (r *Runner) worktreeDiffers(ctx context.Context, job api.Job, commit string
 	return others != "", err
 }
 
-// removeWorktree deletes the worktree of a run and its registration. It works after a
-// cancelled context too, and it does not ask git about the worktree.
-func (r *Runner) removeWorktree(job api.Job, gitDir string) {
-	cache, wt := r.cachePath(job.Repository), r.workPath(job.RunID)
-	lock := r.repoLock(job.Repository)
-	lock.Lock()
-	defer lock.Unlock()
-	if err := os.RemoveAll(wt); err != nil {
-		r.log.Warn("remove worktree", "run", job.RunID, "error", err)
+// removeClone deletes the clone of a run and what the cache kept of it. It works after a
+// cancelled context too.
+func (r *Runner) removeClone(job api.Job) {
+	if err := os.RemoveAll(r.workPath(job.RunID)); err != nil {
+		r.log.Warn("remove the clone", "run", job.RunID, "error", err)
 	}
-	if gitDir != "" {
-		if err := os.RemoveAll(gitDir); err != nil {
-			r.log.Warn("remove worktree registration", "run", job.RunID, "error", err)
-		}
-	}
+	cache := r.cachePath(job.Repository)
 	if _, err := os.Stat(cache); err != nil {
 		return
 	}
+	lock := r.repoLock(job.Repository)
+	lock.Lock()
+	defer lock.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	_, _ = r.git(ctx, gitCall{cache: cache}, "worktree", "prune")
+	// The ref does not exist when the session never ended.
+	_, _ = r.git(ctx, gitCall{dir: cache}, "update-ref", "-d", runRef(job.RunID))
 }
 
-// cleanStart removes what a crash left behind: every worktree and its registration.
+// cleanStart removes what a crash left behind: every clone and every ref of a run.
 func (r *Runner) cleanStart(ctx context.Context) error {
 	for _, dir := range []string{"work", "tmp"} {
 		if err := os.RemoveAll(filepath.Join(r.opts.Dir, dir)); err != nil {
@@ -370,14 +379,16 @@ func (r *Runner) cleanStart(ctx context.Context) error {
 		return err
 	}
 	for _, cache := range caches {
-		if err := os.RemoveAll(filepath.Join(cache, "worktrees")); err != nil {
-			return err
+		c := gitCall{dir: cache}
+		refs, err := r.git(ctx, c, "for-each-ref", "--format=%(refname)", "refs/argus/")
+		if err != nil {
+			r.log.Warn("list the refs of old runs", "cache", cache, "error", err)
+			continue
 		}
-		if _, err := guardConfig(cache); err != nil {
-			r.log.Warn("check the git configuration", "cache", cache, "error", err)
-		}
-		if _, err := r.git(ctx, gitCall{cache: cache}, "worktree", "prune"); err != nil {
-			r.log.Warn("prune worktrees", "cache", cache, "error", err)
+		for ref := range strings.FieldsSeq(refs) {
+			if _, err := r.git(ctx, c, "update-ref", "-d", ref); err != nil {
+				r.log.Warn("delete the ref of an old run", "cache", cache, "error", err)
+			}
 		}
 	}
 	return nil

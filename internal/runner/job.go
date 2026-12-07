@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -204,11 +205,10 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		return fail("%v", err)
 	}
 	// Only now are the paths of the job safe to remove.
-	var co checkout
-	defer func() { r.removeWorktree(job, co.gitDir) }()
-	co, err := r.prepare(ctx, job)
+	defer r.removeClone(job)
+	start, err := r.prepare(ctx, job)
 	if err != nil {
-		return fail("prepare the worktree: %v", err)
+		return fail("prepare the clone: %v", err)
 	}
 	cache, wt := r.cachePath(job.Repository), r.workPath(job.RunID)
 	out := filepath.Join(wt, outDirName)
@@ -251,7 +251,8 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	fin.Usage.WallSeconds = res.WallTime.Seconds()
 	log.Info("session ended", "stop", string(res.Stop), "session", res.SessionID, "context_tokens", res.ContextTokens)
 
-	if b, err := os.ReadFile(filepath.Join(out, questionFile)); err == nil && strings.TrimSpace(string(b)) != "" {
+	// From here on the clone is what a session left behind: hostile input.
+	if b, ok := readOut(out, questionFile); ok && strings.TrimSpace(string(b)) != "" {
 		fin.Outcome = api.OutcomeAsked
 		fin.Result.Question = strings.TrimSpace(string(b))
 		return fin
@@ -269,34 +270,34 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		return fail("%s%s", head, shorten(detail, maxErrorChars-len(head)))
 	}
 
-	// From here on the worktree and the cache are what a session left behind. Git reads
-	// them as data only, see gitHardening.
 	report, hasReport := readReport(out)
-	if changed, err := guardConfig(cache); err != nil {
-		return fail("%v", err)
-	} else if changed {
-		return fail("session changed the git configuration of the repository cache")
+	head, err := r.collect(ctx, job)
+	if err != nil {
+		return fail("read the commit of the session: %v", err)
 	}
 	if job.Step == stepReview {
-		return r.finishReview(ctx, job, co, report, fin, fail)
+		return r.finishReview(ctx, job, start, head, report, fin, fail)
 	}
 
-	head, err := r.git(ctx, gitCall{cache: cache}, "rev-parse", "--verify", "refs/heads/"+job.Branch+"^{commit}")
-	if err != nil {
-		return fail("%v", err)
-	}
-	if !fullSHARE.MatchString(head) {
-		return fail("branch %q does not point at a commit", job.Branch)
-	}
-	// The commit to push must hold exactly the files of the worktree. That also covers a
-	// branch moved from outside of this session.
+	// The commit to push must hold exactly the files of the work tree.
 	if differs, err := r.worktreeDiffers(ctx, job, head, true); err != nil {
 		return fail("%v", err)
 	} else if differs {
 		return fail("session left uncommitted changes")
 	}
-	if head == co.start {
+	if head == start {
 		return fail("no commit")
+	}
+	// The push is never forced, so a rewritten history could not land anyway.
+	if ok, err := r.descends(ctx, job, start, head); err != nil {
+		return fail("%v", err)
+	} else if !ok {
+		return fail("session rewrote the history of the branch")
+	}
+	if names, err := r.git(ctx, gitCall{dir: cache}, "ls-tree", "--name-only", head, "--", outDirName); err != nil {
+		return fail("%v", err)
+	} else if names != "" {
+		return fail("session committed the %s directory", outDirName)
 	}
 	// The token of the job may have expired during the session.
 	var token api.GitToken
@@ -309,7 +310,7 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	}
 	// A plain push of that one commit from the cache: the remote rejects anything that is
 	// not a fast forward.
-	if _, err := r.git(ctx, gitCall{cache: cache, token: token.Token}, "push", "--quiet", "--", remote, head+":refs/heads/"+job.Branch); err != nil {
+	if _, err := r.git(ctx, gitCall{dir: cache, token: token.Token}, "push", "--quiet", "--", remote, head+":refs/heads/"+job.Branch); err != nil {
 		return fail("push failed: %s", scrub(err.Error(), token.Token))
 	}
 	fin.Outcome, fin.HeadSHA = api.OutcomeSucceeded, head
@@ -320,15 +321,12 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 }
 
 // finishReview checks that a review only reviewed and gave a verdict.
-func (r *Runner) finishReview(ctx context.Context, job api.Job, co checkout, report api.RunResult,
+func (r *Runner) finishReview(ctx context.Context, job api.Job, start, head string, report api.RunResult,
 	fin api.FinishRequest, fail func(string, ...any) api.FinishRequest) api.FinishRequest {
-	// The HEAD file of the worktree is read as plain text, not through git. A review
-	// starts detached, so any commit or checkout changes it.
-	head, err := os.ReadFile(filepath.Join(co.gitDir, "HEAD"))
-	if err != nil || strings.TrimSpace(string(head)) != co.start {
+	if head != start {
 		return fail("review made a commit")
 	}
-	if differs, err := r.worktreeDiffers(ctx, job, co.start, false); err != nil {
+	if differs, err := r.worktreeDiffers(ctx, job, start, false); err != nil {
 		return fail("%v", err)
 	} else if differs {
 		return fail("review changed tracked files")
@@ -336,16 +334,35 @@ func (r *Runner) finishReview(ctx context.Context, job api.Job, co checkout, rep
 	if !validVerdict(report.Verdict) {
 		return fail("review gave no verdict")
 	}
-	fin.Outcome, fin.HeadSHA = api.OutcomeSucceeded, co.start
+	fin.Outcome, fin.HeadSHA = api.OutcomeSucceeded, start
 	fin.Result = api.RunResult{Summary: report.Summary, Verdict: report.Verdict, Findings: report.Findings}
 	return fin
 }
 
 // readReport reads what `argus report` stored. ok is false without a readable report.
 func readReport(out string) (res api.RunResult, ok bool) {
-	b, err := os.ReadFile(filepath.Join(out, reportFile))
-	if err != nil || json.Unmarshal(b, &res) != nil {
+	b, ok := readOut(out, reportFile)
+	if !ok || json.Unmarshal(b, &res) != nil {
 		return api.RunResult{}, false
 	}
 	return res, true
+}
+
+// readOut reads a file the agent CLI wrote. It follows no symbolic link, so a session
+// cannot make the runner report a file of the device, and it reads at most 1 MiB.
+func readOut(out, name string) ([]byte, bool) {
+	path := filepath.Join(out, name)
+	for _, p := range []string{out, path} {
+		fi, err := os.Lstat(p)
+		if err != nil || fi.Mode()&os.ModeSymlink != 0 || (p == path && !fi.Mode().IsRegular()) {
+			return nil, false
+		}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	return b, err == nil
 }

@@ -24,7 +24,10 @@ func TestSessionIsBoundToTheConfiguredOwner(t *testing.T) {
 			session{Sub: "sub-2", Email: "Owner@example.com", Exp: exp}, http.StatusOK},
 		{"another subject with another email", "sub-1", "owner@example.com",
 			session{Sub: "sub-2", Email: "other@example.com", Exp: exp}, http.StatusUnauthorized},
-		{"owner by email only", "", "owner@example.com", session{Sub: "sub-2", Exp: exp}, http.StatusOK},
+		{"owner by email only", "", "owner@example.com",
+			session{Sub: "sub-2", Email: "owner@example.com", Exp: exp}, http.StatusOK},
+		{"owner by email only, another email", "", "owner@example.com",
+			session{Sub: "sub-2", Email: "other@example.com", Exp: exp}, http.StatusUnauthorized},
 	} {
 		cfg := base
 		cfg.OwnerSubject, cfg.OwnerEmail = tc.ownerSubject, tc.ownerEmail
