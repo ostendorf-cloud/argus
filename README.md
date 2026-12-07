@@ -1,114 +1,81 @@
-# Argus
+<div align="center">
 
-Argus runs AI development work in parallel and calls its owner only when a decision is needed.
+# 👁️ Argus
 
-A scheduler written in code holds the state of all work in PostgreSQL.
-Each pipeline step runs as one short agent session on a registered device.
-The owner adds work, answers inbox cards and confirms releases.
+**Run many AI development tasks in parallel and get called only when a human decision is needed.**
 
-## Status
+[![License: Elastic-2.0](https://img.shields.io/badge/license-Elastic--2.0-blue?style=flat-square)](LICENSE)
+[![checks](https://img.shields.io/github/actions/workflow/status/ostendorf-cloud/argus/checks.yaml?branch=main&label=checks&style=flat-square)](https://github.com/ostendorf-cloud/argus/actions/workflows/checks.yaml)
 
-Stage 1 is under construction. Nothing is released yet.
+</div>
 
-## Run it
+---
 
-Argus has two parts that deploy apart: the API and the frontend.
-The API is the binary `argus-api`. It answers `/api`, `/auth` and `/runner`.
-The frontend is the web app in `web/`, static files behind nginx.
-The browser needs both behind one origin. The compose file and the chart below do that.
+## 🤔 Why
 
-Build the server and the runner.
+An AI session that holds the state of a task grows large, compacts often and costs most of its money on re-reading context.
+Argus moves that state into a database.
+A scheduler written in code decides order, merge and budget.
+Each pipeline step runs as one fresh, short session with a small brief.
+Questions for you arrive as cards in an inbox, never as text in a chat.
 
-```sh
-mise run build
-```
+## ⚙️ How it works
 
-Start the server. It needs PostgreSQL 17, one login method and one GitHub credential.
+| Part | What it is |
+|---|---|
+| Server | `argus-api` with PostgreSQL. Holds all state, runs the scheduler, talks to GitHub. |
+| Web app | A Vue app behind nginx, installable as a PWA. Inbox, work items, devices, usage charts. |
+| Runner | `argus-runner` on each device. Starts sessions of the `claude` CLI, pushes their commits, reports back. |
 
-```sh
-export ARGUS_DATABASE_URL='postgres://user:password@localhost:5432/argus?sslmode=disable'
-export ARGUS_PUBLIC_URL='https://argus.example'
-# Login with OIDC, bound to one account by subject or verified email.
-export ARGUS_OIDC_ISSUER='https://keycloak.example/realms/main'
-export ARGUS_OIDC_CLIENT_ID='argus'
-export ARGUS_OIDC_CLIENT_SECRET='...'
-export ARGUS_OWNER_EMAIL='owner@example.com'
-# GitHub App. The private key comes from a file ...
-export ARGUS_GITHUB_APP_ID='123456'
-export ARGUS_GITHUB_APP_PRIVATE_KEY_FILE='/path/to/app.pem'
-# ... or as PEM text in ARGUS_GITHUB_APP_PRIVATE_KEY. Setting both is an error.
-bin/argus-api
-```
+The pipeline of a work item: implement, pre-checks, review, rework, merge.
 
-The server serves no web app. During development `pnpm dev` in `web/` serves it and proxies the three prefixes to `localhost:8080`.
+## 🚀 Quick start
 
-For a local trial, `ARGUS_OWNER_TOKEN` (at least 32 characters) replaces OIDC and `ARGUS_GITHUB_TOKEN` replaces the App.
-Optional settings: `ARGUS_LISTEN`, `ARGUS_MODEL_IMPLEMENT`, `ARGUS_MODEL_REVIEW`, `ARGUS_TICK`, `ARGUS_LEASE`, `ARGUS_MAX_WALL_TIME`, `ARGUS_CI_GRACE`, `ARGUS_PUSH_SUBJECT`.
-
-### Local trial with compose
+The local trial needs Docker with compose, Go (from `mise install`) and a logged in `claude` CLI.
 
 ```sh
-cp .env.example .env   # then fill in the token login and the GitHub access
-docker compose up --build
+cp .env.example .env         # set the owner token, a GitHub token and the git identity
+docker compose up --build    # PostgreSQL, API and web app at http://localhost:8080
+scripts/dev-runner.sh        # enrols this machine as a device and runs the runner
 ```
 
-The web app is at http://localhost:8080. Enrol the runner on the same machine with `--server http://localhost:8080`.
-The services are `postgres`, `api` and `frontend`, built from this checkout.
-Only `frontend` publishes a port. It proxies `/api`, `/auth` and `/runner` to `api`, because `ARGUS_API_UPSTREAM` is set.
-With a GitHub App, compose takes the key as text in `ARGUS_GITHUB_APP_PRIVATE_KEY`, see `.env.example`.
+Log in with the owner token, add a repository and a work item, and watch the pipeline run.
+The full walk through is in [docs/1.getting-started/1.local-trial.md](docs/1.getting-started/1.local-trial.md).
 
-### Kubernetes
+## ✨ Features
 
-Only a release publishes. Images and chart exist from the first release on, nothing is built from `main`.
-A release `v1.2.3` publishes all three with the version `1.2.3`:
+- **🧠 Scheduler in code.** No session decides order, merge, repository scope or budget.
+- **🗄️ State in PostgreSQL.** A lost session costs one step, never the work item.
+- **📥 Inbox with web push.** Questions and budget stops reach you as cards.
+- **🔍 Pre-checks in code.** Size, scope, lint suppression and test changes are checked before a review starts.
+- **🔒 Sandboxed sessions.** A session has no GitHub credential and cannot push.
+- **✍️ Signed commits.** The runner re-creates every commit with your identity, a sign-off and a signature of the device key.
+- **💻 Runners without open ports.** A device only makes outgoing connections.
+- **📊 Usage per work item.** Tokens, context size and estimated cost per run, step and model.
+- **☸️ Self hosting.** Compose for a trial, a Helm chart for Kubernetes.
 
-- API image: `ghcr.io/ostendorf-cloud/argus/api`
-- frontend image: `ghcr.io/ostendorf-cloud/argus/frontend`
-- chart, as an OCI artifact: `oci://ghcr.io/ostendorf-cloud/argus/charts/argus`
+## 🚧 Status
 
-A stable release also moves the image tag `latest`.
+Stage 1 is under construction and nothing is released yet.
+The sandbox behaviour of a real runner session and the Kubernetes chart on a live cluster are not verified yet.
+That GitHub shows the signed commits of the runner as verified is not verified yet either.
 
-The chart runs the API as one replica and the frontend as `frontend.replicas`.
-Its Ingress routes `/api`, `/auth` and `/runner` to the API and everything else to the frontend.
-A chart installs the images of its own version, so `--version` picks all three.
-It needs an existing Secret, see `values.yaml` for its keys.
+## 📚 Documentation
 
-```sh
-helm upgrade --install argus oci://ghcr.io/ostendorf-cloud/argus/charts/argus \
-  --version 1.2.3 \
-  --set publicURL=https://argus.example \
-  --set existingSecret=argus \
-  --set oidc.issuer=https://keycloak.example/realms/main \
-  --set oidc.clientID=argus \
-  --set oidc.ownerEmail=owner@example.com \
-  --set github.appID=123456 \
-  --set ingress.enabled=true \
-  --set ingress.host=argus.example
-```
+- [Local trial](docs/1.getting-started/1.local-trial.md): compose, first login, dev runner, first work item.
+- [Concepts](docs/1.getting-started/2.concepts.md): runner, session, work item, step, card, pipeline.
+- [Devices](docs/2.guides/1.devices.md): install, enrol, doctor, autostart, revoke.
+- [Kubernetes](docs/2.guides/2.kubernetes.md): the chart, the Secret, Ingress, the GitHub App key.
+- [GitHub](docs/2.guides/3.github.md): App or token, pull requests, CI, commit rules.
+- [Configuration](docs/3.reference/1.configuration.md): every environment variable of the server.
+- [Runner CLI](docs/3.reference/2.runner-cli.md): every command of `argus-runner` and `argus`.
+- [Security](docs/3.reference/3.security.md): what a session can reach and what is verified.
 
-The private key of the GitHub App is the key `ARGUS_GITHUB_APP_PRIVATE_KEY` of the Secret, as PEM text.
-With `github.privateKeyFile` the API reads it from that path instead, for example a file the Vault agent injects.
-Then set the injector annotations in `api.podAnnotations`.
+## 🤝 Contributing
 
-The OIDC redirect URI is the public URL plus `/auth/callback`.
-A new package on ghcr.io may be private. Then make it public, or set `imagePullSecrets` and log in with `helm registry login ghcr.io`.
-To try a checkout instead of a release, install from `charts/argus` and set `imageTag` to a released version.
+Issues are welcome.
+There is no contribution guide yet.
 
-### Devices
+## 📄 License
 
-Connect a device. It needs git and a logged in `claude`.
-
-1. Open the web app, go to Devices and add a device.
-2. Run the shown `argus-runner enrol` command on the device.
-3. Run `argus-runner run`.
-
-Then add a repository and a work item in the web app.
-
-## Development
-
-[mise](https://mise.jdx.dev) is the only prerequisite.
-
-```sh
-mise install
-mise run check
-```
+[Elastic License 2.0](LICENSE)
