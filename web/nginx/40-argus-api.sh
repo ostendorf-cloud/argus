@@ -21,12 +21,14 @@ fi
 # A scheme and a host with an optional port, nothing else. The value lands in the
 # configuration of nginx, so anything that could end the directive is refused.
 case "$ARGUS_API_UPSTREAM" in
-  http://* | https://*) host=${ARGUS_API_UPSTREAM#*://} ;;
+  # No https: the proxy would not verify the certificate of the upstream. The server sits
+  # next to this container on a private network.
+  http://*) host=${ARGUS_API_UPSTREAM#*://} ;;
   *) host= ;;
 esac
 case "$host" in
   "" | *[!]A-Za-z0-9.:_[-]*)
-    echo "$0: ARGUS_API_UPSTREAM must be http://host[:port] or https://host[:port] without a path" >&2
+    echo "$0: ARGUS_API_UPSTREAM must be http://host[:port] without a path" >&2
     exit 1
     ;;
 esac
