@@ -352,7 +352,13 @@ async function retryCleanup(): Promise<void> {
           </div>
           <div>
             <dt>{{ t('workItem.branch') }}</dt>
-            <dd class="mono">{{ item.branch || '-' }}</dd>
+            <dd class="mono">
+              {{ item.branch || (item.commit_type && item.branch_slug ? `${item.commit_type}/${item.branch_slug}` : '-') }}
+            </dd>
+          </div>
+          <div v-if="item.commit_type">
+            <dt>{{ t('workForm.commitType') }}</dt>
+            <dd class="mono" data-test="commit-type">{{ item.commit_type }}</dd>
           </div>
           <div>
             <dt>{{ t('workItem.headCommit') }}</dt>

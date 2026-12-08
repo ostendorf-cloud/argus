@@ -113,6 +113,23 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+describe('WorkItemView naming', () => {
+  it('shows the type and the branch of the change', async () => {
+    server(item())
+    const view = mountView()
+    await flushPromises()
+    expect(view.find('[data-test="commit-type"]').text()).toBe('feat')
+    expect(view.text()).toContain('feat/work-item-one')
+  })
+
+  it('shows the planned name before a branch exists', async () => {
+    server(item({ branch: '', pr_number: 0, pr_url: '' }))
+    const view = mountView()
+    await flushPromises()
+    expect(view.text()).toContain('feat/work-item-one')
+  })
+})
+
 describe('WorkItemView cancel', () => {
   it('names every effect of the cancel in the confirm text', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
