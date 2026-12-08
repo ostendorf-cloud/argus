@@ -151,7 +151,7 @@ func login(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		return nil
 	}
-	return runner.Login(ctx,runner.LoginOptions{Dir: dir, Args: args, Stdin: os.Stdin, Stdout: stdout, Stderr: stderr})
+	return runner.Login(ctx, runner.LoginOptions{Dir: dir, Args: args, Stdin: os.Stdin, Stdout: stdout, Stderr: stderr})
 }
 
 // signingKey creates the signing key of the device when it is missing and prints the

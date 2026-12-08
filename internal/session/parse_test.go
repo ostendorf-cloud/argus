@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -78,6 +79,30 @@ func TestParseRealRateLimit(t *testing.T) {
 	}
 	if rl.ResetsAt == nil || rl.ResetsAt.Unix() != 1797249600 {
 		t.Fatalf("resets at = %v", rl.ResetsAt)
+	}
+}
+
+func TestParseRateLimitBoundsUntrustedValues(t *testing.T) {
+	parse := func(info string) (*RateLimit, bool) {
+		ev, ok := ParseLine([]byte(`{"type":"rate_limit_event","rate_limit_info":` + info + `}`))
+		return ev.RateLimit, ok
+	}
+	for _, name := range []string{`""`, `"Seven Day"`, `"a-b"`, `"<script>"`, `"` + strings.Repeat("a", 33) + `"`} {
+		if _, ok := parse(`{"status":"allowed","rateLimitType":` + name + `}`); ok {
+			t.Errorf("window %s passed", name)
+		}
+	}
+	if rl, ok := parse(`{"status":"Allowed!","rateLimitType":"seven_day"}`); !ok || rl.Status != "" {
+		t.Errorf("odd status = %+v, %v", rl, ok)
+	}
+	if rl, _ := parse(`{"status":"allowed","rateLimitType":"seven_day","utilization":5}`); *rl.Utilization != 1 {
+		t.Errorf("utilisation not clamped: %v", *rl.Utilization)
+	}
+	if rl, _ := parse(`{"status":"allowed","rateLimitType":"seven_day","utilization":-2}`); *rl.Utilization != 0 {
+		t.Errorf("utilisation not clamped: %v", *rl.Utilization)
+	}
+	if rl, _ := parse(`{"status":"allowed","rateLimitType":"seven_day","resetsAt":1e300}`); rl.ResetsAt != nil {
+		t.Errorf("absurd reset kept: %v", rl.ResetsAt)
 	}
 }
 

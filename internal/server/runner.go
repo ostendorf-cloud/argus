@@ -344,19 +344,14 @@ func (s *Server) recordRateLimits(ctx context.Context, deviceID string, in []api
 	}
 }
 
-// maxRateLimits and maxRateLimitText bound what a runner can make the server store.
-const (
-	maxRateLimits    = 8
-	maxRateLimitText = 64
-)
-
-// storeRateLimits converts the limits of a request. It drops entries without a window name
-// and keeps the stored values short.
+// storeRateLimits converts the limits of a request. It looks at no more than the number of
+// windows a device keeps. The store drops names, statuses, numbers and times outside the
+// allowed range, see store.CleanRateLimit.
 func storeRateLimits(in []api.RateLimit) []store.RateLimit {
 	var out []store.RateLimit
 	for _, l := range in {
-		if l.Type == "" || len(l.Type) > maxRateLimitText || len(l.Status) > maxRateLimitText || len(out) == maxRateLimits {
-			continue
+		if len(out) == store.MaxRateLimitWindows {
+			break
 		}
 		out = append(out, store.RateLimit{Type: l.Type, Status: l.Status, Utilization: l.Utilization, ResetsAt: l.ResetsAt})
 	}

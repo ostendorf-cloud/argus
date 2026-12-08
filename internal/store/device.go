@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"regexp"
 	"sort"
 	"time"
 
@@ -136,25 +138,108 @@ func decodeRateLimits(raw []byte) []RateLimit {
 	return out
 }
 
-// RecordRateLimits stores the latest state of the given limit windows of a device. Windows
-// it does not name keep their state.
-func (s *Store) RecordRateLimits(ctx context.Context, id string, limits []RateLimit) error {
-	if len(limits) == 0 {
-		return nil
+// MaxRateLimitWindows is how many limit windows the store keeps per device.
+const MaxRateLimitWindows = 8
+
+var (
+	windowName   = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
+	windowStatus = regexp.MustCompile(`^[a-z_]{1,32}$`)
+)
+
+// CleanRateLimit checks a limit a runner reported. The session output behind it is untrusted.
+// It returns false for a window name or status outside the allowed pattern. The utilisation is
+// dropped when it is not a finite number and clamped to 0..1 otherwise. A reset time more than
+// a day in the past or 60 days ahead of now is dropped.
+func CleanRateLimit(l RateLimit, now time.Time) (RateLimit, bool) {
+	if !windowName.MatchString(l.Type) || !windowStatus.MatchString(l.Status) {
+		return RateLimit{}, false
 	}
-	m := make(map[string]RateLimit, len(limits))
+	if l.Utilization != nil {
+		u := *l.Utilization
+		switch {
+		case math.IsNaN(u) || math.IsInf(u, 0):
+			l.Utilization = nil
+		default:
+			u = math.Min(math.Max(u, 0), 1)
+			l.Utilization = &u
+		}
+	}
+	if l.ResetsAt != nil {
+		if l.ResetsAt.Before(now.Add(-24*time.Hour)) || l.ResetsAt.After(now.Add(60*24*time.Hour)) {
+			l.ResetsAt = nil
+		} else {
+			t := l.ResetsAt.UTC()
+			l.ResetsAt = &t
+		}
+	}
+	return l, true
+}
+
+// RecordRateLimits stores the latest state of the given limit windows of a device. Windows
+// it does not name keep their state. The device keeps at most MaxRateLimitWindows windows. When
+// a new window does not fit, the one seen longest ago goes. The read and the write happen in one
+// transaction under a row lock, so two heartbeats cannot exceed the cap.
+func (s *Store) RecordRateLimits(ctx context.Context, id string, limits []RateLimit) error {
+	now := time.Now().UTC()
+	fresh := map[string]RateLimit{}
 	for _, l := range limits {
-		if l.Type == "" {
+		l, ok := CleanRateLimit(l, now)
+		if !ok {
 			continue
 		}
-		l.SeenAt = time.Now().UTC()
-		m[l.Type] = l
+		l.SeenAt = now
+		fresh[l.Type] = l
 	}
-	raw, err := json.Marshal(m)
+	if len(fresh) == 0 {
+		return nil
+	}
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		var raw []byte
+		err := tx.QueryRow(ctx, `SELECT rate_limits FROM device WHERE id = $1 AND workspace_id = $2 FOR UPDATE`,
+			id, s.workspaceID).Scan(&raw)
+		if err != nil {
+			return notFound(err)
+		}
+		stored := map[string]RateLimit{}
+		if json.Unmarshal(raw, &stored) != nil {
+			stored = map[string]RateLimit{}
+		}
+		for k, v := range fresh {
+			stored[k] = v
+		}
+		for len(stored) > MaxRateLimitWindows {
+			oldest := ""
+			for k, v := range stored {
+				if _, isFresh := fresh[k]; isFresh {
+					continue
+				}
+				if oldest == "" || v.SeenAt.Before(stored[oldest].SeenAt) || (v.SeenAt.Equal(stored[oldest].SeenAt) && k < oldest) {
+					oldest = k
+				}
+			}
+			if oldest == "" {
+				// Only fresh windows are left: keep the first names in order.
+				keys := make([]string, 0, len(stored))
+				for k := range stored {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				oldest = keys[len(keys)-1]
+			}
+			delete(stored, oldest)
+		}
+		out, err := json.Marshal(stored)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE device SET rate_limits = $3::jsonb WHERE id = $1 AND workspace_id = $2`,
+			id, s.workspaceID, string(out))
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("record rate limits of device %s: %w", id, err)
 	}
-	return s.deviceUpdate(ctx, id, `rate_limits = rate_limits || $3::jsonb`, string(raw))
+	return nil
 }
 
 // GetDeviceInfo loads one device.

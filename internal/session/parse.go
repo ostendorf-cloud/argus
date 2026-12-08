@@ -3,6 +3,7 @@ package session
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"time"
 )
 
@@ -63,12 +64,12 @@ type PermissionDenial struct {
 
 // ResultMessage is the content of the final result line.
 type ResultMessage struct {
-	Subtype           string
-	IsError           bool
-	Text              string
-	StopReason        string
-	TerminalReason    string
-	TotalCostUSD      float64
+	Subtype        string
+	IsError        bool
+	Text           string
+	StopReason     string
+	TerminalReason string
+	TotalCostUSD   float64
 	// HasCost is true when the line carried total_cost_usd.
 	HasCost           bool
 	NumTurns          int
@@ -154,7 +155,9 @@ type wireRateLimit struct {
 }
 
 func (w *wireRateLimit) rateLimit() (RateLimit, bool) {
-	if w == nil || w.RateLimitType == "" {
+	// The window and the status become keys and labels of the server. Only a short plain
+	// token passes, anything else is dropped here and again by the server.
+	if w == nil || !plainToken(w.RateLimitType, true) {
 		return RateLimit{}, false
 	}
 	rl := RateLimit{Type: w.RateLimitType, Status: w.Status, Utilization: w.Utilization}
@@ -170,11 +173,39 @@ func (w *wireRateLimit) rateLimit() (RateLimit, bool) {
 			rl.Status = win.Status
 		}
 	}
-	if resets != nil && *resets > 0 {
+	if !plainToken(rl.Status, false) {
+		rl.Status = ""
+	}
+	if rl.Utilization != nil {
+		u := *rl.Utilization
+		if math.IsNaN(u) || math.IsInf(u, 0) {
+			rl.Utilization = nil
+		} else {
+			u = math.Min(math.Max(u, 0), 1)
+			rl.Utilization = &u
+		}
+	}
+	// The bound keeps the conversion to int64 defined. The server checks the range by its clock.
+	if resets != nil && *resets > 0 && *resets < 1e11 {
 		t := time.Unix(int64(*resets), 0).UTC()
 		rl.ResetsAt = &t
 	}
 	return rl, true
+}
+
+// plainToken reports whether s is 1 to 32 lower case letters, underscores and, when digits is
+// set, digits.
+func plainToken(s string, digits bool) bool {
+	if s == "" || len(s) > 32 {
+		return false
+	}
+	for _, c := range s {
+		if c >= 'a' && c <= 'z' || c == '_' || digits && c >= '0' && c <= '9' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // ParseLine turns one stream line into an event. It returns false for anything it does not
@@ -209,13 +240,13 @@ func ParseLine(line []byte) (Event, bool) {
 			return Event{}, false
 		}
 		return Event{Kind: EventUsage, SessionID: w.SessionID, Usage: m.Usage.usage(),
-				MessageID: m.ID, Model: m.Model, Subagent: subagent}, true
-		case "rate_limit_event":
-			rl, ok := w.RateLimitInfo.rateLimit()
-			if !ok {
-				return Event{}, false
-			}
-			return Event{Kind: EventRateLimit, SessionID: w.SessionID, RateLimit: &rl}, true
+			MessageID: m.ID, Model: m.Model, Subagent: subagent}, true
+	case "rate_limit_event":
+		rl, ok := w.RateLimitInfo.rateLimit()
+		if !ok {
+			return Event{}, false
+		}
+		return Event{Kind: EventRateLimit, SessionID: w.SessionID, RateLimit: &rl}, true
 	case "result":
 		r := &ResultMessage{
 			Subtype:           w.Subtype,

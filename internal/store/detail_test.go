@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -349,7 +351,7 @@ func TestRateLimitsOfADevice(t *testing.T) {
 	if err != nil || len(info.RateLimits) != 0 {
 		t.Fatalf("new device: %+v, %v", info.RateLimits, err)
 	}
-	resets := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	resets := time.Now().UTC().Add(72 * time.Hour).Truncate(time.Second)
 	util := 0.24
 	if err := s.RecordRateLimits(ctx, device, []RateLimit{
 		{Type: "seven_day", Status: "allowed", Utilization: &util, ResetsAt: &resets},
@@ -377,8 +379,63 @@ func TestRateLimitsOfADevice(t *testing.T) {
 	if seven.Type != "seven_day" || seven.Status != "allowed_warning" || seven.Utilization == nil || *seven.Utilization != 0.5 || seven.ResetsAt != nil {
 		t.Fatalf("seven_day = %+v", seven)
 	}
-	if err := s.RecordRateLimits(ctx, "missing", []RateLimit{{Type: "seven_day"}}); !errors.Is(err, ErrNotFound) {
+	if err := s.RecordRateLimits(ctx, "missing", []RateLimit{{Type: "seven_day", Status: "allowed"}}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown device: %v", err)
+	}
+}
+
+func TestRateLimitWindowsAreCapped(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	_, device, _ := fixture(t, s)
+	// Fill the cap, one report at a time, so the seen times differ.
+	for i := range MaxRateLimitWindows {
+		if err := s.RecordRateLimits(ctx, device, []RateLimit{{Type: fmt.Sprintf("w%d", i), Status: "allowed"}}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Names outside the pattern are not stored at all.
+	if err := s.RecordRateLimits(ctx, device, []RateLimit{{Type: "Bad Name", Status: "allowed"}}); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := s.GetDeviceInfo(ctx, device)
+	if len(info.RateLimits) != MaxRateLimitWindows {
+		t.Fatalf("windows = %d", len(info.RateLimits))
+	}
+	// A new window pushes out the one seen longest ago, w0.
+	if err := s.RecordRateLimits(ctx, device, []RateLimit{{Type: "extra", Status: "allowed"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Refreshing w1 makes w2 the oldest.
+	if err := s.RecordRateLimits(ctx, device, []RateLimit{{Type: "w1", Status: "rejected"}, {Type: "extra2", Status: "allowed"}}); err != nil {
+		t.Fatal(err)
+	}
+	info, _ = s.GetDeviceInfo(ctx, device)
+	names := map[string]string{}
+	for _, l := range info.RateLimits {
+		names[l.Type] = l.Status
+	}
+	if len(names) != MaxRateLimitWindows || names["w0"] != "" || names["w2"] != "" || names["extra"] == "" ||
+		names["extra2"] == "" || names["w1"] != "rejected" {
+		t.Fatalf("windows = %v", names)
+	}
+
+	// Concurrent reports of new windows cannot exceed the cap.
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := s.RecordRateLimits(ctx, device, []RateLimit{{Type: fmt.Sprintf("race%d", i), Status: "allowed"}}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	info, _ = s.GetDeviceInfo(ctx, device)
+	if len(info.RateLimits) != MaxRateLimitWindows {
+		t.Fatalf("windows after the race = %d", len(info.RateLimits))
 	}
 }
 

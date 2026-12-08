@@ -84,7 +84,7 @@ func TestRateLimitsAreStoredPerDevice(t *testing.T) {
 	}
 
 	util := 0.24
-	resets := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	resets := time.Now().UTC().Add(72 * time.Hour).Truncate(time.Second)
 	if status := e.runner(mac, "/runner/v1/runs/"+job.RunID+"/heartbeat", api.HeartbeatRequest{
 		RateLimits: []api.RateLimit{
 			{Type: "seven_day", Status: "allowed", Utilization: &util, ResetsAt: &resets},
