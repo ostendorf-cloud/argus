@@ -154,6 +154,9 @@ function signInAgain(): void {
           </div>
         </dl>
         <p class="muted small">{{ github ? t('token.storedGitHubText') : t('token.storedText') }}</p>
+        <p v-if="token.kind === 'oauth' && !token.scopes.includes('write:ssh_signing_key')" class="muted small" data-test="signing-key-unavailable">
+          {{ t('token.noSigningKey') }}
+        </p>
       </template>
       <p v-else-if="!github" class="muted" data-test="token-none">{{ t('token.none') }}</p>
 

@@ -109,6 +109,14 @@ func (s *wsCtx) verifiedEmails(w http.ResponseWriter, r *http.Request) ([]ghoaut
 		writeErrorMsg(w, http.StatusConflict, "Sign in with GitHub is not configured", core.NewMsg("err.notGitHubUser"))
 		return nil, false
 	}
+	// The same rule as for every call to GitHub: a token past its end that could not be
+	// refreshed is never sent. The context was bound after the refresh, so a token that is
+	// read here is the fresh one.
+	if s.expired != nil {
+		s.log.Warn("the email addresses cannot be listed, the token is expired", "workspace", s.id, "error", s.expired)
+		writeErrorMsg(w, http.StatusBadGateway, "GitHub did not answer, try again", core.NewMsg("err.githubUnreachable"))
+		return nil, false
+	}
 	token, err := s.store.Token(r.Context())
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrOpen) {
 		writeErrorMsg(w, http.StatusConflict, "sign in with GitHub again", core.NewMsg("err.signInAgain"))

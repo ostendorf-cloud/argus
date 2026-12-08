@@ -225,6 +225,15 @@ func (d *DB) DeleteSession(ctx context.Context, idHash []byte) error {
 	return nil
 }
 
+// DeleteUserSessions ends every session of a user at once and returns how many it ended.
+func (d *DB) DeleteUserSessions(ctx context.Context, userID string) (int64, error) {
+	tag, err := d.pool.Exec(ctx, `DELETE FROM login_session WHERE user_id = $1`, userID)
+	if err != nil {
+		return 0, fmt.Errorf("delete sessions of user %s: %w", userID, err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // PurgeSessions deletes the sessions that expired before now and returns how many.
 func (d *DB) PurgeSessions(ctx context.Context, now time.Time) (int64, error) {
 	tag, err := d.pool.Exec(ctx, `DELETE FROM login_session WHERE expires_at <= $1`, now)

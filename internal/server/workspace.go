@@ -36,6 +36,9 @@ type wsCtx struct {
 	// tokenVersion is the version of the stored token when the client was made. A 401 for a
 	// token that was replaced since then does not count.
 	tokenVersion string
+	// expired is set when the access token is past its end and the refresh failed. No call may
+	// use the token then, whether it goes through gh or not.
+	expired error
 }
 
 // wsKey is the context key of the wsCtx of a request.
@@ -92,6 +95,7 @@ func (s *Server) bind(ctx context.Context, w store.Workspace) (*wsCtx, error) {
 	}
 	c := &wsCtx{Server: s, wsMemory: s.memoryOf(w.ID), id: w.ID, store: s.db.Workspace(w.ID), identity: identity, state: w.State}
 	c.tokenVersion = version
+	c.expired = expired
 	c.guard = &guardedGitHub{GitHub: inner, onRejected: c.tokenRejected}
 	c.gh = c.guard
 	return c, nil

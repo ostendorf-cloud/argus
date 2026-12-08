@@ -1016,6 +1016,8 @@ export default {
     'token.kindOAuth': 'Anmelde-Token',
     'token.scopesGranted': 'Erteilte Scopes',
     'token.signInAgain': 'Neu anmelden',
+    'token.noSigningKey':
+      'Einen Signaturschlüssel bei GitHub zu registrieren ist nicht möglich: Die Anmeldung hat den Scope write:ssh_signing_key nicht erteilt. Alles andere funktioniert. Melde dich neu an und erlaube ihn, um das zu ändern.',
     'token.brokenGitHubTitle': 'GitHub akzeptiert deine Anmeldung nicht mehr.',
     'token.brokenGitHubText':
       'Die Anmeldung kann abgelaufen oder widerrufen sein. Bis du dich neu anmeldest, läuft für dich nichts.',

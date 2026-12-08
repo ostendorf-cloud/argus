@@ -1230,6 +1230,16 @@ describe('sign in with GitHub', () => {
     expect(app.find('[data-test="token-remove"]').exists()).toBe(false)
     expect(app.find('[data-test="token-reach"]').exists()).toBe(false)
     expect(app.find('[data-test="sign-in-again"]').exists()).toBe(false)
+    // The login granted the signing key scope, so nothing is missing.
+    expect(app.find('[data-test="signing-key-unavailable"]').exists()).toBe(false)
+  })
+
+  it('says that key registration is not available when the login did not grant the scope', async () => {
+    githubUser(true)
+    profile = { ...profile, token: { ...githubToken, scopes: ['repo', 'user:email'] } }
+    const app = await start('/en-US/profile')
+    expect(app.find('[data-test="token-scopes"]').text()).toBe('repo, user:email')
+    expect(app.find('[data-test="signing-key-unavailable"]').text()).toContain('write:ssh_signing_key')
   })
 
   it('saves another verified address and nothing else', async () => {

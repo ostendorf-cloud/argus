@@ -215,7 +215,7 @@ func (c *Client) token(ctx context.Context, form url.Values, now time.Time) (Gra
 	} else {
 		g.Refresh = ""
 	}
-	g.Scopes = strings.FieldsFunc(body.Scope, func(r rune) bool { return r == ',' || r == ' ' })
+	g.Scopes = splitScopes(body.Scope)
 	return g, nil
 }
 
@@ -225,6 +225,9 @@ type Account struct {
 	Login string
 	// Name is the profile name, empty when the account has none.
 	Name string
+	// Scopes are the scopes the token has, from the header X-OAuth-Scopes. Empty when the header
+	// is missing.
+	Scopes []string
 }
 
 // CommitName is the name of the commits: the profile name, else the login.
@@ -242,13 +245,50 @@ func (c *Client) Account(ctx context.Context, token string) (Account, error) {
 		Login string `json:"login"`
 		Name  string `json:"name"`
 	}
-	if _, err := c.get(ctx, token, "/user", &u); err != nil {
+	header, err := c.get(ctx, token, "/user", &u)
+	if err != nil {
 		return Account{}, err
 	}
 	if u.ID <= 0 || u.Login == "" {
 		return Account{}, errors.New("ghoauth: GET /user: no account in the response")
 	}
-	return Account{ID: u.ID, Login: u.Login, Name: u.Name}, nil
+	return Account{ID: u.ID, Login: u.Login, Name: u.Name, Scopes: splitScopes(header.Get("X-OAuth-Scopes"))}, nil
+}
+
+// splitScopes reads a list of scopes separated by commas or spaces.
+func splitScopes(text string) []string {
+	return strings.FieldsFunc(text, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
+// ScopeSigningKey is the scope for registering a signing key. It is optional at the login.
+const ScopeSigningKey = "write:ssh_signing_key"
+
+// RequiredScopes are the scopes a sign-in must have been granted: repo and user:email, and
+// read:org when an organization allowlist is set. The scope write:ssh_signing_key is optional.
+func (c *Client) RequiredScopes() []string {
+	required := []string{"repo", "user:email"}
+	if len(c.cfg.AllowedOrgs) > 0 {
+		required = append(required, ScopeReadOrg)
+	}
+	return required
+}
+
+// implied lists scopes that include another one, as GitHub documents them.
+var implied = map[string][]string{
+	"user:email": {"user"},
+	ScopeReadOrg: {"write:org", "admin:org"},
+}
+
+// MissingScopes returns the required scopes that the granted ones do not cover.
+func (c *Client) MissingScopes(granted []string) []string {
+	var missing []string
+	for _, need := range c.RequiredScopes() {
+		if slices.Contains(granted, need) || slices.ContainsFunc(implied[need], func(s string) bool { return slices.Contains(granted, s) }) {
+			continue
+		}
+		missing = append(missing, need)
+	}
+	return missing
 }
 
 // Email is one address of the account.

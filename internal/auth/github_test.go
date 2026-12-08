@@ -49,6 +49,19 @@ type ghAccount struct {
 	Login  string
 	Name   string
 	Emails []ghoauth.Email
+	// Scopes are the scopes the user grants. Nil means everything the login asks for.
+	Scopes []string
+	// NoScopeInAnswer leaves the scope out of the token answer, NoScopeInHeader out of the
+	// header of GET /user.
+	NoScopeInAnswer, NoScopeInHeader bool
+}
+
+// grantedScopes returns what the user granted.
+func (a ghAccount) grantedScopes() []string {
+	if a.Scopes != nil {
+		return a.Scopes
+	}
+	return []string{"repo", "user:email", "write:ssh_signing_key", "read:org"}
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -70,8 +83,12 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		delete(f.accounts, r.PostForm.Get("code"))
 		token := "gho_fake_" + acc.Login
 		f.tokens[token] = acc
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": token, "refresh_token": "ghr_fake_" + acc.Login,
-			"expires_in": 28800, "refresh_token_expires_in": 15724800, "scope": "repo,user:email,write:ssh_signing_key"})
+		answer := map[string]any{"access_token": token, "refresh_token": "ghr_fake_" + acc.Login,
+			"expires_in": 28800, "refresh_token_expires_in": 15724800}
+		if !acc.NoScopeInAnswer {
+			answer["scope"] = strings.Join(acc.grantedScopes(), ",")
+		}
+		_ = json.NewEncoder(w).Encode(answer)
 	})
 	account := func(w http.ResponseWriter, r *http.Request) (ghAccount, bool) {
 		f.mu.Lock()
@@ -84,6 +101,9 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	}
 	mux.HandleFunc("GET /user", func(w http.ResponseWriter, r *http.Request) {
 		if acc, ok := account(w, r); ok {
+			if !acc.NoScopeInHeader {
+				w.Header().Set("X-OAuth-Scopes", strings.Join(acc.grantedScopes(), ", "))
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": acc.ID, "login": acc.Login, "name": acc.Name})
 		}
 	})
@@ -575,4 +595,66 @@ func (p plainUsers) SessionUser(ctx context.Context, h []byte, now time.Time) (s
 }
 func (p plainUsers) DeleteSession(ctx context.Context, h []byte) error {
 	return p.u.DeleteSession(ctx, h)
+}
+
+func TestGitHubSignInNeedsTheRequiredScopes(t *testing.T) {
+	with := func(acc ghAccount, scopes []string, noAnswer, noHeader bool) ghAccount {
+		acc.Scopes, acc.NoScopeInAnswer, acc.NoScopeInHeader = scopes, noAnswer, noHeader
+		return acc
+	}
+	cases := []struct {
+		name     string
+		orgs     []int64
+		acc      ghAccount
+		ok       bool
+		missing  []string
+		wantSave []string
+	}{
+		{"everything granted", nil, alice, true, nil, nil},
+		{"without the optional signing key", nil, with(alice, []string{"repo", "user:email"}, false, false), true, nil, []string{"repo", "user:email"}},
+		{"the scope user covers user:email", nil, with(alice, []string{"repo", "user"}, false, false), true, nil, nil},
+		{"no repo", nil, with(alice, []string{"user:email"}, false, false), false, []string{"repo"}, nil},
+		{"no user:email", nil, with(alice, []string{"repo", "write:ssh_signing_key"}, false, false), false, []string{"user:email"}, nil},
+		{"neither repo nor user:email", nil, with(alice, []string{"write:ssh_signing_key"}, false, false), false, []string{"repo", "user:email"}, nil},
+		{"no read:org with an organization list", []int64{9001}, with(alice, []string{"repo", "user:email"}, false, false), false, []string{"read:org"}, nil},
+		{"read:org is not needed without an organization list", nil, with(alice, []string{"repo", "user:email"}, false, false), true, nil, nil},
+		{"admin:org covers read:org", []int64{9001}, with(alice, []string{"repo", "user:email", "admin:org"}, false, false), true, nil, nil},
+		{"no scope in the answer, the header confirms", nil, with(alice, nil, true, false), true, nil, nil},
+		{"no scope in the answer, the header lacks repo", nil, with(alice, []string{"user:email"}, true, false), false, []string{"repo"}, nil},
+		{"no scope anywhere", nil, with(alice, nil, true, true), false, []string{"repo", "user:email"}, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e, f := newGitHubEnv(t, []int64{alice.ID}, c.orgs)
+			f.orgs = []int64{9001}
+			f.addAccount("c", c.acc)
+			state, flow, _ := e.ghLoginStart(f, "")
+			rec := e.ghCallback(state, "c", flow)
+			if c.ok {
+				if rec.Code != http.StatusSeeOther || e.users.count() != 1 {
+					t.Fatalf("status %d, users %d, body %s", rec.Code, e.users.count(), rec.Body)
+				}
+				if c.wantSave != nil && !slices.Equal(e.users.githubLogins[0].Rec.Scopes, c.wantSave) {
+					t.Errorf("stored scopes = %v", e.users.githubLogins[0].Rec.Scopes)
+				}
+				return
+			}
+			// No session, no user, no token stored, and a page that names what is missing.
+			if rec.Code != http.StatusForbidden || cookieOf(rec, sessionCookie) != nil || e.users.count() != 0 ||
+				len(e.users.githubLogins) != 0 || e.users.sessionCount() != 0 {
+				t.Fatalf("status %d, users %d, logins %d", rec.Code, e.users.count(), len(e.users.githubLogins))
+			}
+			if !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") {
+				t.Errorf("content type = %q", rec.Header().Get("Content-Type"))
+			}
+			for _, m := range c.missing {
+				if !strings.Contains(rec.Body.String(), m) {
+					t.Errorf("the page does not name %q: %s", m, rec.Body)
+				}
+			}
+			if strings.Contains(rec.Body.String(), "gho_") {
+				t.Error("the page holds a token")
+			}
+		})
+	}
 }

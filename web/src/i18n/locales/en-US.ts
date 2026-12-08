@@ -1012,6 +1012,8 @@ export default {
   'token.kindOAuth': 'Login token',
   'token.scopesGranted': 'Granted scopes',
   'token.signInAgain': 'Sign in again',
+  'token.noSigningKey':
+    'Registering a signing key at GitHub is not available: the login did not grant the scope write:ssh_signing_key. Everything else works. Sign in again and allow it to change that.',
   'token.brokenGitHubTitle': 'GitHub does not accept your login any more.',
   'token.brokenGitHubText':
     'The login may have expired or been revoked. Nothing runs for you until you sign in again.',

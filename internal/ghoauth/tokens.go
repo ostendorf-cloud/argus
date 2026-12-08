@@ -270,21 +270,42 @@ func (t *Tokens) checkAll(ctx context.Context, force bool) (removed, checked int
 }
 
 // checkUser checks one user. done is false when the check could not run.
+//
+// The check uses a fresh token: a token that is due is refreshed first, and an expired one that
+// cannot be refreshed right now means "cannot check, try later". A token that GitHub does not
+// accept proves nothing. A user on the user list keeps access, the list proves it, and the
+// workspace waits for a new sign-in. A user who is allowed only through an organization loses
+// the sessions too, so the next sign-in runs the whole check. The data stays.
 func (t *Tokens) checkUser(ctx context.Context, u store.GitHubUser) (done, gone bool, err error) {
-	if t.client.UserListed(u.GitHubID) {
+	listed := t.client.UserListed(u.GitHubID)
+	if err := t.Fresh(ctx, u.WorkspaceID); err != nil {
+		switch {
+		case errors.Is(err, ErrNotAllowed):
+			return true, true, nil
+		case errors.Is(err, ErrRejected):
+			return true, false, t.deadToken(ctx, u, listed)
+		}
+		t.log.Warn("the allowlist cannot be checked for a user, the token cannot be refreshed", "workspace", u.WorkspaceID, "error", err)
+		return false, false, nil
+	}
+	token, err := t.db.Workspace(u.WorkspaceID).Token(ctx)
+	if err != nil {
+		t.log.Warn("the allowlist cannot be checked for a user, no readable token", "workspace", u.WorkspaceID)
+		return true, false, nil
+	}
+	if listed {
+		// The list proves the right. The call only finds out whether the token still works.
+		_, err := t.client.Account(ctx, token)
+		if errors.Is(err, ErrBadToken) {
+			return true, false, t.deadToken(ctx, u, true)
+		}
 		return true, false, nil
 	}
 	if t.client.OrgListed() {
-		token, err := t.db.Workspace(u.WorkspaceID).Token(ctx)
-		if err != nil {
-			t.log.Warn("the allowlist cannot be checked for a user, no readable token", "workspace", u.WorkspaceID)
-			return true, false, nil
-		}
 		ok, err := t.client.Allowed(ctx, token, u.GitHubID)
 		switch {
 		case errors.Is(err, ErrBadToken):
-			// The token is dead. The user signs in again, and that checks the list.
-			return true, false, nil
+			return true, false, t.deadToken(ctx, u, false)
 		case err != nil:
 			t.log.Warn("the allowlist cannot be checked for a user", "workspace", u.WorkspaceID, "error", err)
 			return false, false, nil
@@ -297,4 +318,19 @@ func (t *Tokens) checkUser(ctx context.Context, u store.GitHubUser) (done, gone 
 	}
 	t.log.Warn("a user is not on the allowlist, the user was removed", "workspace", u.WorkspaceID)
 	return true, true, nil
+}
+
+// deadToken handles a token GitHub does not accept. The workspace waits for a sign-in. Without
+// the user list as proof the sessions end, so only a sign-in, which checks the list, gets back.
+func (t *Tokens) deadToken(ctx context.Context, u store.GitHubUser, listed bool) error {
+	if !listed {
+		if _, err := t.db.DeleteUserSessions(ctx, u.UserID); err != nil {
+			return err
+		}
+	}
+	if _, err := t.db.MarkTokenRejected(ctx, u.WorkspaceID, "", reasonRejected); err != nil {
+		return err
+	}
+	t.log.Warn("the token of a user does not work, the user signs in again", "workspace", u.WorkspaceID, "sessions_ended", !listed)
+	return nil
 }

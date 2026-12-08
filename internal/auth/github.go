@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/ghoauth"
@@ -110,6 +111,21 @@ func (a *Auth) handleGitHubCallback(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusBadGateway, "GitHub did not say who you are. Try again later.\n")
 		return
 	}
+	// The user may deny a scope on the consent page of GitHub. A sign-in without a required scope
+	// would break later, so it ends here: no session and nothing stored. The answer of the token
+	// endpoint names the scopes. The header of GET /user confirms them when the answer has none.
+	granted := grant.Scopes
+	if len(granted) == 0 {
+		granted = account.Scopes
+	}
+	if missing := a.gh.MissingScopes(granted); len(missing) > 0 {
+		slog.Warn("auth: login with missing scopes", "github_id", account.ID, "github_login", account.Login, "missing", missing)
+		writeText(w, http.StatusForbidden,
+			"The sign in did not grant what Argus needs.\n\n"+
+				"Missing scopes: "+strings.Join(missing, ", ")+"\n\n"+
+				"Sign in again and allow every permission GitHub asks for.\n")
+		return
+	}
 	allowed, err := a.gh.Allowed(ctx, grant.Access, account.ID)
 	if err != nil {
 		slog.Error("auth: the allowlist could not be checked", "github_id", account.ID, "error", err)
@@ -148,7 +164,7 @@ func (a *Auth) handleGitHubCallback(w http.ResponseWriter, r *http.Request) {
 	user, err := a.ghUsers.LoginGitHub(ctx, store.GitHubLogin{
 		Identity:     store.Identity{Kind: store.UserGitHub, Subject: strconv.FormatInt(account.ID, 10), DisplayName: account.CommitName()},
 		Token:        store.OAuthToken{Access: grant.Access, Refresh: grant.Refresh, ExpiresAt: grant.ExpiresAt, RefreshExpiresAt: grant.RefreshExpiresAt},
-		Rec:          store.TokenRecord{Kind: store.TokenOAuth, GitHubLogin: account.Login, GitHubID: account.ID, Scopes: grant.Scopes},
+		Rec:          store.TokenRecord{Kind: store.TokenOAuth, GitHubLogin: account.Login, GitHubID: account.ID, Scopes: granted},
 		Name:         account.CommitName(),
 		Emails:       addresses,
 		DefaultEmail: def,

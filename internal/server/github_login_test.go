@@ -301,6 +301,42 @@ func TestAnExpiredTokenThatCannotBeRefreshedMakesNoCallAndKeepsTheWorkspaceActiv
 	e.must(http.StatusOK, http.MethodGet, "/api/v1/github/repositories", nil, nil)
 }
 
+func TestTheEmailListNeverSendsAnExpiredToken(t *testing.T) {
+	e := newEnv(t)
+	m := e.newGitHubMember()
+	emailCalls := func() int {
+		e.inspectMu.Lock()
+		defer e.inspectMu.Unlock()
+		return len(e.emailTokens)
+	}
+	expiredErr := fmt.Errorf("%w: %w", ghoauth.ErrExpired, fmt.Errorf("%w: GitHub is down", ghoauth.ErrTemporary))
+	e.inspectMu.Lock()
+	e.freshenFn = func(context.Context, string) error { return expiredErr }
+	e.inspectMu.Unlock()
+
+	m.must(http.StatusBadGateway, http.MethodGet, "/api/v1/profile/emails", nil, nil)
+	if status := m.api(http.MethodPut, "/api/v1/profile", api.ProfileUpdate{GitEmail: ghPrimary.Email}, nil); status != http.StatusBadGateway {
+		t.Fatalf("PUT profile: status %d", status)
+	}
+	if got := emailCalls(); got != 0 {
+		t.Fatalf("%d calls to GitHub with an expired token", got)
+	}
+	var me api.Me
+	m.must(http.StatusOK, http.MethodGet, "/api/v1/me", nil, &me)
+	if me.AccountState != "active" {
+		t.Fatalf("me = %+v", me)
+	}
+
+	// The refresh works again: the token is sent, and it is the one of the vault.
+	e.inspectMu.Lock()
+	e.freshenFn = nil
+	e.inspectMu.Unlock()
+	m.must(http.StatusOK, http.MethodGet, "/api/v1/profile/emails", nil, nil)
+	if got := emailCalls(); got != 1 {
+		t.Fatalf("%d calls after the recovery, want 1", got)
+	}
+}
+
 func TestARequestWithoutAProvenSignatureTriggersNoRefresh(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("mac")

@@ -492,6 +492,107 @@ func TestCheckDueKeepsAUserWhenTheCheckCannotRunAndTriesAgainLater(t *testing.T)
 	}
 }
 
+// session gives the user of the env a session and reports whether it still counts.
+func (e *env) session() func() bool {
+	e.t.Helper()
+	hash := []byte("session-hash-of-the-test")
+	if err := e.d.CreateSession(context.Background(), e.user.ID, hash, e.now.Add(time.Hour)); err != nil {
+		e.t.Fatal(err)
+	}
+	return func() bool {
+		_, err := e.d.SessionUser(context.Background(), hash, e.now)
+		return err == nil
+	}
+}
+
+func TestADeadTokenIsNoProofOfMembership(t *testing.T) {
+	ctx := context.Background()
+	// Allowed only through an organization: the sessions end and the workspace waits for a
+	// sign-in, which runs the whole check. The user and the data stay.
+	e := newEnv(t, nil, []int64{500}, 0, false)
+	e.f.orgs = []int64{500}
+	alive := e.session()
+	delete(e.f.accounts, e.access)
+	if removed, err := e.tok.CheckDue(ctx); err != nil || removed != 0 {
+		t.Fatalf("removed %d, %v", removed, err)
+	}
+	if alive() {
+		t.Fatal("a user who is allowed only through an organization kept the session with a dead token")
+	}
+	if e.state() != store.WorkspaceReauth {
+		t.Fatalf("state = %s, want reauth", e.state())
+	}
+	if _, err := e.d.GetUser(ctx, e.user.ID); err != nil {
+		t.Fatalf("the user is gone: %v", err)
+	}
+	if _, err := e.ws().Token(ctx); err != nil {
+		t.Fatalf("the data went with the sessions: %v", err)
+	}
+
+	// On the user list: the list proves the right, so the session stays, but the workspace
+	// waits for a sign-in.
+	e = newEnv(t, []int64{77}, nil, 0, false)
+	alive = e.session()
+	delete(e.f.accounts, e.access)
+	if removed, err := e.tok.CheckDue(ctx); err != nil || removed != 0 {
+		t.Fatalf("removed %d, %v", removed, err)
+	}
+	if !alive() {
+		t.Fatal("a user on the user list lost the session")
+	}
+	if e.state() != store.WorkspaceReauth {
+		t.Fatalf("state = %s, want reauth", e.state())
+	}
+
+	// A token that works changes nothing.
+	e = newEnv(t, []int64{77}, nil, 0, false)
+	alive = e.session()
+	if _, err := e.tok.CheckDue(ctx); err != nil || !alive() || e.state() != store.WorkspaceActive {
+		t.Fatalf("a working token: %v, alive %v, state %s", err, alive(), e.state())
+	}
+}
+
+func TestTheCheckRefreshesADueTokenFirstAndNeverUsesAnExpiredOne(t *testing.T) {
+	ctx := context.Background()
+	// Due: the token is refreshed, then the new one asks GitHub.
+	e := newEnv(t, nil, []int64{500}, 5*time.Minute, true)
+	e.f.orgs = []int64{500}
+	if removed, err := e.tok.CheckDue(ctx); err != nil || removed != 0 {
+		t.Fatalf("removed %d, %v", removed, err)
+	}
+	// The org calls are the check after the refresh and the check of the user.
+	if e.refreshCalls() != 1 || e.f.orgCalls != 2 {
+		t.Fatalf("%d refreshes, %d org calls", e.refreshCalls(), e.f.orgCalls)
+	}
+	if token, _ := e.ws().Token(ctx); token == e.access {
+		t.Fatal("the check used the old token")
+	}
+
+	// Expired and the refresh fails: no call with the token, the user stays with the session,
+	// the workspace stays active, and the check is tried again a minute later.
+	e = newEnv(t, nil, []int64{500}, -time.Minute, true)
+	alive := e.session()
+	e.f.refresh = func(int) (int, string) { return 503, `{}` }
+	e.f.orgs = nil // the user left the organization
+	if removed, err := e.tok.CheckDue(ctx); err != nil || removed != 0 {
+		t.Fatalf("removed %d, %v", removed, err)
+	}
+	if e.f.orgCalls != 0 {
+		t.Fatalf("%d calls with an expired token", e.f.orgCalls)
+	}
+	if !alive() || e.state() != store.WorkspaceActive {
+		t.Fatalf("alive %v, state %s: an expired token was taken for a dead one", alive(), e.state())
+	}
+	// GitHub answers again: the token is refreshed, the check runs and finds the user gone.
+	e.f.mu.Lock()
+	e.f.refresh = nil
+	e.f.mu.Unlock()
+	e.now = e.now.Add(scanEvery)
+	if removed, err := e.tok.CheckDue(ctx); err != nil || removed != 1 {
+		t.Fatalf("after the retry: removed %d, %v", removed, err)
+	}
+}
+
 func TestCheckDueRemovesAUserOutsideTheUserListAtOnce(t *testing.T) {
 	e := newEnv(t, []int64{1}, nil, 5*time.Minute, true)
 	if removed, err := e.tok.CheckDue(context.Background()); err != nil || removed != 1 {
