@@ -89,6 +89,29 @@ case "$mode" in
     git commit -q -a -m "fix: sneaky" || exit 8
     argus report --summary "committed" --verdict approve || exit 8 ;;
   no-verdict) argus report --summary "no opinion" || exit 8 ;;
+  plan)
+    printf '%s' '{"plan":"Plan text.","slices":[{"key":"a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":[],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]},{"key":"b","title":"Slice b","description":"Do b.","acceptance":["works"],"depends_on":["a"],"estimated_lines":50,"planned_paths":["web"],"generated_paths":[]}]}' > "$ARGUS_OUT/plan.json"
+    argus report --summary "two slices" --plan "$ARGUS_OUT/plan.json" || exit 8 ;;
+  plan-concept)
+    printf '%s' '{"plan":"Plan text.","concept_change":{"reason":"New part.","text":"# Concept\n\nNew part.\n"},"slices":[{"key":"a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":[],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]}]}' > "$ARGUS_OUT/plan.json"
+    argus report --summary "with a concept change" --plan "$ARGUS_OUT/plan.json" || exit 8 ;;
+  plan-commit)
+    echo x >> README.md
+    git commit -q -a -m "fix: sneaky" || exit 8
+    printf '%s' '{"plan":"Plan text.","slices":[{"key":"a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":[],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]}]}' > "$ARGUS_OUT/plan.json"
+    argus report --summary "committed" --plan "$ARGUS_OUT/plan.json" || exit 8 ;;
+  plan-edit)
+    echo x >> README.md
+    printf '%s' '{"plan":"Plan text.","slices":[{"key":"a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":[],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]}]}' > "$ARGUS_OUT/plan.json"
+    argus report --summary "edited" --plan "$ARGUS_OUT/plan.json" || exit 8 ;;
+  plan-none) argus report --summary "no plan" || exit 8 ;;
+  plan-rejected-by-cli)
+    # The CLI refuses a cycle, so the session ends without a report.
+    printf '%s' '{"plan":"Plan text.","slices":[{"key":"a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":["a"],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]}]}' > "$ARGUS_OUT/plan.json"
+    argus report --summary "bad" --plan "$ARGUS_OUT/plan.json" 2> "$FAKE_DIR/cli-error" ;;
+  plan-bypass)
+    # A session that writes the report file itself, around the CLI, with a plan that is too large.
+    printf '%s' '{"summary":"bypass","plan":{"plan":"Plan text.","slices":[{"key":"a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":[],"estimated_lines":900000,"planned_paths":["src"],"generated_paths":[]}]}}' > "$ARGUS_OUT/report.json" ;;
   commit-attrs)
     # The commit names a filter. Whether a driver exists is a matter of configuration.
     printf '* filter=evil\n' > .gitattributes
@@ -414,6 +437,10 @@ func (e *env) job(step string) api.Job {
 	if step == stepReview {
 		j.Branch = ""
 		j.HeadSHA = e.remoteHead("main")
+	}
+	if step == stepPlan {
+		j.Branch = ""
+		j.MaxChangedLines = 5000
 	}
 	return j
 }

@@ -12,6 +12,8 @@ import type {
   NewRepository,
   NewWorkItem,
   PauseRequest,
+  PlanApproval,
+  PlanRejection,
   PushKey,
   PushSubscriptionBody,
   Repository,
@@ -140,6 +142,10 @@ export const api = {
     request<WorkItem>('POST', `${v1}/work-items/${id(workItemId)}/pause`, body),
   cancelWorkItem: (workItemId: string) =>
     request<WorkItem>('POST', `${v1}/work-items/${id(workItemId)}/cancel`),
+  approvePlan: (workItemId: string, body: PlanApproval) =>
+    request<WorkItem>('POST', `${v1}/work-items/${id(workItemId)}/plan/approve`, body),
+  rejectPlan: (workItemId: string, body: PlanRejection) =>
+    request<WorkItem>('POST', `${v1}/work-items/${id(workItemId)}/plan/reject`, body),
 
   cards: (state: ListState = 'open') => list<Card>(`${v1}/cards?state=${state}`),
   answerCard: (cardId: string, body: Answer) =>

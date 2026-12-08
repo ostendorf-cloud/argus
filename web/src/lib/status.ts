@@ -8,6 +8,7 @@ function lookup(table: Record<string, MessageKey>, value: string): string {
 }
 
 const stepKeys: Record<string, MessageKey> = {
+  plan: 'step.plan',
   implement: 'step.implement',
   precheck: 'step.precheck',
   review: 'step.review',
@@ -25,6 +26,7 @@ const reasonKeys: Record<string, MessageKey> = {
   attempts: 'reason.attempts',
   rework_cap: 'reason.rework_cap',
   unavailable: 'reason.unavailable',
+  plan_gate: 'reason.plan_gate',
 }
 
 export function reasonLabel(reason: string): string {
@@ -37,13 +39,21 @@ export function isContinueReason(reason: string): boolean {
 }
 
 /** Phase and next step as one readable status. */
-export function statusText(item: Pick<WorkItem, 'phase' | 'next_step' | 'card_reason'>): string {
+export function statusText(
+  item: Pick<WorkItem, 'phase' | 'next_step' | 'card_reason'> &
+    Partial<Pick<WorkItem, 'waits_for' | 'children_total' | 'children_done'>>,
+): string {
   const step = item.next_step ? stepLabel(item.next_step) : ''
   switch (item.phase) {
     case 'triage':
       return t('phase.triage')
     case 'ready':
+      if (item.waits_for && item.waits_for.length > 0) {
+        return t('phase.waitingDependencies', { count: item.waits_for.length })
+      }
       return step ? t('phase.readyFor', { step }) : t('phase.ready')
+    case 'waiting_children':
+      return t('phase.waitingChildren', { done: item.children_done ?? 0, total: item.children_total ?? 0 })
     case 'running':
       return step ? t('phase.runningStep', { step }) : t('phase.running')
     case 'waiting_ci':

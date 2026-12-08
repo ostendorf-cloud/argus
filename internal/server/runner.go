@@ -200,7 +200,7 @@ func (s *Server) nextJob(ctx context.Context, deviceID string) (*api.Job, error)
 	// The token comes before the run: while GitHub is down no step starts, and no item
 	// burns an attempt. Only a session that pushes gets a token that can write.
 	tokenCtx, cancel := context.WithTimeout(ctx, tokenTimeout)
-	token, err := s.gh.RepoToken(tokenCtx, repo.Name, a.Step != core.StepReview)
+	token, err := s.gh.RepoToken(tokenCtx, repo.Name, a.Step.Pushes())
 	cancel()
 	if err != nil {
 		return nil, fmt.Errorf("no git token for %s: %w", repo.Name, err)
@@ -270,7 +270,8 @@ func (s *Server) assignment(ctx context.Context, deviceID string) (*scheduler.As
 // buildJob collects everything the runner needs for the run. item is the state before the
 // step started, which changes nothing a job reads.
 func (s *Server) buildJob(ctx context.Context, run store.Run, item store.WorkItemInfo, repo store.Repository, token github.Token) (*api.Job, error) {
-	if item.Branch == "" {
+	// A plan step changes nothing, so it has no branch.
+	if item.Branch == "" && run.Step != core.StepPlan {
 		item.Branch = "argus/" + item.ID
 		if err := s.store.SetBranch(ctx, item.ID, item.Branch); err != nil {
 			return nil, err
@@ -281,18 +282,28 @@ func (s *Server) buildJob(ctx context.Context, run store.Run, item store.WorkIte
 		return nil, err
 	}
 	model := s.cfg.ModelImplement
-	if run.Step == core.StepReview {
+	switch run.Step {
+	case core.StepReview:
 		model = s.cfg.ModelReview
+	case core.StepPlan:
+		model = s.cfg.ModelPlan
 	}
 	if err := s.store.SetRunModel(ctx, run.ID, model); err != nil {
 		return nil, err
+	}
+	in := briefFor(run.Step, item, repo.DefaultBranch, cards)
+	if run.Step == core.StepPlan {
+		if err := s.planBriefInput(ctx, &in, run, item); err != nil {
+			return nil, err
+		}
 	}
 	return &api.Job{
 		Identity: s.cfg.GitIdentity,
 		RunID:    run.ID, WorkItemID: item.ID, Title: item.Title, Step: string(run.Step),
 		Repository: repo.Name, CloneURL: "https://github.com/" + repo.Name + ".git",
 		BaseBranch: repo.DefaultBranch, Branch: item.Branch, HeadSHA: item.HeadSHA,
-		Prompt:           buildBrief(briefFor(run.Step, item, repo.DefaultBranch, cards)),
+		MaxChangedLines:  item.Limits.MaxChangedLines,
+		Prompt:           buildBrief(in),
 		Model:            model,
 		MaxContextTokens: int64(item.Limits.MaxContextTokens),
 		MaxWallSeconds:   int(s.cfg.MaxWallTime.Seconds()),
@@ -366,15 +377,15 @@ func (s *Server) ownRun(w http.ResponseWriter, r *http.Request, dev store.Device
 	return run, true
 }
 
-// token hands out a fresh token for the push at the end of a session. A review never
-// pushes, so it gets none: its job carries a token that can only read.
+// token hands out a fresh token for the push at the end of a session. A plan and a review
+// never push, so they get none: their job carries a token that can only read.
 func (s *Server) token(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo, _ []byte) {
 	run, ok := s.ownRun(w, r, dev)
 	if !ok {
 		return
 	}
-	if run.Step == core.StepReview {
-		writeError(w, http.StatusForbidden, "a review run gets no push token")
+	if !run.Step.Pushes() {
+		writeError(w, http.StatusForbidden, "a "+string(run.Step)+" run gets no push token")
 		return
 	}
 	item, err := s.store.GetWorkItemInfo(r.Context(), run.WorkItemID)
@@ -395,12 +406,24 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request, dev store.DeviceI
 
 // outcome maps the result of a session to the final run status and the scheduler event.
 // errText is what the run records as its error. ok is false for an unknown outcome.
-func outcome(step core.StepType, req api.FinishRequest) (status store.RunStatus, e scheduler.Event, errText string, ok bool) {
+// maxChangedLines is the limit of the work item, which a plan is checked against.
+func outcome(step core.StepType, req api.FinishRequest, maxChangedLines int) (status store.RunStatus, e scheduler.Event, errText string, ok bool) {
 	failed := func(reason string) (store.RunStatus, scheduler.Event, string, bool) {
 		return store.RunFailed, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: reason}, reason, true
 	}
 	switch req.Outcome {
 	case api.OutcomeSucceeded:
+		if step == core.StepPlan {
+			p := req.Result.Plan
+			if p == nil {
+				return failed("plan step gave no plan")
+			}
+			if err := p.Validate(maxChangedLines); err != nil {
+				return failed("plan report is invalid: " + err.Error())
+			}
+			return store.RunSucceeded, scheduler.Event{Kind: scheduler.EventPlanned, SHA: req.HeadSHA, Slices: len(p.Slices),
+				Reason: orDefault(strings.TrimSpace(req.Result.Summary), "no summary")}, req.Error, true
+		}
 		if step == core.StepReview {
 			v := scheduler.Verdict(req.Result.Verdict)
 			if v != scheduler.VerdictApprove && v != scheduler.VerdictRework {
@@ -445,7 +468,16 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, dev store.Device
 	if !ok {
 		return
 	}
-	status, e, errText, ok := outcome(run.Step, req)
+	maxLines := core.DefaultLimits().MaxChangedLines
+	if run.Step == core.StepPlan {
+		item, err := s.store.GetWorkItem(ctx, run.WorkItemID)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		maxLines = item.Limits.MaxChangedLines
+	}
+	status, e, errText, ok := outcome(run.Step, req, maxLines)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "unknown outcome")
 		return
@@ -464,7 +496,11 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, dev store.Device
 		return
 	}
 	s.recordRateLimits(ctx, dev.ID, req.RateLimits)
-	s.stepEnded(ctx, run.WorkItemID, e)
+	if e.Kind == scheduler.EventPlanned {
+		s.planEnded(ctx, run, e, *req.Result.Plan)
+	} else {
+		s.stepEnded(ctx, run.WorkItemID, e)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

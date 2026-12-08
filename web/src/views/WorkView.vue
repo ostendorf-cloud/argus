@@ -34,6 +34,12 @@ async function load(): Promise<void> {
 const refresh = usePolling(load)
 watch(state, () => void load())
 
+// A slice names its parent. The parent is in the list while it is open. A finished one may
+// be missing from the open list, and then three dots stand in for its title.
+function parentTitle(id: string): string {
+  return items.value?.find((candidate) => candidate.id === id)?.title ?? '...'
+}
+
 function onCreated(): void {
   formOpen.value = false
   void refresh()
@@ -94,6 +100,11 @@ function onCreated(): void {
                 {{ item.repository_name
                 }}<template v-if="item.priority !== 1"
                   >, {{ t('work.priorityNote', { priority: priorityLabel(item.priority) }) }}</template
+                ><template v-if="item.parent_id"
+                  >, {{ t('work.sliceOf', { parent: parentTitle(item.parent_id) }) }}</template
+                ><template v-if="item.children_total > 0"
+                  >,
+                  {{ t('work.sliceCount', { done: item.children_done, total: item.children_total }) }}</template
                 >
               </span>
             </th>

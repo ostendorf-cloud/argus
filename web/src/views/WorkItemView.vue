@@ -7,6 +7,7 @@ import EmptyState from '../components/EmptyState.vue'
 import InboxCard from '../components/InboxCard.vue'
 import MarkdownText from '../components/MarkdownText.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PlanGate from '../components/PlanGate.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import { lp, t } from '../i18n'
 import {
@@ -62,6 +63,16 @@ watch(
 
 const timeline = computed(() => mergeTimeline(item.value?.runs, item.value?.audit))
 const cards = computed<Card[]>(() => item.value?.cards ?? [])
+const children = computed(() => item.value?.children ?? [])
+const dependencies = computed(() => item.value?.depends_on ?? [])
+// An item that waits for its plan, or that was split, still holds the idea as its text.
+const bodyHeading = computed(() => (item.value?.next_step === 'plan' ? t('workForm.idea') : t('workForm.plan')))
+const cancelQuestion = computed(() => {
+  const current = item.value
+  if (!current) return ''
+  const cascades = current.children_total > 0 || current.parent_id !== ''
+  return t(cascades ? 'workItem.cancelCascade' : 'workItem.cancelConfirm', { title: current.title })
+})
 const finished = computed(() => (item.value ? isFinished(item.value.phase) : true))
 const title = computed(() => item.value?.title ?? (missing.value ? t('workItem.missingTitle') : t('nav.workItem')))
 
@@ -85,7 +96,7 @@ async function setPaused(paused: boolean): Promise<void> {
 
 async function cancel(): Promise<void> {
   if (!item.value) return
-  if (!window.confirm(t('workItem.cancelConfirm', { title: item.value.title }))) return
+  if (!window.confirm(cancelQuestion.value)) return
   busy.value = true
   try {
     await api.cancelWorkItem(props.id)
@@ -104,6 +115,10 @@ async function cancel(): Promise<void> {
       <p class="crumbs small">
         <RouterLink :to="lp('/work')">{{ t('nav.work') }}</RouterLink>
         <span v-if="item" class="muted"> / {{ item.repository_name }}</span>
+        <template v-if="item?.parent">
+          <span class="muted"> / {{ t('workItem.sliceOf') }} </span>
+          <RouterLink :to="lp(`/work/${item.parent.id}`)">{{ item.parent.title }}</RouterLink>
+        </template>
       </p>
     </template>
     <template v-if="item && !finished" #actions>
@@ -203,14 +218,37 @@ async function cancel(): Promise<void> {
         />
       </section>
 
+      <PlanGate v-if="item.plan" :item="item" @changed="refresh" />
+
+      <section v-if="children.length > 0" class="stack section" aria-labelledby="slices-heading">
+        <h2 id="slices-heading" class="section-title">{{ t('workItem.slices') }}</h2>
+        <ul class="rows card links" data-test="slices">
+          <li v-for="child in children" :key="child.id" class="row spread">
+            <RouterLink :to="lp(`/work/${child.id}`)">{{ child.title }}</RouterLink>
+            <span class="badge" :class="phaseTone(child.phase)">{{ statusText(child) }}</span>
+          </li>
+        </ul>
+      </section>
+
+      <section v-if="dependencies.length > 0" class="stack section" aria-labelledby="depends-heading">
+        <h2 id="depends-heading" class="section-title">{{ t('workItem.dependsOn') }}</h2>
+        <ul class="rows card links" data-test="depends-on">
+          <li v-for="other in dependencies" :key="other.id" class="row spread">
+            <RouterLink :to="lp(`/work/${other.id}`)">{{ other.title }}</RouterLink>
+            <span class="badge" :class="phaseTone(other.phase)">{{ statusText({ phase: other.phase, next_step: '', card_reason: '' }) }}</span>
+          </li>
+        </ul>
+      </section>
+
       <section v-if="item.feedback" class="card stack" aria-labelledby="feedback-heading">
         <h2 id="feedback-heading">{{ t('workItem.feedback') }}</h2>
         <p class="prewrap">{{ item.feedback }}</p>
       </section>
 
       <section class="card stack" aria-labelledby="plan-heading">
-        <h2 id="plan-heading">{{ t('workForm.plan') }}</h2>
-        <MarkdownText :source="item.body" />
+        <h2 id="plan-heading">{{ bodyHeading }}</h2>
+        <MarkdownText v-if="item.body.trim() !== ''" :source="item.body" />
+        <p v-else class="muted">{{ t('workItem.noIdeaText') }}</p>
         <details v-if="(item.planned_paths?.length ?? 0) + (item.generated_paths?.length ?? 0) > 0">
           <summary>{{ t('workItem.pathsAndLimits') }}</summary>
           <div class="stack">
@@ -242,6 +280,10 @@ async function cancel(): Promise<void> {
               <div>
                 <dt>{{ t('limit.ciReruns') }}</dt>
                 <dd class="num">{{ item.limits.max_ci_reruns }}</dd>
+              </div>
+              <div>
+                <dt>{{ t('limit.planRounds') }}</dt>
+                <dd class="num">{{ item.limits.max_plan_rounds }}</dd>
               </div>
             </dl>
           </div>
@@ -314,6 +356,13 @@ async function cancel(): Promise<void> {
 <style scoped>
 .crumbs {
   margin-bottom: 2px;
+}
+
+.links {
+  list-style: none;
+  margin: 0;
+  display: grid;
+  gap: var(--s3);
 }
 
 .tight {

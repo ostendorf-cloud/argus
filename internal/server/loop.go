@@ -129,6 +129,9 @@ func (s *Server) stepLost(ctx context.Context, itemID string, e scheduler.Event)
 
 // reconcile moves one work item as far as its state allows in this pass.
 func (s *Server) reconcile(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
+	if item.Phase == core.PhaseWaitingChildren {
+		return s.reconcileChildren(ctx, item)
+	}
 	if item.Phase == core.PhaseWaitingCI {
 		if err := s.waitCI(ctx, item, repo); err != nil {
 			return err
@@ -150,6 +153,39 @@ func (s *Server) reconcile(ctx context.Context, item store.WorkItemInfo, repo st
 	}
 	// A session step belongs to the runner.
 	return nil
+}
+
+// reconcileChildren closes a parent when every slice is finished. It is done when at least
+// one slice merged, and cancelled when none did.
+func (s *Server) reconcileChildren(ctx context.Context, item store.WorkItemInfo) error {
+	children, err := s.store.ListChildren(ctx, item.ID)
+	if err != nil {
+		return err
+	}
+	var done, cancelled int
+	for _, c := range children {
+		switch c.Phase {
+		case core.PhaseDone:
+			done++
+		case core.PhaseCancelled:
+			cancelled++
+		default:
+			return nil
+		}
+	}
+	if len(children) == 0 {
+		return errors.New("a work item waits for slices and has none")
+	}
+	if done == 0 {
+		_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventCancelled, Reason: "every slice was cancelled"})
+		return err
+	}
+	reason := fmt.Sprintf("%d of %d slices merged", done, len(children))
+	if cancelled > 0 {
+		reason += fmt.Sprintf(", %d cancelled", cancelled)
+	}
+	_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventChildrenDone, Reason: reason})
+	return err
 }
 
 // waitCI feeds what GitHub says about the pull request and its head commit to the scheduler

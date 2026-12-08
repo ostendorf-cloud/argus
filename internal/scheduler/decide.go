@@ -5,6 +5,7 @@ package scheduler
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/core"
@@ -50,6 +51,16 @@ const (
 	EventMergeBlocked EventKind = "merge_blocked"
 	// EventCancelled: the owner stopped the work item.
 	EventCancelled EventKind = "cancelled"
+	// EventPlanned: a plan session gave a valid plan. Slices is the number of slices.
+	// Reason is the summary of the session.
+	EventPlanned EventKind = "planned"
+	// EventPlanApproved: the owner approved the plan at the gate. Slices is the number of
+	// slices of the approved plan. One slice goes on to implement, more become child items.
+	EventPlanApproved EventKind = "plan_approved"
+	// EventPlanRejected: the owner sent the plan back. Reason is the comment.
+	EventPlanRejected EventKind = "plan_rejected"
+	// EventChildrenDone: every slice of the work item is finished. Reason says how.
+	EventChildrenDone EventKind = "children_done"
 )
 
 // CIFailure classifies a red CI run.
@@ -85,6 +96,8 @@ type Event struct {
 	Time time.Time
 	// Reason is free text for the audit log, the card and the next brief.
 	Reason string
+	// Slices is the number of slices of a plan. Only the plan events read it.
+	Slices int
 }
 
 // ActionKind names what the scheduler does next.
@@ -129,7 +142,7 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 	switch e.Kind {
 	case EventCancelled:
 		w.Phase = core.PhaseCancelled
-		return Decision{Item: w, Reason: "cancelled by the owner"}, nil
+		return Decision{Item: w, Reason: orText(e.Reason, "cancelled by the owner")}, nil
 
 	case EventTriaged:
 		if w.Phase != core.PhaseTriage {
@@ -140,21 +153,65 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		return Decision{Item: w, Reason: "triaged, implement follows"}, nil
 
 	case EventOwnerAnswered:
-		if w.Phase != core.PhaseWaitingOwner {
+		// A plan gate is answered by approving or sending back, never by free text.
+		if w.Phase != core.PhaseWaitingOwner || w.CardReason == core.CardPlanGate {
 			return invalid(w, e)
 		}
 		return answered(w), nil
+
+	case EventPlanApproved:
+		if !atPlanGate(w) || e.Slices < 1 {
+			return invalid(w, e)
+		}
+		w.CardReason = ""
+		w.Attempts = 0
+		if e.Slices == 1 {
+			w.Next = core.StepImplement
+			w.Phase = core.PhaseReady
+			return Decision{Item: w, Reason: "plan approved with one slice, implement follows: " + e.Reason}, nil
+		}
+		w.Phase = core.PhaseWaitingChildren
+		return Decision{Item: w, Reason: fmt.Sprintf("plan approved with %d slices: %s", e.Slices, e.Reason)}, nil
+
+	case EventPlanRejected:
+		if !atPlanGate(w) {
+			return invalid(w, e)
+		}
+		if w.PlanRounds >= w.Limits.MaxPlanRounds {
+			return Decision{Item: w}, fmt.Errorf("plan round limit of %d reached, approve, edit or cancel instead", w.Limits.MaxPlanRounds)
+		}
+		w.CardReason = ""
+		w.Attempts = 0
+		w.Next = core.StepPlan
+		w.Phase = core.PhaseReady
+		return Decision{Item: w, Reason: "plan sent back, round " + fmt.Sprint(w.PlanRounds+1) + " follows: " + e.Reason}, nil
+
+	case EventChildrenDone:
+		if w.Phase != core.PhaseWaitingChildren {
+			return invalid(w, e)
+		}
+		w.Phase = core.PhaseDone
+		return Decision{Item: w, Reason: orText(e.Reason, "every slice is finished")}, nil
 	}
 
 	if e.Kind == EventHeadMoved {
 		return headMoved(w, e)
 	}
 
-	if w.Phase == core.PhaseWaitingOwner || w.Phase == core.PhaseTriage {
+	if w.Phase == core.PhaseWaitingOwner || w.Phase == core.PhaseTriage || w.Phase == core.PhaseWaitingChildren {
 		return invalid(w, e)
 	}
 
 	switch e.Kind {
+	case EventPlanned:
+		if w.Phase != core.PhaseRunning || w.Next != core.StepPlan || e.Slices < 1 {
+			return invalid(w, e)
+		}
+		w.PlanRounds++
+		w.Attempts = 0
+		return card(w, core.CardPlanGate, fmt.Sprintf("plan round %d of %d, %d slices: %s",
+			w.PlanRounds, w.Limits.MaxPlanRounds, e.Slices, e.Reason)), nil
+
 	case EventStepStarted:
 		if w.Phase != core.PhaseReady || !w.Next.NeedsSession() {
 			return invalid(w, e)
@@ -163,7 +220,9 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 			return Decision{Item: w}, errors.New("event step_started needs a time")
 		}
 		w.Phase = core.PhaseRunning
-		if w.StartedAt == nil {
+		// A plan step changes no file, so it gives the item no start position. The start
+		// orders the items that hold paths, and it begins with the first step that changes files.
+		if w.StartedAt == nil && w.Next != core.StepPlan {
 			t := e.Time
 			w.StartedAt = &t
 		}
@@ -280,6 +339,19 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 	return invalid(w, e)
 }
 
+// atPlanGate reports whether the work item waits for the owner's decision on a plan.
+func atPlanGate(w core.WorkItem) bool {
+	return w.Phase == core.PhaseWaitingOwner && w.CardReason == core.CardPlanGate
+}
+
+// orText returns s, or def when s is blank.
+func orText(s, def string) string {
+	if strings.TrimSpace(s) == "" {
+		return def
+	}
+	return s
+}
+
 // answered continues a work item after the owner answered its card.
 func answered(w core.WorkItem) Decision {
 	reason := w.CardReason
@@ -392,7 +464,8 @@ func newHead(w core.WorkItem, sha string) core.WorkItem {
 // headMoved handles a push by someone else. While a session step runs, the session owns
 // the branch and reports its own head, so the event is an error then.
 func headMoved(w core.WorkItem, e Event) (Decision, error) {
-	if w.Phase == core.PhaseTriage || (w.Phase == core.PhaseRunning && w.Next.NeedsSession()) {
+	if w.Phase == core.PhaseTriage || w.Phase == core.PhaseWaitingChildren || w.Next == core.StepPlan ||
+		(w.Phase == core.PhaseRunning && w.Next.NeedsSession()) {
 		return invalid(w, e)
 	}
 	if e.SHA == "" || e.SHA == w.HeadSHA {

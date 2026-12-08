@@ -122,6 +122,22 @@ describe('InboxView', () => {
     },
   )
 
+  it('links a plan gate to the work item instead of asking for an answer', async () => {
+    server([card('c1', 'plan_gate')])
+    const view = mountInbox()
+    await flushPromises()
+
+    const article = view.findAll('article')[0]!
+    expect(article.find('.badge').text()).toBe('Plan gate')
+    expect(article.find('form').exists()).toBe(false)
+    expect(article.find('textarea').exists()).toBe(false)
+    // The title links to the work item, and so does the button.
+    const links = article.findAllComponents(RouterLinkStub)
+    expect(links).toHaveLength(2)
+    expect(links[1]?.text()).toBe('Review the plan')
+    expect(links[1]?.props('to')).toBe('/en-US/work/wi-c1')
+  })
+
   it('offers no quick answer for a question', async () => {
     server([card('c1', 'question')])
     const view = mountInbox()

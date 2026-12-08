@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -87,6 +88,8 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/work-items/{id}", s.getWorkItem)
 	mux.HandleFunc("POST /api/v1/work-items/{id}/pause", s.pauseWorkItem)
 	mux.HandleFunc("POST /api/v1/work-items/{id}/cancel", s.cancelWorkItem)
+	mux.HandleFunc("POST /api/v1/work-items/{id}/plan/approve", s.approvePlan)
+	mux.HandleFunc("POST /api/v1/work-items/{id}/plan/reject", s.rejectPlan)
 	mux.HandleFunc("GET /api/v1/cards", s.listCards)
 	mux.HandleFunc("POST /api/v1/cards/{id}/answer", s.answerCard)
 	mux.HandleFunc("GET /api/v1/decisions", s.listDecisions)
@@ -114,6 +117,8 @@ func toWorkItem(i store.WorkItemInfo) api.WorkItem {
 		ReworkRounds: i.ReworkRounds, Attempts: i.Attempts, Paused: i.Paused, HeadSHA: i.HeadSHA,
 		Branch: i.Branch, PRNumber: i.PRNumber, CardReason: string(i.CardReason),
 		CreatedAt: i.CreatedAt, StartedAt: i.StartedAt, Usage: api.Usage(i.Usage),
+		ParentID: i.ParentID, PlanRounds: i.PlanRounds, WaitsFor: append([]string{}, i.WaitsFor...),
+		ChildrenTotal: i.ChildrenTotal, ChildrenDone: i.ChildrenDone,
 	}
 	if i.PRNumber > 0 {
 		out.PRURL = fmt.Sprintf("https://github.com/%s/pull/%d", i.RepositoryName, i.PRNumber)
@@ -123,7 +128,8 @@ func toWorkItem(i store.WorkItemInfo) api.WorkItem {
 
 func toLimits(l core.Limits) api.Limits {
 	return api.Limits{MaxChangedLines: l.MaxChangedLines, MaxContextTokens: l.MaxContextTokens,
-		MaxReworkRounds: l.MaxReworkRounds, MaxAttempts: l.MaxAttempts, MaxCIReruns: l.MaxCIReruns}
+		MaxReworkRounds: l.MaxReworkRounds, MaxAttempts: l.MaxAttempts, MaxCIReruns: l.MaxCIReruns,
+		MaxPlanRounds: l.MaxPlanRounds}
 }
 
 func toRun(r store.RunInfo) api.Run {
@@ -347,6 +353,7 @@ func limitsFrom(l api.Limits) (core.Limits, error) {
 	}{
 		{l.MaxChangedLines, &d.MaxChangedLines}, {l.MaxContextTokens, &d.MaxContextTokens},
 		{l.MaxReworkRounds, &d.MaxReworkRounds}, {l.MaxAttempts, &d.MaxAttempts}, {l.MaxCIReruns, &d.MaxCIReruns},
+		{l.MaxPlanRounds, &d.MaxPlanRounds},
 	} {
 		if f.in < 0 {
 			return d, errors.New("limits must not be negative")
@@ -399,10 +406,16 @@ func (s *Server) createWorkItem(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	// A finished plan implements at once. An idea goes through the plan step first, and the
+	// paths of the owner are ignored: the plan names them.
+	next, paths, generated := core.StepPlan, []string{}, []string{}
+	if req.ReadySlice {
+		next, paths, generated = core.StepImplement, cleanPaths(req.PlannedPaths), cleanPaths(req.GeneratedPaths)
+	}
 	item, err := s.store.CreatePlannedWorkItem(r.Context(), core.WorkItem{
 		RepositoryID: req.RepositoryID, Title: req.Title, Priority: core.Priority(priority),
-		Phase: core.PhaseReady, Next: core.StepImplement, PlannedPaths: cleanPaths(req.PlannedPaths), Limits: limits,
-	}, req.Body, cleanPaths(req.GeneratedPaths))
+		Phase: core.PhaseReady, Next: next, PlannedPaths: paths, Limits: limits,
+	}, req.Body, generated)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -432,14 +445,64 @@ func (s *Server) getWorkItem(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, api.WorkItemDetail{
+	detail := api.WorkItemDetail{
 		WorkItem: toWorkItem(item), Body: item.Body, PlannedPaths: cleanPaths(item.PlannedPaths),
 		GeneratedPaths: cleanPaths(item.GeneratedPaths), Feedback: item.Feedback, Limits: toLimits(item.Limits),
 		Runs: mapSlice(runs, toRun), Cards: mapSlice(cards, toCard),
 		Audit: mapSlice(audit, func(a store.AuditEntry) api.AuditEntry {
 			return api.AuditEntry{At: a.At, Event: a.Event, SHA: a.SHA, Reason: a.Reason}
 		}),
-	})
+		Children: []api.WorkItem{}, DependsOn: []api.WorkItemRef{},
+	}
+	if err := s.planDetail(ctx, item, &detail); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
+}
+
+// planDetail adds the plan, the slices and the dependencies to the detail of a work item.
+func (s *Server) planDetail(ctx context.Context, item store.WorkItemInfo, d *api.WorkItemDetail) error {
+	row, err := s.store.LatestPlan(ctx, item.ID)
+	switch {
+	case err == nil:
+		info := &api.PlanInfo{Round: row.Round, State: row.State, Summary: row.Summary, BaseSHA: row.BaseSHA,
+			Edited: row.Edited, Comment: row.Comment, CreatedAt: row.CreatedAt, DecidedAt: row.DecidedAt,
+			Plan: normalisePlan(row.Plan), ConceptState: row.ConceptState}
+		if row.ConceptState == api.ConceptProposed {
+			concept, err := s.store.GetConcept(ctx, item.RepositoryID)
+			if err != nil {
+				return err
+			}
+			info.ConceptStale = store.ConceptHash(concept) != row.ConceptBase
+		}
+		d.Plan = info
+	case !errors.Is(err, store.ErrNotFound):
+		return err
+	}
+	children, err := s.store.ListChildren(ctx, item.ID)
+	if err != nil {
+		return err
+	}
+	d.Children = mapSlice(children, toWorkItem)
+	deps, err := s.store.ListDependencies(ctx, item.ID)
+	if err != nil {
+		return err
+	}
+	d.DependsOn = mapSlice(deps, toRef)
+	if item.ParentID != "" {
+		parent, err := s.store.GetWorkItemRef(ctx, item.ParentID)
+		if err != nil {
+			return err
+		}
+		ref := toRef(parent)
+		d.Parent = &ref
+	}
+	return nil
+}
+
+func toRef(r store.WorkItemRef) api.WorkItemRef {
+	return api.WorkItemRef{ID: r.ID, Title: r.Title, Phase: string(r.Phase)}
 }
 
 func (s *Server) pauseWorkItem(w http.ResponseWriter, r *http.Request) {
@@ -467,6 +530,13 @@ func (s *Server) cancelWorkItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "work item is already "+string(item.Phase))
 		return
 	}
+	// The open slices of a parent go with it, and so does everything that waits for a
+	// cancelled slice: such an item could never start.
+	also, err := s.cascadeCancel(ctx, id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	if _, err := s.apply(ctx, id, scheduler.Event{Kind: scheduler.EventCancelled}); err != nil {
 		s.fail(w, r, err)
 		return
@@ -475,6 +545,18 @@ func (s *Server) cancelWorkItem(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.RequestCancel(ctx, id); err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	for _, other := range also {
+		e := scheduler.Event{Kind: scheduler.EventCancelled, Reason: "cancelled with " + id}
+		if _, err := s.apply(ctx, other, e); err != nil {
+			// It may have finished meanwhile. The owner's cancel of the main item stands.
+			s.log.Warn("cancel of a related work item skipped", "work_item", other, "error", err)
+			continue
+		}
+		if err := s.store.RequestCancel(ctx, other); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 	}
 	s.writeWorkItem(w, r, id)
 }
@@ -513,6 +595,10 @@ func (s *Server) answerCard(w http.ResponseWriter, r *http.Request) {
 	before, err := s.store.GetWorkItem(ctx, card.WorkItemID)
 	if err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if card.Reason == string(core.CardPlanGate) {
+		writeError(w, http.StatusConflict, "answer a plan gate with approve or reject")
 		return
 	}
 	d, err := s.store.AnswerCard(ctx, id, req.Answer)

@@ -1,0 +1,324 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/scheduler"
+	"github.com/ostendorf-cloud/argus/internal/store"
+)
+
+// planBriefInput adds what only a plan brief holds: the concept document, the round and the
+// plan the owner sent back. It stores the hash of the concept on the run, so a concept change
+// of the plan is only applied while the concept is still the one the session reads.
+func (s *Server) planBriefInput(ctx context.Context, in *briefInput, run store.Run, item store.WorkItemInfo) error {
+	concept, err := s.store.GetConcept(ctx, item.RepositoryID)
+	if err != nil {
+		return err
+	}
+	if err := s.store.SetRunConceptBase(ctx, run.ID, store.ConceptHash(concept)); err != nil {
+		return err
+	}
+	in.Concept = concept
+	in.PlanRound = item.PlanRounds + 1
+	in.MaxPlanRounds = item.Limits.MaxPlanRounds
+	in.MaxContextTokens = item.Limits.MaxContextTokens
+	prev, err := s.store.LatestPlan(ctx, item.ID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
+		return err
+	case prev.State == "rejected":
+		in.PreviousPlan = renderPlanText(prev.Plan)
+		in.PreviousComment = prev.Comment
+	}
+	return nil
+}
+
+// renderPlanText shows a plan as text for a later brief.
+func renderPlanText(p api.Plan) string {
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(p.Text))
+	for _, sl := range p.Slices {
+		fmt.Fprintf(&b, "\n\n- %s: %s (about %d changed lines", sl.Key, sl.Title, sl.EstimatedLines)
+		if len(sl.DependsOn) > 0 {
+			b.WriteString(", after " + strings.Join(sl.DependsOn, ", "))
+		}
+		b.WriteString(")")
+	}
+	return b.String()
+}
+
+// planEnded stores a plan the session gave and opens the gate. When the plan cannot be
+// stored, the step counts as failed.
+func (s *Server) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Event, p api.Plan) {
+	before, err := s.store.GetWorkItem(ctx, run.WorkItemID)
+	if err != nil {
+		s.log.Error("plan ended", "work_item", run.WorkItemID, "error", err)
+		return
+	}
+	if before.Phase == core.PhaseDone || before.Phase == core.PhaseCancelled {
+		return
+	}
+	// A concept change that changes nothing, or that the session could not have written
+	// from what it read, never reaches the owner.
+	if c := p.ConceptChange; c != nil {
+		concept, err := s.store.GetConcept(ctx, before.RepositoryID)
+		switch {
+		case err != nil:
+			s.log.Error("read the concept", "work_item", before.ID, "error", err)
+			p.ConceptChange = nil
+		case strings.TrimSpace(c.Text) == strings.TrimSpace(concept):
+			p.ConceptChange = nil
+		case utf8.RuneCountInString(strings.TrimSpace(concept)) > briefConceptRunes:
+			p.ConceptChange = nil
+			e.Reason += " (A concept change was dropped: the concept is longer than a brief shows.)"
+		}
+	}
+	d, err := s.store.DecidePlanned(ctx, before.ID, run.ID, e.SHA, e, p)
+	if err != nil {
+		s.log.Warn("plan not stored, step counts as failed", "work_item", before.ID, "error", err)
+		s.stepEnded(ctx, before.ID, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: "the plan could not be stored: " + err.Error()})
+		return
+	}
+	s.after(ctx, before, e, d)
+}
+
+// ---- owner routes -------------------------------------------------------------------
+
+// openGate loads the work item and its latest plan for a decision at the plan gate. It
+// answers 404 or 409 and returns false when the gate is not open at the given round.
+func (s *Server) openGate(w http.ResponseWriter, r *http.Request, round int) (core.WorkItem, store.PlanRow, bool) {
+	ctx := r.Context()
+	item, err := s.store.GetWorkItem(ctx, r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return item, store.PlanRow{}, false
+	}
+	row, err := s.store.LatestPlan(ctx, item.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusConflict, "the work item has no plan")
+		return item, row, false
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return item, row, false
+	}
+	switch {
+	case item.Phase != core.PhaseWaitingOwner || item.CardReason != core.CardPlanGate || row.State != "proposed":
+		writeError(w, http.StatusConflict, "the work item is not waiting at a plan gate")
+		return item, row, false
+	case row.Round != round:
+		writeError(w, http.StatusConflict, fmt.Sprintf("the plan is at round %d, not round %d, reload the page", row.Round, round))
+		return item, row, false
+	}
+	return item, row, true
+}
+
+func (s *Server) approvePlan(w http.ResponseWriter, r *http.Request) {
+	var req api.PlanApproval
+	if !decode(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	item, row, ok := s.openGate(w, r, req.Round)
+	if !ok {
+		return
+	}
+
+	plan := row.Plan
+	edited := false
+	if req.Plan != nil {
+		// The concept change is decided apart from the slices: what the client sends for it
+		// is ignored and the stored proposal stays.
+		edit := *req.Plan
+		edit.ConceptChange = row.Plan.ConceptChange
+		edited = !reflect.DeepEqual(normalisePlan(edit), normalisePlan(plan))
+		plan = edit
+	}
+	if err := plan.Validate(item.Limits.MaxChangedLines); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if row.ConceptState == api.ConceptProposed {
+		if req.Concept != api.ConceptAccept && req.Concept != api.ConceptReject {
+			writeError(w, http.StatusBadRequest, "the plan proposes a concept change, set concept to accept or reject")
+			return
+		}
+		if req.ConceptText != "" {
+			if req.Concept != api.ConceptAccept {
+				writeError(w, http.StatusBadRequest, "concept_text belongs to accept")
+				return
+			}
+			if err := api.ValidateConceptText(req.ConceptText); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+	} else if req.Concept != "" || req.ConceptText != "" {
+		writeError(w, http.StatusBadRequest, "the plan proposes no concept change")
+		return
+	}
+
+	full, err := s.store.GetWorkItemInfo(ctx, item.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	d, err := s.store.ApprovePlan(ctx, item.ID, store.PlanDecision{
+		Round: row.Round, Plan: plan, Edited: edited, Bodies: renderSliceBodies(plan, full.Title, full.Body),
+		Concept: req.Concept, ConceptText: req.ConceptText,
+	})
+	switch {
+	case errors.Is(err, store.ErrPlanStale):
+		writeError(w, http.StatusConflict, "the plan was decided in the meantime, reload the page")
+		return
+	case errors.Is(err, store.ErrConceptStale):
+		writeError(w, http.StatusConflict, "the concept of the repository changed after the plan session read it, "+
+			"so the change cannot be applied. Reject the concept change, or send the plan back.")
+		return
+	case errors.Is(err, store.ErrConceptDecision):
+		writeError(w, http.StatusBadRequest, "the concept decision does not fit the plan")
+		return
+	case err != nil:
+		s.fail(w, r, err)
+		return
+	}
+	e := scheduler.Event{Kind: scheduler.EventPlanApproved, Slices: len(plan.Slices), Reason: "Approved"}
+	s.after(ctx, item, e, d)
+	s.writeWorkItem(w, r, item.ID)
+}
+
+func (s *Server) rejectPlan(w http.ResponseWriter, r *http.Request) {
+	var req api.PlanRejection
+	if !decode(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	item, row, ok := s.openGate(w, r, req.Round)
+	if !ok {
+		return
+	}
+	comment := strings.TrimSpace(req.Comment)
+	if n := utf8.RuneCountInString(comment); n < 1 || n > api.MaxPlanComment || !utf8.ValidString(comment) ||
+		strings.ContainsFunc(comment, func(c rune) bool { return c != '\n' && c != '\t' && unicode.IsControl(c) }) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("comment must have 1 to %d characters and no control characters", api.MaxPlanComment))
+		return
+	}
+	if item.PlanRounds >= item.Limits.MaxPlanRounds {
+		writeError(w, http.StatusConflict, fmt.Sprintf("the plan round limit of %d is reached, approve, edit or cancel instead", item.Limits.MaxPlanRounds))
+		return
+	}
+	d, err := s.store.RejectPlan(ctx, item.ID, row.Round, comment)
+	switch {
+	case errors.Is(err, store.ErrPlanStale):
+		writeError(w, http.StatusConflict, "the plan was decided in the meantime, reload the page")
+		return
+	case err != nil:
+		s.fail(w, r, err)
+		return
+	}
+	s.after(ctx, item, scheduler.Event{Kind: scheduler.EventPlanRejected, Reason: comment}, d)
+	s.writeWorkItem(w, r, item.ID)
+}
+
+// normalisePlan gives every empty list of a plan the same form, so two plans that say the
+// same compare equal after a round trip through JSON.
+func normalisePlan(p api.Plan) api.Plan {
+	out := api.Plan{Text: p.Text, ConceptChange: p.ConceptChange}
+	for _, s := range p.Slices {
+		if s.Acceptance == nil {
+			s.Acceptance = []string{}
+		}
+		if s.DependsOn == nil {
+			s.DependsOn = []string{}
+		}
+		if s.PlannedPaths == nil {
+			s.PlannedPaths = []string{}
+		}
+		if s.GeneratedPaths == nil {
+			s.GeneratedPaths = []string{}
+		}
+		out.Slices = append(out.Slices, s)
+	}
+	return out
+}
+
+// renderSliceBodies builds the body of each work item an approved plan creates. One slice
+// keeps the original request of the owner. Several slices each get the context of the others.
+func renderSliceBodies(p api.Plan, parentTitle, parentBody string) []string {
+	out := make([]string, len(p.Slices))
+	for i := range p.Slices {
+		out[i] = renderSliceBody(p, i, parentTitle, parentBody)
+	}
+	return out
+}
+
+// renderSliceBody builds the body of slice i: the description, the acceptance criteria and
+// the context. The implementer sees no other slice, so the context names them as not to build.
+func renderSliceBody(p api.Plan, i int, parentTitle, parentBody string) string {
+	sl := p.Slices[i]
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(sl.Description))
+	b.WriteString("\n\n## Acceptance criteria\n\n")
+	for _, a := range sl.Acceptance {
+		b.WriteString("- " + strings.TrimSpace(a) + "\n")
+	}
+	if len(p.Slices) == 1 {
+		if strings.TrimSpace(parentBody) != "" {
+			b.WriteString("\n## Original request\n\n" + strings.TrimSpace(parentBody) + "\n")
+		}
+		return b.String()
+	}
+	fmt.Fprintf(&b, "\n## Context\n\nThis is slice %d of %d of %q.\n", i+1, len(p.Slices), parentTitle)
+	var others []string
+	for j, o := range p.Slices {
+		if j != i {
+			others = append(others, "- "+o.Title)
+		}
+	}
+	b.WriteString("The other slices are built by other work items. Do not build them:\n\n" + strings.Join(others, "\n") + "\n")
+	return b.String()
+}
+
+// cascadeCancel returns the ids of the open work items that go down with the cancelled one:
+// its open slices, and everything that waits for it or for one of them.
+func (s *Server) cascadeCancel(ctx context.Context, id string) ([]string, error) {
+	children, err := s.store.ListChildren(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{id: true}
+	var out []string
+	add := func(x string) {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	roots := []string{id}
+	for _, c := range children {
+		if c.Phase != core.PhaseDone && c.Phase != core.PhaseCancelled {
+			add(c.ID)
+		}
+		roots = append(roots, c.ID)
+	}
+	for _, root := range roots {
+		deps, err := s.store.ListDependants(ctx, root)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range deps {
+			add(d)
+		}
+	}
+	return out, nil
+}

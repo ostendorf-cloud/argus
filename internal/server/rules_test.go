@@ -212,7 +212,7 @@ func TestSquashMergeCarriesTitleAndSignOff(t *testing.T) {
 	e.must(http.StatusOK, http.MethodPost, "/api/v1/repositories", api.NewRepository{Name: "acme/app"}, &repo)
 	var item api.WorkItem
 	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: repo.ID, Title: long,
-		Body: "The plan, which must not end up in the commit.", PlannedPaths: []string{"internal/foo"}}, &item)
+		Body: "The plan, which must not end up in the commit.", ReadySlice: true, PlannedPaths: []string{"internal/foo"}}, &item)
 
 	e.implemented(dev, e.job(dev), sha1)
 	e.gh.setCI(sha1, github.CIResult{State: github.CIGreen})

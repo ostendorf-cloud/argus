@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 )
 
 const (
+	stepPlan      = "plan"
 	stepImplement = "implement"
 	stepRework    = "rework"
 	stepReview    = "review"
@@ -63,6 +65,8 @@ func validateJob(job api.Job) error {
 		if !shaRE.MatchString(job.HeadSHA) {
 			return fmt.Errorf("review job has an invalid head commit %q", job.HeadSHA)
 		}
+	case stepPlan:
+		// A plan reads the default branch. It has no branch and no commit of its own.
 	default:
 		return fmt.Errorf("job has an unknown step %q", job.Step)
 	}
@@ -254,8 +258,9 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	if err := validateJob(job); err != nil {
 		return fail("%v", err)
 	}
-	// A device that cannot sign fails before a session spends anything.
-	if job.Step != stepReview {
+	// A device that cannot sign fails before a session spends anything. Only a step that
+	// pushes signs.
+	if job.Step == stepImplement || job.Step == stepRework {
 		if _, err := SigningKey(r.opts.Dir); err != nil {
 			return fail("%v, so its commits cannot be signed.%s", err, signingFix())
 		}
@@ -290,6 +295,8 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		Env: map[string]string{
 			"ARGUS_OUT": out,
 			"PATH":      r.binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+			// The agent CLI checks a plan against the size limit of the work item.
+			"ARGUS_MAX_CHANGED_LINES": strconv.Itoa(job.MaxChangedLines),
 			// What the session sees is what the pushed commits will carry.
 			"GIT_AUTHOR_NAME":     job.Identity.Name,
 			"GIT_AUTHOR_EMAIL":    job.Identity.Email,
@@ -337,8 +344,8 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	if err != nil {
 		return fail("read the commit of the session: %v", err)
 	}
-	if job.Step == stepReview {
-		return r.finishReview(ctx, job, start, head, report, fin, fail)
+	if job.Step == stepReview || job.Step == stepPlan {
+		return r.finishReadOnly(ctx, job, start, head, report, fin, fail)
 	}
 
 	// The commit to push must hold exactly the files of the work tree.
@@ -389,21 +396,40 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	return fin
 }
 
-// finishReview checks that a review only reviewed and gave a verdict.
-func (r *Runner) finishReview(ctx context.Context, job api.Job, start, head string, report api.RunResult,
+// maxPlanSummary is the longest summary of a plan step the runner reports, in characters.
+const maxPlanSummary = 2000
+
+// finishReadOnly checks that a review or a plan step only read the repository. A review
+// must give a verdict. A plan step must give a valid plan, which is checked again here: the
+// file came from a session, so the agent CLI may have been bypassed.
+func (r *Runner) finishReadOnly(ctx context.Context, job api.Job, start, head string, report api.RunResult,
 	fin api.FinishRequest, fail func(string, ...any) api.FinishRequest) api.FinishRequest {
 	if head != start {
-		return fail("review made a commit")
+		return fail("%s made a commit", job.Step)
 	}
 	if differs, err := r.worktreeDiffers(ctx, job, start, false); err != nil {
 		return fail("%v", err)
 	} else if differs {
-		return fail("review changed tracked files")
+		return fail("%s changed tracked files", job.Step)
+	}
+	fin.Outcome, fin.HeadSHA = api.OutcomeSucceeded, start
+	if job.Step == stepPlan {
+		if report.Plan == nil {
+			return fail("plan gave no plan")
+		}
+		maxLines := job.MaxChangedLines
+		if maxLines <= 0 {
+			maxLines = defaultMaxChangedLines
+		}
+		if err := report.Plan.Validate(maxLines); err != nil {
+			return fail("plan report is invalid: %v", err)
+		}
+		fin.Result = api.RunResult{Summary: shorten(report.Summary, maxPlanSummary), Plan: report.Plan}
+		return fin
 	}
 	if !validVerdict(report.Verdict) {
 		return fail("review gave no verdict")
 	}
-	fin.Outcome, fin.HeadSHA = api.OutcomeSucceeded, start
 	fin.Result = api.RunResult{Summary: report.Summary, Verdict: report.Verdict, Findings: report.Findings}
 	return fin
 }
