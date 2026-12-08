@@ -330,6 +330,16 @@ Asked for by the owner on 2026-12-07. This is the intake and grill step of stage
 - Open: whether the chat runs as sessions on a device like every other step, and how a chat turn maps to a run with a budget.
 - Dictation into the text fields of the web app exists already. It uses the speech recognition of the browser.
 
+### Managed session configuration
+
+Follows the change that gives sessions a configuration directory of their own. Not built yet.
+
+- Today the directory holds only what Claude Code writes there. Argus puts nothing into it.
+- Later its content comes from the configuration repository: skills, hooks, rules and settings.
+- The runner fetches that content per release of the configuration, the way the pipeline definition is loaded.
+- The app shows the active version per device, so a device on an old version is visible.
+- Open: how the runner replaces the content without touching the login and the history in the same directory.
+
 ### Linked GitHub account
 
 Idea of the owner from 2026-12-07. Last in the backlog, concept only.

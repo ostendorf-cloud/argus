@@ -540,6 +540,9 @@ func TestEnrolDefaults(t *testing.T) {
 }
 
 func TestImplementPushesBranch(t *testing.T) {
+	// The configuration directory of the user is not the one of the session.
+	t.Setenv("CLAUDE_CONFIG_DIR", "/home/someone/.claude")
+	t.Setenv(ClaudeConfigDirEnv, "")
 	e := newEnv(t, "commit")
 	base := e.remoteHead("main")
 	fin := e.runJob(e.job(stepImplement))
@@ -577,9 +580,22 @@ func TestImplementPushesBranch(t *testing.T) {
 	args := e.read(filepath.Join(e.fakeDir, "args"))
 	repos, keyPath, configPath := filepath.Join(e.state, "repos"), filepath.Join(e.state, keyFile), filepath.Join(e.state, configFile)
 	signingPath := filepath.Join(e.state, signingKeyFile)
-	wantSettings := `{"permissions":{"deny":["Bash(git push *)","Read(/` + repos + `/**)","Read(/` + keyPath + `)","Read(/` + configPath + `)","Read(/` + signingPath + `)"]},` +
+	// The credential file of the session directory is denied for reading and writing, under
+	// the path as given and, where it differs, with its symlinks resolved (macOS temporary
+	// directories are links).
+	claudeDir := filepath.Join(e.state, "claude")
+	dirs := []string{claudeDir}
+	if resolved, err := filepath.EvalSymlinks(claudeDir); err == nil && resolved != claudeDir {
+		dirs = append(dirs, resolved)
+	}
+	var credDeny, credRead string
+	for _, d := range dirs {
+		credDeny += `,"Read(/` + d + `/.credentials.json)","Edit(/` + d + `/.credentials.json)","Edit(/` + d + `/settings.json)","Edit(/` + d + `/settings.local.json)","Edit(/` + d + `/CLAUDE.md)"`
+		credRead += `,"` + d + `/.credentials.json"`
+	}
+	wantSettings := `{"permissions":{"deny":["Bash(git push *)","Read(/` + repos + `/**)","Read(/` + keyPath + `)","Read(/` + configPath + `)","Read(/` + signingPath + `)"` + credDeny + `]},` +
 		`"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,` +
-		`"filesystem":{"denyRead":["` + repos + `","` + keyPath + `","` + configPath + `","` + signingPath + `"]}}}`
+		`"filesystem":{"denyRead":["` + repos + `","` + keyPath + `","` + configPath + `","` + signingPath + `"` + credRead + `]}}}`
 	for _, want := range []string{"--settings\n" + wantSettings, "--permission-mode\nacceptEdits", "--model\nsonnet"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("session arguments lack %q:\n%s", want, args)
@@ -591,6 +607,14 @@ func TestImplementPushesBranch(t *testing.T) {
 		if !strings.Contains(sessionEnv, want) {
 			t.Fatalf("session environment lacks %q", want)
 		}
+	}
+	// Every session runs with the configuration directory of Argus, mode 0700, and never with
+	// the one of the runner's environment.
+	if !strings.Contains("\n"+sessionEnv, "\nCLAUDE_CONFIG_DIR="+claudeDir+"\n") || strings.Count(sessionEnv, "CLAUDE_CONFIG_DIR=") != 1 || strings.Contains(sessionEnv, "/home/someone") {
+		t.Fatalf("session environment has the wrong CLAUDE_CONFIG_DIR:\n%s", sessionEnv)
+	}
+	if fi, err := os.Stat(claudeDir); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("configuration directory: %v, %v", fi, err)
 	}
 	// The session starts from an allowlist, not from the environment of the runner.
 	for _, leak := range []string{"device-secret", "GH_TOKEN", "SSH_AUTH_SOCK", "ANTHROPIC_", "CLAUDE_CODE_OAUTH_TOKEN", "AWS_", "GIT_LOG"} {

@@ -134,6 +134,79 @@ func TestEnrolCommand(t *testing.T) {
 	}
 }
 
+// The sessions use a configuration directory of their own and need a login there.
+func TestLoginCommandAndHints(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake claude is a shell script")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(api.EnrolResponse{DeviceID: "dev-7"})
+	}))
+	defer srv.Close()
+	home := filepath.Join(t.TempDir(), "argus")
+	t.Setenv("ARGUS_HOME", home)
+	t.Setenv("ARGUS_CLAUDE_CONFIG_DIR", "")
+	t.Setenv("ARGUS_ENROL_TOKEN", "")
+	t.Setenv("HOME", t.TempDir())
+	// The login state of the fake is a file in the configuration directory it is given.
+	bin := t.TempDir()
+	fake := "#!/bin/sh\n" +
+		"case \"$1 $2\" in\n" +
+		"  \"--version \") echo '2.1.332 (Claude Code)' ;;\n" +
+		"  \"auth status\") if [ -f \"$CLAUDE_CONFIG_DIR/logged-in\" ]; then echo '{\"loggedIn\":true}'; else echo '{\"loggedIn\":false}'; exit 1; fi ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+
+	const hint = "argus-runner login"
+	code, stdout, stderr := invoke("argus-runner", "enrol", "--server", srv.URL, "--token", "tok")
+	if code != 0 || !strings.Contains(stdout, hint) {
+		t.Fatalf("enrol without a login: code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	// run names the fix, with and without the checks.
+	code, _, stderr = invoke("argus-runner", "run")
+	if code != 1 || !strings.Contains(stderr, hint) || !strings.Contains(stderr, "claude_login") {
+		t.Fatalf("run without a login: code %d, stderr %q", code, stderr)
+	}
+	if code, _, _ := invoke("argus-runner", "login", "--check"); code != 1 {
+		t.Fatalf("login --check without a login: code %d", code)
+	}
+	// Standard input is a pipe here: no terminal.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close(); _ = w.Close() }()
+	old := os.Stdin
+	os.Stdin = r
+	defer func() { os.Stdin = old }()
+	if code, _, stderr := invoke("argus-runner", "login"); code != 1 || !strings.Contains(stderr, "needs a terminal") {
+		t.Fatalf("login without a terminal: code %d, stderr %q", code, stderr)
+	}
+
+	// With a login there is no hint and the check passes.
+	dir := filepath.Join(home, "claude")
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("configuration directory: %v, %v", fi, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "logged-in"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := invoke("argus-runner", "login", "--check"); code != 0 {
+		t.Fatalf("login --check with a login: code %d", code)
+	}
+	code, stdout, _ = invoke("argus-runner", "enrol", "--server", srv.URL, "--token", "tok", "--force")
+	if code != 0 || strings.Contains(stdout, hint) {
+		t.Fatalf("enrol with a login: code %d, stdout %q", code, stdout)
+	}
+	code, _, stderr = invoke("argus-runner", "run")
+	if strings.Contains(stderr, hint) {
+		t.Fatalf("run with a login: code %d, stderr %q", code, stderr)
+	}
+}
+
 func TestSigningKeyCommand(t *testing.T) {
 	// The key is a file in the state directory. No home directory and no agent take part.
 	state := filepath.Join(t.TempDir(), "argus")

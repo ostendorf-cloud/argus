@@ -26,7 +26,8 @@ const (
 // sessionSettings is passed to every session with --settings. The sandbox decides about
 // shell commands, and a push stays denied: only the runner holds a credential. The caches
 // and the enrolment are denied twice, because sandbox paths bind shell commands and Read
-// rules bind the file tools. A Read rule takes `//` for an absolute path.
+// rules bind the file tools. A Read rule takes `//` for an absolute path. The credential
+// file of the configuration directory is denied for reading and writing.
 func (r *Runner) sessionSettings() string {
 	type filesystem struct {
 		DenyRead []string `json:"denyRead"`
@@ -66,6 +67,23 @@ func (r *Runner) sessionSettings() string {
 			denyRead = append(denyRead, p)
 		}
 	}
+	// The login of the sessions lies in their configuration directory. The CLI reads it
+	// itself, and these rules bind the tools of the session only. A rule names the directory
+	// both as given and with its symlinks resolved. On macOS the login is in the keychain
+	// and no rule here covers that.
+	configDirs := []string{r.configDir}
+	if resolved, err := filepath.EvalSymlinks(r.configDir); err == nil && resolved != r.configDir {
+		configDirs = append(configDirs, resolved)
+	}
+	for _, dir := range configDirs {
+		creds := filepath.Join(dir, credentialsFile)
+		deny = append(deny, rule(creds), "Edit(/"+filepath.ToSlash(creds)+")")
+		denyRead = append(denyRead, creds)
+		// What a session wrote here would load in the next one: settings carry hooks.
+		for _, name := range []string{"settings.json", "settings.local.json", "CLAUDE.md"} {
+			deny = append(deny, "Edit(/"+filepath.ToSlash(filepath.Join(dir, name))+")")
+		}
+	}
 	b, err := json.Marshal(struct {
 		Permissions permissions `json:"permissions"`
 		Sandbox     sandbox     `json:"sandbox"`
@@ -82,19 +100,20 @@ func (r *Runner) sessionSettings() string {
 
 // sessionEnvNames and sessionEnvPrefixes list what a session inherits from the runner.
 // Everything else stays out: agent sockets, tokens and cloud credentials of the device.
-// claude finds its login through HOME, or CLAUDE_CONFIG_DIR, and the keychain of the user.
+// claude finds its login in its configuration directory, which is the directory of Argus
+// and set by sessionEnv, never the one of the runner's own environment.
 // ANTHROPIC_* and CLAUDE_CODE_OAUTH_TOKEN are credentials and are not passed on.
 var (
-	sessionEnvNames    = []string{"HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "CLAUDE_CONFIG_DIR"}
+	sessionEnvNames    = []string{"HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR"}
 	sessionEnvPrefixes = []string{"LC_", "XDG_", "MISE_"}
 )
 
 // sessionBaseEnv is the environment a session starts from.
-func (r *Runner) sessionBaseEnv() []string { return sessionEnv(r.passEnv) }
+func (r *Runner) sessionBaseEnv() []string { return sessionEnv(r.configDir, r.passEnv) }
 
-// sessionEnv filters the environment of the runner down to what a session may see. extra
-// names more variables to keep.
-func sessionEnv(extra []string) []string {
+// sessionEnv filters the environment of the runner down to what a session may see and sets
+// CLAUDE_CONFIG_DIR to configDir. extra names more variables to keep.
+func sessionEnv(configDir string, extra []string) []string {
 	env := []string{}
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
@@ -107,7 +126,7 @@ func sessionEnv(extra []string) []string {
 			env = append(env, kv)
 		}
 	}
-	return env
+	return withConfigDir(env, configDir)
 }
 
 // Options configure a Runner.
@@ -134,6 +153,8 @@ type Runner struct {
 	client *client
 	log    *slog.Logger
 	binDir string
+	// configDir is CLAUDE_CONFIG_DIR of every session.
+	configDir string
 
 	mu          sync.Mutex
 	locks       map[string]*sync.Mutex
@@ -174,11 +195,16 @@ func New(o Options) (*Runner, error) {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
+	configDir, err := ClaudeConfigDir(o.Dir)
+	if err != nil {
+		return nil, err
+	}
 	return &Runner{
 		opts:      o,
 		client:    newClient(o.Config.ServerURL, o.Config.DeviceID, o.Key),
 		log:       o.Logger,
 		binDir:    filepath.Join(o.Dir, "bin"),
+		configDir: configDir,
 		locks:     map[string]*sync.Mutex{},
 		retryBase: 2 * time.Second,
 	}, nil
@@ -190,6 +216,9 @@ func (r *Runner) setup(ctx context.Context) error {
 		return err
 	}
 	if err := os.MkdirAll(r.binDir, 0o755); err != nil {
+		return err
+	}
+	if _, err := EnsureClaudeConfigDir(r.opts.Dir); err != nil {
 		return err
 	}
 	link := filepath.Join(r.binDir, "argus")
