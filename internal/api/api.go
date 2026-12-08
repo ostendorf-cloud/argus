@@ -329,6 +329,29 @@ type RateLimit struct {
 	ResetsAt    *time.Time `json:"resets_at"`
 	// SeenAt is when the server stored the state. Set by the server.
 	SeenAt time.Time `json:"seen_at"`
+
+	// The fields below are set by the server on the way out. A runner does not send them.
+
+	// Model is the model of a model specific window, such as opus, and empty otherwise.
+	Model string `json:"model"`
+	// WindowSeconds is the length of the window, zero when the window is not known.
+	WindowSeconds int64 `json:"window_seconds"`
+	// Verdict is the forecast result: ok, warning, reached or unknown.
+	Verdict string `json:"verdict"`
+	// RunsOutFrom and RunsOutTo are the earliest and the latest time the window is full at the
+	// current pace. Both are null without a forecast or at a pace of zero.
+	RunsOutFrom *time.Time `json:"runs_out_from"`
+	RunsOutTo   *time.Time `json:"runs_out_to"`
+	// LastsUntilReset is true when even the faster estimate reaches the limit after the reset.
+	// It is null without a forecast or without a reset time.
+	LastsUntilReset *bool `json:"lasts_until_reset"`
+	// MayRunOut is true on a warning when only the faster estimate is full before the reset.
+	// RunsOutTo is then the reset time.
+	MayRunOut bool `json:"may_run_out"`
+	// SeenOn is the name of the device that saw the state last.
+	SeenOn string `json:"seen_on"`
+	// Devices are the names of all devices that saw this window with this reset time.
+	Devices []string `json:"devices"`
 }
 
 // Run is one session execution of a step.

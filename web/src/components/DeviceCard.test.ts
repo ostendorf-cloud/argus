@@ -90,14 +90,22 @@ describe('DeviceCard states', () => {
     const resets = '2026-12-15T12:00:00Z'
     const card = mountCard(
       device(
-        { rate_limits: [{ type: 'seven_day', status: 'allowed', utilization: 0.24, resets_at: resets, seen_at: new Date().toISOString() }] },
+        {
+          rate_limits: [
+            {
+              type: 'seven_day', status: 'allowed', utilization: 0.24, resets_at: resets, seen_at: new Date().toISOString(),
+              model: '', window_seconds: 604_800, verdict: 'unknown', runs_out_from: null, runs_out_to: null,
+              lasts_until_reset: null, may_run_out: false, seen_on: 'mac', devices: ['mac'],
+            },
+          ],
+        },
         healthy,
       ),
     )
     const limit = card.find('[data-limit="seven_day"]')
     expect(limit.exists()).toBe(true)
     expect(limit.text()).toContain('Weekly limit')
-    expect(limit.find('[data-test="limit-value"]').text()).toBe('24%')
+    expect(limit.find('[data-test="limit-value"]').text()).toBe('24% used')
     expect(limit.find('[role="meter"]').attributes('aria-valuenow')).toBe('24')
     expect(limit.find('[data-test="limit-status"]').exists()).toBe(false)
     expect(limit.text()).toContain('just now')

@@ -132,7 +132,9 @@ func (p *progress) onEvent(ev session.Event) {
 	case session.EventResult:
 		p.totals = *ev.Totals
 	case session.EventRateLimit:
-		p.limits = mergeLimits(p.limits, *ev.RateLimit)
+		for _, l := range ev.Limits() {
+			p.limits = mergeLimits(p.limits, l)
+		}
 	}
 }
 

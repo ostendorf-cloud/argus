@@ -16,6 +16,7 @@ import type {
   PlanRejection,
   PushKey,
   PushSubscriptionBody,
+  RateLimit,
   Repository,
   RepositoryPatch,
   Settings,
@@ -174,6 +175,7 @@ export const api = {
   decisions: (q = '') => list<Decision>(`${v1}/decisions?q=${encodeURIComponent(q)}`),
 
   devices: () => list<Device>(`${v1}/devices`),
+  limits: () => list<RateLimit>(`${v1}/limits`),
   patchDevice: (deviceId: string, body: DevicePatch) =>
     request<Device>('PATCH', `${v1}/devices/${id(deviceId)}`, body),
   revokeDevice: (deviceId: string) =>
