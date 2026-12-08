@@ -127,13 +127,17 @@ func (c *Client) listInstallationRepos(ctx context.Context) ([]RepoInfo, error) 
 			return nil, err
 		}
 		var list []struct {
-			ID int64 `json:"id"`
+			ID          int64   `json:"id"`
+			SuspendedAt *string `json:"suspended_at"`
 		}
 		if err := json.Unmarshal(raw, &list); err != nil {
 			return nil, fmt.Errorf("github: GET /app/installations: decode response: %w", err)
 		}
 		for _, x := range list {
-			ids = append(ids, x.ID)
+			// A suspended installation has no usable token. The others still count.
+			if x.SuspendedAt == nil {
+				ids = append(ids, x.ID)
+			}
 		}
 		if len(list) < perPage {
 			break
@@ -164,6 +168,10 @@ func (c *Client) installationRepos(ctx context.Context, id int64) ([]RepoInfo, e
 	path := fmt.Sprintf("/app/installations/%d/access_tokens", id)
 	raw, err := c.send(ctx, http.MethodPost, path, jwt, acceptJSON, nil, jsonLimit)
 	if err != nil {
+		if s := statusOf(err); s == http.StatusForbidden || s == http.StatusNotFound {
+			// The installation is suspended or gone since the listing. Skip it.
+			return nil, nil
+		}
 		return nil, err
 	}
 	var tok struct {

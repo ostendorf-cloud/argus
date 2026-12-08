@@ -144,6 +144,68 @@ func TestListRepositoriesAppMode(t *testing.T) {
 	}
 }
 
+// serveHealthyInstallation lets installation 99 list one repository.
+func serveHealthyInstallation(t *testing.T, f *fakeApp) {
+	t.Helper()
+	f.mux.HandleFunc("GET /installation/repositories", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_installation_") {
+			t.Errorf("installation repositories with Authorization %q", r.Header.Get("Authorization"))
+		}
+		writeJSON(t, w, 200, map[string]any{"total_count": 1, "repositories": []map[string]any{
+			{"full_name": "acme/app", "default_branch": "main"},
+		}})
+	})
+}
+
+func TestListRepositoriesSkipsSuspendedInstallation(t *testing.T) {
+	key, pkcs1, _ := testKey(t)
+	f, c := newFakeApp(t, pkcs1, key)
+	serveHealthyInstallation(t, f)
+	f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, 200, []map[string]any{
+			{"id": 100, "suspended_at": "2026-01-02T03:04:05Z"},
+			{"id": 99, "suspended_at": nil},
+		})
+	})
+	f.mux.HandleFunc("POST /app/installations/100/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		t.Error("a token was requested for the suspended installation")
+		w.WriteHeader(500)
+	})
+	list, err := c.ListRepositories(context.Background())
+	if err != nil {
+		t.Fatalf("ListRepositories: %v", err)
+	}
+	if len(list.Repositories) != 1 || list.Repositories[0].FullName != "acme/app" {
+		t.Errorf("repositories = %+v", list.Repositories)
+	}
+}
+
+func TestListRepositoriesTokenCallStatus(t *testing.T) {
+	for status, skipped := range map[int]bool{403: true, 404: true, 401: false, 500: false} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			key, pkcs1, _ := testKey(t)
+			f, c := newFakeApp(t, pkcs1, key)
+			serveHealthyInstallation(t, f)
+			f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(t, w, 200, []map[string]any{{"id": 100}, {"id": 99}})
+			})
+			f.mux.HandleFunc("POST /app/installations/100/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(t, w, status, map[string]any{"message": "no token for you"})
+			})
+			list, err := c.ListRepositories(context.Background())
+			if skipped {
+				if err != nil || len(list.Repositories) != 1 {
+					t.Errorf("list = %+v, error = %v, want the healthy installation only", list, err)
+				}
+				return
+			}
+			if err == nil {
+				t.Errorf("status %d did not fail the list", status)
+			}
+		})
+	}
+}
+
 func TestListRepositoriesAppModeError(t *testing.T) {
 	key, pkcs1, _ := testKey(t)
 	f, c := newFakeApp(t, pkcs1, key)
