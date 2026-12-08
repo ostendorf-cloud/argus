@@ -110,7 +110,7 @@ function onCreated(): void {
               class="right num nowrap"
               :title="tn('count.tokens', totalTokens(item.usage))"
             >
-              {{ formatCost(item.usage.estimated_cost_usd) }}
+              {{ formatCost(item.usage) }}
             </td>
             <td :data-label="t('work.colPullRequest')" class="nowrap">
               <a v-if="item.pr_url" :href="item.pr_url" target="_blank" rel="noopener noreferrer"

@@ -460,7 +460,7 @@ func TestRunLeaseHeartbeatAndFinish(t *testing.T) {
 		t.Fatalf("devices = %+v", devs)
 	}
 
-	usage := Usage{InputTokens: 10, OutputTokens: 20, CacheReadTokens: 30, CacheCreationTokens: 40, EstimatedCostUSD: 1.234567, WallSeconds: 12.5}
+	usage := Usage{InputTokens: 10, OutputTokens: 20, CacheReadTokens: 30, CacheCreationTokens: 40, EstimatedCostUSD: 1.234567, WallSeconds: 12.5, CostKind: CostEstimated}
 	if err := s.FinishRun(ctx, run.ID, RunSucceeded, usage); err != nil {
 		t.Fatal(err)
 	}

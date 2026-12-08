@@ -52,6 +52,8 @@ function usage(input: number, output: number, cacheRead: number, cacheCreation: 
     cache_creation_tokens: cacheCreation,
     estimated_cost_usd: Math.round(cost * 10000) / 10000,
     wall_seconds: wall,
+    // A run that is still going has only an estimate. A finished one has the figure of the session.
+    cost_kind: wall === 0 && input > 0 ? 'estimated' : 'reported',
   }
 }
 
@@ -63,6 +65,7 @@ function addUsage(a: Usage, b: Usage): Usage {
     cache_creation_tokens: a.cache_creation_tokens + b.cache_creation_tokens,
     estimated_cost_usd: Math.round((a.estimated_cost_usd + b.estimated_cost_usd) * 10000) / 10000,
     wall_seconds: a.wall_seconds + b.wall_seconds,
+    cost_kind: a.cost_kind === b.cost_kind ? a.cost_kind : 'estimated',
   }
 }
 
@@ -179,6 +182,9 @@ const devices: Device[] = [
       // A made up key in the OpenSSH one line form. It belongs to nothing.
       signing_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockMockMockMockMockMockMockMockMockMockMock1 argus-runner@studio',
     },
+    rate_limits: [
+      { type: 'seven_day', status: 'allowed_warning', utilization: 0.82, resets_at: new Date(now + 3 * DAY).toISOString(), seen_at: ago(5 * MINUTE) },
+    ],
   },
   {
     // A required check failed, an optional one is absent, and one id is newer than the app.
@@ -197,15 +203,18 @@ const devices: Device[] = [
       ],
       signing_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockMockMockMockMockMockMockMockMockMockMock2 argus-runner@mini-office',
     },
+    rate_limits: [],
   },
   {
     // An older runner: it sends versions only, no checks.
     id: 'dev_nuc', name: 'nuc-basement', slots: 2, busy: 0, online: false, revoked: false, last_seen_at: ago(7 * HOUR), created_at: ago(12 * DAY),
     inventory: { os: 'linux', arch: 'amd64', cpu_cores: 8, runner_version: '0.1.0', claude_version: '2.1.330', git_version: '2.47.1', mise_version: '' },
+    rate_limits: [],
   },
   {
     id: 'dev_old', name: 'old-laptop', slots: 1, busy: 0, online: false, revoked: true, last_seen_at: ago(11 * DAY), created_at: ago(19 * DAY),
     inventory: { os: 'darwin', arch: 'amd64', cpu_cores: 4, runner_version: '0.0.9', claude_version: '', git_version: '2.39.5', mise_version: '2026.11.2' },
+    rate_limits: [],
   },
 ]
 

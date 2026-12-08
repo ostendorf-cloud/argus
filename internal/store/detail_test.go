@@ -147,7 +147,7 @@ func TestWorkItemInfoPlanFieldsAndUsage(t *testing.T) {
 	}
 	if item.Body != "# Plan" || len(item.GeneratedPaths) != 1 || item.RepositoryName != "ostendorf-cloud/argus" ||
 		item.Phase != core.PhaseReady || item.Next != core.StepImplement || item.Limits != core.DefaultLimits() ||
-		item.Branch != "" || item.PRNumber != 0 || item.CIWaitSince != nil || item.Usage != (Usage{}) {
+		item.Branch != "" || item.PRNumber != 0 || item.CIWaitSince != nil || item.Usage != (Usage{CostKind: CostReported}) {
 		t.Fatalf("new item = %+v", item)
 	}
 
@@ -169,8 +169,8 @@ func TestWorkItemInfoPlanFieldsAndUsage(t *testing.T) {
 
 	// Two runs of the item add up. A run of another item does not count.
 	for i, u := range []Usage{
-		{InputTokens: 1, OutputTokens: 2, CacheReadTokens: 3, CacheCreationTokens: 4, EstimatedCostUSD: 0.5, WallSeconds: 10},
-		{InputTokens: 10, OutputTokens: 20, CacheReadTokens: 30, CacheCreationTokens: 40, EstimatedCostUSD: 1.25, WallSeconds: 5},
+		{InputTokens: 1, OutputTokens: 2, CacheReadTokens: 3, CacheCreationTokens: 4, EstimatedCostUSD: 0.5, WallSeconds: 10, CostKind: CostReported},
+		{InputTokens: 10, OutputTokens: 20, CacheReadTokens: 30, CacheCreationTokens: 40, EstimatedCostUSD: 1.25, WallSeconds: 5, CostKind: CostUnknown},
 	} {
 		run, err := s.CreateRun(ctx, item.ID, core.StepImplement, device, "", time.Minute)
 		if err != nil {
@@ -189,7 +189,9 @@ func TestWorkItemInfoPlanFieldsAndUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Usage{InputTokens: 11, OutputTokens: 22, CacheReadTokens: 33, CacheCreationTokens: 44, EstimatedCostUSD: 1.75, WallSeconds: 15}
+	want := Usage{InputTokens: 11, OutputTokens: 22, CacheReadTokens: 33, CacheCreationTokens: 44, EstimatedCostUSD: 1.75, WallSeconds: 15,
+		// One run is reported and one unknown, so the sum is only an estimate.
+		CostKind: CostEstimated}
 	if got.Branch != "argus/abc" || got.PRNumber != 7 || got.Feedback != "fix the test" || got.ReviewNotes != "CI is green" ||
 		got.CIWaitSince == nil || !got.CIWaitSince.Equal(since) || got.Usage != want {
 		t.Fatalf("item = %+v", got)
@@ -227,7 +229,7 @@ func TestRunInfoProgressOutcomeAndCancel(t *testing.T) {
 	if err := s.SetRunModel(ctx, run.ID, "model-a"); err != nil {
 		t.Fatal(err)
 	}
-	progress := Usage{InputTokens: 5, OutputTokens: 6, EstimatedCostUSD: 0.25, WallSeconds: 3}
+	progress := Usage{InputTokens: 5, OutputTokens: 6, EstimatedCostUSD: 0.25, WallSeconds: 3, CostKind: CostEstimated}
 	cancel, err := s.RecordProgress(ctx, run.ID, progress, 1200)
 	if err != nil || cancel {
 		t.Fatalf("progress: cancel = %v, err = %v", cancel, err)
@@ -247,7 +249,7 @@ func TestRunInfoProgressOutcomeAndCancel(t *testing.T) {
 		t.Fatalf("run info = %+v", info)
 	}
 
-	final := Usage{InputTokens: 50, OutputTokens: 60, EstimatedCostUSD: 2.5, WallSeconds: 30}
+	final := Usage{InputTokens: 50, OutputTokens: 60, EstimatedCostUSD: 2.5, WallSeconds: 30, CostKind: CostReported}
 	result := []byte(`{"summary": "fine", "verdict": "approve"}`)
 	if err := s.FinishRunWith(ctx, run.ID, RunSucceeded, RunOutcome{Usage: final, SessionID: "sess-9",
 		ContextTokens: 2000, Result: result, Error: "note"}); err != nil {
@@ -303,6 +305,80 @@ func TestRunInfoProgressOutcomeAndCancel(t *testing.T) {
 	}
 	if rows, _ = s.UsageSince(ctx, time.Now().Add(time.Hour)); len(rows) != 0 {
 		t.Fatalf("usage in the future = %+v", rows)
+	}
+}
+
+func TestCostKindIsNormalisedAndStored(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	_, device, w := fixture(t, s)
+	run, err := s.CreateRun(ctx, w.ID, core.StepImplement, device, "", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := s.GetRunInfo(ctx, run.ID); info.Usage.CostKind != CostUnknown {
+		t.Fatalf("a new run has cost kind %q, want unknown", info.Usage.CostKind)
+	}
+	if _, err := s.RecordProgress(ctx, run.ID, Usage{CostKind: "bogus"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := s.GetRunInfo(ctx, run.ID); info.Usage.CostKind != CostUnknown {
+		t.Fatalf("a bogus kind is stored as %q", info.Usage.CostKind)
+	}
+	if err := s.FinishRunWith(ctx, run.ID, RunSucceeded, RunOutcome{Usage: Usage{CostKind: CostEstimated, EstimatedCostUSD: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := s.GetRunInfo(ctx, run.ID); info.Usage.CostKind != CostEstimated {
+		t.Fatalf("finished run has cost kind %q", info.Usage.CostKind)
+	}
+	// An item without runs sums to zero, which is exact.
+	empty, err := s.CreateWorkItem(ctx, core.WorkItem{RepositoryID: w.RepositoryID, Title: "none", Phase: core.PhaseReady})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := s.GetWorkItemInfo(ctx, empty.ID); info.Usage.CostKind != CostReported {
+		t.Fatalf("empty sum has kind %q", info.Usage.CostKind)
+	}
+}
+
+func TestRateLimitsOfADevice(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	_, device, _ := fixture(t, s)
+	info, err := s.GetDeviceInfo(ctx, device)
+	if err != nil || len(info.RateLimits) != 0 {
+		t.Fatalf("new device: %+v, %v", info.RateLimits, err)
+	}
+	resets := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	util := 0.24
+	if err := s.RecordRateLimits(ctx, device, []RateLimit{
+		{Type: "seven_day", Status: "allowed", Utilization: &util, ResetsAt: &resets},
+		{Type: "five_hour", Status: "allowed"},
+		{Type: ""},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A later report replaces its window and keeps the others.
+	util2 := 0.5
+	if err := s.RecordRateLimits(ctx, device, []RateLimit{{Type: "seven_day", Status: "allowed_warning", Utilization: &util2}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordRateLimits(ctx, device, nil); err != nil {
+		t.Fatal(err)
+	}
+	info, err = s.GetDeviceInfo(ctx, device)
+	if err != nil || len(info.RateLimits) != 2 {
+		t.Fatalf("limits = %+v, %v", info.RateLimits, err)
+	}
+	five, seven := info.RateLimits[0], info.RateLimits[1]
+	if five.Type != "five_hour" || five.Utilization != nil || five.ResetsAt != nil || five.SeenAt.IsZero() {
+		t.Fatalf("five_hour = %+v", five)
+	}
+	if seven.Type != "seven_day" || seven.Status != "allowed_warning" || seven.Utilization == nil || *seven.Utilization != 0.5 || seven.ResetsAt != nil {
+		t.Fatalf("seven_day = %+v", seven)
+	}
+	if err := s.RecordRateLimits(ctx, "missing", []RateLimit{{Type: "seven_day"}}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown device: %v", err)
 	}
 }
 

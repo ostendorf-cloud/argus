@@ -93,6 +93,13 @@ export type Phase =
 
 export type StepName = 'implement' | 'precheck' | 'review' | 'rework' | 'merge'
 
+/**
+ * Where a cost comes from. reported is the figure of the session, estimated is computed from
+ * the tokens (or a sum that misses a part), unknown means no figure exists: the amount is 0
+ * and must not be shown as a price.
+ */
+export type CostKind = 'reported' | 'estimated' | 'unknown'
+
 export interface Usage {
   input_tokens: number
   output_tokens: number
@@ -100,6 +107,20 @@ export interface Usage {
   cache_creation_tokens: number
   estimated_cost_usd: number
   wall_seconds: number
+  cost_kind: CostKind
+}
+
+/** The last state of one subscription limit window a device saw. */
+export interface RateLimit {
+  /** The window, such as five_hour or seven_day. */
+  type: string
+  /** allowed, allowed_warning or rejected. */
+  status: string
+  /** Used share as a fraction of 1, null when unknown. */
+  utilization: number | null
+  resets_at: string | null
+  /** When the server stored the state. */
+  seen_at: string
 }
 
 export interface WorkItem {
@@ -244,6 +265,7 @@ export interface Device {
   last_seen_at: string | null
   inventory: Inventory
   created_at: string
+  rate_limits: RateLimit[]
 }
 
 export interface DevicePatch {

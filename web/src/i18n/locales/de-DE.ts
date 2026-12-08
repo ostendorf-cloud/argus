@@ -40,6 +40,21 @@ export default {
     'state.off': 'Aus',
     'error.prefix': 'Fehler:',
     'cost.estimate': 'ca. {amount}',
+    'cost.unknown': 'unbekannt',
+    'cost.noteEstimated': 'Kosten geschätzt',
+    'cost.noteUnknown': 'Kosten unbekannt',
+
+    // Limits des Abos
+    'limit.sevenDay': 'Wochenlimit',
+    'limit.allowed': 'Im Limit',
+    'limit.warning': 'Nah am Limit',
+    'limit.rejected': 'Limit erreicht',
+    'limit.noValue': 'kein Wert',
+    'limit.resets': 'Neuer Zeitraum ab {when}',
+    'limit.seen': 'gesehen {when}',
+    'limit.heading': 'Limits des Abos',
+    'limit.none': 'Noch kein Limit gesehen. Ein Gerät meldet es, während eine Sitzung läuft.',
+    'limit.note': 'So, wie die letzte Sitzung jedes Geräts es sah. Geräte desselben Kontos zeigen dieselben Limits.',
     'time.never': 'nie',
     'time.justNow': 'gerade eben',
 

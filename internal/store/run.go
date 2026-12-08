@@ -33,7 +33,17 @@ func (r RunStatus) Finished() bool {
 	return false
 }
 
-// Usage is what one run consumed. The cost is an estimate, not an invoice.
+// Cost kinds. They say where the cost of a run comes from.
+const (
+	CostReported  = "reported"
+	CostEstimated = "estimated"
+	CostUnknown   = "unknown"
+)
+
+// Usage is what one run consumed. The cost is not an invoice. CostKind says whether it is
+// reported by the session, estimated from the tokens or unknown, in which case it is zero.
+// For a sum over runs it is the weakest kind: unknown only when no run has a cost, estimated
+// when a figure is missing or estimated, reported when all are reported.
 type Usage struct {
 	InputTokens         int64
 	OutputTokens        int64
@@ -41,6 +51,30 @@ type Usage struct {
 	CacheCreationTokens int64
 	EstimatedCostUSD    float64
 	WallSeconds         float64
+	CostKind            string
+}
+
+// NormalCostKind maps a value from outside to a known kind. An empty or odd value is unknown.
+func NormalCostKind(k string) string {
+	switch k {
+	case CostReported, CostEstimated:
+		return k
+	}
+	return CostUnknown
+}
+
+// CombineCostKinds merges the kinds of two sums. The empty string is the kind of an empty sum
+// and does not change the other one.
+func CombineCostKinds(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	case a == b:
+		return a
+	}
+	return CostEstimated
 }
 
 // Run is one session execution of a step on a device.
@@ -60,13 +94,13 @@ type Run struct {
 
 const runColumns = `id, work_item_id, step_type, device_id, session_id, status, lease_expires_at,
 	heartbeat_at, started_at, finished_at, input_tokens, output_tokens, cache_read_tokens,
-	cache_creation_tokens, estimated_cost_usd::float8, wall_seconds`
+	cache_creation_tokens, estimated_cost_usd::float8, wall_seconds, cost_kind`
 
 // runDest returns the scan targets in the order of runColumns.
 func runDest(r *Run, step, status *string) []any {
 	return []any{&r.ID, &r.WorkItemID, step, &r.DeviceID, &r.SessionID, status, &r.LeaseExpiresAt,
 		&r.HeartbeatAt, &r.StartedAt, &r.FinishedAt, &r.Usage.InputTokens, &r.Usage.OutputTokens,
-		&r.Usage.CacheReadTokens, &r.Usage.CacheCreationTokens, &r.Usage.EstimatedCostUSD, &r.Usage.WallSeconds}
+		&r.Usage.CacheReadTokens, &r.Usage.CacheCreationTokens, &r.Usage.EstimatedCostUSD, &r.Usage.WallSeconds, &r.Usage.CostKind}
 }
 
 // runFix converts what runDest scanned.
@@ -181,10 +215,11 @@ func (s *Store) FinishRun(ctx context.Context, runID string, status RunStatus, u
 	}
 	tag, err := s.pool.Exec(ctx, `UPDATE run SET status = $3, finished_at = clock_timestamp(),
 			input_tokens = $4, output_tokens = $5, cache_read_tokens = $6, cache_creation_tokens = $7,
-			estimated_cost_usd = $8::float8, wall_seconds = $9
+			estimated_cost_usd = $8::float8, wall_seconds = $9, cost_kind = $10
 		WHERE id = $1 AND workspace_id = $2 AND status = 'running'`,
 		runID, s.workspaceID, string(status),
-		u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheCreationTokens, u.EstimatedCostUSD, u.WallSeconds)
+		u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheCreationTokens, u.EstimatedCostUSD, u.WallSeconds,
+		NormalCostKind(u.CostKind))
 	if err != nil {
 		return fmt.Errorf("finish run %s: %w", runID, err)
 	}

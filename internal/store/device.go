@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -84,21 +86,75 @@ type DeviceInfo struct {
 	// Inventory is the JSON the runner reported.
 	Inventory []byte
 	CreatedAt time.Time
+	// RateLimits is the last state of each subscription limit window the device reported,
+	// ordered by window name.
+	RateLimits []RateLimit
+}
+
+// RateLimit is the state of one subscription limit window, as a runner reported it.
+type RateLimit struct {
+	// Type is the window, such as "seven_day".
+	Type   string `json:"-"`
+	Status string `json:"status"`
+	// Utilization is nil when the stream gave none.
+	Utilization *float64   `json:"utilization"`
+	ResetsAt    *time.Time `json:"resets_at"`
+	// SeenAt is when the server stored the state.
+	SeenAt time.Time `json:"seen_at"`
 }
 
 const deviceInfoSelect = `SELECT d.id, d.name, d.public_key, d.slots,
 		(SELECT count(*) FROM run r WHERE r.device_id = d.id AND r.status = 'running'),
 		COALESCE(d.last_seen_at >= clock_timestamp() - make_interval(secs => $2::float8), false),
-		d.revoked, d.last_seen_at, d.inventory, d.created_at
+		d.revoked, d.last_seen_at, d.inventory, d.created_at, d.rate_limits
 	FROM device d WHERE d.workspace_id = $1`
 
 func scanDeviceInfo(row pgx.Row) (DeviceInfo, error) {
 	var d DeviceInfo
+	var limits []byte
 	err := row.Scan(&d.ID, &d.Name, &d.PublicKey, &d.Slots, &d.Busy, &d.Online, &d.Revoked,
-		&d.LastSeenAt, &d.Inventory, &d.CreatedAt)
+		&d.LastSeenAt, &d.Inventory, &d.CreatedAt, &limits)
 	d.LastSeenAt = utcPtr(d.LastSeenAt)
 	d.CreatedAt = d.CreatedAt.UTC()
+	d.RateLimits = decodeRateLimits(limits)
 	return d, err
+}
+
+// decodeRateLimits reads the stored object. Anything unreadable gives no limits.
+func decodeRateLimits(raw []byte) []RateLimit {
+	var m map[string]RateLimit
+	if json.Unmarshal(raw, &m) != nil {
+		return nil
+	}
+	out := make([]RateLimit, 0, len(m))
+	for k, v := range m {
+		v.Type = k
+		v.SeenAt = v.SeenAt.UTC()
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Type < out[j].Type })
+	return out
+}
+
+// RecordRateLimits stores the latest state of the given limit windows of a device. Windows
+// it does not name keep their state.
+func (s *Store) RecordRateLimits(ctx context.Context, id string, limits []RateLimit) error {
+	if len(limits) == 0 {
+		return nil
+	}
+	m := make(map[string]RateLimit, len(limits))
+	for _, l := range limits {
+		if l.Type == "" {
+			continue
+		}
+		l.SeenAt = time.Now().UTC()
+		m[l.Type] = l
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return fmt.Errorf("record rate limits of device %s: %w", id, err)
+	}
+	return s.deviceUpdate(ctx, id, `rate_limits = rate_limits || $3::jsonb`, string(raw))
 }
 
 // GetDeviceInfo loads one device.
