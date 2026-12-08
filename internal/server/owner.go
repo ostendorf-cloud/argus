@@ -259,11 +259,24 @@ func (s *Server) putOwnerLocale(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "owner_locale: "+err.Error())
 		return
 	}
+	if req.OnlyIfUnset {
+		if _, err := s.store.SetOwnerLocaleIfUnset(r.Context(), req.OwnerLocale); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		stored, err := s.store.OwnerLocale(r.Context())
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, api.OwnerLocale{OwnerLocale: stored})
+		return
+	}
 	if err := s.store.SetOwnerLocale(r.Context(), req.OwnerLocale); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, req)
+	writeJSON(w, http.StatusOK, api.OwnerLocale{OwnerLocale: req.OwnerLocale})
 }
 
 func (s *Server) stepSettingsResponse(w http.ResponseWriter, r *http.Request) {

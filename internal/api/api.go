@@ -133,6 +133,9 @@ type Settings struct {
 // OwnerLocale is the body of PUT /settings/owner-locale and its answer.
 type OwnerLocale struct {
 	OwnerLocale string `json:"owner_locale"`
+	// OnlyIfUnset makes the server write only when no language is stored yet. The answer then
+	// holds the language that stands, which may differ from the one sent.
+	OnlyIfUnset bool `json:"only_if_unset,omitempty"`
 }
 
 // StepSetting is the model and the reasoning effort of one step that runs a session.

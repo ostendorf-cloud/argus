@@ -204,6 +204,18 @@ func (s *Store) SetOwnerLocale(ctx context.Context, tag string) error {
 	return nil
 }
 
+// SetOwnerLocaleIfUnset stores the language only when none is stored yet, in one statement.
+// It reports whether it wrote. A stored value is never overwritten.
+func (s *Store) SetOwnerLocaleIfUnset(ctx context.Context, tag string) (bool, error) {
+	res, err := s.pool.Exec(ctx, `INSERT INTO settings (workspace_id, owner_locale) VALUES ($1, $2)
+		ON CONFLICT (workspace_id) DO UPDATE SET owner_locale = EXCLUDED.owner_locale, updated_at = now()
+		WHERE settings.owner_locale = ''`, s.workspaceID, tag)
+	if err != nil {
+		return false, fmt.Errorf("set owner locale if unset: %w", err)
+	}
+	return res.RowsAffected() > 0, nil
+}
+
 // SetRepositoryPause switches the pause of one repository.
 func (s *Store) SetRepositoryPause(ctx context.Context, repositoryID string, paused bool) error {
 	tag, err := s.pool.Exec(ctx, `UPDATE repository SET paused = $3

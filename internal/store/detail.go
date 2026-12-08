@@ -37,6 +37,9 @@ type WorkItemInfo struct {
 	// Summary is the summary of the slice in the language of the owner, empty for an item
 	// without one. It never goes to GitHub.
 	Summary string
+	// ChangeTitle is the English title of the slice, empty for an item that never had a plan.
+	// Everything written to GitHub uses GitHubTitle, never the title of the owner.
+	ChangeTitle string
 	// BranchCreated is true when the push of a run created Branch at GitHub. Only then does
 	// the cleanup of a cancel delete it.
 	BranchCreated bool
@@ -58,10 +61,19 @@ type WorkItemInfo struct {
 	CleanupFailed bool
 }
 
+// GitHubTitle is the title for texts that go to GitHub: the English title of the slice, else
+// the title of the owner for an item that never had a plan.
+func (i WorkItemInfo) GitHubTitle() string {
+	if i.ChangeTitle != "" {
+		return i.ChangeTitle
+	}
+	return i.Title
+}
+
 // The lateral joins expose only columns with new names, so workItemColumns stays unambiguous.
 const workItemInfoSelect = `SELECT ` + workItemColumns + `,
 		body, generated_paths, branch, pr_number, feedback, review_notes, ci_wait_since,
-		commit_type, branch_slug, branch_created, summary,
+		commit_type, branch_slug, branch_created, summary, change_title,
 		rn.repository_name, u.in_tokens, u.out_tokens, u.read_tokens, u.creation_tokens, u.cost, u.wall,
 		u.cost_kind, ch.children_total, ch.children_done, delete_requested,
 			(cleanup_state IN ('pending', 'verify')), (cleanup_state = 'failed')
@@ -88,7 +100,7 @@ func scanWorkItemInfo(row pgx.Row) (WorkItemInfo, error) {
 	var i WorkItemInfo
 	err := row.Scan(append(x.dest(),
 		&i.Body, &i.GeneratedPaths, &i.Branch, &i.PRNumber, &i.Feedback, &i.ReviewNotes, &i.CIWaitSince,
-		&i.CommitType, &i.BranchSlug, &i.BranchCreated, &i.Summary, &i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
+		&i.CommitType, &i.BranchSlug, &i.BranchCreated, &i.Summary, &i.ChangeTitle, &i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
 		&i.Usage.CacheCreationTokens, &i.Usage.EstimatedCostUSD, &i.Usage.WallSeconds, &i.Usage.CostKind,
 		&i.ChildrenTotal, &i.ChildrenDone, &i.DeleteRequested, &i.CleanupPending, &i.CleanupFailed)...)
 	i.WorkItem = x.item()

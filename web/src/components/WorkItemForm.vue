@@ -159,6 +159,8 @@ async function submit(): Promise<void> {
     <div class="field">
       <label for="wi-title">{{ t('workForm.title') }}</label>
       <input id="wi-title" v-model="form.title" type="text" required :disabled="busy" />
+      <!-- A ready slice has no plan, so this title goes to GitHub as it is. -->
+      <span v-if="form.readySlice" class="hint" data-test="title-github-hint">{{ t('workForm.titleGithubHint') }}</span>
     </div>
 
     <div class="field">

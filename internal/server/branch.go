@@ -81,7 +81,7 @@ func (s *Server) pickBranch(ctx context.Context, item store.WorkItemInfo, repo s
 	slug := item.BranchSlug
 	if slug == "" {
 		// An item made before the naming rule has no slug. The title gives one.
-		slug = commitrules.Slugify(item.Title)
+		slug = commitrules.Slugify(item.GitHubTitle())
 	}
 	if !commitrules.ValidSlug(slug) {
 		return "", fmt.Errorf("the work item has no usable branch slug (%q) and its title gives none", slug)

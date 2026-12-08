@@ -11,6 +11,7 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/commitrules"
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
+	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
 func TestValidGitIdentity(t *testing.T) {
@@ -166,6 +167,42 @@ func TestPullRequestBodyIsBoundedAtSentenceEnds(t *testing.T) {
 	}
 }
 
+func TestPullRequestBodyNeverCutsInsideACodeFence(t *testing.T) {
+	// A cut by the line bound inside a fence drops the fence, or the criteria below would render as code.
+	body := "Change the parser.\n\n```go\nx := 1\ny := 2\nz := 3\nw := 4\nv := 5\nu := 6\n```\n\nDone.\n\n## Acceptance criteria\n\n- It works."
+	got := prBody(body, "T")
+	if strings.Count(got, "```")%2 != 0 || strings.Contains(got, "x := 1") {
+		t.Errorf("open fence in %q", got)
+	}
+	if !strings.HasPrefix(got, "Change the parser.") || !strings.HasSuffix(got, "- It works.") {
+		t.Errorf("body = %q", got)
+	}
+	// The same for a cut by the character bound.
+	body = "Intro sentence.\n\n```\n" + strings.Repeat("code line\n", 80) + "```\n"
+	if got = prBody(body, "T"); strings.Count(got, "```")%2 != 0 || got != "Intro sentence." {
+		t.Errorf("character cut = %q", got)
+	}
+	// A closed fence inside the bound stays.
+	if got = prBody("Intro.\n\n```\nx\n```\n\nEnd.", "T"); got != "Intro.\n\n```\nx\n```\n\nEnd." {
+		t.Errorf("closed fence = %q", got)
+	}
+}
+
+func TestPullRequestBodyDoesNotEndAtAListNumber(t *testing.T) {
+	// Cut by lines after "3.": the number is no sentence end, so the cut falls on the sentence before.
+	body := "The change does two things.\n1. First thing\n2. Second thing\n3. Third thing\n4. Fourth thing\n5. Fifth\n6. Sixth\n7. Seventh\n8. Eighth\n9. Ninth"
+	got := prBody(body, "T")
+	if strings.HasSuffix(got, "3.") || strings.HasSuffix(got, "8.") {
+		t.Errorf("cut at a list number: %q", got)
+	}
+	if i := lastSentenceEnd("Intro. 3. item", true); i != len("Intro.") {
+		t.Errorf("sentence end = %d", i)
+	}
+	if i := lastSentenceEnd("v1.2 and 12. text", true); i != 0 {
+		t.Errorf("sentence end = %d, want none", i)
+	}
+}
+
 func TestPullRequestBodyShowsFiveCriteria(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("Make Add return a named sum.\n\n## Acceptance criteria\n\n")
@@ -228,6 +265,18 @@ func TestNothingTheServerWritesNamesTheTool(t *testing.T) {
 				t.Errorf("text for the owner reached a text for GitHub: %q", text)
 			}
 		}
+	}
+	// A planned item writes the English title of its slice, not the title of the owner. An item
+	// that never had a plan has only the title of the owner.
+	planned := store.WorkItemInfo{ChangeTitle: "Add the named sum"}
+	planned.Title = "Füge die benannte Summe hinzu"
+	if got := prTitle("feat", planned.GitHubTitle()); got != "feat: add the named sum" {
+		t.Errorf("title of a planned item = %q", got)
+	}
+	unplanned := store.WorkItemInfo{}
+	unplanned.Title = "Add the sum"
+	if got := unplanned.GitHubTitle(); got != "Add the sum" {
+		t.Errorf("title of an unplanned item = %q", got)
 	}
 	// The generators never add the id of a work item.
 	const id = "0d3f6c2a-9a2b-4c1e-8f40-5b7c1a2e9d10"

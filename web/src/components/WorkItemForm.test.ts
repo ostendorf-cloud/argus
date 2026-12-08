@@ -108,6 +108,18 @@ describe('WorkItemForm', () => {
     expect(requests[0]?.body).toMatchObject({ ready_slice: true, body: '## Goal\n\nDo it.\n', planned_paths: ['internal/a/'] })
   })
 
+  it('tells that the title of a ready slice goes to GitHub, and blocks nothing', async () => {
+    stubFetch(() => ({ body: created }))
+    const form = mountForm()
+    expect(form.find('[data-test="title-github-hint"]').exists()).toBe(false)
+    await form.find('#wi-ready-slice').setValue(true)
+    expect(form.get('[data-test="title-github-hint"]').text()).toBe(
+      'This title becomes the pull request title. Write it in English.',
+    )
+    await form.find('#wi-ready-slice').setValue(false)
+    expect(form.find('[data-test="title-github-hint"]').exists()).toBe(false)
+  })
+
   it('a ready slice picks the type and derives the branch from the title until it is edited', async () => {
     const { requests } = stubFetch(() => ({ body: created }))
     const form = mountForm()

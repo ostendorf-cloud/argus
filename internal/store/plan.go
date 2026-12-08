@@ -291,8 +291,8 @@ func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkIte
 	if len(plan.Slices) == 1 {
 		sl := plan.Slices[0]
 		_, err := tx.Exec(ctx, `UPDATE work_item SET body = $2, planned_paths = $3, generated_paths = $4,
-				commit_type = $5, branch_slug = $6 WHERE id = $1`,
-			parent.ID, a.Bodies[0], nonNil(sl.PlannedPaths), nonNil(sl.GeneratedPaths), sl.Type, sl.Branch)
+				commit_type = $5, branch_slug = $6, summary = $7, change_title = $8 WHERE id = $1`,
+			parent.ID, a.Bodies[0], nonNil(sl.PlannedPaths), nonNil(sl.GeneratedPaths), sl.Type, sl.Branch, sl.Summary, sl.Title)
 		return err
 	}
 	ids := make(map[string]string, len(plan.Slices))
@@ -310,8 +310,8 @@ func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkIte
 		}
 		ids[sl.Key] = child.ID
 		if _, err := tx.Exec(ctx, `UPDATE work_item SET body = $2, generated_paths = $3, slice_key = $4,
-				paused_by_parent = $5, commit_type = $6, branch_slug = $7, summary = $8 WHERE id = $1`,
-			child.ID, a.Bodies[i], nonNil(sl.GeneratedPaths), sl.Key, parent.Paused, sl.Type, sl.Branch, sl.Summary); err != nil {
+				paused_by_parent = $5, commit_type = $6, branch_slug = $7, summary = $8, change_title = $9 WHERE id = $1`,
+			child.ID, a.Bodies[i], nonNil(sl.GeneratedPaths), sl.Key, parent.Paused, sl.Type, sl.Branch, sl.Summary, sl.Title); err != nil {
 			return err
 		}
 		if err := appendAudit(ctx, tx, s.workspaceID, child.ID, "sliced", "",

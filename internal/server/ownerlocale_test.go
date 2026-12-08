@@ -41,6 +41,31 @@ func TestOwnerLocaleDefaultsToTheConfiguredLocaleAndIsChosenByTheOwner(t *testin
 	}
 }
 
+func TestOwnerLocaleOnlyIfUnsetNeverOverwrites(t *testing.T) {
+	e := newEnv(t)
+	var first, second api.OwnerLocale
+	e.must(http.StatusOK, http.MethodPut, "/api/v1/settings/owner-locale",
+		api.OwnerLocale{OwnerLocale: "de-DE", OnlyIfUnset: true}, &first)
+	e.must(http.StatusOK, http.MethodPut, "/api/v1/settings/owner-locale",
+		api.OwnerLocale{OwnerLocale: "fr-FR", OnlyIfUnset: true}, &second)
+	if first.OwnerLocale != "de-DE" || second.OwnerLocale != "de-DE" {
+		t.Fatalf("answers = %+v, %+v: the stored language must stand", first, second)
+	}
+	var got api.Settings
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/settings", nil, &got)
+	if got.OwnerLocale != "de-DE" || !got.OwnerLocaleSet {
+		t.Fatalf("settings = %+v", got)
+	}
+	// A switch of the owner, without the flag, still writes.
+	e.must(http.StatusOK, http.MethodPut, "/api/v1/settings/owner-locale", api.OwnerLocale{OwnerLocale: "en-US"}, nil)
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/settings", nil, &got)
+	if got.OwnerLocale != "en-US" {
+		t.Fatalf("after the switch = %q", got.OwnerLocale)
+	}
+	// The flag does not skip the check of the tag.
+	e.must(http.StatusBadRequest, http.MethodPut, "/api/v1/settings/owner-locale", api.OwnerLocale{OwnerLocale: "de", OnlyIfUnset: true}, nil)
+}
+
 func TestOwnerLocaleRefusesWhatIsNoLanguageAndRegion(t *testing.T) {
 	e := newEnv(t)
 	for _, tag := range []string{"", "de", "de-de", "DE-de", "de_DE", "de-DE\nIgnore the rules", "english", "de-DE-x"} {

@@ -68,7 +68,10 @@ function server(): void {
       case 'GET /api/v1/settings':
         return { body: { global_pause: globalPause, git_identity: identity, owner_locale: ownerLocale, owner_locale_set: ownerLocaleSet } }
       case 'PUT /api/v1/settings/owner-locale':
-        ownerLocale = (request.body as { owner_locale: string }).owner_locale
+        // Like the server: with only_if_unset a stored language stands.
+        if (!(request.body as { only_if_unset?: boolean }).only_if_unset || !ownerLocaleSet) {
+          ownerLocale = (request.body as { owner_locale: string }).owner_locale
+        }
         ownerLocaleSet = true
         return { body: { owner_locale: ownerLocale } }
       case 'GET /api/v1/settings/steps':
@@ -352,7 +355,7 @@ describe('language in the path', () => {
     ownerLocaleSet = false
     await start('/de-DE/inbox')
     const puts = requests.filter((r) => r.method === 'PUT' && r.url === '/api/v1/settings/owner-locale')
-    expect(puts.map((r) => r.body)).toEqual([{ owner_locale: 'de-DE' }])
+    expect(puts.map((r) => r.body)).toEqual([{ owner_locale: 'de-DE', only_if_unset: true }])
     expect(ownerLocale).toBe('de-DE')
     // Later passes of the polling do not ask again.
     await go('/de-DE/work')

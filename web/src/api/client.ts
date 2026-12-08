@@ -126,8 +126,12 @@ export const api = {
   putSettings: (body: Pick<Settings, 'global_pause'>) => request<Settings>('PUT', `${v1}/settings`, body),
 
   /** The language of the texts that sessions write to the owner. */
-  putOwnerLocale: (ownerLocale: string) =>
-    request<{ owner_locale: string }>('PUT', `${v1}/settings/owner-locale`, { owner_locale: ownerLocale }),
+  putOwnerLocale: (ownerLocale: string, onlyIfUnset = false) =>
+    request<{ owner_locale: string }>('PUT', `${v1}/settings/owner-locale`, {
+      owner_locale: ownerLocale,
+      // The server then writes only when no language is stored, and answers with the one that stands.
+      ...(onlyIfUnset ? { only_if_unset: true } : {}),
+    }),
 
   stepSettings: () => request<StepSettings>('GET', `${v1}/settings/steps`),
   putStepSettings: (body: StepSettings) => request<StepSettings>('PUT', `${v1}/settings/steps`, body),

@@ -112,6 +112,34 @@ func TestIdeaGoesThroughThePlanStepToTheGate(t *testing.T) {
 	e.noJob(dev)
 }
 
+func TestOneSlicePlanKeepsTheOwnerTitleOffGitHub(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	slice := testSlice("a")
+	slice.Title = "Speed up the service"
+	slice.Summary = "Der Dienst wird schneller."
+	idea := e.newIdea("Mach den Dienst schneller", "Er ist langsam.")
+	e.planned(dev, e.job(dev), testPlan(slice))
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items/"+idea.ID+"/plan/approve", api.PlanApproval{Round: 1}, nil)
+
+	d := e.detail(idea.ID)
+	// The owner still sees the title they typed, and the summary of the slice is kept.
+	if d.Title != "Mach den Dienst schneller" || d.Summary != slice.Summary {
+		t.Fatalf("item = %q, summary %q", d.Title, d.Summary)
+	}
+	e.merge(dev, idea.ID, e.job(dev), sha1)
+	var titles []string
+	for _, pr := range e.gh.prs {
+		titles = append(titles, pr.Title)
+	}
+	if len(titles) != 1 || titles[0] != "feat: speed up the service" {
+		t.Fatalf("pull request titles = %q", titles)
+	}
+	if got := e.gh.squash[0]; !strings.HasPrefix(got, "feat: speed up the service (#") || strings.Contains(got, "Mach") {
+		t.Fatalf("squash title = %q", got)
+	}
+}
+
 func TestSliceSummaryReachesTheChildAndNeverGitHub(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("mac")

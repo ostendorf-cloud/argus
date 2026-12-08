@@ -188,12 +188,42 @@ func boundText(s string, maxLines, maxChars int) string {
 		atBoundary = unicode.IsSpace(r[maxChars])
 	}
 	if i := lastSentenceEnd(head, atBoundary); i > 0 {
-		return strings.TrimSpace(head[:i])
+		return beforeOpenFence(strings.TrimSpace(head[:i]))
 	}
 	if over {
-		return cutWords(text, maxChars)
+		return beforeOpenFence(cutWords(text, maxChars))
 	}
-	return head
+	return beforeOpenFence(head)
+}
+
+// beforeOpenFence drops a code fence that the cut left open, with the code after it. A
+// fence that stays open would turn the text below the description into code.
+func beforeOpenFence(s string) string {
+	lines := strings.Split(s, "\n")
+	open := -1
+	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "```") {
+			if open < 0 {
+				open = i
+			} else {
+				open = -1
+			}
+		}
+	}
+	if open < 0 {
+		return s
+	}
+	return strings.TrimSpace(strings.Join(lines[:open], "\n"))
+}
+
+// isListNumber reports whether the "." at index i of s ends a list number such as "3.": digits
+// that start a line or follow white space.
+func isListNumber(s string, i int) bool {
+	j := i
+	for j > 0 && s[j-1] >= '0' && s[j-1] <= '9' {
+		j--
+	}
+	return j < i && (j == 0 || s[j-1] == ' ' || s[j-1] == '\n' || s[j-1] == '\t')
 }
 
 // lastSentenceEnd returns the byte index after the last ".", "!" or "?" of s that ends a
@@ -203,6 +233,9 @@ func lastSentenceEnd(s string, endIsBoundary bool) int {
 	end := 0
 	for i, r := range s {
 		if r != '.' && r != '!' && r != '?' {
+			continue
+		}
+		if r == '.' && isListNumber(s, i) {
 			continue
 		}
 		next := i + 1

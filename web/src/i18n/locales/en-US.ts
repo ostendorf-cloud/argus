@@ -243,6 +243,7 @@ export default {
   'workForm.chooseRepository': 'Choose a repository',
   'workForm.priority': 'Priority',
   'workForm.title': 'Title',
+  'workForm.titleGithubHint': 'This title becomes the pull request title. Write it in English.',
   'workForm.plan': 'Plan',
   'workForm.planHint': 'Markdown. The sessions that implement and review get exactly this text.',
   'workForm.plannedPaths': 'Planned paths',

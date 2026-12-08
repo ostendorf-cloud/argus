@@ -9,6 +9,11 @@ ALTER TABLE card ADD COLUMN msg jsonb;
 -- it on its work item. It never goes to GitHub.
 ALTER TABLE work_item ADD COLUMN summary text NOT NULL DEFAULT '';
 
+-- The English title of the slice a work item implements. It feeds the pull request title and
+-- the squash commit. title stays what the owner typed, for lists and pages. Empty for an item
+-- that never had a plan: its title is used then.
+ALTER TABLE work_item ADD COLUMN change_title text NOT NULL DEFAULT '';
+
 -- The language of the texts that sessions write to the owner, such as the summary of a plan
 -- or a question. Empty means the default locale of the server configuration.
 ALTER TABLE settings
