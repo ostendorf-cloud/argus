@@ -17,6 +17,26 @@ const state = computed(() => deviceState(props.device))
 const checks = computed(() => deviceChecks(props.device))
 const missing = computed(() => !props.device.revoked && requirementsMissing(props.device))
 
+// A device whose protocol does not fit gets no work. The card says why and what to update.
+const protocol = computed(() => props.device.protocol)
+const updateNeeded = computed(() => !props.device.revoked && protocol.value.state !== 'ok')
+const updateText = computed(() =>
+  protocol.value.state === 'server_too_old' ? t('device.updateServer') : t('device.updateRunner'),
+)
+const runnerProtocol = computed(() =>
+  t('device.protocolRunner', {
+    protocol: protocol.value.runner > 0 ? String(protocol.value.runner) : t('device.protocolNone'),
+    version: props.device.inventory.runner_version || t('device.versionUnknown'),
+  }),
+)
+const serverProtocol = computed(() =>
+  t('device.protocolServer', {
+    min: String(protocol.value.min_runner),
+    max: String(protocol.value.server),
+    version: protocol.value.server_version || t('device.versionUnknown'),
+  }),
+)
+
 const platform = computed(() => {
   const inventory = props.device.inventory
   const parts = [inventory.os, inventory.arch].filter((part) => part !== '')
@@ -126,7 +146,7 @@ async function revoke(): Promise<void> {
 <template>
   <article
     class="card device"
-    :class="{ revoked: device.revoked, warning: missing }"
+    :class="{ revoked: device.revoked, warning: missing || updateNeeded }"
     :aria-labelledby="`device-${device.id}`"
     :data-device="device.id"
   >
@@ -180,6 +200,9 @@ async function revoke(): Promise<void> {
           </button>
         </div>
         <div class="badges">
+          <span v-if="updateNeeded" class="badge warn" data-test="update-needed">
+            {{ t('device.updateNeeded') }}
+          </span>
           <span v-if="missing" class="badge warn" data-test="requirements-missing">
             {{ t('device.requirementsMissing') }}
           </span>
@@ -187,6 +210,15 @@ async function revoke(): Promise<void> {
         </div>
       </template>
     </header>
+
+    <div v-if="updateNeeded" class="notice update" data-test="update-notice">
+      <AppIcon name="alert" :size="18" />
+      <div>
+        <p>{{ updateText }}</p>
+        <p class="small" data-test="update-runner">{{ runnerProtocol }}</p>
+        <p class="small" data-test="update-server">{{ serverProtocol }}</p>
+      </div>
+    </div>
 
     <p v-if="missing" class="notice" data-test="requirements-notice">
       <AppIcon name="alert" :size="18" />

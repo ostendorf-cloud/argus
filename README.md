@@ -71,6 +71,7 @@ That GitHub shows the signed commits of the runner as verified is not verified y
 - [Configuration](docs/3.reference/1.configuration.md): every environment variable of the server.
 - [Runner CLI](docs/3.reference/2.runner-cli.md): every command of `argus-runner` and `argus`.
 - [Security](docs/3.reference/3.security.md): what a session can reach and what is verified.
+- [Versions](docs/3.reference/4.versions.md): which runner works with which server.
 
 ## 🤝 Contributing
 

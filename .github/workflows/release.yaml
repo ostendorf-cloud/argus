@@ -186,6 +186,7 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}/$NAME"
           version="${TAG#v}"
           docker build --file "$BUILD_FILE" \
+            --build-arg "VERSION=$version" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$version" \

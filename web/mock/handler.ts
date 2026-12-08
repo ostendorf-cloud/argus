@@ -215,6 +215,8 @@ const mockLimits: RateLimit[] = [
   mockLimit('seven_day_new', { utilization: 0.05, status: 'something_new', model: 'new', verdict: 'unknown', seen_at: ago(3 * HOUR) }),
 ]
 
+const okProtocol: Device['protocol'] = { state: 'ok', runner: 1, min_runner: 1, server: 1, server_version: '0.2.0' }
+
 const devices: Device[] = [
   {
     id: 'dev_studio', name: 'studio', slots: 4, busy: 2, online: true, revoked: false, last_seen_at: ago(20_000), created_at: ago(19 * DAY),
@@ -234,6 +236,7 @@ const devices: Device[] = [
       signing_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockMockMockMockMockMockMockMockMockMockMock1 argus-runner@studio',
     },
     rate_limits: mockLimits.map((l) => ({ ...l, devices: ['studio-mac'] })),
+    protocol: okProtocol,
   },
   {
     // A required check failed, an optional one is absent, and one id is newer than the app.
@@ -253,17 +256,20 @@ const devices: Device[] = [
       signing_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockMockMockMockMockMockMockMockMockMockMock2 argus-runner@mini-office',
     },
     rate_limits: [],
+    protocol: okProtocol,
   },
   {
-    // An older runner: it sends versions only, no checks.
+    // An older runner: it sends versions only, no checks, and no protocol.
     id: 'dev_nuc', name: 'nuc-basement', slots: 2, busy: 0, online: false, revoked: false, last_seen_at: ago(7 * HOUR), created_at: ago(12 * DAY),
     inventory: { os: 'linux', arch: 'amd64', cpu_cores: 8, runner_version: '0.1.0', claude_version: '2.1.330', git_version: '2.47.1', mise_version: '' },
     rate_limits: [],
+    protocol: { state: 'runner_too_old', runner: 0, min_runner: 1, server: 1, server_version: '0.2.0' },
   },
   {
     id: 'dev_old', name: 'old-laptop', slots: 1, busy: 0, online: false, revoked: true, last_seen_at: ago(11 * DAY), created_at: ago(19 * DAY),
     inventory: { os: 'darwin', arch: 'amd64', cpu_cores: 4, runner_version: '0.0.9', claude_version: '', git_version: '2.39.5', mise_version: '2026.11.2' },
     rate_limits: [],
+    protocol: { state: 'runner_too_old', runner: 0, min_runner: 1, server: 1, server_version: '0.2.0' },
   },
 ]
 

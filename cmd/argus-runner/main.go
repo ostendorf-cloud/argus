@@ -16,6 +16,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/logging"
 	"github.com/ostendorf-cloud/argus/internal/runner"
 )
 
@@ -145,7 +146,22 @@ func printSigningKey(w io.Writer, pub string) {
 	_, _ = fmt.Fprintf(w, "\nThe runner signs its commits with this key:\n\n%s\n\n%s\n", pub, runner.SigningKeyHint)
 }
 
+// runnerLogger builds the logger of the runner from ARGUS_LOG_FORMAT and ARGUS_LOG_LEVEL.
+// Without a format it writes text to a terminal and JSON anywhere else, so a service log
+// can be read by a machine.
+func runnerLogger(stderr io.Writer) (*slog.Logger, error) {
+	format := logging.JSON
+	if f, ok := stderr.(*os.File); ok {
+		format = logging.RunnerDefault(f)
+	}
+	return logging.New(stderr, os.Getenv, format)
+}
+
 func serve(ctx context.Context, skipChecks bool, stderr io.Writer) error {
+	log, err := runnerLogger(stderr)
+	if err != nil {
+		return err
+	}
 	dir, err := runner.StateDir()
 	if err != nil {
 		return err
@@ -178,7 +194,7 @@ func serve(ctx context.Context, skipChecks bool, stderr io.Writer) error {
 		Config:  cfg,
 		Key:     key,
 		Version: version,
-		Logger:  slog.New(slog.NewTextHandler(stderr, nil)),
+		Logger:  log,
 	})
 	if err != nil {
 		return err
@@ -193,6 +209,9 @@ func doctor(ctx context.Context, stdout io.Writer) error {
 		return err
 	}
 	inv := runner.CollectInventory(ctx, version, "", dir)
+	if c, enrolled := runner.ServerProtocolCheck(ctx, dir); enrolled {
+		inv.Checks = append(inv.Checks, c)
+	}
 	_, _ = fmt.Fprintf(stdout, "argus-runner %s on %s/%s, %d CPU cores\n\n", inv.RunnerVersion, inv.OS, inv.Arch, inv.CPUCores)
 	printChecks(stdout, inv.Checks)
 	if failed := runner.RequiredFailures(inv.Checks); len(failed) > 0 {

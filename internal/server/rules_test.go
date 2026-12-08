@@ -522,7 +522,7 @@ func TestSigningKeyIsStoredAndBounded(t *testing.T) {
 	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBmockmockmockmockmockmockmockmockmockmockmock argus@mac"
 	seen := func(sent string) string {
 		t.Helper()
-		if status := e.runner(dev, "/runner/v1/poll", api.PollRequest{Inventory: api.Inventory{OS: "darwin", SigningKey: sent}}, nil); status != http.StatusOK {
+		if status := e.runner(dev, "/runner/v1/poll", api.PollRequest{Inventory: api.Inventory{Protocol: api.ProtocolVersion, OS: "darwin", SigningKey: sent}}, nil); status != http.StatusOK {
 			t.Fatalf("poll = %d", status)
 		}
 		var devices []api.Device

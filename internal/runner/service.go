@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/logging"
 )
 
 const (
@@ -44,13 +45,17 @@ type ServiceSpec struct {
 	// ClaudeConfigDir is passed as ARGUS_CLAUDE_CONFIG_DIR when the owner sets it. Empty means
 	// the sessions use "claude" in the state directory.
 	ClaudeConfigDir string
+	// LogFormat and LogLevel are passed as ARGUS_LOG_FORMAT and ARGUS_LOG_LEVEL when the owner
+	// sets them. Empty leaves the defaults: JSON for a service, level info.
+	LogFormat, LogLevel string
 }
 
 // signingVars lists the optional settings that are set, in a fixed order: the signing
 // settings, then the configuration directory.
 func (s ServiceSpec) signingVars() [][2]string {
 	var vars [][2]string
-	for _, v := range [][2]string{{SigningKeyFileEnv, s.SigningKeyFile}, {AgentSocketEnv, s.AgentSocket}, {SigningKeyEnv, s.SigningKey}, {ClaudeConfigDirEnv, s.ClaudeConfigDir}} {
+	for _, v := range [][2]string{{SigningKeyFileEnv, s.SigningKeyFile}, {AgentSocketEnv, s.AgentSocket}, {SigningKeyEnv, s.SigningKey}, {ClaudeConfigDirEnv, s.ClaudeConfigDir},
+		{logging.FormatEnv, s.LogFormat}, {logging.LevelEnv, s.LogLevel}} {
 		if v[1] != "" {
 			vars = append(vars, v)
 		}
@@ -208,7 +213,11 @@ func NewService(stateDir string, stdout io.Writer) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
-	spec := ServiceSpec{Binary: bin, StateDir: stateDir, Path: ServicePath(exec.LookPath, bin, home), SigningKeyFile: ProvidedSigningKeyFile(),
+	// A bad value would make the service fail at every start.
+	if _, err := logging.New(io.Discard, os.Getenv, logging.JSON); err != nil {
+		return Service{}, err
+	}
+	spec := ServiceSpec{LogFormat: strings.TrimSpace(os.Getenv(logging.FormatEnv)), LogLevel: strings.TrimSpace(os.Getenv(logging.LevelEnv)), Binary: bin, StateDir: stateDir, Path: ServicePath(exec.LookPath, bin, home), SigningKeyFile: ProvidedSigningKeyFile(),
 		AgentSocket: ProvidedAgentSocket(), SigningKey: ProvidedAgentKey(), ClaudeConfigDir: ProvidedClaudeConfigDir()}
 	return Service{
 		GOOS:   runtime.GOOS,

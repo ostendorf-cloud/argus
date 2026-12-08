@@ -303,6 +303,67 @@ func TestEnrolCommand(t *testing.T) {
 	}
 }
 
+func TestDoctorChecksTheServerProtocol(t *testing.T) {
+	version := api.ServerVersion{Version: "9.0.0", Protocol: api.ProtocolVersion + 2, MinRunnerProtocol: api.ProtocolVersion + 1}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/runner/v1/enrol":
+			_ = json.NewEncoder(w).Encode(api.EnrolResponse{DeviceID: "dev-7"})
+		case "/runner/v1/version":
+			_ = json.NewEncoder(w).Encode(version)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("ARGUS_HOME", filepath.Join(t.TempDir(), "argus"))
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ARGUS_ENROL_TOKEN", "")
+
+	// A device that is not enrolled has no server to ask.
+	if _, stdout, _ := invoke("argus-runner", "doctor"); strings.Contains(stdout, "server_protocol") {
+		t.Fatalf("doctor without enrolment asks the server:\n%s", stdout)
+	}
+	if code, _, stderr := invoke("argus-runner", "enrol", "--server", srv.URL, "--token", "tok"); code != 0 {
+		t.Fatalf("enrol: code %d, stderr %q", code, stderr)
+	}
+	_, stdout, _ := invoke("argus-runner", "doctor")
+	line := ""
+	for _, l := range strings.Split(stdout, "\n") {
+		if strings.HasPrefix(l, "server_protocol") {
+			line = l
+		}
+	}
+	if !strings.Contains(line, "FAILED") || !strings.Contains(line, "Update the runner") || !strings.Contains(line, "9.0.0") {
+		t.Fatalf("server_protocol line %q in\n%s", line, stdout)
+	}
+}
+
+func TestRunRejectsAnInvalidLogSetting(t *testing.T) {
+	t.Setenv("ARGUS_HOME", filepath.Join(t.TempDir(), "argus"))
+	for name, want := range map[string]string{"ARGUS_LOG_FORMAT": "json or text", "ARGUS_LOG_LEVEL": "debug, info, warn or error"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("ARGUS_LOG_FORMAT", "")
+			t.Setenv("ARGUS_LOG_LEVEL", "")
+			t.Setenv(name, "bogus")
+			code, _, stderr := invoke("argus-runner", "run")
+			if code != 1 || !strings.Contains(stderr, name) || !strings.Contains(stderr, want) {
+				t.Fatalf("code %d, stderr %q", code, stderr)
+			}
+		})
+	}
+}
+
+func TestEnvironmentHelpNamesTheLogSettings(t *testing.T) {
+	_, stdout, _ := invoke("argus-runner", "help", "environment")
+	for _, want := range []string{"ARGUS_LOG_FORMAT", "ARGUS_LOG_LEVEL"} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("help environment lacks %s:\n%s", want, stdout)
+		}
+	}
+}
+
 // The sessions use a configuration directory of their own and need a login there.
 func TestLoginCommandAndHints(t *testing.T) {
 	if runtime.GOOS == "windows" {
