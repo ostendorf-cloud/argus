@@ -38,6 +38,7 @@ func (s *Server) Run(ctx context.Context) {
 func (s *Server) Tick(ctx context.Context) {
 	// A dead device frees its slot also during a pause.
 	s.expireRuns(ctx)
+	s.cleanup(ctx)
 
 	pauses, err := s.store.Pauses(ctx)
 	if err != nil {

@@ -28,6 +28,14 @@
 //	    Squash merges when the head still is sha, with title and message as the squash
 //	    commit. ErrMergeBlocked when GitHub refuses the merge for a reason a new commit can
 //	    fix: a conflict, a moved head, a failed rule.
+//	ClosePR(ctx, repo, number) error
+//	    Closes an open pull request without merging it.
+//	CommentPR(ctx, repo, number, body) error
+//	    Adds a comment to the pull request.
+//	DeleteBranch(ctx, repo, branch) error
+//	    Deletes a branch. A branch that does not exist is no error.
+//	BranchExists(ctx, repo, branch) (bool, error)
+//	    Whether the branch exists.
 package github
 
 import (
@@ -61,8 +69,11 @@ type PR struct {
 	URL     string
 	HeadSHA string
 	Head    string
-	Base    string
-	Draft   bool
+	// HeadRepo is the "owner/repo" the head branch lives in. Empty when that repository, a
+	// fork, was deleted.
+	HeadRepo string
+	Base     string
+	Draft    bool
 	// State is "open" or "closed".
 	State  string
 	Merged bool

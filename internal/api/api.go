@@ -211,6 +211,14 @@ type WorkItem struct {
 	ChildrenDone  int `json:"children_done"`
 	// Usage is the sum over all runs of the item.
 	Usage Usage `json:"usage"`
+	// CleanupPending is true while Argus still stops runs, closes the pull request and
+	// deletes the branch of a cancelled item.
+	CleanupPending bool `json:"cleanup_pending"`
+	// CleanupFailed is true when the cleanup gave up. The pull request or the branch may be
+	// left at GitHub. The owner can retry the cleanup or delete the item anyway.
+	CleanupFailed bool `json:"cleanup_failed"`
+	// DeleteRequested is true while the item waits for that cleanup, then to be deleted.
+	DeleteRequested bool `json:"delete_requested"`
 }
 
 // NewWorkItem is the body of POST /work-items. Body is the idea, or with ReadySlice the
@@ -418,6 +426,8 @@ type UsageBucket struct {
 	Label string `json:"label"`
 	Runs  int    `json:"runs"`
 	Usage Usage  `json:"usage"`
+	// Deleted is true in ByWorkItem for a work item the owner deleted. Its usage still counts.
+	Deleted bool `json:"deleted,omitempty"`
 }
 
 // PushKey is the VAPID public key, base64url without padding, as PushManager.subscribe takes it.

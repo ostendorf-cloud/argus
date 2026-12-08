@@ -39,13 +39,20 @@ type WorkItemInfo struct {
 	// ChildrenTotal and ChildrenDone count the slices of a parent.
 	ChildrenTotal int
 	ChildrenDone  int
+	// DeleteRequested is set while the item waits for its cleanup to end, then to be deleted.
+	DeleteRequested bool
+	// CleanupPending is set while the GitHub cleanup after a cancel is not finished.
+	CleanupPending bool
+	// CleanupFailed is set when the cleanup gave up. A pull request or a branch may be left.
+	CleanupFailed bool
 }
 
 // The lateral joins expose only columns with new names, so workItemColumns stays unambiguous.
 const workItemInfoSelect = `SELECT ` + workItemColumns + `,
 		body, generated_paths, branch, pr_number, feedback, review_notes, ci_wait_since,
 		rn.repository_name, u.in_tokens, u.out_tokens, u.read_tokens, u.creation_tokens, u.cost, u.wall,
-		u.cost_kind, ch.children_total, ch.children_done
+		u.cost_kind, ch.children_total, ch.children_done, delete_requested,
+			(cleanup_state IN ('pending', 'verify')), (cleanup_state = 'failed')
 	FROM work_item
 	JOIN LATERAL (SELECT count(*)::int AS children_total,
 			(count(*) FILTER (WHERE c.phase = 'done'))::int AS children_done
@@ -71,7 +78,7 @@ func scanWorkItemInfo(row pgx.Row) (WorkItemInfo, error) {
 		&i.Body, &i.GeneratedPaths, &i.Branch, &i.PRNumber, &i.Feedback, &i.ReviewNotes, &i.CIWaitSince,
 		&i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
 		&i.Usage.CacheCreationTokens, &i.Usage.EstimatedCostUSD, &i.Usage.WallSeconds, &i.Usage.CostKind,
-		&i.ChildrenTotal, &i.ChildrenDone)...)
+		&i.ChildrenTotal, &i.ChildrenDone, &i.DeleteRequested, &i.CleanupPending, &i.CleanupFailed)...)
 	i.WorkItem = x.item()
 	i.CIWaitSince = utcPtr(i.CIWaitSince)
 	return i, err
@@ -101,7 +108,7 @@ func (s *Store) CreatePlannedWorkItem(ctx context.Context, w core.WorkItem, body
 // GetWorkItemInfo loads one work item with its plan, pull request and usage.
 func (s *Store) GetWorkItemInfo(ctx context.Context, id string) (WorkItemInfo, error) {
 	i, err := scanWorkItemInfo(s.pool.QueryRow(ctx,
-		workItemInfoSelect+` WHERE id = $1 AND workspace_id = $2`, id, s.workspaceID))
+		workItemInfoSelect+` WHERE id = $1 AND workspace_id = $2 AND deleted_at IS NULL`, id, s.workspaceID))
 	if err != nil {
 		return WorkItemInfo{}, fmt.Errorf("get work item %s: %w", id, notFound(err))
 	}
@@ -111,9 +118,9 @@ func (s *Store) GetWorkItemInfo(ctx context.Context, id string) (WorkItemInfo, e
 // ListWorkItemInfos returns the open work items, or with all the newest 200 of every phase.
 // The newest comes first.
 func (s *Store) ListWorkItemInfos(ctx context.Context, all bool) ([]WorkItemInfo, error) {
-	where := ` WHERE workspace_id = $1 AND phase NOT IN ('done', 'cancelled') ORDER BY created_at DESC, id`
+	where := ` WHERE workspace_id = $1 AND deleted_at IS NULL AND phase NOT IN ('done', 'cancelled') ORDER BY created_at DESC, id`
 	if all {
-		where = ` WHERE workspace_id = $1 ORDER BY created_at DESC, id LIMIT 200`
+		where = ` WHERE workspace_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC, id LIMIT 200`
 	}
 	rows, err := s.pool.Query(ctx, workItemInfoSelect+where, s.workspaceID)
 	out, err := collect(rows, err, scanWorkItemInfo)
@@ -336,21 +343,23 @@ type UsageRow struct {
 	RepositoryName string
 	WorkItemID     string
 	WorkItemTitle  string
-	Step           string
-	Model          string
-	Usage          Usage
+	// WorkItemDeleted is true when the owner deleted the work item.
+	WorkItemDeleted bool
+	Step            string
+	Model           string
+	Usage           Usage
 }
 
 // UsageSince returns one row per run started at or after since, oldest first.
 func (s *Store) UsageSince(ctx context.Context, since time.Time) ([]UsageRow, error) {
-	rows, err := s.pool.Query(ctx, `SELECT r.started_at, p.name, w.id, w.title, r.step_type, r.model,
+	rows, err := s.pool.Query(ctx, `SELECT r.started_at, p.name, w.id, w.title, w.deleted_at IS NOT NULL, r.step_type, r.model,
 			r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_creation_tokens,
 			r.estimated_cost_usd::float8, r.wall_seconds, r.cost_kind
 		FROM run r JOIN work_item w ON w.id = r.work_item_id JOIN repository p ON p.id = w.repository_id
 		WHERE r.workspace_id = $1 AND r.started_at >= $2 ORDER BY r.started_at, r.id`, s.workspaceID, since)
 	out, err := collect(rows, err, func(row pgx.Row) (UsageRow, error) {
 		var u UsageRow
-		err := row.Scan(&u.StartedAt, &u.RepositoryName, &u.WorkItemID, &u.WorkItemTitle, &u.Step, &u.Model,
+		err := row.Scan(&u.StartedAt, &u.RepositoryName, &u.WorkItemID, &u.WorkItemTitle, &u.WorkItemDeleted, &u.Step, &u.Model,
 			&u.Usage.InputTokens, &u.Usage.OutputTokens, &u.Usage.CacheReadTokens, &u.Usage.CacheCreationTokens,
 			&u.Usage.EstimatedCostUSD, &u.Usage.WallSeconds, &u.Usage.CostKind)
 		u.StartedAt = u.StartedAt.UTC()
@@ -402,7 +411,7 @@ func scanCard(row pgx.Row) (CardInfo, error) {
 
 // GetCard loads one card.
 func (s *Store) GetCard(ctx context.Context, id string) (CardInfo, error) {
-	c, err := scanCard(s.pool.QueryRow(ctx, cardSelect+` WHERE c.id = $1 AND c.workspace_id = $2`, id, s.workspaceID))
+	c, err := scanCard(s.pool.QueryRow(ctx, cardSelect+` WHERE c.id = $1 AND c.workspace_id = $2 AND w.deleted_at IS NULL`, id, s.workspaceID))
 	if err != nil {
 		return CardInfo{}, fmt.Errorf("get card %s: %w", id, notFound(err))
 	}
@@ -411,10 +420,10 @@ func (s *Store) GetCard(ctx context.Context, id string) (CardInfo, error) {
 
 // ListCards returns the open cards, or with all the newest 500 cards. The oldest comes first.
 func (s *Store) ListCards(ctx context.Context, all bool) ([]CardInfo, error) {
-	query := cardSelect + ` WHERE c.workspace_id = $1 AND c.answered_at IS NULL AND c.withdrawn_at IS NULL
+	query := cardSelect + ` WHERE c.workspace_id = $1 AND w.deleted_at IS NULL AND c.answered_at IS NULL AND c.withdrawn_at IS NULL
 		ORDER BY c.opened_at, c.id`
 	if all {
-		query = `SELECT * FROM (` + cardSelect + ` WHERE c.workspace_id = $1
+		query = `SELECT * FROM (` + cardSelect + ` WHERE c.workspace_id = $1 AND w.deleted_at IS NULL
 			ORDER BY c.opened_at DESC, c.id LIMIT 500) newest ORDER BY opened_at, id`
 	}
 	rows, err := s.pool.Query(ctx, query, s.workspaceID)
@@ -451,7 +460,8 @@ type DecisionInfo struct {
 func (s *Store) ListDecisions(ctx context.Context, query string) ([]DecisionInfo, error) {
 	rows, err := s.pool.Query(ctx, `SELECT d.id, p.name, d.work_item_id, d.question, d.answer, d.decided_at
 		FROM decision d JOIN repository p ON p.id = d.repository_id
-		WHERE d.workspace_id = $1 AND ($2 = '' OR d.search @@ plainto_tsquery('simple', $2))
+		JOIN work_item w ON w.id = d.work_item_id
+		WHERE d.workspace_id = $1 AND w.deleted_at IS NULL AND ($2 = '' OR d.search @@ plainto_tsquery('simple', $2))
 		ORDER BY d.decided_at DESC, d.id LIMIT 100`, s.workspaceID, query)
 	out, err := collect(rows, err, func(row pgx.Row) (DecisionInfo, error) {
 		var d DecisionInfo

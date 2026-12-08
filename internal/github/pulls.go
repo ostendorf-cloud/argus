@@ -35,17 +35,22 @@ type prJSON struct {
 
 // pr converts the REST form. The list endpoint has no "merged" field, so merged_at counts too.
 func (p prJSON) pr() PR {
+	headRepo := ""
+	if p.Head.Repo != nil {
+		headRepo = p.Head.Repo.FullName
+	}
 	return PR{
-		Number:  p.Number,
-		Title:   p.Title,
-		NodeID:  p.NodeID,
-		URL:     p.HTMLURL,
-		HeadSHA: p.Head.SHA,
-		Head:    p.Head.Ref,
-		Base:    p.Base.Ref,
-		Draft:   p.Draft,
-		State:   p.State,
-		Merged:  p.Merged || (p.MergedAt != nil && *p.MergedAt != ""),
+		Number:   p.Number,
+		Title:    p.Title,
+		NodeID:   p.NodeID,
+		URL:      p.HTMLURL,
+		HeadSHA:  p.Head.SHA,
+		Head:     p.Head.Ref,
+		HeadRepo: headRepo,
+		Base:     p.Base.Ref,
+		Draft:    p.Draft,
+		State:    p.State,
+		Merged:   p.Merged || (p.MergedAt != nil && *p.MergedAt != ""),
 	}
 }
 
@@ -258,4 +263,86 @@ func (c *Client) Merge(ctx context.Context, repo string, number int, sha, title,
 		return fmt.Errorf("merge %s#%d: GitHub reports the pull request as not merged: %s", repo, number, out.Message)
 	}
 	return nil
+}
+
+// ClosePR closes the pull request without merging it. A pull request that is closed
+// already is no error.
+func (c *Client) ClosePR(ctx context.Context, repo string, number int) error {
+	r, err := parseRepo(repo)
+	if err != nil {
+		return err
+	}
+	in := map[string]string{"state": "closed"}
+	if err := c.call(ctx, r, http.MethodPatch, r.path(fmt.Sprintf("/pulls/%d", number)), in, nil); err != nil {
+		return fmt.Errorf("close pull request %s#%d: %w", repo, number, err)
+	}
+	return nil
+}
+
+// CommentPR adds a comment to the pull request. Pull requests share the comments of issues.
+func (c *Client) CommentPR(ctx context.Context, repo string, number int, body string) error {
+	r, err := parseRepo(repo)
+	if err != nil {
+		return err
+	}
+	in := map[string]string{"body": body}
+	if err := c.call(ctx, r, http.MethodPost, r.path(fmt.Sprintf("/issues/%d/comments", number)), in, nil); err != nil {
+		return fmt.Errorf("comment on %s#%d: %w", repo, number, err)
+	}
+	return nil
+}
+
+// branchPath is the path of a branch ref below suffix, "/git/ref/heads/<branch>" for example.
+// Each segment is escaped, the slashes of the name stay.
+func branchPath(r repoRef, kind, branch string) (string, error) {
+	if branch == "" || strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") || strings.Contains(branch, "..") {
+		return "", fmt.Errorf("%q is not a branch name", branch)
+	}
+	parts := strings.Split(branch, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return r.path("/git/" + kind + "/heads/" + strings.Join(parts, "/")), nil
+}
+
+// BranchExists reports whether the branch exists in the repository.
+func (c *Client) BranchExists(ctx context.Context, repo, branch string) (bool, error) {
+	r, err := parseRepo(repo)
+	if err != nil {
+		return false, err
+	}
+	path, err := branchPath(r, "ref", branch)
+	if err != nil {
+		return false, fmt.Errorf("look up branch of %s: %w", repo, err)
+	}
+	err = c.call(ctx, r, http.MethodGet, path, nil, nil)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, ErrNotFound):
+		return false, nil
+	}
+	return false, fmt.Errorf("look up branch %s of %s: %w", branch, repo, err)
+}
+
+// DeleteBranch deletes a branch of the repository. GitHub answers 422 for a branch that
+// does not exist and for the default branch, so the message tells them apart. A branch that
+// is gone already is no error.
+func (c *Client) DeleteBranch(ctx context.Context, repo, branch string) error {
+	r, err := parseRepo(repo)
+	if err != nil {
+		return err
+	}
+	path, err := branchPath(r, "refs", branch)
+	if err != nil {
+		return fmt.Errorf("delete branch of %s: %w", repo, err)
+	}
+	err = c.call(ctx, r, http.MethodDelete, path, nil, nil)
+	switch {
+	case err == nil, errors.Is(err, ErrNotFound):
+		return nil
+	case statusOf(err) == http.StatusUnprocessableEntity && strings.Contains(strings.ToLower(messageOf(err)), "does not exist"):
+		return nil
+	}
+	return fmt.Errorf("delete branch %s of %s: %w", branch, repo, err)
 }

@@ -142,6 +142,22 @@ export const api = {
     request<WorkItem>('POST', `${v1}/work-items/${id(workItemId)}/pause`, body),
   cancelWorkItem: (workItemId: string) =>
     request<WorkItem>('POST', `${v1}/work-items/${id(workItemId)}/cancel`),
+  /**
+   * Deletes a finished work item. With cancelFirst an open one is cancelled and deleted once
+   * the cleanup is done: the answer is the item, still there, with delete_requested set.
+   */
+  deleteWorkItem: (workItemId: string, options: { cancelFirst?: boolean; force?: boolean } = {}) => {
+    const query = [options.cancelFirst ? 'cancel=1' : '', options.force ? 'force=1' : '']
+      .filter((part) => part !== '')
+      .join('&')
+    return request<WorkItem | undefined>(
+      'DELETE',
+      `${v1}/work-items/${id(workItemId)}${query === '' ? '' : `?${query}`}`,
+    )
+  },
+  /** Starts the cleanup at GitHub again after it gave up. */
+  retryCleanup: (workItemId: string) =>
+    request<WorkItem>('POST', `${v1}/work-items/${id(workItemId)}/cleanup/retry`),
   approvePlan: (workItemId: string, body: PlanApproval) =>
     request<WorkItem>('POST', `${v1}/work-items/${id(workItemId)}/plan/approve`, body),
   rejectPlan: (workItemId: string, body: PlanRejection) =>

@@ -41,6 +41,10 @@ type GitHub interface {
 	Commits(ctx context.Context, repo string, number int) ([]github.Commit, error)
 	Merge(ctx context.Context, repo string, number int, sha, title, message string) error
 	ListRepositories(ctx context.Context) (github.RepoList, error)
+	ClosePR(ctx context.Context, repo string, number int) error
+	CommentPR(ctx context.Context, repo string, number int, body string) error
+	DeleteBranch(ctx context.Context, repo, branch string) error
+	BranchExists(ctx context.Context, repo, branch string) (bool, error)
 }
 
 // Pusher sends one web push message. It returns webpush.ErrGone for a dead subscription.

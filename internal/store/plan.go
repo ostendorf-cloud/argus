@@ -334,7 +334,7 @@ func nonNil(in []string) []string {
 
 // ListChildren returns the slices of a parent, oldest first.
 func (s *Store) ListChildren(ctx context.Context, parentID string) ([]WorkItemInfo, error) {
-	rows, err := s.pool.Query(ctx, workItemInfoSelect+` WHERE workspace_id = $1 AND parent_id = $2
+	rows, err := s.pool.Query(ctx, workItemInfoSelect+` WHERE workspace_id = $1 AND parent_id = $2 AND deleted_at IS NULL
 		ORDER BY created_at, id`, s.workspaceID, parentID)
 	out, err := collect(rows, err, scanWorkItemInfo)
 	if err != nil {
@@ -354,7 +354,7 @@ type WorkItemRef struct {
 func (s *Store) ListDependencies(ctx context.Context, id string) ([]WorkItemRef, error) {
 	rows, err := s.pool.Query(ctx, `SELECT w.id, w.title, w.phase FROM work_item_dependency d
 		JOIN work_item w ON w.id = d.depends_on_id
-		WHERE d.work_item_id = $1 AND w.workspace_id = $2 ORDER BY w.created_at, w.id`, id, s.workspaceID)
+		WHERE d.work_item_id = $1 AND w.workspace_id = $2 AND w.deleted_at IS NULL ORDER BY w.created_at, w.id`, id, s.workspaceID)
 	out, err := collect(rows, err, func(row pgx.Row) (WorkItemRef, error) {
 		var r WorkItemRef
 		var phase string
@@ -372,7 +372,7 @@ func (s *Store) ListDependencies(ctx context.Context, id string) ([]WorkItemRef,
 func (s *Store) GetWorkItemRef(ctx context.Context, id string) (WorkItemRef, error) {
 	var r WorkItemRef
 	var phase string
-	err := s.pool.QueryRow(ctx, `SELECT id, title, phase FROM work_item WHERE id = $1 AND workspace_id = $2`,
+	err := s.pool.QueryRow(ctx, `SELECT id, title, phase FROM work_item WHERE id = $1 AND workspace_id = $2 AND deleted_at IS NULL`,
 		id, s.workspaceID).Scan(&r.ID, &r.Title, &phase)
 	if err != nil {
 		return WorkItemRef{}, fmt.Errorf("get work item %s: %w", id, notFound(err))

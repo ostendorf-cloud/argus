@@ -152,6 +152,12 @@ export interface WorkItem {
   children_total: number
   children_done: number
   usage: Usage
+  /** True while Argus still closes the pull request and deletes the branch of a cancelled item. */
+  cleanup_pending: boolean
+  /** True when the cleanup gave up. A pull request or a branch may be left at GitHub. */
+  cleanup_failed: boolean
+  /** True while the item waits for that cleanup, then to be deleted. */
+  delete_requested: boolean
 }
 
 export interface NewWorkItem {
@@ -388,6 +394,8 @@ export interface UsageBucket {
   label: string
   runs: number
   usage: Usage
+  /** Set in the work item list for an item the owner deleted. Its usage still counts. */
+  deleted?: boolean
 }
 
 export interface UsageReport {

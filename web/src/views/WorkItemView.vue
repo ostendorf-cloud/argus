@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { api, ApiError } from '../api/client'
 import type { Card, WorkItemDetail } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import InboxCard from '../components/InboxCard.vue'
 import MarkdownText from '../components/MarkdownText.vue'
+import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PlanGate from '../components/PlanGate.vue'
 import SkeletonList from '../components/SkeletonList.vue'
@@ -33,6 +35,7 @@ import { mergeTimeline } from '../lib/timeline'
 import { reportError } from '../state'
 
 const props = defineProps<{ id: string }>()
+const router = useRouter()
 
 const item = ref<WorkItemDetail | null>(null)
 const missing = ref(false)
@@ -67,12 +70,44 @@ const children = computed(() => item.value?.children ?? [])
 const dependencies = computed(() => item.value?.depends_on ?? [])
 // An item that waits for its plan, or that was split, still holds the idea as its text.
 const bodyHeading = computed(() => (item.value?.next_step === 'plan' ? t('workForm.idea') : t('workForm.plan')))
+const openSlices = computed(() => children.value.filter((child) => !isFinished(child.phase)).length)
+
+/** What a cancel does, one sentence per effect. Only the effects that apply to the item. */
+function cancelEffects(current: WorkItemDetail): string[] {
+  const effects = [t('workItem.cancelSession')]
+  if (current.pr_number > 0) effects.push(t('workItem.cancelPullRequest', { number: current.pr_number }))
+  if (current.branch !== '') effects.push(t('workItem.cancelBranch', { branch: current.branch }))
+  if (current.card_reason !== '') effects.push(t('workItem.cancelCards'))
+  if (openSlices.value > 0) effects.push(t('workItem.cancelSlices', { count: openSlices.value }))
+  // An open slice has its own pull request and branch, and they go too.
+  for (const child of children.value) {
+    if (isFinished(child.phase)) continue
+    if (child.pr_number > 0) {
+      effects.push(t('workItem.cancelSlicePullRequest', { title: child.title, number: child.pr_number }))
+    }
+    if (child.branch !== '') effects.push(t('workItem.cancelSliceBranch', { title: child.title, branch: child.branch }))
+  }
+  if (current.children_total > 0 || current.parent_id !== '') effects.push(t('workItem.cancelWaiting'))
+  return effects
+}
+
 const cancelQuestion = computed(() => {
   const current = item.value
   if (!current) return ''
-  const cascades = current.children_total > 0 || current.parent_id !== ''
-  return t(cascades ? 'workItem.cancelCascade' : 'workItem.cancelConfirm', { title: current.title })
+  return [t('workItem.cancelConfirm', { title: current.title }), ...cancelEffects(current)].join('\n')
 })
+const cancelDeleteQuestion = computed(() => {
+  const current = item.value
+  if (!current) return ''
+  return [
+    t('workItem.cancelDeleteConfirm', { title: current.title }),
+    ...cancelEffects(current),
+    t('workItem.deleteEffects'),
+  ].join('\n')
+})
+const deleteQuestion = computed(() =>
+  item.value ? [t('workItem.deleteConfirm', { title: item.value.title }), t('workItem.deleteEffects')].join('\n') : '',
+)
 const finished = computed(() => (item.value ? isFinished(item.value.phase) : true))
 const title = computed(() => item.value?.title ?? (missing.value ? t('workItem.missingTitle') : t('nav.workItem')))
 
@@ -107,6 +142,60 @@ async function cancel(): Promise<void> {
     busy.value = false
   }
 }
+
+/** Deletes a finished item, or with cancelFirst an open one once its cleanup is done. */
+async function remove(cancelFirst: boolean): Promise<void> {
+  if (!item.value) return
+  // A cleanup that gave up leaves something at GitHub. The dialog shows it before a forced delete.
+  if (!cancelFirst && item.value.cleanup_failed) {
+    forceOpen.value = true
+    return
+  }
+  if (!window.confirm(cancelFirst ? cancelDeleteQuestion.value : deleteQuestion.value)) return
+  busy.value = true
+  try {
+    await api.deleteWorkItem(props.id, { cancelFirst })
+    await router.push(lp('/work'))
+  } catch (cause) {
+    reportError(cause)
+  } finally {
+    busy.value = false
+  }
+}
+
+const forceOpen = ref(false)
+const pullRequestUrl = computed(() => item.value?.pr_url ?? '')
+const branchUrl = computed(() =>
+  item.value && item.value.branch !== ''
+    ? `https://github.com/${item.value.repository_name}/tree/${item.value.branch}`
+    : '',
+)
+
+/** Deletes a work item whose cleanup failed, after the dialog named what stays at GitHub. */
+async function removeAnyway(): Promise<void> {
+  busy.value = true
+  try {
+    await api.deleteWorkItem(props.id, { force: true })
+    forceOpen.value = false
+    await router.push(lp('/work'))
+  } catch (cause) {
+    reportError(cause)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function retryCleanup(): Promise<void> {
+  busy.value = true
+  try {
+    await api.retryCleanup(props.id)
+    await refresh()
+  } catch (cause) {
+    reportError(cause)
+  } finally {
+    busy.value = false
+  }
+}
 </script>
 
 <template>
@@ -121,13 +210,29 @@ async function cancel(): Promise<void> {
         </template>
       </p>
     </template>
-    <template v-if="item && !finished" #actions>
-      <button type="button" class="btn" :disabled="busy" @click="setPaused(!item.paused)">
-        <AppIcon :name="item.paused ? 'play' : 'pause'" :size="18" />
-        {{ item.paused ? t('action.resume') : t('action.pause') }}
-      </button>
-      <button type="button" class="btn danger" :disabled="busy" @click="cancel">
-        {{ t('workItem.cancel') }}
+    <template v-if="item && !item.delete_requested" #actions>
+      <template v-if="!finished">
+        <button type="button" class="btn" :disabled="busy" @click="setPaused(!item.paused)">
+          <AppIcon :name="item.paused ? 'play' : 'pause'" :size="18" />
+          {{ item.paused ? t('action.resume') : t('action.pause') }}
+        </button>
+        <button type="button" class="btn danger" :disabled="busy" data-test="cancel" @click="cancel">
+          {{ t('workItem.cancel') }}
+        </button>
+        <button type="button" class="btn danger" :disabled="busy" data-test="cancel-delete" @click="remove(true)">
+          {{ t('workItem.cancelAndDelete') }}
+        </button>
+      </template>
+      <button
+        v-else
+        type="button"
+        class="btn danger"
+        :disabled="busy || item.cleanup_pending"
+        :title="item.cleanup_pending ? t('workItem.deleteWaits') : undefined"
+        data-test="delete"
+        @click="remove(false)"
+      >
+        {{ t('workItem.delete') }}
       </button>
     </template>
   </PageHeader>
@@ -139,10 +244,34 @@ async function cancel(): Promise<void> {
     <SkeletonList v-else-if="item === null" :rows="5" :label="t('workItem.loading')" />
 
     <template v-else>
+      <section v-if="item.cleanup_failed" class="card stack" data-test="cleanup-failed" :aria-label="t('workItem.cleanupFailed')">
+        <h2>{{ t('workItem.cleanupFailed') }}</h2>
+        <p>{{ t('workItem.cleanupFailedText') }}</p>
+        <ul class="stack tight">
+          <li v-if="pullRequestUrl">
+            <a :href="pullRequestUrl" target="_blank" rel="noopener noreferrer">{{
+              t('workItem.leftoverPullRequest', { number: item.pr_number })
+            }}</a>
+          </li>
+          <li v-if="branchUrl">
+            <a :href="branchUrl" target="_blank" rel="noopener noreferrer">{{
+              t('workItem.leftoverBranch', { branch: item.branch })
+            }}</a>
+          </li>
+        </ul>
+        <div class="row">
+          <button type="button" class="btn" :disabled="busy" data-test="retry-cleanup" @click="retryCleanup">
+            {{ t('workItem.retryCleanup') }}
+          </button>
+        </div>
+      </section>
+
       <section class="card stack" :aria-label="t('workItem.status')">
         <div class="row">
           <span class="badge" :class="phaseTone(item.phase)">{{ statusText(item) }}</span>
           <span v-if="item.paused" class="badge warn">{{ t('state.paused') }}</span>
+          <span v-if="item.delete_requested" class="badge warn" data-test="deleting">{{ t('workItem.deleting') }}</span>
+          <span v-else-if="item.cleanup_pending" class="badge warn" data-test="cleaning-up">{{ t('workItem.cleaningUp') }}</span>
         </div>
         <dl class="facts">
           <div>
@@ -351,6 +480,31 @@ async function cancel(): Promise<void> {
       </section>
     </template>
   </div>
+
+  <ModalDialog :open="forceOpen" :label="t('workItem.forceTitle')" @close="forceOpen = false">
+    <div v-if="item" class="stack" data-test="force-dialog">
+      <p>{{ t('workItem.forceText', { title: item.title }) }}</p>
+      <ul class="stack tight">
+        <li v-if="pullRequestUrl">
+          <a :href="pullRequestUrl" target="_blank" rel="noopener noreferrer">{{
+            t('workItem.leftoverPullRequest', { number: item.pr_number })
+          }}</a>
+        </li>
+        <li v-if="branchUrl">
+          <a :href="branchUrl" target="_blank" rel="noopener noreferrer">{{
+            t('workItem.leftoverBranch', { branch: item.branch })
+          }}</a>
+        </li>
+      </ul>
+      <p>{{ t('workItem.deleteEffects') }}</p>
+      <div class="row">
+        <button type="button" class="btn" :disabled="busy" @click="forceOpen = false">{{ t('action.cancel') }}</button>
+        <button type="button" class="btn danger" :disabled="busy" data-test="force-delete" @click="removeAnyway">
+          {{ t('workItem.deleteAnyway') }}
+        </button>
+      </div>
+    </div>
+  </ModalDialog>
 </template>
 
 <style scoped>
