@@ -17,6 +17,8 @@ const (
 	UserOIDC = "oidc"
 	// UserOwner is the one fixed user of the owner token login.
 	UserOwner = "owner"
+	// UserGitHub is a user who signed in with GitHub. The subject is the numeric id of the account.
+	UserGitHub = "github"
 )
 
 var (
@@ -54,7 +56,7 @@ func (d *DB) LoginUser(ctx context.Context, in Identity, now time.Time) (User, e
 	}
 	// Two first logins of one user can meet. The loser of the insert reads the row of the winner.
 	for range 3 {
-		u, err := d.loginOnce(ctx, in, now)
+		u, err := d.loginOnce(ctx, in, now, nil)
 		if errors.Is(err, ErrExists) {
 			continue
 		}
@@ -63,7 +65,14 @@ func (d *DB) LoginUser(ctx context.Context, in Identity, now time.Time) (User, e
 	return User{}, errors.New("login user: the user keeps changing")
 }
 
-func (d *DB) loginOnce(ctx context.Context, in Identity, now time.Time) (User, error) {
+// loginHook runs inside the transaction of a login, after the user exists. wasRemoved is true
+// when the user was removed and this login brought it back.
+type loginHook func(ctx context.Context, tx pgx.Tx, u User, wasRemoved bool) error
+
+// loginOnce finds or creates the user. A removed user gets ErrUserRemoved, except when hook is
+// set: a login with a hook is a login of a user whose access is decided elsewhere (the
+// allowlist of Sign in with GitHub), and it reactivates a removed user.
+func (d *DB) loginOnce(ctx context.Context, in Identity, now time.Time, hook loginHook) (User, error) {
 	var u User
 	// A Store only lends its transaction helper here. No workspace is read through it.
 	err := newStore(d.pool, "login").inTx(ctx, func(tx pgx.Tx) error {
@@ -75,13 +84,19 @@ func (d *DB) loginOnce(ctx context.Context, in Identity, now time.Time) (User, e
 			Scan(&u.ID, &u.Kind, &u.Issuer, &u.Subject, &u.WorkspaceID, &removed)
 		switch {
 		case err == nil:
-			if removed != nil {
+			if removed != nil && hook == nil {
 				return ErrUserRemoved
 			}
 			u.DisplayName = in.DisplayName
-			_, err = tx.Exec(ctx, `UPDATE app_user SET display_name = $2, last_login_at = $3 WHERE id = $1`,
+			_, err = tx.Exec(ctx, `UPDATE app_user SET display_name = $2, last_login_at = $3, removed_at = NULL WHERE id = $1`,
 				u.ID, in.DisplayName, now)
-			return err
+			if err != nil {
+				return err
+			}
+			if hook != nil {
+				return hook(ctx, tx, u, removed != nil)
+			}
+			return nil
 		case !errors.Is(err, pgx.ErrNoRows):
 			return err
 		}
@@ -107,8 +122,13 @@ func (d *DB) loginOnce(ctx context.Context, in Identity, now time.Time) (User, e
 		if _, err := tx.Exec(ctx, `INSERT INTO user_workspace (user_id, workspace_id) VALUES ($1, $2)`, u.ID, u.WorkspaceID); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO profile (user_id) VALUES ($1)`, u.ID)
-		return err
+		if _, err = tx.Exec(ctx, `INSERT INTO profile (user_id) VALUES ($1)`, u.ID); err != nil {
+			return err
+		}
+		if hook != nil {
+			return hook(ctx, tx, u, false)
+		}
+		return nil
 	})
 	if err != nil {
 		return User{}, err
@@ -156,6 +176,16 @@ func (d *DB) RemoveUser(ctx context.Context, id string, now time.Time) error {
 		return fmt.Errorf("remove user %s: %w", id, err)
 	}
 	return nil
+}
+
+// RemoveUserOfWorkspace is RemoveUser for the user who owns the workspace.
+func (d *DB) RemoveUserOfWorkspace(ctx context.Context, workspaceID string, now time.Time) error {
+	var id string
+	err := d.pool.QueryRow(ctx, `SELECT user_id FROM user_workspace WHERE workspace_id = $1`, workspaceID).Scan(&id)
+	if err != nil {
+		return fmt.Errorf("user of workspace %s: %w", workspaceID, notFound(err))
+	}
+	return d.RemoveUser(ctx, id, now)
 }
 
 // ---- sessions -----------------------------------------------------------------------
@@ -208,8 +238,10 @@ func (d *DB) PurgeSessions(ctx context.Context, now time.Time) (int64, error) {
 
 // Profile is the identity of the commits Argus makes for the user of the workspace.
 type Profile struct {
-	GitName   string
-	GitEmail  string
+	GitName  string
+	GitEmail string
+	// Confirmed is true once the user saved the identity. Only a GitHub user needs it.
+	Confirmed bool
 	UpdatedAt time.Time
 }
 
@@ -240,9 +272,9 @@ func (s *Store) userID(ctx context.Context) (string, error) {
 // Profile returns the profile of the user of the workspace.
 func (s *Store) Profile(ctx context.Context) (Profile, error) {
 	var p Profile
-	err := s.pool.QueryRow(ctx, `SELECT p.git_name, p.git_email, p.updated_at
+	err := s.pool.QueryRow(ctx, `SELECT p.git_name, p.git_email, p.confirmed_at IS NOT NULL, p.updated_at
 		FROM profile p JOIN user_workspace w ON w.user_id = p.user_id
-		WHERE w.workspace_id = $1`, s.workspaceID).Scan(&p.GitName, &p.GitEmail, &p.UpdatedAt)
+		WHERE w.workspace_id = $1`, s.workspaceID).Scan(&p.GitName, &p.GitEmail, &p.Confirmed, &p.UpdatedAt)
 	if err != nil {
 		return Profile{}, fmt.Errorf("get profile: %w", notFound(err))
 	}
@@ -250,9 +282,10 @@ func (s *Store) Profile(ctx context.Context) (Profile, error) {
 	return p, nil
 }
 
-// SetProfile stores the author name and email. The caller validates them.
+// SetProfile stores the author name and email and marks the profile confirmed. The caller
+// validates them.
 func (s *Store) SetProfile(ctx context.Context, name, email string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE profile SET git_name = $2, git_email = $3, updated_at = now()
+	tag, err := s.pool.Exec(ctx, `UPDATE profile SET git_name = $2, git_email = $3, confirmed_at = now(), updated_at = now()
 		WHERE user_id = (SELECT user_id FROM user_workspace WHERE workspace_id = $1)`, s.workspaceID, name, email)
 	if err != nil {
 		return fmt.Errorf("set profile: %w", err)
@@ -288,6 +321,7 @@ func (s *Store) SaveToken(ctx context.Context, token string, rec TokenRecord) er
 		ON CONFLICT (user_id) DO UPDATE SET sealed = EXCLUDED.sealed, kind = EXCLUDED.kind,
 			github_login = EXCLUDED.github_login, github_id = EXCLUDED.github_id, scopes = EXCLUDED.scopes,
 			repositories = EXCLUDED.repositories, truncated = EXCLUDED.truncated, verified_at = now(),
+			sealed_refresh = NULL, expires_at = NULL, refresh_expires_at = NULL,
 			version = gen_random_uuid()::text`,
 		userID, sealed, rec.Kind, rec.GitHubLogin, rec.GitHubID, rec.Scopes, rec.Repositories, rec.Truncated)
 	if err != nil {
@@ -360,7 +394,9 @@ func (s *Store) SetupComplete(ctx context.Context) (bool, error) {
 	var ok bool
 	err := s.pool.QueryRow(ctx, `SELECT EXISTS (
 		SELECT 1 FROM user_workspace w
+		JOIN app_user u ON u.id = w.user_id
 		JOIN profile p ON p.user_id = w.user_id AND p.git_name <> '' AND p.git_email <> ''
+			AND (u.kind <> 'github' OR p.confirmed_at IS NOT NULL)
 		JOIN user_token t ON t.user_id = w.user_id
 		WHERE w.workspace_id = $1)`, s.workspaceID).Scan(&ok)
 	if err != nil {
@@ -416,7 +452,8 @@ func (d *DB) RotateTokens(ctx context.Context) (rotated, unreadable int, err err
 		}
 		rotated++
 	}
-	return rotated, unreadable, nil
+	r, u, err := d.rotateRefreshTokens(ctx)
+	return rotated + r, unreadable + u, err
 }
 
 // ErrOpen is secretbox.ErrOpen, for callers that test a token error.

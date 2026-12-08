@@ -595,9 +595,17 @@ func isolationCases() map[string][]isoCase {
 			return b.SetProfile(ctx, "Changed", "changed@example.com")
 		}), wantOwn}},
 		"SetupComplete": {{plain((*Store).SetupComplete), wantOwn}},
-		"Token":         {{plain((*Store).Token), wantOwn}},
-		"TokenVersion":  {{plain((*Store).TokenVersion), wantOwn}},
-		"TokenRecord":   {{plain((*Store).TokenRecord), wantOwn}},
+		// The users of the isolation workspaces hold a personal access token, so neither call
+		// finds an OAuth token. The refresh function must never run.
+		"OAuthState": {{plain((*Store).OAuthState), wantMissing}},
+		"RefreshOAuth": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.RefreshOAuth(ctx, func(OAuthToken, int64) (*OAuthToken, error) {
+				return &OAuthToken{Access: "stolen-from-" + a.tag}, nil
+			})
+		}),
+		"Token":        {{plain((*Store).Token), wantOwn}},
+		"TokenVersion": {{plain((*Store).TokenVersion), wantOwn}},
+		"TokenRecord":  {{plain((*Store).TokenRecord), wantOwn}},
 		"RecentRuns": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]RunInfo, error) {
 			return b.RecentRuns(ctx, 100)
 		}), wantOwn}},
