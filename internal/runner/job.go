@@ -19,6 +19,7 @@ import (
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/commitrules"
+	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/session"
 )
 
@@ -52,6 +53,17 @@ func validateJob(job api.Job) error {
 		return errors.New("job has no prompt")
 	case !validRef(job.BaseBranch):
 		return fmt.Errorf("job has an invalid base branch %q", job.BaseBranch)
+	}
+	// The server validates both. The runner does not trust it for a command line.
+	if job.Model != "" {
+		if err := core.ValidModel(job.Model); err != nil {
+			return fmt.Errorf("job has an invalid model: %w", err)
+		}
+	}
+	if job.Effort != "" {
+		if err := core.ValidEffort(job.Effort); err != nil {
+			return fmt.Errorf("job has an invalid effort: %w", err)
+		}
 	}
 	if err := validateIdentity(job.Identity); err != nil {
 		return err
@@ -97,6 +109,7 @@ type progress struct {
 	sessionID     string
 	totals        session.Totals
 	contextTokens int64
+	model         string
 	limits        []session.RateLimit
 }
 
@@ -112,6 +125,9 @@ func (p *progress) onEvent(ev session.Event) {
 		p.totals = *ev.Totals
 		if !ev.Subagent {
 			p.contextTokens = ev.Usage.ContextTokens()
+			if ev.Model != "" {
+				p.model = ev.Model
+			}
 		}
 	case session.EventResult:
 		p.totals = *ev.Totals
@@ -137,7 +153,7 @@ func (p *progress) heartbeat() api.HeartbeatRequest {
 	u := mapUsage(p.totals)
 	u.WallSeconds = time.Since(p.start).Seconds()
 	return api.HeartbeatRequest{SessionID: p.sessionID, Usage: u, ContextTokens: p.contextTokens,
-		RateLimits: mapLimits(p.limits)}
+		Model: p.model, RateLimits: mapLimits(p.limits)}
 }
 
 func mapUsage(t session.Totals) api.Usage {
@@ -169,7 +185,7 @@ func mapLimits(in []session.RateLimit) []api.RateLimit {
 // runJob runs one job from the worktree to the finish request.
 func (r *Runner) runJob(ctx context.Context, job api.Job) {
 	log := r.log.With("run", job.RunID, "step", job.Step, "repository", job.Repository)
-	log.Info("job started", "branch", job.Branch, "model", job.Model)
+	log.Info("job started", "branch", job.Branch, "model", job.Model, "effort", job.Effort)
 
 	// jobCtx ends when the runner stops or the server takes the run back.
 	jobCtx, cancel := context.WithCancel(ctx)
@@ -285,6 +301,7 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		WorkDir:          wt,
 		Prompt:           job.Prompt,
 		Model:            job.Model,
+		Effort:           job.Effort,
 		SettingsJSON:     r.sessionSettings(),
 		BaseEnv:          r.sessionBaseEnv(),
 		MaxContextTokens: job.MaxContextTokens,
@@ -315,6 +332,7 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	}
 	fin.SessionID = res.SessionID
 	fin.ContextTokens = res.ContextTokens
+	fin.Model = res.Model
 	fin.Usage = mapUsage(session.Totals{Usage: res.Usage, CostUSD: res.CostUSD, CostKind: res.CostKind})
 	fin.RateLimits = mapLimits(res.RateLimits)
 	fin.Usage.WallSeconds = res.WallTime.Seconds()

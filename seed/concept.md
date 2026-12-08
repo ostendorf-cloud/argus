@@ -117,6 +117,9 @@ An agent that wants to change another repository proposes a work item. It never 
 | Merge | Scheduler | No |
 | Release | Scheduler with release-me | Yes, confirms |
 
+Until the configuration repository exists, the model and the reasoning effort of each step that runs a session are set in the web app under Settings, Pipeline.
+The environment variables `ARGUS_MODEL_*` only seed them. The configuration repository will take them over, see Backlog.
+
 ### Slicing
 
 - Default: one pull request per feature.

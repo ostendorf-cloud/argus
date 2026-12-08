@@ -20,6 +20,7 @@ import {
   formatTokens,
   totalTokens,
 } from '../lib/format'
+import { runModelLabel } from '../lib/model'
 import { usePolling } from '../lib/poll'
 import {
   isFinished,
@@ -449,7 +450,7 @@ async function retryCleanup(): Promise<void> {
               </div>
               <div class="meta">
                 <span>{{ entry.run.device_name || entry.run.device_id || t('workItem.noDevice') }}</span>
-                <span>{{ entry.run.model || t('usage.defaultModel') }}</span>
+                <span>{{ runModelLabel(entry.run) }}</span>
                 <span class="num">{{
                   formatDuration(runSeconds(entry.run.started_at, entry.run.finished_at, entry.run.usage.wall_seconds))
                 }}</span>

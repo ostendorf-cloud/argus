@@ -2,6 +2,7 @@
 import LanguageChoice from '../components/LanguageChoice.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PushToggle from '../components/PushToggle.vue'
+import StepSettingsCard from '../components/StepSettingsCard.vue'
 import ThemeChoice from '../components/ThemeChoice.vue'
 import { t } from '../i18n'
 import { savingPause, setGlobalPause, settings } from '../state'
@@ -52,6 +53,8 @@ async function onPause(event: Event): Promise<void> {
       </dl>
       <p class="muted">{{ t('settings.identityText') }}</p>
     </section>
+
+    <StepSettingsCard />
 
     <section class="card stack" aria-labelledby="settings-push">
       <h2 id="settings-push">{{ t('settings.notifications') }}</h2>

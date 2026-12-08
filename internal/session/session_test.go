@@ -47,6 +47,7 @@ esac
 		WorkDir:    t.TempDir(),
 		Prompt:     "do the thing",
 		Model:      "sonnet",
+		Effort:     "xhigh",
 		ClaudePath: script,
 		KillGrace:  300 * time.Millisecond,
 		Env: map[string]string{
@@ -125,7 +126,7 @@ func TestRunNormal(t *testing.T) {
 	}
 
 	args := strings.Join(readArgs(t, s), " ")
-	want := "-p --output-format stream-json --verbose --model sonnet --setting-sources project --permission-mode acceptEdits --permission-prompts none --settings " + s.SettingsJSON
+	want := "-p --output-format stream-json --verbose --model sonnet --effort xhigh --setting-sources project --permission-mode acceptEdits --permission-prompts none --settings " + s.SettingsJSON
 	if args != want {
 		t.Fatalf("args = %q\nwant   %q", args, want)
 	}
@@ -404,6 +405,29 @@ func TestRunUnknownModelHasUnknownCost(t *testing.T) {
 	res, _ := run(t, context.Background(), s)
 	if res.CostKind != CostUnknown || res.CostUSD != 0 || res.Usage.OutputTokens != 5 {
 		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestRunReportsTheModelOfTheMainThread(t *testing.T) {
+	s := fakeClaude(t, writeFixture(t,
+		`{"type":"system","subtype":"init","session_id":"s"}`,
+		`{"type":"assistant","session_id":"s","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":10,"output_tokens":5}}}`,
+		`{"type":"assistant","session_id":"s","parent_tool_use_id":"t1","message":{"id":"m2","model":"claude-haiku-5-5","usage":{"input_tokens":1,"output_tokens":1}}}`,
+	), "")
+	res, _ := run(t, context.Background(), s)
+	if res.Model != "claude-opus-5-5" {
+		t.Fatalf("model = %q, want the one of the main thread", res.Model)
+	}
+}
+
+func TestBuildArgsLeavesOutEmptyModelAndEffort(t *testing.T) {
+	args := strings.Join(buildArgs(Spec{}), " ")
+	if strings.Contains(args, "--model") || strings.Contains(args, "--effort") {
+		t.Fatalf("args = %q", args)
+	}
+	args = strings.Join(buildArgs(Spec{Model: "opus", Effort: "max"}), " ")
+	if !strings.Contains(args, "--model opus --effort max") {
+		t.Fatalf("args = %q", args)
 	}
 }
 

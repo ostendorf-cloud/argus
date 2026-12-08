@@ -1,6 +1,9 @@
 package core
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestDefaultSlots(t *testing.T) {
 	for cores, want := range map[int]int{0: 1, 1: 1, 2: 1, 3: 1, 8: 4, 13: 6} {
@@ -29,6 +32,48 @@ func TestDeviceFree(t *testing.T) {
 				t.Fatalf("got %d, want %d", got, c.want)
 			}
 		})
+	}
+}
+
+func TestValidModel(t *testing.T) {
+	for _, ok := range []string{"sonnet", "opus[1m]", "claude-opus-5-5", "a.b_c-d", strings.Repeat("a", 64)} {
+		if err := ValidModel(ok); err != nil {
+			t.Fatalf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", " ", "a b", "a;b", "a/b", "a\nb", "ä", "$(x)", strings.Repeat("a", 65)} {
+		if ValidModel(bad) == nil {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+}
+
+func TestValidEffort(t *testing.T) {
+	for _, e := range Efforts {
+		if err := ValidEffort(e); err != nil {
+			t.Fatalf("%q: %v", e, err)
+		}
+	}
+	for _, bad := range []string{"", "default", "ultracode", "HIGH", "auto"} {
+		if ValidEffort(bad) == nil {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+}
+
+func TestDefaultStepSettingsAreValidAndCoverEverySessionStep(t *testing.T) {
+	def := DefaultStepSettings()
+	for _, step := range SessionSteps {
+		if !step.NeedsSession() {
+			t.Fatalf("%s is listed but runs no session", step)
+		}
+		set, ok := def[step]
+		if !ok || set.Validate() != nil {
+			t.Fatalf("%s: default %+v", step, set)
+		}
+	}
+	if len(def) != len(SessionSteps) {
+		t.Fatalf("defaults = %v", def)
 	}
 }
 

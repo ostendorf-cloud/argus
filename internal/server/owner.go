@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -76,6 +77,8 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/me", s.me)
 	mux.HandleFunc("GET /api/v1/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/v1/settings", s.putSettings)
+	mux.HandleFunc("GET /api/v1/settings/steps", s.getStepSettings)
+	mux.HandleFunc("PUT /api/v1/settings/steps", s.putStepSettings)
 	mux.HandleFunc("GET /api/v1/repositories", s.listRepositories)
 	mux.HandleFunc("POST /api/v1/repositories", s.createRepository)
 	mux.HandleFunc("GET /api/v1/github/repositories", s.listReachableRepositories)
@@ -138,7 +141,7 @@ func toLimits(l core.Limits) api.Limits {
 func toRun(r store.RunInfo) api.Run {
 	out := api.Run{
 		ID: r.ID, WorkItemID: r.WorkItemID, Step: string(r.Step), DeviceID: r.DeviceID, DeviceName: r.DeviceName,
-		SessionID: r.SessionID, Model: r.Model, Status: string(r.Status), StartedAt: r.StartedAt,
+		SessionID: r.SessionID, Model: r.Model, Effort: r.Effort, ModelUsed: r.ModelUsed, Status: string(r.Status), StartedAt: r.StartedAt,
 		FinishedAt: r.FinishedAt, Usage: api.Usage(r.Usage), ContextTokens: r.ContextTokens, Error: r.Error,
 	}
 	// The server wrote the column itself, a result that does not parse stays empty.
@@ -207,6 +210,53 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	// The identity is configuration of the server. What the request says about it is ignored.
 	writeJSON(w, http.StatusOK, api.Settings{GlobalPause: req.GlobalPause, GitIdentity: s.cfg.GitIdentity})
+}
+
+func (s *Server) stepSettingsResponse(w http.ResponseWriter, r *http.Request) {
+	all, err := s.store.StepSettings(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := api.StepSettings{Steps: []api.StepSetting{}}
+	for _, step := range core.SessionSteps {
+		out.Steps = append(out.Steps, api.StepSetting{Step: string(step), Model: all[step].Model, Effort: all[step].Effort})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) getStepSettings(w http.ResponseWriter, r *http.Request) {
+	s.stepSettingsResponse(w, r)
+}
+
+func (s *Server) putStepSettings(w http.ResponseWriter, r *http.Request) {
+	var req api.StepSettings
+	if !decode(w, r, &req) {
+		return
+	}
+	in := map[core.StepType]core.StepSetting{}
+	for _, e := range req.Steps {
+		step := core.StepType(e.Step)
+		if !slices.Contains(core.SessionSteps, step) {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("step %q runs no session, use plan, implement, rework or review", e.Step))
+			return
+		}
+		if _, dup := in[step]; dup {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("step %q is listed twice", e.Step))
+			return
+		}
+		set := core.StepSetting{Model: e.Model, Effort: e.Effort}
+		if err := set.Validate(); err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("step %s: %v", e.Step, err))
+			return
+		}
+		in[step] = set
+	}
+	if err := s.store.SetStepSettings(r.Context(), in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.stepSettingsResponse(w, r)
 }
 
 // ---- repositories -------------------------------------------------------------------

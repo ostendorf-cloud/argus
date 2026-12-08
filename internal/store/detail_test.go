@@ -228,7 +228,7 @@ func TestRunInfoProgressOutcomeAndCancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetRunModel(ctx, run.ID, "model-a"); err != nil {
+	if err := s.SetRunModel(ctx, run.ID, "model-a", "high"); err != nil {
 		t.Fatal(err)
 	}
 	progress := Usage{InputTokens: 5, OutputTokens: 6, EstimatedCostUSD: 0.25, WallSeconds: 3, CostKind: CostEstimated}

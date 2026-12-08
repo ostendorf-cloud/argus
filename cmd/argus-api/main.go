@@ -17,6 +17,7 @@ import (
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/auth"
+	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/server"
 	"github.com/ostendorf-cloud/argus/internal/store"
@@ -34,6 +35,36 @@ type config struct {
 	auth        auth.Config
 	github      github.Config
 	server      server.Config
+	// stepSeed holds the initial model of each step from ARGUS_MODEL_*. It only fills a step
+	// that has no setting in the database yet.
+	stepSeed map[core.StepType]core.StepSetting
+}
+
+// seedFromEnv builds the initial step settings. A variable that is set replaces the model
+// of its step, the effort stays the default. Rework follows implement, because it has no
+// variable of its own. An invalid model is an error that names the variable.
+func seedFromEnv(getenv func(string) string) (map[core.StepType]core.StepSetting, []error) {
+	seed := core.DefaultStepSettings()
+	var errs []error
+	set := func(name string, steps ...core.StepType) {
+		v := getenv(name)
+		if v == "" {
+			return
+		}
+		if err := core.ValidModel(v); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+			return
+		}
+		for _, s := range steps {
+			e := seed[s]
+			e.Model = v
+			seed[s] = e
+		}
+	}
+	set("ARGUS_MODEL_PLAN", core.StepPlan)
+	set("ARGUS_MODEL_IMPLEMENT", core.StepImplement, core.StepRework)
+	set("ARGUS_MODEL_REVIEW", core.StepReview)
+	return seed, errs
 }
 
 // loadConfig reads the configuration. getenv is os.Getenv, readFile is os.ReadFile.
@@ -47,7 +78,9 @@ type config struct {
 //	ARGUS_GITHUB_APP_ID                the id of the GitHub App
 //	ARGUS_GITHUB_APP_PRIVATE_KEY       its private key as PEM text, or
 //	ARGUS_GITHUB_APP_PRIVATE_KEY_FILE  the path of a file that holds it. Both set is an error.
-//	ARGUS_MODEL_IMPLEMENT, ARGUS_MODEL_REVIEW, ARGUS_MODEL_PLAN   default empty, the default of the CLI
+//	ARGUS_MODEL_IMPLEMENT, ARGUS_MODEL_REVIEW, ARGUS_MODEL_PLAN   initial model of the step, used once
+//	                                   when the app has no setting yet. Default: see core.DefaultStepSettings.
+//	                                   ARGUS_MODEL_IMPLEMENT also seeds rework. The app changes them later.
 //	ARGUS_TICK 15s, ARGUS_LEASE 90s, ARGUS_MAX_WALL_TIME 45m, ARGUS_CI_GRACE 10m
 //	ARGUS_PUSH_SUBJECT                 VAPID contact, default the public URL
 //	ARGUS_DEFAULT_LOCALE               fallback locale of the web app, language and region, default "en-US"
@@ -91,18 +124,18 @@ func loadConfig(getenv func(string) string, readFile func(string) ([]byte, error
 		},
 		github: github.Config{AppID: getenv("ARGUS_GITHUB_APP_ID"), Token: getenv("ARGUS_GITHUB_TOKEN")},
 		server: server.Config{
-			PublicURL:      publicURL,
-			ModelImplement: getenv("ARGUS_MODEL_IMPLEMENT"),
-			ModelReview:    getenv("ARGUS_MODEL_REVIEW"),
-			ModelPlan:      getenv("ARGUS_MODEL_PLAN"),
-			Tick:           duration("ARGUS_TICK", 15*time.Second),
-			Lease:          duration("ARGUS_LEASE", 90*time.Second),
-			MaxWallTime:    duration("ARGUS_MAX_WALL_TIME", 45*time.Minute),
-			CIGrace:        duration("ARGUS_CI_GRACE", 10*time.Minute),
+			PublicURL:   publicURL,
+			Tick:        duration("ARGUS_TICK", 15*time.Second),
+			Lease:       duration("ARGUS_LEASE", 90*time.Second),
+			MaxWallTime: duration("ARGUS_MAX_WALL_TIME", 45*time.Minute),
+			CIGrace:     duration("ARGUS_CI_GRACE", 10*time.Minute),
 			// No default: nobody else's name may end up in the commits of a deployment.
 			GitIdentity: api.GitIdentity{Name: required("ARGUS_GIT_AUTHOR_NAME"), Email: required("ARGUS_GIT_AUTHOR_EMAIL")},
 		},
 	}
+	var seedErrs []error
+	c.stepSeed, seedErrs = seedFromEnv(getenv)
+	errs = append(errs, seedErrs...)
 	if c.server.DefaultLocale = getenv("ARGUS_DEFAULT_LOCALE"); c.server.DefaultLocale == "" {
 		c.server.DefaultLocale = server.DefaultLocale
 	}
@@ -205,6 +238,9 @@ func run(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer st.Close()
+	if err := st.SeedStepSettings(ctx, cfg.stepSeed); err != nil {
+		return err
+	}
 
 	cfg.auth.CookieKey, err = st.Secret(ctx, "cookie_key", func() ([]byte, error) {
 		key := make([]byte, 32)

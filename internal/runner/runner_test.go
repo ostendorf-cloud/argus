@@ -438,6 +438,7 @@ func (e *env) job(step string) api.Job {
 		Prompt:       "- do the work\n",
 		Identity:     testIdentity,
 		Model:        "sonnet",
+		Effort:       "medium",
 		LeaseSeconds: 1,
 		Git:          api.GitToken{Token: jobToken},
 	}
@@ -630,7 +631,7 @@ func TestImplementPushesBranch(t *testing.T) {
 	wantSettings := `{"permissions":{"deny":["Bash(git push *)","Read(/` + repos + `/**)","Read(/` + keyPath + `)","Read(/` + configPath + `)","Read(/` + signingPath + `)"` + credDeny + `]},` +
 		`"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,` +
 		`"filesystem":{"denyRead":["` + repos + `","` + keyPath + `","` + configPath + `","` + signingPath + `"` + credRead + `]}}}`
-	for _, want := range []string{"--settings\n" + wantSettings, "--permission-mode\nacceptEdits", "--model\nsonnet"} {
+	for _, want := range []string{"--settings\n" + wantSettings, "--permission-mode\nacceptEdits", "--model\nsonnet", "--effort\nmedium"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("session arguments lack %q:\n%s", want, args)
 		}
@@ -1332,6 +1333,8 @@ func TestInvalidJob(t *testing.T) {
 		"repository": func(j *api.Job) { j.Repository = "acme/../.." },
 		"branch":     func(j *api.Job) { j.Branch = "--upload-pack=x" },
 		"step":       func(j *api.Job) { j.Step = "merge" },
+		"model":      func(j *api.Job) { j.Model = "opus --dangerously-skip-permissions" },
+		"effort":     func(j *api.Job) { j.Effort = "ultracode" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			job := e.job(stepImplement)

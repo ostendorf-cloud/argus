@@ -94,6 +94,14 @@ export function setMockDefaultLocale(tag: string): void {
 }
 // The identity is read only, as on the server: a PUT changes the pause and nothing else.
 const settings = { global_pause: false, git_identity: { name: 'Mock Owner', email: 'owner@example.org' } }
+// The step settings, in pipeline order. A PUT validates like the server and stores all or none.
+const stepSettings = [
+  { step: 'plan', model: 'claude-opus-5-5', effort: 'high' },
+  { step: 'implement', model: 'claude-sonnet-5-5', effort: 'medium' },
+  { step: 'rework', model: 'claude-sonnet-5-5', effort: 'medium' },
+  { step: 'review', model: 'claude-opus-5-5', effort: 'high' },
+]
+const efforts = ['low', 'medium', 'high', 'xhigh', 'max']
 let counter = 100
 const nextId = (prefix: string): string => `${prefix}_${(counter++).toString(36)}`
 
@@ -240,6 +248,8 @@ function makeRun(item: { id: string }, step: string, startedAgo: number, status:
     device_name: 'studio',
     session_id: `sess-${between(100000, 999999)}`,
     model: step === 'review' ? 'claude-sonnet-5' : 'claude-fable-5-2',
+    effort: step === 'review' ? 'high' : 'medium',
+    model_used: running ? '' : step === 'review' ? 'claude-sonnet-5' : 'claude-fable-5-2',
     status,
     started_at: ago(startedAgo),
     finished_at: running ? null : ago(Math.max(0, startedAgo - wall * 1000)),
@@ -476,7 +486,7 @@ function proposePlan(item: Stored): void {
 
   const cancelled = items[8] as Stored
   audit(cancelled.id, 6 * DAY - HOUR, 'start', 'implement starts on old-laptop')
-  makeRun(cancelled, 'implement', 6 * DAY - HOUR - 1000, 'cancelled', { device_id: 'dev_old', device_name: 'old-laptop', model: '' })
+  makeRun(cancelled, 'implement', 6 * DAY - HOUR - 1000, 'cancelled', { device_id: 'dev_old', device_name: 'old-laptop', model: '', effort: '', model_used: '' })
   audit(cancelled.id, 6 * DAY - 2 * HOUR, 'stop', 'the owner cancelled the work item')
 
   const gate = items[9] as Stored
@@ -673,6 +683,23 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
     case 'PUT settings':
       settings.global_pause = body.global_pause === true
       return ok(settings)
+
+    case 'GET settings/:id':
+      return id === 'steps' ? ok({ steps: stepSettings }) : fail(404, 'not found')
+    case 'PUT settings/:id': {
+      if (id !== 'steps') return fail(404, 'not found')
+      const incoming = Array.isArray(body.steps) ? (body.steps as Array<Record<string, string>>) : []
+      for (const entry of incoming) {
+        if (!stepSettings.some((s) => s.step === entry.step)) return fail(400, `step "${entry.step}" runs no session`)
+        if (!/^[A-Za-z0-9._[\]-]{1,64}$/.test(entry.model ?? '')) return fail(400, `step ${entry.step}: model is not valid`)
+        if (!efforts.includes(entry.effort ?? '')) return fail(400, `step ${entry.step}: effort must be one of ${efforts.join(', ')}`)
+      }
+      for (const entry of incoming) {
+        const row = stepSettings.find((s) => s.step === entry.step)
+        if (row) Object.assign(row, { model: entry.model, effort: entry.effort })
+      }
+      return ok({ steps: stepSettings })
+    }
 
     case 'GET repositories':
       return ok(repositories)
