@@ -915,7 +915,11 @@ func TestFinishSurvivesARunnerThatHangsUp(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/runner/v1/runs/"+job.RunID+"/finish", nil).WithContext(ctx)
 	req.SetPathValue("id", job.RunID)
 	rec := httptest.NewRecorder()
-	e.srv.finish(rec, req, store.DeviceInfo{ID: dev.id}, []byte(`{"outcome": "succeeded", "head_sha": "`+sha1+`"}`))
+	w, err := e.srv.wsOf(context.Background(), store.DefaultWorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.finish(rec, req, store.DeviceInfo{ID: dev.id}, []byte(`{"outcome": "succeeded", "head_sha": "`+sha1+`"}`))
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("finish = %d %s", rec.Code, rec.Body)
 	}

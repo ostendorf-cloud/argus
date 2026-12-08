@@ -22,23 +22,23 @@ type reachableCache struct {
 
 // reachableRepositories returns the cached list, or asks GitHub when the cache is empty,
 // too old, or refresh is set. A failed call is not cached.
-func (s *Server) reachableRepositories(r *http.Request, refresh bool) (github.RepoList, error) {
+func (s *wsCtx) reachableRepositories(r *http.Request, refresh bool) (github.RepoList, error) {
 	s.reachableMu.Lock()
 	defer s.reachableMu.Unlock()
-	if !refresh && s.reachable.ok && s.now().Sub(s.reachable.at) < reachableTTL {
-		return s.reachable.list, nil
+	if c := s.reachable[s.id]; !refresh && c.ok && s.now().Sub(c.at) < reachableTTL {
+		return c.list, nil
 	}
 	list, err := s.gh.ListRepositories(r.Context())
 	if err != nil {
 		return github.RepoList{}, err
 	}
-	s.reachable = reachableCache{list: list, at: s.now(), ok: true}
+	s.reachable[s.id] = reachableCache{list: list, at: s.now(), ok: true}
 	return list, nil
 }
 
 // listReachableRepositories answers the repositories the GitHub credentials reach, each
 // marked when Argus has it already. It adds nothing.
-func (s *Server) listReachableRepositories(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) listReachableRepositories(w http.ResponseWriter, r *http.Request) {
 	list, err := s.reachableRepositories(r, r.URL.Query().Get("refresh") == "1")
 	if err != nil {
 		s.log.Warn("list repositories at GitHub failed", "error", err)

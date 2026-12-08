@@ -56,7 +56,7 @@ func loadMigrations(fsys fs.FS, dir string) ([]migration, error) {
 
 // Migrate applies every embedded migration that is not yet recorded in schema_migrations.
 // Each migration runs in its own transaction.
-func (s *Store) Migrate(ctx context.Context) error {
+func (s *DB) Migrate(ctx context.Context) error {
 	migs, err := loadMigrations(db.Migrations, "migrations")
 	if err != nil {
 		return err
@@ -64,7 +64,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return s.applyMigrations(ctx, migs)
 }
 
-func (s *Store) applyMigrations(ctx context.Context, migs []migration) error {
+func (s *DB) applyMigrations(ctx context.Context, migs []migration) error {
 	// The advisory lock is bound to one connection, so hold one for the whole run.
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {

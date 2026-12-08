@@ -119,7 +119,8 @@ func (f *planFix) conceptNow(t *testing.T) string {
 }
 
 func TestMigrationAppliesOnAStage1Database(t *testing.T) {
-	s := newTestStore(t)
+	d := newTestDB(t)
+	s := d.Workspace("")
 	ctx := context.Background()
 	if _, err := s.pool.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public`); err != nil {
 		t.Fatal(err)
@@ -128,7 +129,7 @@ func TestMigrationAppliesOnAStage1Database(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.applyMigrations(ctx, migs[:3]); err != nil {
+	if err := d.applyMigrations(ctx, migs[:3]); err != nil {
 		t.Fatalf("stage 1 migrations: %v", err)
 	}
 	repo, err := s.CreateRepository(ctx, "ostendorf-cloud/argus")
@@ -141,7 +142,7 @@ func TestMigrationAppliesOnAStage1Database(t *testing.T) {
 		VALUES ('old', 'default', $1, 'old item', 'ready', 'implement', 5000, 150000, 5, 3, 1)`, repo); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.applyMigrations(ctx, migs); err != nil {
+	if err := d.applyMigrations(ctx, migs); err != nil {
 		t.Fatalf("plan migration: %v", err)
 	}
 	got, err := s.GetWorkItem(ctx, "old")

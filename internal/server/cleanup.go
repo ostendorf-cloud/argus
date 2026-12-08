@@ -44,7 +44,7 @@ func branchRefusal(job store.CleanupJob) string {
 // refusal is branchRefusal plus the check that no other open work item of the repository
 // holds the name now. A cancelled item frees its name, and a new item may have taken it
 // before the cleanup or its second look runs.
-func (s *Server) refusal(ctx context.Context, job store.CleanupJob) (string, error) {
+func (s *wsCtx) refusal(ctx context.Context, job store.CleanupJob) (string, error) {
 	if why := branchRefusal(job); why != "" {
 		return why, nil
 	}
@@ -66,7 +66,7 @@ func ownsBranch(job store.CleanupJob) bool {
 
 // cleanup finishes what a cancel leaves open, and deletes the work items the owner asked to
 // delete. It runs also during a pause: the owner asked for it, and it starts no work.
-func (s *Server) cleanup(ctx context.Context) {
+func (s *wsCtx) cleanup(ctx context.Context) {
 	jobs, err := s.store.ListCleanups(ctx, s.now())
 	if err != nil {
 		s.log.Error("tick: list cleanups", "error", err)
@@ -117,7 +117,7 @@ func (s *Server) cleanup(ctx context.Context) {
 
 // cleanupItem closes the pull request of a cancelled item and deletes its branch. A failed
 // call changes nothing: the next pass tries again, up to maxCleanupAttempts times.
-func (s *Server) cleanupItem(ctx context.Context, job store.CleanupJob) {
+func (s *wsCtx) cleanupItem(ctx context.Context, job store.CleanupJob) {
 	done, err := s.cleanupGitHub(ctx, job)
 	if err == nil {
 		// Without a branch nothing was touched and there is nothing to look at again.
@@ -163,7 +163,7 @@ func (s *Server) cleanupItem(ctx context.Context, job store.CleanupJob) {
 // verifyCleanup looks once more at the branch of a cleaned up item, one pass after the
 // delete. A runner whose run was marked lost may still hold a token and push late. When the
 // branch is back it is deleted once more and the timeline says so. That is the last look.
-func (s *Server) verifyCleanup(ctx context.Context, job store.CleanupJob) {
+func (s *wsCtx) verifyCleanup(ctx context.Context, job store.CleanupJob) {
 	if !ownsBranch(job) {
 		if err := s.store.FinishVerify(ctx, job.ID); err != nil {
 			s.log.Error("tick: finish verify", "work_item", job.ID, "error", err)
@@ -199,7 +199,7 @@ func (s *Server) verifyCleanup(ctx context.Context, job store.CleanupJob) {
 
 // audit writes a timeline row. A failure is logged and changes nothing.
 // m is the reason as a message for the web app. The English reason stays the fallback.
-func (s *Server) audit(ctx context.Context, id, event, reason string, m core.Msg) {
+func (s *wsCtx) audit(ctx context.Context, id, event, reason string, m core.Msg) {
 	if err := s.store.AppendAudit(ctx, id, event, "", reason, m); err != nil {
 		s.log.Error("tick: append audit", "work_item", id, "event", event, "error", err)
 	}
@@ -230,7 +230,7 @@ func doneMsgs(done []doneStep) []any {
 // cleanupGitHub closes the open pull request of the item and deletes its branch. It touches
 // only the pull request and the branch Argus stored for the item, and only a branch that a
 // push of Argus created, see branchRefusal. done lists what it did.
-func (s *Server) cleanupGitHub(ctx context.Context, job store.CleanupJob) (done []doneStep, err error) {
+func (s *wsCtx) cleanupGitHub(ctx context.Context, job store.CleanupJob) (done []doneStep, err error) {
 	branch := job.Branch
 	if !ownsBranch(job) {
 		// The item never reached a push that creates its branch, so there is nothing of ours.

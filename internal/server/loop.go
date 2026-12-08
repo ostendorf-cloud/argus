@@ -32,51 +32,36 @@ func (s *Server) Run(ctx context.Context) {
 	}
 }
 
-// Tick is one pass of the reconcile loop. It reads the state and does what the state asks
-// for, so a crash between a decision and its action heals on the next pass.
-// An error of one work item never stops the pass for the others.
+// Tick is one pass of the reconcile loop. It runs the pass of every active workspace. A
+// workspace that needs a new sign in or is suspended is skipped. An error in one workspace
+// never stops the pass for the others.
 func (s *Server) Tick(ctx context.Context) {
-	// A dead device frees its slot also during a pause.
-	s.expireRuns(ctx)
-	s.cleanup(ctx)
-
-	pauses, err := s.store.Pauses(ctx)
+	workspaces, err := s.db.Workspaces(ctx)
 	if err != nil {
-		s.log.Error("tick: read pauses", "error", err)
-		return
-	}
-	if pauses.Global {
-		return
-	}
-	repos, err := s.store.ListRepositories(ctx)
-	if err != nil {
-		s.log.Error("tick: list repositories", "error", err)
-		return
-	}
-	byID := make(map[string]store.Repository, len(repos))
-	for _, r := range repos {
-		byID[r.ID] = r
-	}
-	items, err := s.store.ListWorkItemInfos(ctx, false)
-	if err != nil {
-		s.log.Error("tick: list work items", "error", err)
+		s.log.Error("tick: list workspaces", "error", err)
 		return
 	}
 	waiting := map[string]bool{}
-	for _, item := range items {
+	complete := true
+	for _, w := range workspaces {
 		if ctx.Err() != nil {
 			return
 		}
-		waiting[item.ID] = item.Phase == core.PhaseWaitingCI
-		if item.Paused || pauses.Repositories[item.RepositoryID] {
+		if w.State != store.WorkspaceActive {
 			continue
 		}
-		itemCtx, cancel := context.WithTimeout(ctx, itemTimeout)
-		err := s.reconcile(itemCtx, item, byID[item.RepositoryID])
-		cancel()
+		ws, err := s.bind(ctx, w)
 		if err != nil {
-			s.log.Warn("tick: work item skipped", "work_item", item.ID, "phase", item.Phase, "step", item.Next, "error", err)
+			s.log.Error("tick: workspace skipped", "workspace", w.ID, "error", err)
+			complete = false
+			continue
 		}
+		if !ws.tick(ctx, waiting) {
+			complete = false
+		}
+	}
+	if !complete {
+		return
 	}
 	// What the loop remembers about an item ends with its wait for CI.
 	for id := range s.greenSeen {
@@ -91,9 +76,57 @@ func (s *Server) Tick(ctx context.Context) {
 	}
 }
 
+// tick is the pass of one workspace. It reads the state and does what the state asks for, so
+// a crash between a decision and its action heals on the next pass. It records in waiting
+// which items wait for CI. It returns false when the pass ended early.
+func (s *wsCtx) tick(ctx context.Context, waiting map[string]bool) bool {
+	// A dead device frees its slot also during a pause.
+	s.expireRuns(ctx)
+	s.cleanup(ctx)
+
+	pauses, err := s.store.Pauses(ctx)
+	if err != nil {
+		s.log.Error("tick: read pauses", "workspace", s.id, "error", err)
+		return false
+	}
+	if pauses.Global {
+		return false
+	}
+	repos, err := s.store.ListRepositories(ctx)
+	if err != nil {
+		s.log.Error("tick: list repositories", "workspace", s.id, "error", err)
+		return false
+	}
+	byID := make(map[string]store.Repository, len(repos))
+	for _, r := range repos {
+		byID[r.ID] = r
+	}
+	items, err := s.store.ListWorkItemInfos(ctx, false)
+	if err != nil {
+		s.log.Error("tick: list work items", "workspace", s.id, "error", err)
+		return false
+	}
+	for _, item := range items {
+		if ctx.Err() != nil {
+			return false
+		}
+		waiting[item.ID] = item.Phase == core.PhaseWaitingCI
+		if item.Paused || pauses.Repositories[item.RepositoryID] {
+			continue
+		}
+		itemCtx, cancel := context.WithTimeout(ctx, itemTimeout)
+		err := s.reconcile(itemCtx, item, byID[item.RepositoryID])
+		cancel()
+		if err != nil {
+			s.log.Warn("tick: work item skipped", "work_item", item.ID, "phase", item.Phase, "step", item.Next, "error", err)
+		}
+	}
+	return true
+}
+
 // expireRuns marks every run with an expired lease as lost and returns its step to the
 // queue. It also frees an item whose run ended without an event, after a server crash.
-func (s *Server) expireRuns(ctx context.Context) {
+func (s *wsCtx) expireRuns(ctx context.Context) {
 	runs, err := s.store.ExpiredRuns(ctx)
 	if err != nil {
 		s.log.Error("tick: expired runs", "error", err)
@@ -124,14 +157,14 @@ func (s *Server) expireRuns(ctx context.Context) {
 
 // stepLost applies e. An item that is done or cancelled, or that moved on meanwhile, rejects
 // the event, which is fine.
-func (s *Server) stepLost(ctx context.Context, itemID string, e scheduler.Event) {
+func (s *wsCtx) stepLost(ctx context.Context, itemID string, e scheduler.Event) {
 	if _, err := s.apply(ctx, itemID, e); err != nil {
 		s.log.Info("tick: event ignored", "work_item", itemID, "event", e.Kind, "error", err)
 	}
 }
 
 // reconcile moves one work item as far as its state allows in this pass.
-func (s *Server) reconcile(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
+func (s *wsCtx) reconcile(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
 	if item.Phase == core.PhaseWaitingChildren {
 		return s.reconcileChildren(ctx, item)
 	}
@@ -160,7 +193,7 @@ func (s *Server) reconcile(ctx context.Context, item store.WorkItemInfo, repo st
 
 // reconcileChildren closes a parent when every slice is finished. It is done when at least
 // one slice merged, and cancelled when none did.
-func (s *Server) reconcileChildren(ctx context.Context, item store.WorkItemInfo) error {
+func (s *wsCtx) reconcileChildren(ctx context.Context, item store.WorkItemInfo) error {
 	children, err := s.store.ListChildren(ctx, item.ID)
 	if err != nil {
 		return err
@@ -196,7 +229,7 @@ func (s *Server) reconcileChildren(ctx context.Context, item store.WorkItemInfo)
 
 // waitCI feeds what GitHub says about the pull request and its head commit to the scheduler
 // and carries out the actions that follow.
-func (s *Server) waitCI(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
+func (s *wsCtx) waitCI(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
 	if item.Branch == "" || item.HeadSHA == "" {
 		return errors.New("waiting for CI without a branch or a head commit")
 	}
@@ -267,7 +300,7 @@ func (s *Server) waitCI(ctx context.Context, item store.WorkItemInfo, repo store
 // observe makes sure the pull request exists and reads it and the CI result of the head
 // commit. It returns the event that follows, or nil when there is nothing to decide yet.
 // It stores the number of a new pull request in item.
-func (s *Server) observe(ctx context.Context, item *store.WorkItemInfo, repo store.Repository) (*scheduler.Event, error) {
+func (s *wsCtx) observe(ctx context.Context, item *store.WorkItemInfo, repo store.Repository) (*scheduler.Event, error) {
 	if item.PRNumber == 0 {
 		pr, found, err := s.gh.FindPR(ctx, repo.Name, item.Branch)
 		if err != nil {
@@ -336,7 +369,7 @@ func (s *Server) observe(ctx context.Context, item *store.WorkItemInfo, repo sto
 }
 
 // actionFailed tells the scheduler that an action on GitHub failed.
-func (s *Server) actionFailed(ctx context.Context, itemID string, a scheduler.Action, cause error) {
+func (s *wsCtx) actionFailed(ctx context.Context, itemID string, a scheduler.Action, cause error) {
 	s.log.Warn("action failed", "work_item", itemID, "action", a.Kind, "error", cause)
 	e := scheduler.Event{Kind: scheduler.EventActionFailed, Action: a.Kind, SHA: a.SHA, Reason: cause.Error()}
 	if _, err := s.apply(ctx, itemID, e); err != nil {
@@ -421,7 +454,7 @@ func agentConfigFindings(raw string, planned []string) []precheck.Finding {
 
 // runPrechecks checks the diff and the commits of the pull request in code and stores the
 // notes for the reviewer.
-func (s *Server) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
+func (s *wsCtx) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
 	action := scheduler.Action{Kind: scheduler.ActionRunPrechecks, SHA: item.HeadSHA}
 	diff, err := s.gh.Diff(ctx, repo.Name, item.PRNumber)
 	if err != nil {
@@ -439,9 +472,9 @@ func (s *Server) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo
 			s.actionFailed(ctx, item.ID, action, err)
 			return nil
 		}
-		red, pending := commitFindings(commits, s.cfg.GitIdentity)
+		red, pending := commitFindings(commits, s.identity)
 		if text := subjectCardText(red); text != "" {
-			m := subjectCardMsg(commits, s.cfg.GitIdentity)
+			m := subjectCardMsg(commits, s.identity)
 			// The commits of the pull request are pushed. No session can rewrite them, and the
 			// runner refuses to push such a subject, so this is the owner's to fix. A rework
 			// loop would only repeat it.
@@ -499,7 +532,7 @@ func (s *Server) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo
 }
 
 // merge merges the pull request. The scheduler asked for it: approve and green CI on the head.
-func (s *Server) merge(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
+func (s *wsCtx) merge(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
 	action := scheduler.Action{Kind: scheduler.ActionMerge, SHA: item.HeadSHA}
 	merged := scheduler.Event{Kind: scheduler.EventMerged, SHA: item.HeadSHA}
 	pr, err := s.gh.GetPR(ctx, repo.Name, item.PRNumber)
@@ -510,7 +543,7 @@ func (s *Server) merge(ctx context.Context, item store.WorkItemInfo, repo store.
 	if !pr.Merged {
 		// The owner may have changed the title of the pull request. It still is the subject
 		// as long as it is a Conventional Commit.
-		title, message := squashCommit(pr.Title, item.CommitType, item.GitHubTitle(), item.Body, item.PRNumber, s.cfg.GitIdentity)
+		title, message := squashCommit(pr.Title, item.CommitType, item.GitHubTitle(), item.Body, item.PRNumber, s.identity)
 		err = s.gh.Merge(ctx, repo.Name, item.PRNumber, item.HeadSHA, title, message)
 		if errors.Is(err, github.ErrMergeBlocked) {
 			_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventMergeBlocked, SHA: item.HeadSHA, Reason: err.Error()})

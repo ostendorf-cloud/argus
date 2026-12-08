@@ -19,7 +19,7 @@ import (
 // planBriefInput adds what only a plan brief holds: the concept document, the round and the
 // plan the owner sent back. It stores the hash of the concept on the run, so a concept change
 // of the plan is only applied while the concept is still the one the session reads.
-func (s *Server) planBriefInput(ctx context.Context, in *briefInput, run store.Run, item store.WorkItemInfo) error {
+func (s *wsCtx) planBriefInput(ctx context.Context, in *briefInput, run store.Run, item store.WorkItemInfo) error {
 	concept, err := s.store.GetConcept(ctx, item.RepositoryID)
 	if err != nil {
 		return err
@@ -59,7 +59,7 @@ func renderPlanText(p api.Plan) string {
 
 // planEnded stores a plan the session gave and opens the gate. When the plan cannot be
 // stored, the step counts as failed.
-func (s *Server) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Event, p api.Plan) {
+func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Event, p api.Plan) {
 	before, err := s.store.GetWorkItem(ctx, run.WorkItemID)
 	if err != nil {
 		s.log.Error("plan ended", "work_item", run.WorkItemID, "error", err)
@@ -99,7 +99,7 @@ func (s *Server) planEnded(ctx context.Context, run store.RunInfo, e scheduler.E
 // rejected for the repository, or of an accepted one the brief showed. The brief asks the
 // session not to propose them again, and this keeps a session that ignores it from asking
 // the owner twice. A failed read keeps the proposals.
-func (s *Server) freshADRs(ctx context.Context, item core.WorkItem, in []api.ADRProposal) []api.ADRProposal {
+func (s *wsCtx) freshADRs(ctx context.Context, item core.WorkItem, in []api.ADRProposal) []api.ADRProposal {
 	if len(in) == 0 {
 		return in
 	}
@@ -128,7 +128,7 @@ func (s *Server) freshADRs(ctx context.Context, item core.WorkItem, in []api.ADR
 
 // openGate loads the work item and its latest plan for a decision at the plan gate. It
 // answers 404 or 409 and returns false when the gate is not open at the given round.
-func (s *Server) openGate(w http.ResponseWriter, r *http.Request, round int) (core.WorkItem, store.PlanRow, bool) {
+func (s *wsCtx) openGate(w http.ResponseWriter, r *http.Request, round int) (core.WorkItem, store.PlanRow, bool) {
 	ctx := r.Context()
 	item, err := s.store.GetWorkItem(ctx, r.PathValue("id"))
 	if err != nil {
@@ -156,7 +156,7 @@ func (s *Server) openGate(w http.ResponseWriter, r *http.Request, round int) (co
 	return item, row, true
 }
 
-func (s *Server) approvePlan(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 	var req api.PlanApproval
 	if !decode(w, r, &req) {
 		return
@@ -277,7 +277,7 @@ func (s *Server) approvePlan(w http.ResponseWriter, r *http.Request) {
 	s.writeWorkItem(w, r, item.ID)
 }
 
-func (s *Server) rejectPlan(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) rejectPlan(w http.ResponseWriter, r *http.Request) {
 	var req api.PlanRejection
 	if !decode(w, r, &req) {
 		return
@@ -372,7 +372,7 @@ func renderSliceBody(p api.Plan, i int, parentTitle, parentBody string) string {
 
 // cascadeCancel returns the ids of the open work items that go down with the cancelled one:
 // its open slices, and everything that waits for it or for one of them.
-func (s *Server) cascadeCancel(ctx context.Context, id string) ([]string, error) {
+func (s *wsCtx) cascadeCancel(ctx context.Context, id string) ([]string, error) {
 	children, err := s.store.ListChildren(ctx, id)
 	if err != nil {
 		return nil, err

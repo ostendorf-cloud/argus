@@ -23,9 +23,15 @@ const envURL = "ARGUS_TEST_DATABASE_URL"
 // CI sets the variable CI, and a renamed URL variable must not turn the tests into skips.
 func missingURLIsFailure(ci string) bool { return ci != "" }
 
-// newTestStore connects to the test database, wipes all data and migrates again.
-// The database must be disposable: the test drops the public schema.
+// newTestStore returns the store of the default workspace of a fresh test database.
 func newTestStore(t *testing.T) *Store {
+	t.Helper()
+	return newTestDB(t).Workspace("")
+}
+
+// testPool connects to the test database and wipes all data. It does not migrate.
+// The database must be disposable: the test drops the public schema.
+func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	url := os.Getenv(envURL)
 	if url == "" {
@@ -51,11 +57,17 @@ func newTestStore(t *testing.T) *Store {
 	if _, err := pool.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public`); err != nil {
 		t.Fatal(err)
 	}
-	s := New(pool, "")
-	if err := s.Migrate(ctx); err != nil {
+	return pool
+}
+
+// newTestDB connects to the test database, wipes all data and migrates again.
+func newTestDB(t *testing.T) *DB {
+	t.Helper()
+	d := NewDB(testPool(t))
+	if err := d.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	return s
+	return d
 }
 
 // fixture creates a repository, a device that may work on it and a ready work item.
@@ -81,9 +93,10 @@ func fixture(t *testing.T, s *Store) (repo, device string, w core.WorkItem) {
 }
 
 func TestMigrateIsIdempotent(t *testing.T) {
-	s := newTestStore(t)
+	d := newTestDB(t)
+	s := d.Workspace("")
 	ctx := context.Background()
-	if err := s.Migrate(ctx); err != nil {
+	if err := d.Migrate(ctx); err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
 	migs, err := loadMigrations(db.Migrations, "migrations")

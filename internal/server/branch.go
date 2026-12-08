@@ -28,7 +28,7 @@ func numberedSlug(slug string, n int) string {
 // branch meanwhile, or when an earlier push succeeded and its report was lost. Nothing is
 // adopted and nothing is deleted: the item takes the next free name for its next attempt, and
 // the timeline names the leftover so the owner can delete it by hand.
-func (s *Server) moveToNextBranch(ctx context.Context, itemID string) {
+func (s *wsCtx) moveToNextBranch(ctx context.Context, itemID string) {
 	item, err := s.store.GetWorkItemInfo(ctx, itemID)
 	if err != nil || item.BranchCreated || item.Branch == "" {
 		if err != nil {
@@ -76,7 +76,7 @@ func (s *Server) moveToNextBranch(ctx context.Context, itemID string) {
 // `<type>/<slug>`. It is free when no open work item of the repository holds it and it does
 // not exist at GitHub: a branch that exists is never reused or adopted. When the plain name
 // is taken, the next free numbered name is chosen.
-func (s *Server) pickBranch(ctx context.Context, item store.WorkItemInfo, repo store.Repository) (string, error) {
+func (s *wsCtx) pickBranch(ctx context.Context, item store.WorkItemInfo, repo store.Repository) (string, error) {
 	typ := commitType(item.CommitType)
 	slug := item.BranchSlug
 	if slug == "" {

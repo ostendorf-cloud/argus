@@ -222,13 +222,13 @@ func (s *Store) saveDecision(ctx context.Context, tx pgx.Tx, e scheduler.Event, 
 				max_attempts = $15, max_ci_reruns = $16,
 				ci_unavailable = $17, ready = $18, head_sha = $19, approved_sha = $20, card_reason = $21,
 				plan_rounds = $22, max_plan_rounds = $23
-			WHERE id = $1`,
+			WHERE id = $1 AND workspace_id = $24`,
 		w.ID, w.Title, int(w.Priority), string(w.Phase), string(w.Next), paths,
 		w.ReworkRounds, w.Attempts, w.CIReruns, w.Paused, w.StartedAt,
 		w.Limits.MaxChangedLines, w.Limits.MaxContextTokens, w.Limits.MaxReworkRounds,
 		w.Limits.MaxAttempts, w.Limits.MaxCIReruns,
 		w.CIUnavailable, w.Ready, w.HeadSHA, w.ApprovedSHA, string(w.CardReason),
-		w.PlanRounds, w.Limits.MaxPlanRounds); err != nil {
+		w.PlanRounds, w.Limits.MaxPlanRounds, s.workspaceID); err != nil {
 		return err
 	}
 	var at any
@@ -291,8 +291,8 @@ func answersCard(k scheduler.EventKind) bool {
 // means the database time.
 func closeCards(ctx context.Context, tx pgx.Tx, workspaceID string, w core.WorkItem, e scheduler.Event, at any) error {
 	rows, err := tx.Query(ctx, `SELECT id, question, options FROM card
-		WHERE work_item_id = $1 AND answered_at IS NULL AND withdrawn_at IS NULL
-		ORDER BY opened_at, id FOR UPDATE`, w.ID)
+		WHERE work_item_id = $1 AND workspace_id = $2 AND answered_at IS NULL AND withdrawn_at IS NULL
+		ORDER BY opened_at, id FOR UPDATE`, w.ID, workspaceID)
 	if err != nil {
 		return err
 	}
@@ -315,13 +315,15 @@ func closeCards(ctx context.Context, tx pgx.Tx, workspaceID string, w core.WorkI
 	}
 	for _, c := range open {
 		if !answersCard(e.Kind) {
-			if _, err := tx.Exec(ctx, `UPDATE card SET withdrawn_at = COALESCE($2, now()) WHERE id = $1`, c.id, at); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE card SET withdrawn_at = COALESCE($2, now())
+				WHERE id = $1 AND workspace_id = $3`, c.id, at, workspaceID); err != nil {
 				return err
 			}
 			continue
 		}
-		if _, err := tx.Exec(ctx, `UPDATE card SET answer = $2, answered_at = COALESCE($3, now()) WHERE id = $1`,
-			c.id, e.Reason, at); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE card SET answer = $2, answered_at = COALESCE($3, now())
+				WHERE id = $1 AND workspace_id = $4`,
+			c.id, e.Reason, at, workspaceID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO decision (workspace_id, repository_id, work_item_id, card_id,

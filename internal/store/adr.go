@@ -150,8 +150,9 @@ func (s *Store) createADR(ctx context.Context, tx pgx.Tx, n NewADR) (string, err
 			return "", ErrADRDecisionRepository
 		}
 		var taken bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM adr WHERE decision_id = $1 AND status <> 'rejected')`,
-			n.DecisionID).Scan(&taken); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM adr
+			WHERE decision_id = $1 AND workspace_id = $2 AND status <> 'rejected')`,
+			n.DecisionID, s.workspaceID).Scan(&taken); err != nil {
 			return "", err
 		}
 		if taken {
@@ -194,7 +195,8 @@ func (s *Store) createADR(ctx context.Context, tx pgx.Tx, n NewADR) (string, err
 		return "", err
 	}
 	if n.SupersedesID != "" {
-		if _, err := tx.Exec(ctx, `UPDATE adr SET status = 'superseded', updated_at = now() WHERE id = $1`, n.SupersedesID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE adr SET status = 'superseded', updated_at = now()
+			WHERE id = $1 AND workspace_id = $2`, n.SupersedesID, s.workspaceID); err != nil {
 			return "", err
 		}
 		if err := addADREvent(ctx, tx, n.SupersedesID, api.ADRSuperseded, id); err != nil {
@@ -202,7 +204,8 @@ func (s *Store) createADR(ctx context.Context, tx pgx.Tx, n NewADR) (string, err
 		}
 	}
 	if n.DecisionID != "" && status != api.ADRRejected {
-		if _, err := tx.Exec(ctx, `UPDATE decision SET kind = 'adr' WHERE id = $1`, n.DecisionID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE decision SET kind = 'adr' WHERE id = $1 AND workspace_id = $2`,
+			n.DecisionID, s.workspaceID); err != nil {
 			return "", err
 		}
 	}
@@ -255,7 +258,7 @@ func (s *Store) PatchADR(ctx context.Context, id string, p api.ADRPatch) (api.AD
 			return &ADRInvalid{err}
 		}
 		_, err := tx.Exec(ctx, `UPDATE adr SET title = $2, context = $3, decision = $4, consequences = $5, updated_at = now()
-			WHERE id = $1`, id, next.Title, next.Context, next.Decision, next.Consequences)
+			WHERE id = $1 AND workspace_id = $6`, id, next.Title, next.Context, next.Decision, next.Consequences, s.workspaceID)
 		return err
 	})
 	if err != nil {
@@ -287,12 +290,14 @@ func (s *Store) SetADRStatus(ctx context.Context, id, status string) (api.ADR, e
 		if current != api.ADRProposed {
 			return ErrADRState
 		}
-		if _, err := tx.Exec(ctx, `UPDATE adr SET status = $2, updated_at = now() WHERE id = $1`, id, status); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE adr SET status = $2, updated_at = now()
+			WHERE id = $1 AND workspace_id = $3`, id, status, s.workspaceID); err != nil {
 			return err
 		}
 		if status == api.ADRRejected && decision != nil {
-			if _, err := tx.Exec(ctx, `UPDATE decision SET kind = 'decision' WHERE id = $1 AND kind = 'adr'
-				AND NOT EXISTS (SELECT 1 FROM adr WHERE decision_id = $1 AND status <> 'rejected')`, *decision); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE decision SET kind = 'decision' WHERE id = $1 AND workspace_id = $2 AND kind = 'adr'
+				AND NOT EXISTS (SELECT 1 FROM adr WHERE decision_id = $1 AND workspace_id = $2 AND status <> 'rejected')`,
+				*decision, s.workspaceID); err != nil {
 				return err
 			}
 		}

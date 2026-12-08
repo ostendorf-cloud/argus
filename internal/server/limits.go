@@ -18,7 +18,7 @@ type limitSamples map[string][]forecast.Sample
 
 func sampleKey(deviceID, window string) string { return deviceID + "|" + window }
 
-func (s *Server) loadSamples(ctx context.Context) (limitSamples, error) {
+func (s *wsCtx) loadSamples(ctx context.Context) (limitSamples, error) {
 	rows, err := s.store.ListRateSamples(ctx)
 	if err != nil {
 		return nil, err
@@ -108,7 +108,7 @@ func groupLimits(devices []store.DeviceInfo, samples limitSamples, now time.Time
 }
 
 // listLimits answers the limits of the subscription, one entry per window.
-func (s *Server) listLimits(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) listLimits(w http.ResponseWriter, r *http.Request) {
 	devices, err := s.store.ListDeviceInfos(r.Context())
 	if err != nil {
 		s.fail(w, r, err)

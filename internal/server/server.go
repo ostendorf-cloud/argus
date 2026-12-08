@@ -85,25 +85,36 @@ type Config struct {
 
 // Deps are the collaborators of the server.
 type Deps struct {
-	Store  *store.Store
+	// DB is the database. The server binds a store to a workspace for every request and
+	// every pass of the loop, and holds none itself.
+	DB *store.DB
+	// GitHub is the client of the configured GitHub App. It is what GitHubFor returns when
+	// that hook is nil.
 	GitHub GitHub
-	Push   Pusher
-	Auth   Auth
+	// GitHubFor returns the GitHub client of a workspace. Nil means GitHub for every workspace.
+	GitHubFor func(ctx context.Context, workspaceID string) (GitHub, error)
+	// IdentityFor returns the author and committer of the commits of a workspace. Nil means
+	// Config.GitIdentity for every workspace.
+	IdentityFor func(ctx context.Context, workspaceID string) (api.GitIdentity, error)
+	Push        Pusher
+	Auth        Auth
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 	// Log nil means slog.Default.
 	Log *slog.Logger
 }
 
-// Server holds the HTTP handlers and the reconcile loop.
+// Server holds the HTTP handlers and the reconcile loop. It keeps no store: the work of one
+// workspace goes through a wsCtx, see workspace.go.
 type Server struct {
-	cfg   Config
-	store *store.Store
-	gh    GitHub
-	push  Pusher
-	auth  Auth
-	now   func() time.Time
-	log   *slog.Logger
+	cfg         Config
+	db          *store.DB
+	githubFor   func(ctx context.Context, workspaceID string) (GitHub, error)
+	identityFor func(ctx context.Context, workspaceID string) (api.GitIdentity, error)
+	push        Pusher
+	auth        Auth
+	now         func() time.Time
+	log         *slog.Logger
 	// assignMu serialises the assignment of work items to devices.
 	assignMu sync.Mutex
 	// replays remembers the signatures of the runner requests the server accepted.
@@ -111,9 +122,9 @@ type Server struct {
 	// background tracks the web push deliveries, which outlive their request.
 	background sync.WaitGroup
 
-	// reachable caches the list of the repositories GitHub offers for a short time.
+	// reachable caches the list of the repositories GitHub offers for a short time, per workspace.
 	reachableMu sync.Mutex
-	reachable   reachableCache
+	reachable   map[string]reachableCache
 
 	// The rest is the memory of the reconcile loop. Only Tick touches it, and a restart
 	// that empties it costs one more pass.
@@ -139,7 +150,16 @@ func New(cfg Config, d Deps) *Server {
 	if cfg.DefaultLocale == "" {
 		cfg.DefaultLocale = DefaultLocale
 	}
-	return &Server{cfg: cfg, store: d.Store, gh: d.GitHub, push: d.Push, auth: d.Auth, now: d.Now, log: d.Log,
+	if d.GitHubFor == nil {
+		gh := d.GitHub
+		d.GitHubFor = func(context.Context, string) (GitHub, error) { return gh, nil }
+	}
+	if d.IdentityFor == nil {
+		identity := cfg.GitIdentity
+		d.IdentityFor = func(context.Context, string) (api.GitIdentity, error) { return identity, nil }
+	}
+	return &Server{cfg: cfg, db: d.DB, githubFor: d.GitHubFor, identityFor: d.IdentityFor, push: d.Push,
+		auth: d.Auth, now: d.Now, log: d.Log, reachable: map[string]reachableCache{},
 		greenSeen: map[string]string{}, failingSince: map[string]time.Time{}}
 }
 
@@ -155,7 +175,7 @@ func (s *Server) Handler() http.Handler {
 	owner := http.NewServeMux()
 	s.ownerRoutes(owner)
 	owner.HandleFunc("/", notFound)
-	mux.Handle("/api/v1/", s.auth.Require(owner))
+	mux.Handle("/api/v1/", s.auth.Require(s.inWorkspace(owner)))
 	// The one route under /api/v1 without a session. Its pattern is more specific than the
 	// prefix above, so it wins for GET.
 	mux.HandleFunc("GET /api/v1/config", s.publicConfig)
@@ -163,10 +183,10 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /runner/v1/version", s.serverVersion)
 	mux.HandleFunc("POST /runner/v1/enrol", s.enrol)
-	mux.HandleFunc("POST /runner/v1/poll", s.signed(s.poll))
-	mux.HandleFunc("POST /runner/v1/runs/{id}/heartbeat", s.signed(s.heartbeat))
-	mux.HandleFunc("POST /runner/v1/runs/{id}/token", s.signed(s.token))
-	mux.HandleFunc("POST /runner/v1/runs/{id}/finish", s.signed(s.finish))
+	mux.HandleFunc("POST /runner/v1/poll", s.signed((*wsCtx).poll))
+	mux.HandleFunc("POST /runner/v1/runs/{id}/heartbeat", s.signed((*wsCtx).heartbeat))
+	mux.HandleFunc("POST /runner/v1/runs/{id}/token", s.signed((*wsCtx).token))
+	mux.HandleFunc("POST /runner/v1/runs/{id}/finish", s.signed((*wsCtx).finish))
 	mux.HandleFunc("/runner/", notFound)
 
 	// The web app is its own image. The server answers nothing else.

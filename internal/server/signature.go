@@ -128,7 +128,7 @@ func signatureAdviceMsg(reason, email string) core.Msg {
 
 // deviceSigningKey returns the name and the public signing key of the device that made the
 // latest pushing run of the work item. Both are empty when no such run or key is known.
-func (s *Server) deviceSigningKey(ctx context.Context, itemID string) (name, key string) {
+func (s *wsCtx) deviceSigningKey(ctx context.Context, itemID string) (name, key string) {
 	runs, err := s.store.ListRuns(ctx, itemID)
 	if err != nil {
 		s.log.Warn("signature card: list runs", "work_item", itemID, "error", err)

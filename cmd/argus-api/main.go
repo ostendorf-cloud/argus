@@ -214,7 +214,7 @@ func (p pusher) Send(ctx context.Context, sub webpush.Subscription, payload []by
 
 // vapidKeys loads the key pair of the server and creates it on first start. The secret
 // holds the 32 byte private scalar followed by the 65 byte public point.
-func vapidKeys(ctx context.Context, st *store.Store) (webpush.Keys, error) {
+func vapidKeys(ctx context.Context, st *store.DB) (webpush.Keys, error) {
 	const privateSize, publicSize = 32, 65
 	raw, err := st.Secret(ctx, "vapid", func() ([]byte, error) {
 		k, err := webpush.GenerateKeys()
@@ -240,12 +240,13 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(ctx, cfg.databaseURL, "")
+	st, err := store.Open(ctx, cfg.databaseURL)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer st.Close()
-	if err := st.SeedStepSettings(ctx, cfg.stepSeed); err != nil {
+	// The configured seed is for the default workspace, the only one that exists for now.
+	if err := st.Workspace(store.DefaultWorkspaceID).SeedStepSettings(ctx, cfg.stepSeed); err != nil {
 		return err
 	}
 
@@ -272,7 +273,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		return err
 	}
 	srv := server.New(cfg.server, server.Deps{
-		Store: st, GitHub: gh, Auth: login, Log: log,
+		DB: st, GitHub: gh, Auth: login, Log: log,
 		Push: pusher{http: pushHTTPClient(), keys: keys, subject: cfg.pushSubject},
 	})
 

@@ -156,8 +156,21 @@ func TestPlanEditsMakeTheApprovalADecision(t *testing.T) {
 	}
 }
 
+// indexOfMigration returns the index of the migration whose number is prefix.
+func indexOfMigration(t *testing.T, migs []migration, prefix string) int {
+	t.Helper()
+	for i, m := range migs {
+		if m.Version[:4] == prefix {
+			return i
+		}
+	}
+	t.Fatalf("no migration %s", prefix)
+	return -1
+}
+
 func TestMigrationBackfillsTheKindOfOldDecisions(t *testing.T) {
-	s := newTestStore(t)
+	d := newTestDB(t)
+	s := d.Workspace("")
 	ctx := context.Background()
 	if _, err := s.pool.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public`); err != nil {
 		t.Fatal(err)
@@ -166,11 +179,8 @@ func TestMigrationBackfillsTheKindOfOldDecisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	last := len(migs) - 1
-	if migs[last].Version[:4] != "0012" {
-		t.Fatalf("the last migration is %s, the test expects 0012", migs[last].Version)
-	}
-	if err := s.applyMigrations(ctx, migs[:last]); err != nil {
+	last := indexOfMigration(t, migs, "0012")
+	if err := d.applyMigrations(ctx, migs[:last]); err != nil {
 		t.Fatal(err)
 	}
 	repo, err := s.CreateRepository(ctx, "ostendorf-cloud/argus")
@@ -207,7 +217,7 @@ func TestMigrationBackfillsTheKindOfOldDecisions(t *testing.T) {
 			t.Fatalf("decision %s: %v", r.id, err)
 		}
 	}
-	if err := s.applyMigrations(ctx, migs); err != nil {
+	if err := d.applyMigrations(ctx, migs); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{
