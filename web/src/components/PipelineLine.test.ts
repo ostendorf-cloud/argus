@@ -25,6 +25,8 @@ function run(step: string): Run {
     device_name: 'd',
     session_id: 's',
     model: '',
+    effort: '',
+    model_used: '',
     status: 'succeeded',
     started_at: '2026-12-01T00:00:00Z',
     finished_at: null,
