@@ -260,7 +260,18 @@ type PauseRequest struct {
 	Paused bool `json:"paused"`
 }
 
-// Usage is what one or more runs consumed. The cost is an estimate.
+// Cost kinds of Usage.CostKind.
+const (
+	// CostReported: the amount is total_cost_usd of the session.
+	CostReported = "reported"
+	// CostEstimated: the amount is computed from the tokens, or a sum with a missing part.
+	CostEstimated = "estimated"
+	// CostUnknown: no figure exists. The amount is zero and must not be shown as a price.
+	CostUnknown = "unknown"
+)
+
+// Usage is what one or more runs consumed. The cost is never an invoice. CostKind says how
+// far to trust it. For a sum it is the weakest kind of the runs.
 type Usage struct {
 	InputTokens         int64   `json:"input_tokens"`
 	OutputTokens        int64   `json:"output_tokens"`
@@ -268,6 +279,22 @@ type Usage struct {
 	CacheCreationTokens int64   `json:"cache_creation_tokens"`
 	EstimatedCostUSD    float64 `json:"estimated_cost_usd"`
 	WallSeconds         float64 `json:"wall_seconds"`
+	// CostKind is reported, estimated or unknown.
+	CostKind string `json:"cost_kind"`
+}
+
+// RateLimit is the last state of one subscription limit window a device saw.
+type RateLimit struct {
+	// Type is the window, such as five_hour or seven_day.
+	Type string `json:"type"`
+	// Status is allowed, allowed_warning or rejected.
+	Status string `json:"status"`
+	// Utilization is the used share of the window as a fraction of 1, null when unknown.
+	// The unit is inferred from one observed value (0.24), the docs do not state it.
+	Utilization *float64   `json:"utilization"`
+	ResetsAt    *time.Time `json:"resets_at"`
+	// SeenAt is when the server stored the state. Set by the server.
+	SeenAt time.Time `json:"seen_at"`
 }
 
 // Run is one session execution of a step.
@@ -348,6 +375,8 @@ type Device struct {
 	LastSeenAt *time.Time `json:"last_seen_at"`
 	Inventory  Inventory  `json:"inventory"`
 	CreatedAt  time.Time  `json:"created_at"`
+	// RateLimits is the last state of each subscription limit window the device saw.
+	RateLimits []RateLimit `json:"rate_limits"`
 }
 
 // DevicePatch changes the fields that are set.
@@ -517,6 +546,8 @@ type HeartbeatRequest struct {
 	SessionID     string `json:"session_id"`
 	Usage         Usage  `json:"usage"`
 	ContextTokens int64  `json:"context_tokens"`
+	// RateLimits holds the limit windows the session saw. SeenAt is ignored.
+	RateLimits []RateLimit `json:"rate_limits,omitempty"`
 }
 
 // HeartbeatResponse tells the runner to stop the session when Cancel is set.
@@ -550,4 +581,6 @@ type FinishRequest struct {
 	HeadSHA string    `json:"head_sha"`
 	Result  RunResult `json:"result"`
 	Error   string    `json:"error"`
+	// RateLimits holds the limit windows the session saw. SeenAt is ignored.
+	RateLimits []RateLimit `json:"rate_limits,omitempty"`
 }

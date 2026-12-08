@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import type { CostKind } from '../api/types'
 import { setLocale } from '../i18n'
 import {
+  combineCostKinds,
   formatCost,
   formatDate,
   formatDayLabel,
   formatDuration,
   formatInt,
+  formatPercent,
   formatRelative,
   formatTokens,
   formatUSD,
@@ -66,10 +69,37 @@ describe('formatTokens', () => {
 })
 
 describe('cost', () => {
-  it('marks the cost as an estimate with two decimals', () => {
-    expect(formatCost(0)).toBe('est. $0.00')
-    expect(formatCost(12.345)).toBe('est. $12.35')
-    expect(formatCost(1234.5)).toBe('est. $1,234.50')
+  const cost = (estimated_cost_usd: number, cost_kind: CostKind) => ({ estimated_cost_usd, cost_kind })
+
+  it('marks an estimated cost with two decimals', () => {
+    expect(formatCost(cost(0, 'estimated'))).toBe('est. $0.00')
+    expect(formatCost(cost(12.345, 'estimated'))).toBe('est. $12.35')
+    expect(formatCost(cost(1234.5, 'estimated'))).toBe('est. $1,234.50')
+  })
+
+  it('shows a reported cost as a plain amount', () => {
+    expect(formatCost(cost(0.0418797, 'reported'))).toBe('$0.04')
+    expect(formatCost(cost(0, 'reported'))).toBe('$0.00')
+  })
+
+  it('never shows an unknown cost as a price', () => {
+    expect(formatCost(cost(0, 'unknown'))).toBe('unknown')
+    setLocale('de')
+    expect(formatCost(cost(0, 'unknown'))).toBe('unbekannt')
+  })
+
+  it('combines kinds like the server does', () => {
+    expect(combineCostKinds(null, null)).toBe('reported')
+    expect(combineCostKinds(null, 'unknown')).toBe('unknown')
+    expect(combineCostKinds('unknown', 'unknown')).toBe('unknown')
+    expect(combineCostKinds('reported', 'reported')).toBe('reported')
+    expect(combineCostKinds('reported', 'unknown')).toBe('estimated')
+    expect(combineCostKinds('estimated', 'reported')).toBe('estimated')
+  })
+
+  it('formats a fraction as a percent', () => {
+    expect(formatPercent(0.24)).toBe('24%')
+    expect(formatPercent(1)).toBe('100%')
   })
 
   it('formats a plain amount for an axis', () => {
@@ -79,7 +109,7 @@ describe('cost', () => {
 
   it('writes the amount and the word the German way', () => {
     setLocale('de')
-    expect(plain(formatCost(1234.5))).toBe('ca. 1.234,50 $')
+    expect(plain(formatCost({ estimated_cost_usd: 1234.5, cost_kind: 'estimated' }))).toBe('ca. 1.234,50 $')
   })
 })
 
@@ -164,6 +194,7 @@ describe('helpers', () => {
         cache_creation_tokens: 4000,
         estimated_cost_usd: 9,
         wall_seconds: 9,
+        cost_kind: 'reported',
       }),
     ).toBe(4321)
   })

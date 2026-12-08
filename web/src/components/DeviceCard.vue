@@ -8,6 +8,7 @@ import { formatDateTime, formatRelative } from '../lib/format'
 import { deviceChecks, deviceState, requirementsMissing, signingFailed } from '../lib/status'
 import { reportError } from '../state'
 import AppIcon from './AppIcon.vue'
+import RateLimitList from './RateLimitList.vue'
 
 const props = defineProps<{ device: Device }>()
 const emit = defineEmits<{ changed: [] }>()
@@ -210,6 +211,18 @@ async function revoke(): Promise<void> {
         <dd class="mono">{{ device.inventory.runner_version || t('device.versionUnknown') }}</dd>
       </div>
     </dl>
+
+    <section
+      v-if="!device.revoked && device.rate_limits.length > 0"
+      class="checks"
+      :aria-labelledby="`device-limits-${device.id}`"
+      data-test="limits"
+    >
+      <h3 :id="`device-limits-${device.id}`">{{ t('limit.heading') }}</h3>
+      <div>
+        <RateLimitList :limits="device.rate_limits" />
+      </div>
+    </section>
 
     <section class="checks" :aria-labelledby="`device-checks-${device.id}`">
       <h3 :id="`device-checks-${device.id}`">{{ t('device.requirements') }}</h3>

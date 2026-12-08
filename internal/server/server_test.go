@@ -88,7 +88,7 @@ func TestHappyPathFromWorkItemToMerged(t *testing.T) {
 		t.Fatalf("push token of a review run = %d, want 403", status)
 	}
 	e.finish(dev, review, api.FinishRequest{Outcome: api.OutcomeSucceeded, HeadSHA: sha1,
-		Usage:  api.Usage{InputTokens: 20, OutputTokens: 5, EstimatedCostUSD: 0.25, WallSeconds: 30},
+		Usage:  api.Usage{InputTokens: 20, OutputTokens: 5, EstimatedCostUSD: 0.25, WallSeconds: 30, CostKind: api.CostEstimated},
 		Result: api.RunResult{Summary: "fine", Verdict: "approve"}})
 	e.state(item.ID, "waiting_ci", "merge")
 
@@ -108,7 +108,7 @@ func TestHappyPathFromWorkItemToMerged(t *testing.T) {
 	if len(d.Runs) != 2 || d.Runs[1].Result.Verdict != "approve" || d.Runs[1].Status != "succeeded" || d.Runs[0].FinishedAt == nil {
 		t.Fatalf("runs = %+v", d.Runs)
 	}
-	if d.Usage.InputTokens != 120 || d.Usage.OutputTokens != 55 || d.Usage.EstimatedCostUSD != 0.75 || d.Usage.WallSeconds != 90 {
+	if d.Usage.InputTokens != 120 || d.Usage.OutputTokens != 55 || d.Usage.EstimatedCostUSD != 0.75 || d.Usage.WallSeconds != 90 || d.Usage.CostKind != api.CostEstimated {
 		t.Fatalf("usage of the item = %+v", d.Usage)
 	}
 	var events []string
@@ -1154,7 +1154,7 @@ func TestUsageReport(t *testing.T) {
 	dev := e.enrol("mac")
 	item, review := e.toReview(dev, "Usage", sha1)
 	e.finish(dev, review, api.FinishRequest{Outcome: api.OutcomeSucceeded, HeadSHA: sha1, ContextTokens: 30000,
-		Usage:  api.Usage{InputTokens: 20, OutputTokens: 5, CacheReadTokens: 7, CacheCreationTokens: 3, EstimatedCostUSD: 0.25, WallSeconds: 30},
+		Usage:  api.Usage{InputTokens: 20, OutputTokens: 5, CacheReadTokens: 7, CacheCreationTokens: 3, EstimatedCostUSD: 0.25, WallSeconds: 30, CostKind: api.CostEstimated},
 		Result: api.RunResult{Verdict: "approve"}})
 
 	var report api.UsageReport
@@ -1163,6 +1163,11 @@ func TestUsageReport(t *testing.T) {
 	if len(report.Days) != 7 || report.Days[6].Key != today || report.Days[6].Runs != 2 || report.Days[0].Runs != 0 ||
 		report.Days[6].Usage.EstimatedCostUSD != 0.75 || report.Days[6].Usage.InputTokens != 120 {
 		t.Fatalf("days = %+v", report.Days)
+	}
+	// An empty day is exactly zero. A day with a reported and an estimated run is an estimate.
+	if report.Days[0].Usage.CostKind != api.CostReported || report.Days[6].Usage.CostKind != api.CostEstimated ||
+		report.ByStep[0].Usage.CostKind != api.CostReported || report.ByStep[1].Usage.CostKind != api.CostEstimated {
+		t.Fatalf("cost kinds: days = %+v, steps = %+v", report.Days, report.ByStep)
 	}
 	if len(report.ByRepository) != 1 || report.ByRepository[0].Key != "acme/app" || report.ByRepository[0].Runs != 2 {
 		t.Fatalf("by repository = %+v", report.ByRepository)

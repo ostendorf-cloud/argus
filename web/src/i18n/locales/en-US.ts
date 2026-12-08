@@ -38,6 +38,21 @@ export default {
   'state.off': 'Off',
   'error.prefix': 'Error:',
   'cost.estimate': 'est. {amount}',
+  'cost.unknown': 'unknown',
+  'cost.noteEstimated': 'cost estimated',
+  'cost.noteUnknown': 'cost unknown',
+
+  // Subscription limits
+  'limit.sevenDay': 'Weekly limit',
+  'limit.allowed': 'Within the limit',
+  'limit.warning': 'Near the limit',
+  'limit.rejected': 'Limit reached',
+  'limit.noValue': 'no value',
+  'limit.resets': 'Resets {when}',
+  'limit.seen': 'seen {when}',
+  'limit.heading': 'Subscription limits',
+  'limit.none': 'No limit seen yet. A device reports it while a session runs.',
+  'limit.note': 'As the last session of each device saw it. Devices on one account show the same limits.',
   'time.never': 'never',
   'time.justNow': 'just now',
 

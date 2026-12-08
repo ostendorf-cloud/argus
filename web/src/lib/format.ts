@@ -1,5 +1,5 @@
 // Numbers, dates and durations in the active language, through Intl.
-import type { Usage } from '../api/types'
+import type { CostKind, Usage } from '../api/types'
 import { locale, t } from '../i18n'
 
 const numberFormats = new Map<string, Intl.NumberFormat>()
@@ -48,9 +48,30 @@ export function formatUSD(value: number): string {
   return number('usd', { style: 'currency', currency: 'USD' }).format(value)
 }
 
-/** Cost is always an estimate, so the text says so. */
-export function formatCost(value: number): string {
-  return t('cost.estimate', { amount: formatUSD(value) })
+/**
+ * The cost as the kind says. An unknown cost is a word, never "$0.00". An estimate carries
+ * "est." or "ca.". A reported cost is the plain amount.
+ */
+export function formatCost(usage: Pick<Usage, 'estimated_cost_usd' | 'cost_kind'>): string {
+  if (usage.cost_kind === 'unknown') return t('cost.unknown')
+  const amount = formatUSD(usage.estimated_cost_usd)
+  return usage.cost_kind === 'estimated' ? t('cost.estimate', { amount }) : amount
+}
+
+/**
+ * The kind of a sum of two costs: unknown only when neither part has a figure, estimated when
+ * a figure is missing or estimated, reported when both are reported. Null is the empty sum.
+ */
+export function combineCostKinds(a: CostKind | null, b: CostKind | null): CostKind {
+  if (a === null) return b ?? 'reported'
+  if (b === null || a === b) return a
+  return 'estimated'
+}
+
+/** A fraction of 1 as a whole percent: 0.24 becomes "24%". */
+export function formatPercent(fraction: number): string {
+  if (!Number.isFinite(fraction)) return '-'
+  return number('percent', { style: 'percent', maximumFractionDigits: 0 }).format(fraction)
 }
 
 function unit(value: number, name: 'hour' | 'minute' | 'second'): string {

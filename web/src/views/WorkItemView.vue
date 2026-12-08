@@ -239,7 +239,7 @@ async function remove(cancelFirst: boolean): Promise<void> {
           </div>
           <div>
             <dt>{{ t('work.colCost') }}</dt>
-            <dd class="num">{{ formatCost(item.usage.estimated_cost_usd) }}</dd>
+            <dd class="num">{{ formatCost(item.usage) }}</dd>
           </div>
           <div>
             <dt>{{ t('work.colTokens') }}</dt>
@@ -375,7 +375,7 @@ async function remove(cancelFirst: boolean): Promise<void> {
                 <span class="num">{{
                   formatDuration(runSeconds(entry.run.started_at, entry.run.finished_at, entry.run.usage.wall_seconds))
                 }}</span>
-                <span class="num">{{ formatCost(entry.run.usage.estimated_cost_usd) }}</span>
+                <span class="num">{{ formatCost(entry.run.usage) }}</span>
                 <span class="num">{{ t('workItem.context', { tokens: formatTokens(entry.run.context_tokens) }) }}</span>
               </div>
               <div class="meta num">

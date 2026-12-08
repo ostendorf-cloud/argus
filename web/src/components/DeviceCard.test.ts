@@ -16,6 +16,7 @@ function device(fields: Partial<Device> = {}, checks?: Check[]): Device {
     revoked: false,
     last_seen_at: new Date().toISOString(),
     created_at: '2026-12-01T00:00:00Z',
+    rate_limits: [],
     inventory: {
       os: 'darwin',
       arch: 'arm64',
@@ -80,6 +81,26 @@ describe('DeviceCard states', () => {
     expect(card.find('[data-test="requirements-notice"]').exists()).toBe(false)
     expect(card.find('article').classes()).not.toContain('warning')
     expect(card.find('[data-test="legacy-note"]').exists()).toBe(false)
+  })
+
+  it('shows the weekly limit of the subscription and leaves the section out without one', () => {
+    expect(mountCard(device({}, healthy)).find('[data-test="limits"]').exists()).toBe(false)
+    wrapper?.unmount()
+
+    const resets = '2026-12-15T12:00:00Z'
+    const card = mountCard(
+      device(
+        { rate_limits: [{ type: 'seven_day', status: 'allowed', utilization: 0.24, resets_at: resets, seen_at: new Date().toISOString() }] },
+        healthy,
+      ),
+    )
+    const limit = card.find('[data-limit="seven_day"]')
+    expect(limit.exists()).toBe(true)
+    expect(limit.text()).toContain('Weekly limit')
+    expect(limit.find('[data-test="limit-value"]').text()).toBe('24%')
+    expect(limit.find('[role="meter"]').attributes('aria-valuenow')).toBe('24')
+    expect(limit.find('[data-test="limit-status"]').exists()).toBe(false)
+    expect(limit.text()).toContain('just now')
   })
 
   it('translates the label from the id and shows the version', () => {

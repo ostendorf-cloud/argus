@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 )
@@ -60,6 +61,57 @@ func TestRenameDevice(t *testing.T) {
 	// The renamed device still signs with its id.
 	e.noJob(mac)
 	e.noJob(linux)
+}
+
+func TestRateLimitsAreStoredPerDevice(t *testing.T) {
+	e := newEnv(t)
+	mac := e.enrol("mac")
+	e.enrol("linux")
+	e.newItem("Limits")
+	job := e.job(mac)
+	devices := func() map[string]api.Device {
+		t.Helper()
+		var list []api.Device
+		e.must(http.StatusOK, http.MethodGet, "/api/v1/devices", nil, &list)
+		out := map[string]api.Device{}
+		for _, d := range list {
+			out[d.Name] = d
+		}
+		return out
+	}
+	if got := devices(); got["mac"].RateLimits == nil || len(got["mac"].RateLimits) != 0 {
+		t.Fatalf("a device without limits must list an empty array, got %#v", got["mac"].RateLimits)
+	}
+
+	util := 0.24
+	resets := time.Now().UTC().Add(72 * time.Hour).Truncate(time.Second)
+	if status := e.runner(mac, "/runner/v1/runs/"+job.RunID+"/heartbeat", api.HeartbeatRequest{
+		RateLimits: []api.RateLimit{
+			{Type: "seven_day", Status: "allowed", Utilization: &util, ResetsAt: &resets},
+			{Type: "", Status: "allowed"},
+			{Type: strings.Repeat("x", 100), Status: "allowed"},
+		}}, nil); status != http.StatusOK {
+		t.Fatalf("heartbeat = %d", status)
+	}
+	got := devices()
+	limits := got["mac"].RateLimits
+	if len(limits) != 1 || limits[0].Type != "seven_day" || limits[0].Status != "allowed" ||
+		limits[0].Utilization == nil || *limits[0].Utilization != 0.24 ||
+		limits[0].ResetsAt == nil || !limits[0].ResetsAt.Equal(resets) || limits[0].SeenAt.IsZero() {
+		t.Fatalf("limits = %+v", limits)
+	}
+	if len(got["linux"].RateLimits) != 0 {
+		t.Fatalf("limits of another device = %+v", got["linux"].RateLimits)
+	}
+
+	// The finish request carries the final state.
+	util = 0.9
+	e.finish(mac, job, api.FinishRequest{Outcome: api.OutcomeFailed, Error: "x",
+		RateLimits: []api.RateLimit{{Type: "seven_day", Status: "allowed_warning", Utilization: &util}}})
+	limits = devices()["mac"].RateLimits
+	if len(limits) != 1 || limits[0].Status != "allowed_warning" || *limits[0].Utilization != 0.9 || limits[0].ResetsAt != nil {
+		t.Fatalf("limits after finish = %+v", limits)
+	}
 }
 
 func TestInventoryChecksAreStoredAndBounded(t *testing.T) {

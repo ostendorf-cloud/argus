@@ -155,6 +155,11 @@ func toDevice(d store.DeviceInfo) api.Device {
 	out := api.Device{ID: d.ID, Name: d.Name, Slots: d.Slots, Busy: d.Busy, Online: d.Online,
 		Revoked: d.Revoked, LastSeenAt: d.LastSeenAt, CreatedAt: d.CreatedAt}
 	_ = json.Unmarshal(d.Inventory, &out.Inventory)
+	out.RateLimits = make([]api.RateLimit, 0, len(d.RateLimits))
+	for _, l := range d.RateLimits {
+		out.RateLimits = append(out.RateLimits, api.RateLimit{Type: l.Type, Status: l.Status,
+			Utilization: l.Utilization, ResetsAt: l.ResetsAt, SeenAt: l.SeenAt})
+	}
 	return out
 }
 
@@ -890,11 +895,24 @@ func (b *buckets) add(key, label string, runs int, u store.Usage) {
 	x.Usage.CacheCreationTokens += u.CacheCreationTokens
 	x.Usage.EstimatedCostUSD += u.EstimatedCostUSD
 	x.Usage.WallSeconds += u.WallSeconds
+	if runs > 0 {
+		x.Usage.CostKind = store.CombineCostKinds(x.Usage.CostKind, u.CostKind)
+	}
+}
+
+// settled gives a bucket without runs the kind reported, because its zero is exact.
+func (b *buckets) settled() []api.UsageBucket {
+	for i := range b.list {
+		if b.list[i].Usage.CostKind == "" {
+			b.list[i].Usage.CostKind = api.CostReported
+		}
+	}
+	return b.list
 }
 
 // byCost returns the buckets with the most expensive first.
 func (b *buckets) byCost() []api.UsageBucket {
-	out := append([]api.UsageBucket{}, b.list...)
+	out := append([]api.UsageBucket{}, b.settled()...)
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Usage.EstimatedCostUSD != out[j].Usage.EstimatedCostUSD {
 			return out[i].Usage.EstimatedCostUSD > out[j].Usage.EstimatedCostUSD
@@ -922,7 +940,7 @@ func usageReport(rows []store.UsageRow, since time.Time, days int) api.UsageRepo
 	if len(items) > 20 {
 		items = items[:20]
 	}
-	return api.UsageReport{Days: perDay.list, ByRepository: perRepo.byCost(), ByStep: perStep.byCost(),
+	return api.UsageReport{Days: perDay.settled(), ByRepository: perRepo.byCost(), ByStep: perStep.byCost(),
 		ByModel: perModel.byCost(), ByWorkItem: items, RecentRuns: []api.Run{}}
 }
 

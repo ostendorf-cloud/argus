@@ -12,6 +12,7 @@ const usage = {
   cache_creation_tokens: 0,
   estimated_cost_usd: 0,
   wall_seconds: 0,
+  cost_kind: 'unknown' as const,
 }
 
 function slice(key: string, fields: Partial<Slice> = {}): Slice {

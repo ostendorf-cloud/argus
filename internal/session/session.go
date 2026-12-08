@@ -74,13 +74,19 @@ type Result struct {
 	Text    string
 	IsError bool
 	// Subtype is the subtype of the result line, such as "success".
-	Subtype      string
-	TotalCostUSD float64
-	// Usage comes from the result line. Without one it is the last assistant usage, which
-	// undercounts output tokens.
+	Subtype string
+	// CostUSD is total_cost_usd of the result line (CostReported). Without one it is
+	// estimated from the tokens (CostEstimated), or zero when the model has no price
+	// (CostUnknown).
+	CostUSD  float64
+	CostKind CostKind
+	// Usage comes from the result line. Without one, for example after a kill, it is the
+	// sum over the messages seen, each counted once.
 	Usage             Usage
 	PermissionDenials []PermissionDenial
-	// ContextTokens is the context size of the last assistant message.
+	// RateLimits is the last state seen per subscription limit window.
+	RateLimits []RateLimit
+	// ContextTokens is the context size of the last assistant message of the main thread.
 	ContextTokens int64
 	WallTime      time.Duration
 	Stop          StopReason
@@ -191,16 +197,41 @@ func Run(ctx context.Context, spec Spec, onEvent func(Event)) (Result, error) {
 		graceC = graceTimer.C
 	}
 
+	var (
+		sum       tally
+		rateIndex = map[string]int{}
+	)
 	handle := func(ev Event) {
+		switch ev.Kind {
+		case EventUsage:
+			sum.add(ev)
+			t := sum.totals()
+			ev.Totals = &t
+		case EventResult:
+			t := resultTotals(ev.Result, sum.totals())
+			ev.Totals = &t
+		}
 		onEvent(ev)
 		switch ev.Kind {
 		case EventStarted:
 			res.SessionID = ev.SessionID
 		case EventUsage:
+			res.Usage, res.CostUSD, res.CostKind = ev.Totals.Usage, ev.Totals.CostUSD, ev.Totals.CostKind
+			// Only the main thread counts toward the context limit. A subagent has a context
+			// of its own, and the sum over messages is not a context size.
+			if ev.Subagent {
+				return
+			}
 			res.ContextTokens = ev.Usage.ContextTokens()
-			res.Usage = ev.Usage
 			if spec.MaxContextTokens > 0 && res.ContextTokens > spec.MaxContextTokens {
 				terminate(StopOverTokenBudget)
+			}
+		case EventRateLimit:
+			if i, ok := rateIndex[ev.RateLimit.Type]; ok {
+				res.RateLimits[i] = *ev.RateLimit
+			} else {
+				rateIndex[ev.RateLimit.Type] = len(res.RateLimits)
+				res.RateLimits = append(res.RateLimits, *ev.RateLimit)
 			}
 		case EventResult:
 			gotResult = true
@@ -209,7 +240,7 @@ func Run(ctx context.Context, spec Spec, onEvent func(Event)) (Result, error) {
 				res.SessionID = ev.SessionID
 			}
 			res.Text, res.IsError, res.Subtype = r.Text, r.IsError, r.Subtype
-			res.TotalCostUSD, res.Usage = r.TotalCostUSD, r.Usage
+			res.Usage, res.CostUSD, res.CostKind = ev.Totals.Usage, ev.Totals.CostUSD, ev.Totals.CostKind
 			res.PermissionDenials = r.PermissionDenials
 		}
 	}
@@ -274,6 +305,19 @@ loop:
 		res.Stop = StopFailed
 	}
 	return res, nil
+}
+
+// resultTotals takes the totals from the result line, which is authoritative. A result line
+// without usage or without a cost falls back to what the messages added up to.
+func resultTotals(r *ResultMessage, seen Totals) Totals {
+	out := Totals{Usage: r.Usage, CostUSD: r.TotalCostUSD, CostKind: CostReported}
+	if r.Usage == (Usage{}) {
+		out.Usage = seen.Usage
+	}
+	if !r.HasCost {
+		out.CostUSD, out.CostKind = seen.CostUSD, seen.CostKind
+	}
+	return out
 }
 
 func validate(s Spec) error {
