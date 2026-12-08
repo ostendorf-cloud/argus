@@ -17,6 +17,7 @@ import (
 
 	"github.com/ostendorf-cloud/argus/internal/auth"
 	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/ghoauth"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/logging"
 	"github.com/ostendorf-cloud/argus/internal/secretbox"
@@ -96,10 +97,13 @@ const tokenKeyHelp = "create one with: openssl rand -base64 32"
 //	ARGUS_PUBLIC_URL                   external root of the server, required
 //	ARGUS_TOKEN_KEY                    32 bytes in base64, required: seals the GitHub tokens of the users
 //	ARGUS_TOKEN_KEY_OLD                the previous key while the key is rotated, optional
-//	ARGUS_OIDC_ISSUER, ARGUS_OIDC_CLIENT_ID, ARGUS_OIDC_CLIENT_SECRET   sign in with OIDC
+//	ARGUS_GITHUB_CLIENT_ID, ARGUS_GITHUB_CLIENT_SECRET   Sign in with GitHub, an OAuth app. Callback URL: <public URL>/auth/github/callback
+//	ARGUS_GITHUB_ALLOWED_USERS         comma list of numeric GitHub user ids, each with an optional ":label"
+//	ARGUS_GITHUB_ALLOWED_ORGS          comma list of numeric GitHub organisation ids. Both lists empty: nobody can sign in
+//	ARGUS_OIDC_ISSUER, ARGUS_OIDC_CLIENT_ID, ARGUS_OIDC_CLIENT_SECRET   sign in with OIDC. Not together with GitHub
 //	ARGUS_OIDC_REQUIRED_GROUP          only accounts in this group may sign in, optional
 //	ARGUS_OIDC_GROUPS_CLAIM            claim that lists the groups, default "groups"
-//	ARGUS_OWNER_TOKEN                  owner token login, active only while OIDC is not configured
+//	ARGUS_OWNER_TOKEN                  owner token login, active only while neither GitHub nor OIDC is configured
 //	ARGUS_MODEL_IMPLEMENT, ARGUS_MODEL_REVIEW, ARGUS_MODEL_PLAN   initial model of the step, used once
 //	                                   when the app has no setting yet. Default: see core.DefaultStepSettings.
 //	                                   ARGUS_MODEL_IMPLEMENT also seeds rework. The app changes them later.
@@ -160,13 +164,18 @@ func loadConfig(getenv func(string) string) (config, error) {
 		},
 	}
 	c.vault = vaultFromEnv(getenv, &errs)
-	if c.auth.OIDCIssuer == "" && c.auth.OwnerToken == "" {
-		errs = append(errs, errors.New("no way to sign in: set ARGUS_OIDC_ISSUER with ARGUS_OIDC_CLIENT_ID, or ARGUS_OWNER_TOKEN"))
+	c.auth.GitHub = githubLoginFromEnv(getenv, &errs)
+	if c.auth.GitHub != nil && c.auth.OIDCIssuer != "" {
+		errs = append(errs, errors.New("ARGUS_GITHUB_CLIENT_ID (Sign in with GitHub) and ARGUS_OIDC_ISSUER (OIDC) are both set: an installation has exactly one way to sign in, remove one of them"))
+	}
+	otherWay := c.auth.OIDCIssuer != "" || c.auth.GitHub != nil || getenv("ARGUS_GITHUB_CLIENT_ID") != ""
+	if !otherWay && c.auth.OwnerToken == "" {
+		errs = append(errs, errors.New("no way to sign in: set ARGUS_GITHUB_CLIENT_ID with ARGUS_GITHUB_CLIENT_SECRET, or ARGUS_OIDC_ISSUER with ARGUS_OIDC_CLIENT_ID, or ARGUS_OWNER_TOKEN"))
 	}
 	if c.auth.OIDCIssuer == "" && (c.auth.OIDCRequiredGroup != "" || c.auth.OIDCGroupsClaim != "") {
 		errs = append(errs, errors.New("ARGUS_OIDC_REQUIRED_GROUP and ARGUS_OIDC_GROUPS_CLAIM need ARGUS_OIDC_ISSUER"))
 	}
-	if c.auth.OIDCIssuer == "" && c.auth.OwnerToken != "" && len(c.auth.OwnerToken) < 32 {
+	if !otherWay && c.auth.OwnerToken != "" && len(c.auth.OwnerToken) < 32 {
 		errs = append(errs, errors.New("ARGUS_OWNER_TOKEN needs at least 32 characters"))
 	}
 	if c.auth.OIDCIssuer != "" && c.auth.OIDCClientID == "" {
@@ -188,6 +197,47 @@ func loadConfig(getenv func(string) string) (config, error) {
 		c.pushSubject = publicURL
 	}
 	return c, errors.Join(errs...)
+}
+
+// githubLoginFromEnv reads Sign in with GitHub. It returns nil when none of the variables is
+// set. A client id without a secret, a secret without an id, an allowlist without a client and a
+// bad id in a list are errors that name the variable. An error never holds the secret.
+func githubLoginFromEnv(getenv func(string) string, errs *[]error) *ghoauth.Client {
+	cfg := ghoauth.Config{ClientID: getenv("ARGUS_GITHUB_CLIENT_ID"), ClientSecret: getenv("ARGUS_GITHUB_CLIENT_SECRET")}
+	users, orgs := getenv("ARGUS_GITHUB_ALLOWED_USERS"), getenv("ARGUS_GITHUB_ALLOWED_ORGS")
+	if cfg.ClientID == "" && cfg.ClientSecret == "" {
+		if users != "" || orgs != "" {
+			*errs = append(*errs, errors.New("ARGUS_GITHUB_ALLOWED_USERS and ARGUS_GITHUB_ALLOWED_ORGS need ARGUS_GITHUB_CLIENT_ID and ARGUS_GITHUB_CLIENT_SECRET"))
+		}
+		return nil
+	}
+	ok := true
+	if cfg.ClientID == "" {
+		*errs = append(*errs, errors.New("ARGUS_GITHUB_CLIENT_ID is not set, Sign in with GitHub needs it"))
+		ok = false
+	}
+	if cfg.ClientSecret == "" {
+		*errs = append(*errs, errors.New("ARGUS_GITHUB_CLIENT_SECRET is not set, Sign in with GitHub needs it"))
+		ok = false
+	}
+	var err error
+	if cfg.AllowedUsers, err = ghoauth.ParseIDList(users); err != nil {
+		*errs = append(*errs, fmt.Errorf("ARGUS_GITHUB_ALLOWED_USERS: %w", err))
+		ok = false
+	}
+	if cfg.AllowedOrgs, err = ghoauth.ParseIDList(orgs); err != nil {
+		*errs = append(*errs, fmt.Errorf("ARGUS_GITHUB_ALLOWED_ORGS: %w", err))
+		ok = false
+	}
+	if !ok {
+		return nil
+	}
+	client, err := ghoauth.New(cfg, githubHTTPClient())
+	if err != nil {
+		*errs = append(*errs, err)
+		return nil
+	}
+	return client
 }
 
 // vaultFromEnv builds the box of the token vault from ARGUS_TOKEN_KEY and the optional
@@ -321,10 +371,32 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 	log.Info("login way", "way", login.Way())
 	if login.OwnerTokenIgnored() {
-		log.Warn("ARGUS_OWNER_TOKEN is ignored because OIDC is configured, an installation has one way to sign in")
+		log.Warn("ARGUS_OWNER_TOKEN is ignored because another way to sign in is configured, an installation has one way to sign in", "way", login.Way())
+	}
+	var freshen func(context.Context, string) error
+	var accountEmails func(context.Context, string) ([]ghoauth.Email, error)
+	if gh := cfg.auth.GitHub; gh != nil {
+		lists := gh.Config()
+		if len(lists.AllowedUsers) == 0 && len(lists.AllowedOrgs) == 0 {
+			log.Warn("Sign in with GitHub has no allowlist, nobody can sign in: set ARGUS_GITHUB_ALLOWED_USERS or ARGUS_GITHUB_ALLOWED_ORGS")
+		}
+		log.Info("sign in with GitHub", "callback_url", cfg.server.PublicURL+auth.GitHubCallbackPath,
+			"allowed_users", len(lists.AllowedUsers), "allowed_orgs", len(lists.AllowedOrgs))
+		tokens := ghoauth.NewTokens(gh, st, log)
+		// A user who left the allowlist while the server was down loses access now.
+		removed, err := tokens.EnforceAllowlist(ctx)
+		if err != nil {
+			return fmt.Errorf("check the allowlist: %w", err)
+		}
+		if removed > 0 {
+			log.Warn("users removed at start, they are not on the allowlist", "count", removed)
+		}
+		freshen = tokens.Fresh
+		accountEmails = gh.Emails
 	}
 	srv := server.New(cfg.server, server.Deps{
 		DB: st, Auth: login, Log: log,
+		Freshen: freshen, AccountEmails: accountEmails,
 		// Every call to GitHub runs in the name of a user, with the token of that user.
 		NewGitHub: func(token string) (server.GitHub, error) {
 			c, err := github.New(github.Config{Token: token}, githubHTTPClient())

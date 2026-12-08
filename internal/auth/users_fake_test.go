@@ -21,6 +21,8 @@ type memUsers struct {
 	sessionErr error
 	// deleteErr makes DeleteSession fail.
 	deleteErr error
+	// githubLogins records what Sign in with GitHub stored.
+	githubLogins []store.GitHubLogin
 }
 
 type memSession struct {
@@ -50,6 +52,27 @@ func (m *memUsers) LoginUser(_ context.Context, in store.Identity, _ time.Time) 
 		return store.User{}, store.ErrUserRemoved
 	}
 	u.DisplayName = in.DisplayName
+	return *u, nil
+}
+
+// LoginGitHub is GitHubUsers. Like the database it brings a removed user back.
+func (m *memUsers) LoginGitHub(_ context.Context, in store.GitHubLogin, _ time.Time) (store.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failLogin != nil {
+		return store.User{}, m.failLogin
+	}
+	m.githubLogins = append(m.githubLogins, in)
+	key := in.Identity.Kind + "|" + in.Identity.Issuer + "|" + in.Identity.Subject
+	u, ok := m.users[key]
+	if !ok {
+		n := len(m.users) + 1
+		u = &store.User{ID: fmt.Sprintf("user-%d", n), Kind: in.Identity.Kind, Subject: in.Identity.Subject,
+			WorkspaceID: fmt.Sprintf("ws-%d", n)}
+		m.users[key] = u
+	}
+	delete(m.removed, u.ID)
+	u.DisplayName = in.Identity.DisplayName
 	return *u, nil
 }
 

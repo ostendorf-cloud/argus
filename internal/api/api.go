@@ -13,8 +13,9 @@
 //	GET    /api/v1/profile                     -> Profile
 //	PUT    /api/v1/profile                     ProfileUpdate -> Profile (400 for a name or email that fails the rules of a commit identity)
 //	PUT    /api/v1/profile/token               TokenUpload -> Profile (422 when GitHub rejects the token, nothing is stored then; 502 when GitHub fails)
-//	DELETE /api/v1/profile/token               -> Profile
-//	GET    /api/v1/settings                    -> Settings
+//	DELETE /api/v1/profile/token               -> Profile (409 for a user who signed in with GitHub: the token comes from the login)
+//	GET    /api/v1/profile/emails              -> ProfileEmails (409 unless the user signed in with GitHub, 502 when GitHub fails)
+//	GET    /api/v1/settings                   -> Settings
 //	PUT    /api/v1/settings                    Settings -> Settings
 //	PUT    /api/v1/settings/owner-locale       OwnerLocale -> OwnerLocale (400 for a tag that is no language and region)
 //	GET    /api/v1/settings/steps              -> StepSettings
@@ -56,7 +57,8 @@
 //	GET  /api/v1/config  -> PublicConfig, public: the one route under /api/v1 without a session
 //	GET  /auth/config    -> AuthConfig, public
 //	GET  /auth/login     redirects to the OIDC provider, then back to /auth/callback, then to /. Only with OIDC.
-//	POST /auth/token     TokenLogin -> 204, sets the session cookie. Only for the owner token login, which is off while OIDC is configured.
+//	GET  /auth/github/login      redirects to GitHub, then back to /auth/github/callback, then to a local path (?next=, default /). Only with Sign in with GitHub.
+//	POST /auth/token     TokenLogin -> 204, sets the session cookie. Only for the owner token login, which is off while OIDC or Sign in with GitHub is configured.
 //	POST /auth/logout    -> 204
 //
 // # Runner protocol, prefix /runner/v1
@@ -106,10 +108,11 @@ import (
 type Me struct {
 	Subject string `json:"subject"`
 	Name    string `json:"name"`
-	// Kind is the way the user signed in: "oidc" or "owner".
+	// Kind is the way the user signed in: "github", "oidc" or "owner".
 	Kind string `json:"kind"`
 	// AccountState is the state of the workspace of the user: "active", "reauth" or "suspended".
-	// With "reauth" GitHub rejects the stored token, and the user stores a new one in the profile.
+	// With "reauth" GitHub rejects the stored token. A GitHub user signs in again, the others
+	// store a new token in the profile.
 	AccountState string `json:"account_state"`
 	// SetupComplete is false while the profile lacks the author name, the email or the token.
 	// The server then refuses to create repositories and work items.
@@ -120,21 +123,39 @@ type Me struct {
 type Profile struct {
 	GitName  string `json:"git_name"`
 	GitEmail string `json:"git_email"`
+	// Confirmed is true once the user saved the identity. A GitHub user gets name and email from
+	// the account and confirms the email once.
+	Confirmed bool `json:"confirmed"`
 	// Token says what is known about the stored token. It is null without one. The token
 	// itself never leaves the server.
 	Token *GitHubToken `json:"token"`
 }
 
 // ProfileUpdate is the body of PUT /profile. Both fields are checked like the identity of a
-// commit.
+// commit. For a user who signed in with GitHub the name comes from the account: GitName must be
+// empty or the name of the account, and GitEmail must be a verified address of the account.
 type ProfileUpdate struct {
 	GitName  string `json:"git_name"`
 	GitEmail string `json:"git_email"`
 }
 
+// ProfileEmails is the answer of GET /profile/emails: the verified addresses of the GitHub
+// account of the user.
+type ProfileEmails struct {
+	Emails []ProfileEmail `json:"emails"`
+}
+
+// ProfileEmail is one verified address of a GitHub account.
+type ProfileEmail struct {
+	Email   string `json:"email"`
+	Primary bool   `json:"primary"`
+	// Noreply is true for the private address GitHub keeps for the account.
+	Noreply bool `json:"noreply"`
+}
+
 // GitHubToken is what GitHub reported when the token was stored.
 type GitHubToken struct {
-	// Kind is "classic" or "fine_grained".
+	// Kind is "classic" or "fine_grained", or "oauth" for the token of Sign in with GitHub.
 	Kind string `json:"kind"`
 	// Login is the GitHub account the token acts for.
 	Login string `json:"login"`
@@ -164,8 +185,10 @@ type PublicConfig struct {
 
 // AuthConfig tells the login page which ways to log in exist.
 type AuthConfig struct {
-	OIDC  bool `json:"oidc"`
-	Token bool `json:"token"`
+	// GitHub is true when Sign in with GitHub is the way. At most one of the three is true.
+	GitHub bool `json:"github"`
+	OIDC   bool `json:"oidc"`
+	Token  bool `json:"token"`
 }
 
 // TokenLogin is the body of POST /auth/token.

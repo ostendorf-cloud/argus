@@ -235,6 +235,73 @@ func TestLoadConfigLoginWay(t *testing.T) {
 	}
 }
 
+// The matrix of the login ways: which combinations start and which fail, with the variable the
+// message names. Every secret is a fake value.
+func TestLoadConfigSignInWithGitHub(t *testing.T) {
+	gh := map[string]string{"ARGUS_GITHUB_CLIENT_ID": "Iv-fake-id", "ARGUS_GITHUB_CLIENT_SECRET": "fake-secret", "ARGUS_GITHUB_ALLOWED_USERS": "70595012:some-name"}
+	oidc := map[string]string{"ARGUS_OIDC_ISSUER": "https://id.example", "ARGUS_OIDC_CLIENT_ID": "argus"}
+	merge := func(parts ...map[string]string) map[string]string {
+		out := map[string]string{}
+		for _, p := range parts {
+			for k, v := range p {
+				out[k] = v
+			}
+		}
+		return out
+	}
+	noToken := func(m map[string]string) map[string]string {
+		delete(m, "ARGUS_OWNER_TOKEN")
+		return m
+	}
+	cases := map[string]struct {
+		env  map[string]string
+		want string // empty means good
+	}{
+		"github alone":                      {noToken(base(gh)), ""},
+		"github with an owner token":        {base(gh), ""},
+		"github with a short owner token":   {base(merge(gh, map[string]string{"ARGUS_OWNER_TOKEN": "short"})), ""},
+		"github with orgs only":             {noToken(base(merge(gh, map[string]string{"ARGUS_GITHUB_ALLOWED_USERS": "", "ARGUS_GITHUB_ALLOWED_ORGS": "123456"}))), ""},
+		"github with both lists empty":      {noToken(base(merge(gh, map[string]string{"ARGUS_GITHUB_ALLOWED_USERS": ""}))), ""},
+		"github and oidc":                   {noToken(base(merge(gh, oidc))), "ARGUS_GITHUB_CLIENT_ID (Sign in with GitHub) and ARGUS_OIDC_ISSUER (OIDC) are both set"},
+		"github, oidc and a token":          {base(merge(gh, oidc)), "exactly one way to sign in"},
+		"client id without a secret":        {noToken(base(map[string]string{"ARGUS_GITHUB_CLIENT_ID": "Iv-fake-id"})), "ARGUS_GITHUB_CLIENT_SECRET"},
+		"secret without a client id":        {noToken(base(map[string]string{"ARGUS_GITHUB_CLIENT_SECRET": "fake-secret"})), "ARGUS_GITHUB_CLIENT_ID"},
+		"allowlist without a client":        {base(map[string]string{"ARGUS_GITHUB_ALLOWED_USERS": "1"}), "need ARGUS_GITHUB_CLIENT_ID"},
+		"org list without a client":         {base(map[string]string{"ARGUS_GITHUB_ALLOWED_ORGS": "1"}), "need ARGUS_GITHUB_CLIENT_ID"},
+		"a login in the user list":          {noToken(base(merge(gh, map[string]string{"ARGUS_GITHUB_ALLOWED_USERS": "octocat"}))), "ARGUS_GITHUB_ALLOWED_USERS"},
+		"a login in the org list":           {noToken(base(merge(gh, map[string]string{"ARGUS_GITHUB_ALLOWED_ORGS": "1,my-org"}))), "ARGUS_GITHUB_ALLOWED_ORGS"},
+		"a negative id":                     {noToken(base(merge(gh, map[string]string{"ARGUS_GITHUB_ALLOWED_USERS": "-1"}))), "ARGUS_GITHUB_ALLOWED_USERS"},
+		"no way at all":                     {noToken(base(nil)), "ARGUS_GITHUB_CLIENT_ID with ARGUS_GITHUB_CLIENT_SECRET"},
+		"oidc keeps working without github": {noToken(base(oidc)), ""},
+	}
+	for name, tc := range cases {
+		_, err := loadConfig(env(tc.env))
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: %v", name, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Errorf("%s: error = %v, want one that names %q", name, err, tc.want)
+		}
+		if err != nil && strings.Contains(err.Error(), "fake-secret") {
+			t.Errorf("%s: the error holds the client secret", name)
+		}
+	}
+
+	// The lists are read as ids, labels are dropped.
+	c, err := loadConfig(env(noToken(base(merge(gh, map[string]string{"ARGUS_GITHUB_ALLOWED_ORGS": "5:org-a, 6"})))))
+	if err != nil || c.auth.GitHub == nil {
+		t.Fatalf("config = %+v, err = %v", c.auth, err)
+	}
+	got := c.auth.GitHub.Config()
+	if len(got.AllowedUsers) != 1 || got.AllowedUsers[0] != 70595012 || len(got.AllowedOrgs) != 2 || got.AllowedOrgs[1] != 6 {
+		t.Errorf("lists = %v and %v", got.AllowedUsers, got.AllowedOrgs)
+	}
+	// Without the variables there is no GitHub login.
+	if c, err := loadConfig(env(base(nil))); err != nil || c.auth.GitHub != nil {
+		t.Errorf("without the variables: %v, %v", c.auth.GitHub, err)
+	}
+}
+
 // A setting of an older version stops the start and says what replaces it. A token in the
 // environment must not look as if it still worked.
 func TestLoadConfigRefusesRemovedVariables(t *testing.T) {

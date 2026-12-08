@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/ghoauth"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
@@ -69,8 +70,11 @@ type Config struct {
 	// the claim OIDCGroupsClaim (default "groups").
 	OIDCRequiredGroup string
 	OIDCGroupsClaim   string
-	// OwnerToken is the owner token login. It is active only while OIDC is not configured and
-	// ignored otherwise. It must have at least 32 characters.
+	// GitHub selects Sign in with GitHub when set. It cannot be combined with OIDC. The users
+	// store must implement GitHubUsers then.
+	GitHub *ghoauth.Client
+	// OwnerToken is the owner token login. It is active only while neither OIDC nor GitHub is
+	// configured and ignored otherwise. It must have at least 32 characters.
 	OwnerToken string
 	// CookieKey signs the login flow cookie, at least 32 random bytes.
 	CookieKey []byte
@@ -98,8 +102,14 @@ type Users interface {
 	DeleteSession(ctx context.Context, idHash []byte) error
 }
 
-// loginWay is one way to sign in. An installation has exactly one. A new way, such as a login
-// with GitHub, is one more type here and one more case in chooseWay.
+// GitHubUsers is what Sign in with GitHub needs from the database besides Users.
+// *store.DB implements it.
+type GitHubUsers interface {
+	LoginGitHub(ctx context.Context, in store.GitHubLogin, now time.Time) (store.User, error)
+}
+
+// loginWay is one way to sign in. An installation has exactly one. A new way is one more type
+// here and one more case in chooseWay.
 type loginWay interface {
 	// name is the short name of the way, as GET /auth/config reports it.
 	name() string
@@ -126,16 +136,30 @@ func (ownerTokenWay) register(a *Auth, mux *http.ServeMux) {
 }
 func (ownerTokenWay) describe(c *api.AuthConfig) { c.Token = true }
 
+type githubWay struct{}
+
+func (githubWay) name() string { return "github" }
+func (githubWay) register(a *Auth, mux *http.ServeMux) {
+	mux.HandleFunc("GET /auth/github/login", a.handleGitHubLogin)
+	mux.HandleFunc("GET /auth/github/callback", a.handleGitHubCallback)
+}
+func (githubWay) describe(c *api.AuthConfig) { c.GitHub = true }
+
 // chooseWay picks the one login way of the installation. ignoredToken is true when an owner
-// token is configured next to OIDC: the token is then dead and the caller says so in the log.
+// token is configured next to OIDC or GitHub: the token is then dead and the caller says so in
+// the log. OIDC and GitHub together are an error.
 func chooseWay(cfg Config) (way loginWay, ignoredToken bool, err error) {
 	switch {
+	case cfg.OIDCIssuer != "" && cfg.GitHub != nil:
+		return nil, false, errors.New("auth: OIDC and Sign in with GitHub are both configured, an installation has exactly one way to sign in")
+	case cfg.GitHub != nil:
+		return githubWay{}, cfg.OwnerToken != "", nil
 	case cfg.OIDCIssuer != "":
 		return oidcWay{}, cfg.OwnerToken != "", nil
 	case cfg.OwnerToken != "":
 		return ownerTokenWay{}, false, nil
 	}
-	return nil, false, errors.New("auth: no way to sign in is configured, set the OIDC issuer or an owner token")
+	return nil, false, errors.New("auth: no way to sign in is configured, set Sign in with GitHub, the OIDC issuer or an owner token")
 }
 
 // Auth holds the login state.
@@ -147,6 +171,10 @@ type Auth struct {
 	hc          *http.Client
 	secure      bool
 	redirectURI string
+	// gh and ghUsers are set with Sign in with GitHub. ghRedirectURI is its callback.
+	gh            *ghoauth.Client
+	ghUsers       GitHubUsers
+	ghRedirectURI string
 	// flowKey is derived from CookieKey.
 	flowKey []byte
 	// now is the clock. Tests replace it.
@@ -201,27 +229,44 @@ func New(cfg Config, users Users, hc *http.Client) (*Auth, error) {
 	} else if cfg.OIDCRequiredGroup != "" || cfg.OIDCGroupsClaim != "" {
 		return nil, errors.New("auth: a required group and a groups claim need OIDC")
 	}
+	var ghUsers GitHubUsers
+	if cfg.GitHub != nil {
+		if cfg.PublicURL == "" {
+			return nil, errors.New("auth: Sign in with GitHub needs the public URL, it names the callback")
+		}
+		var ok bool
+		if ghUsers, ok = users.(GitHubUsers); !ok {
+			return nil, errors.New("auth: the user store cannot log in GitHub users")
+		}
+	}
 	if hc == nil {
 		hc = &http.Client{Timeout: defaultTimeout}
 	}
 	return &Auth{
-		cfg:         cfg,
-		users:       users,
-		way:         way,
-		ignoredTok:  ignored,
-		hc:          hc,
-		secure:      strings.HasPrefix(cfg.PublicURL, "https://"),
-		redirectURI: cfg.PublicURL + "/auth/callback",
-		flowKey:     deriveKey(cfg.CookieKey, "argus login cookie"),
-		now:         time.Now,
+		cfg:           cfg,
+		users:         users,
+		way:           way,
+		ignoredTok:    ignored,
+		hc:            hc,
+		secure:        strings.HasPrefix(cfg.PublicURL, "https://"),
+		redirectURI:   cfg.PublicURL + "/auth/callback",
+		gh:            cfg.GitHub,
+		ghUsers:       ghUsers,
+		ghRedirectURI: cfg.PublicURL + GitHubCallbackPath,
+		flowKey:       deriveKey(cfg.CookieKey, "argus login cookie"),
+		now:           time.Now,
 	}, nil
 }
+
+// GitHubCallbackPath is the path of the callback of Sign in with GitHub. The callback URL of
+// the OAuth app is the public URL followed by this path.
+const GitHubCallbackPath = "/auth/github/callback"
 
 // Way names the one way to sign in.
 func (a *Auth) Way() string { return a.way.name() }
 
-// OwnerTokenIgnored reports that an owner token is configured next to OIDC. The token does
-// nothing then, and the server says so once at start.
+// OwnerTokenIgnored reports that an owner token is configured next to OIDC or Sign in with
+// GitHub. The token does nothing then, and the server says so once at start.
 func (a *Auth) OwnerTokenIgnored() bool { return a.ignoredTok }
 
 // Register adds the /auth/ routes to mux: the routes of the one way, the config and the logout.
@@ -371,8 +416,14 @@ func hashSession(id string) []byte {
 // returns false.
 func (a *Auth) startSession(w http.ResponseWriter, r *http.Request, in store.Identity) bool {
 	user, err := a.users.LoginUser(r.Context(), in, a.now())
+	return a.sessionFor(w, r, user, err)
+}
+
+// sessionFor finishes a login whose user row is made: it answers a failure of the login, or
+// stores the session and sets the cookie.
+func (a *Auth) sessionFor(w http.ResponseWriter, r *http.Request, user store.User, err error) bool {
 	if errors.Is(err, store.ErrUserRemoved) {
-		slog.Warn("auth: login of a removed user", "kind", in.Kind)
+		slog.Warn("auth: login of a removed user", "kind", user.Kind)
 		writeText(w, http.StatusForbidden, "This account was removed from this Argus instance.\n")
 		return false
 	}

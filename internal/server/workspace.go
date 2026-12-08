@@ -9,6 +9,7 @@ import (
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/auth"
+	"github.com/ostendorf-cloud/argus/internal/ghoauth"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
@@ -43,6 +44,22 @@ type wsKey struct{}
 // bind makes the context of a workspace. It asks the hooks for the GitHub client and the identity.
 func (s *Server) bind(ctx context.Context, w store.Workspace) (*wsCtx, error) {
 	var inner GitHub
+	// A token that is about to expire is refreshed first, so the version below and the client
+	// are those of the fresh token. A refresh that fails for good changes the state of the
+	// workspace, so it is read again. A temporary failure keeps the old token.
+	if s.freshen != nil {
+		if err := s.freshen(ctx, w.ID); err != nil {
+			if errors.Is(err, ghoauth.ErrRejected) || errors.Is(err, ghoauth.ErrNotAllowed) {
+				reloaded, gerr := s.db.GetWorkspace(ctx, w.ID)
+				if gerr != nil {
+					return nil, fmt.Errorf("workspace %s: %w", w.ID, gerr)
+				}
+				w = reloaded
+			} else {
+				s.log.Warn("refresh the token of a workspace", "workspace", w.ID, "error", err)
+			}
+		}
+	}
 	// The version is read before the client is made. A token stored in between makes the
 	// client newer than its version, and a rejection is then ignored, which is the safe side.
 	version, err := s.db.Workspace(w.ID).TokenVersion(ctx)

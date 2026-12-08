@@ -46,6 +46,8 @@ type loginFlow struct {
 	Nonce    string `json:"nonce"`
 	Verifier string `json:"verifier"`
 	Exp      int64  `json:"exp"`
+	// Next is the local path to go to after the login. Only Sign in with GitHub uses it.
+	Next string `json:"next,omitempty"`
 }
 
 // idClaims are the claims of the ID token the login reads.
