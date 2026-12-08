@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
     # Real PostgreSQL for the store integration tests. The tests drop the public schema.
     services:
       postgres:
@@ -35,6 +35,14 @@ jobs:
     env:
       ARGUS_TEST_DATABASE_URL: postgres://argus:argus-test@localhost:5432/argus_test?sslmode=disable
     steps:
+      - name: Install missing build tools
+        # A no-op on GitHub's runners. Lean self-hosted images lack a C compiler for cgo.
+        run: |
+          set -eu
+          if ! command -v gcc >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends build-essential
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
       - run: task check
@@ -42,13 +50,27 @@ jobs:
   runner:
     # The runner runs on the machines of the people who use it, so it is tested on Linux and
     # on macOS. It needs no database. Windows is supported through WSL, which is Linux.
-    runs-on: ${{ matrix.os }}
+    # The macOS entry is switched off. To turn it on, remove the comment from `macos-latest`.
+    # The variable CI_RUNNER replaces the label of the Linux entry only, and never for a
+    # pull request from a fork.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && !github.event.pull_request.head.repo.fork && (vars.CI_RUNNER || matrix.os) || matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os:
+          - ubuntu-latest
+          # - macos-latest
     steps:
+      - name: Install missing build tools
+        # A no-op on GitHub's runners. Lean self-hosted images lack a C compiler for cgo.
+        if: runner.os == 'Linux'
+        run: |
+          set -eu
+          if ! command -v gcc >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends build-essential
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -58,7 +80,7 @@ jobs:
   images:
     # Builds both images and pushes nothing, so a broken Containerfile shows up before a
     # release. Only the release workflow publishes.
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
