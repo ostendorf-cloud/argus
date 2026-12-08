@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   check:
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
     # Real PostgreSQL for the store integration tests. The tests drop the public schema.
     services:
       postgres:
@@ -51,8 +51,9 @@ jobs:
     # The runner runs on the machines of the people who use it, so it is tested on Linux and
     # on macOS. It needs no database. Windows is supported through WSL, which is Linux.
     # The macOS entry is switched off. To turn it on, remove the comment from `macos-latest`.
-    # The variable CI_RUNNER replaces the label of the Linux entry only.
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && (vars.CI_RUNNER || matrix.os) || matrix.os }}
+    # The variable CI_RUNNER replaces the label of the Linux entry only, and never for a
+    # pull request from a fork.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && !github.event.pull_request.head.repo.fork && (vars.CI_RUNNER || matrix.os) || matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -79,7 +80,7 @@ jobs:
   images:
     # Builds both images and pushes nothing, so a broken Containerfile shows up before a
     # release. Only the release workflow publishes.
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false

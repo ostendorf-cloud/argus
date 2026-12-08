@@ -81,6 +81,9 @@ There is no contribution guide yet.
 The workflows run on GitHub's `ubuntu-latest` runners.
 The optional repository variable `CI_RUNNER` replaces that label, for example with the label of a self-hosted runner.
 Without the variable nothing changes.
+Pull requests from forks always run on the hosted runners.
+A self-hosted runner should only serve repositories whose contributors you trust.
+Requiring approval for workflow runs of outside contributors is a repository setting worth turning on.
 A self-hosted Linux runner needs `sudo`, `git`, `curl` and Docker.
 The jobs install a C compiler when it is missing.
 The macOS job of the runner tests is commented out in `.github/workflows/checks.yaml`.
