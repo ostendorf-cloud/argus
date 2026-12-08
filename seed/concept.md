@@ -5,7 +5,7 @@ Updated on 2026-12-08 for the plan step, slicing and the plan gate of stage 2.
 
 This file is a seed. The concept of a repository lives in Argus, not in the repository.
 It moves into Argus as the concept document of this repository once stage 1 runs, and is deleted here.
-The folder `docs/` holds user documentation only.
+The folder `docs/user/` holds user documentation, `docs/decisions/` holds decision records and `docs/concept.md` holds the concept.
 
 ## Goal
 
@@ -404,6 +404,7 @@ Rules about language and about the text of pull requests, stated by the owner on
 |---|---|---|
 | Every text addressed to the owner is in the owner's language. | Enforced and text in the brief | The server sends its own sentences as a key with parameters. The web app renders them in the language of the switch and falls back to the stored English text. A text a session writes for the owner, such as the summary of a plan, a question, an option or a review finding, is in the language of the owner setting. The briefs name the language. The web app sets it when the owner switches the language, the default is `ARGUS_DEFAULT_LOCALE`. |
 | Everything for the repository or GitHub is English. | Text in the brief | Code, comments, commit messages, branch slugs, pull request titles and bodies. This includes the title, description and acceptance criteria of a slice, because they become the pull request. Each slice has an optional `summary` in the owner's language for the gate and the work item. It is never sent to GitHub. |
+| Every repository keeps `docs/user/` for user documentation, `docs/decisions/` for decision records and `docs/concept.md` for the concept. | Text in the brief | Nothing else sits directly in `docs/`. |
 | Texts for GitHub say what changes and why. | Enforced and text in the brief | No tour of the repository, no file list, no restated task, no note on process or tool. Short active sentences of at most 20 words, no filler. The description of a pull request keeps at most 8 lines and 600 characters, cut at a sentence end. The pull request shows at most 5 acceptance criteria. A commit body has at most 5 lines. |
 
 Not built yet. Today the runner commits as "Argus" without a sign-off and without a signature, and the server squashes without a sign-off.
@@ -463,7 +464,7 @@ The plan step may propose a change to the concept document of a repository, and 
 
 Asked for by the owner on 2026-12-08. Out of scope of the first ADR change.
 
-- Accepted ADRs live in Argus. Later a work item exports them as Markdown files to `docs/adr` of the repository, one file per record, so they travel with the code.
+- Accepted ADRs live in Argus. Later a work item exports them as Markdown files to `docs/decisions` of the repository, one file per record, so they travel with the code.
 - The export goes through a pull request like any other change. No session writes the records.
 - Open: whether the files or Argus win when both change, and how superseded and rejected records show up in the files.
 
