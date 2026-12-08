@@ -147,8 +147,7 @@ const rows = computed<Row[]>(() => {
       <p v-if="row.resets" class="muted small" data-test="limit-resets">{{ row.resets }}</p>
       <p class="small" data-test="limit-forecast">{{ row.forecast }}</p>
       <p class="muted small">
-        <span :title="row.seenTitle" data-test="limit-seen">{{ row.seen }}</span>
-        <span v-if="row.devices"> {{ row.devices }}</span>
+        <span :title="row.seenTitle" data-test="limit-seen">{{ row.devices ? `${row.seen} ${row.devices}` : row.seen }}</span>
       </p>
     </li>
   </ul>
