@@ -94,7 +94,8 @@ func signingCheck(stateDir string) api.Check {
 		c.Detail = "Install OpenSSH: git signs the commits of the runner with ssh-keygen."
 		return c
 	}
-	pub, err := SigningKey(stateDir)
+	info, err := SigningKeyDetails(stateDir)
+	pub := info.Pub
 	if _, provided := signingKeyPath(stateDir); provided {
 		if err != nil {
 			c.Detail = err.Error()
@@ -102,7 +103,11 @@ func signingCheck(stateDir string) api.Check {
 		}
 		// A detail on a passing check reads as "unknown" in the table, so the origin of the
 		// key goes into the found column.
-		c.OK, c.Version = true, strings.Fields(pub)[0]+" (provided)"
+		origin := "provided"
+		if info.Agent {
+			origin = "agent"
+		}
+		c.OK, c.Version = true, strings.Fields(pub)[0]+" ("+origin+")"
 		return c
 	}
 	if err != nil {

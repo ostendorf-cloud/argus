@@ -60,6 +60,18 @@ func (r *Runner) sessionSettings() string {
 			deny = append(deny, rule(p))
 			denyRead = append(denyRead, p)
 		}
+		// In agent mode the socket is denied the same way. A read rule is no proof that the
+		// sandbox blocks connect() to a socket: the session also lacks the variable.
+		if sock := ProvidedAgentSocket(); sock != "" && agentModeFile(provided) {
+			socks := []string{sock}
+			if resolved, err := filepath.EvalSymlinks(sock); err == nil && resolved != sock {
+				socks = append(socks, resolved)
+			}
+			for _, p := range socks {
+				deny = append(deny, rule(p))
+				denyRead = append(denyRead, p)
+			}
+		}
 	}
 	b, err := json.Marshal(struct {
 		Permissions permissions `json:"permissions"`

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/commitrules"
@@ -370,5 +371,270 @@ func TestServiceDefinitionsCarryTheProvidedKey(t *testing.T) {
 	}
 	if unit, _ := SystemdUnit(spec); strings.Contains(unit, SigningKeyEnv) {
 		t.Fatalf("unit names the key without one:\n%s", unit)
+	}
+}
+
+func TestServiceDefinitionsCarryTheAgentSocket(t *testing.T) {
+	spec := ServiceSpec{Binary: "/usr/bin/argus-runner", StateDir: "/home/u/.config/argus", Path: "/usr/bin",
+		SigningKeyFile: "/home/u/key.pub", AgentSocket: "/home/u/50%/agent&.sock"}
+	if plist := LaunchdPlist(spec); !strings.Contains(plist, "<key>SSH_AUTH_SOCK</key>\n\t\t<string>/home/u/50%/agent&amp;.sock</string>") {
+		t.Fatalf("plist lacks the socket:\n%s", plist)
+	}
+	unit, err := SystemdUnit(spec)
+	if err != nil || !strings.Contains(unit, `Environment="SSH_AUTH_SOCK=/home/u/50%%/agent&.sock"`+"\n") {
+		t.Fatalf("unit = %v\n%s", err, unit)
+	}
+	spec.AgentSocket = `/home/u/"agent`
+	if _, err := SystemdUnit(spec); err == nil {
+		t.Fatal("a quote in the socket path was accepted")
+	}
+	spec.AgentSocket = ""
+	if plist := LaunchdPlist(spec); strings.Contains(plist, AgentSocketEnv) {
+		t.Fatalf("plist names the socket without agent mode:\n%s", plist)
+	}
+	if unit, _ := SystemdUnit(spec); strings.Contains(unit, AgentSocketEnv) {
+		t.Fatalf("unit names the socket without agent mode:\n%s", unit)
+	}
+}
+
+// requireAgentTools skips the test when OpenSSH lacks the agent tools.
+func requireAgentTools(t *testing.T) {
+	t.Helper()
+	for _, bin := range []string{"ssh-agent", "ssh-add", "ssh-keygen"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s is missing", bin)
+		}
+	}
+}
+
+// startAgent runs a real ssh-agent on a temporary socket, loads the private keys into it
+// and returns the socket path. A socket path has a short limit, so the directory may not be
+// the long temporary directory of the test.
+func startAgent(t *testing.T, privateKeys ...string) string {
+	t.Helper()
+	requireAgentTools(t)
+	base := os.TempDir()
+	if len(base) > 50 {
+		base = "/tmp"
+	}
+	dir, err := os.MkdirTemp(base, "argus-agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(dir, "a.sock")
+	agent := exec.Command("ssh-agent", "-D", "-a", sock)
+	agent.Env = []string{"PATH=" + os.Getenv("PATH")}
+	if err := agent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = agent.Process.Kill()
+		_ = agent.Wait()
+		_ = os.RemoveAll(dir)
+	})
+	for range 100 {
+		if fi, err := os.Stat(sock); err == nil && fi.Mode().Type()&os.ModeSocket != 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	for _, key := range privateKeys {
+		add := exec.Command("ssh-add", key)
+		add.Env = []string{"PATH=" + os.Getenv("PATH"), AgentSocketEnv + "=" + sock}
+		if out, err := add.CombinedOutput(); err != nil {
+			t.Fatalf("ssh-add: %v: %s", err, out)
+		}
+	}
+	return sock
+}
+
+// agentKey creates a key pair. The private key stays in its own directory, and the public
+// key lies alone in another one with the mode 0644, as a key exported from a password
+// manager does. It returns the public key file, the private key file and the public key.
+func agentKey(t *testing.T) (pubFile, privFile, pub string) {
+	t.Helper()
+	privFile = filepath.Join(t.TempDir(), "id_agent")
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "agent", "-f", privFile).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen: %v: %s", err, out)
+	}
+	b, err := os.ReadFile(privFile + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub = strings.TrimSpace(string(b))
+	pubFile = filepath.Join(t.TempDir(), "signing.pub")
+	if err := os.WriteFile(pubFile, []byte(pub+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// WriteFile keeps the mode of an existing file, and umask may narrow it.
+	if err := os.Chmod(pubFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return pubFile, privFile, pub
+}
+
+func TestAgentKeySigns(t *testing.T) {
+	requireAgentTools(t)
+	e := newEnv(t, "commit")
+	pubFile, priv, pub := agentKey(t)
+	sock := startAgent(t, priv)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(SigningKeyEnv, pubFile)
+	t.Setenv(AgentSocketEnv, sock)
+
+	state := filepath.Join(t.TempDir(), "state")
+	got, err := EnsureSigningKey(context.Background(), state)
+	if err != nil || got != pub {
+		t.Fatalf("EnsureSigningKey = %q, %v, want %q", got, err, pub)
+	}
+	if _, err := os.Stat(state); err == nil {
+		t.Fatal("the state directory was created for an agent key")
+	}
+	if c := signingCheck(state); !c.OK || !c.Required || c.Version != "ssh-ed25519 (agent)" {
+		t.Fatalf("check = %+v", c)
+	}
+	if inv := CollectInventory(context.Background(), "test", "", state); inv.SigningKey != pub {
+		t.Fatalf("inventory key = %q, want %q", inv.SigningKey, pub)
+	}
+
+	fin := e.runJob(e.job(stepImplement))
+	if fin.Outcome != api.OutcomeSucceeded {
+		t.Fatalf("finish = %+v", fin)
+	}
+	signers := filepath.Join(t.TempDir(), "allowed_signers")
+	if err := os.WriteFile(signers, []byte(testIdentity.Email+" namespaces=\"git\" "+pub+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := gitCmd(t, e.remote, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+signers, "verify-commit", fin.HeadSHA)
+	if !strings.Contains(out, `Good "git" signature for `+testIdentity.Email) {
+		t.Fatalf("verify-commit: %s", out)
+	}
+
+	// The session gets no socket, and its settings deny the socket and the public key file.
+	for _, kv := range e.runner.sessionBaseEnv() {
+		if strings.HasPrefix(kv, AgentSocketEnv+"=") {
+			t.Fatalf("the session environment holds %s", kv)
+		}
+	}
+	settings := e.runner.sessionSettings()
+	for _, p := range []string{sock, pubFile} {
+		if !strings.Contains(settings, `"Read(/`+p+`)"`) {
+			t.Fatalf("the settings do not deny %s: %s", p, settings)
+		}
+	}
+	if !strings.Contains(settings, `"denyRead":[`) || strings.Count(settings, sock) < 2 {
+		t.Fatalf("the sandbox list lacks the socket: %s", settings)
+	}
+}
+
+func TestAgentModeFailsClosed(t *testing.T) {
+	requireAgentTools(t)
+	pubFile, priv, _ := agentKey(t)
+	_, otherPriv, _ := agentKey(t)
+	holdsOther := startAgent(t, otherPriv)
+	empty := startAgent(t)
+	holdsKey := startAgent(t, priv)
+	plain := filepath.Join(t.TempDir(), "plain")
+	if err := os.WriteFile(plain, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, sock, want string }{
+		{"no socket", "", "is not set"},
+		{"socket does not exist", filepath.Join(t.TempDir(), "gone.sock"), "no such file"},
+		{"not a socket", plain, "not a socket"},
+		{"key not in agent", holdsOther, "does not hold the key"},
+		{"agent without keys", empty, "does not hold the key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, "commit")
+			generated, err := os.ReadFile(filepath.Join(e.state, signingKeyFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv(SigningKeyEnv, pubFile)
+			t.Setenv(AgentSocketEnv, tc.sock)
+			_, ensureErr := EnsureSigningKey(context.Background(), e.state)
+			_, readErr := SigningKey(e.state)
+			for name, err := range map[string]error{"EnsureSigningKey": ensureErr, "SigningKey": readErr} {
+				if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), AgentSocketEnv) {
+					t.Fatalf("%s error = %v, want one that names %s and holds %q", name, err, AgentSocketEnv, tc.want)
+				}
+			}
+			if c := signingCheck(e.state); c.OK || !strings.Contains(c.Detail, tc.want) {
+				t.Fatalf("check = %+v", c)
+			}
+			fin := e.runJob(e.job(stepImplement))
+			if fin.Outcome != api.OutcomeFailed || !strings.Contains(fin.Error, AgentSocketEnv) || strings.Contains(fin.Error, "argus-runner signing-key") {
+				t.Fatalf("finish = %+v", fin)
+			}
+			if _, err := os.Stat(filepath.Join(e.fakeDir, "prompt")); err == nil {
+				t.Fatal("a session ran with a bad agent")
+			}
+			if e.remoteHas("argus/wi-1") {
+				t.Fatal("the branch was pushed")
+			}
+			if again, _ := os.ReadFile(filepath.Join(e.state, signingKeyFile)); string(again) != string(generated) {
+				t.Fatal("the generated key changed")
+			}
+		})
+	}
+	// The same key with the right agent works, so the cases above fail for their reason.
+	t.Setenv(SigningKeyEnv, pubFile)
+	t.Setenv(AgentSocketEnv, holdsKey)
+	if _, err := SigningKey(t.TempDir()); err != nil {
+		t.Fatalf("SigningKey with the right agent: %v", err)
+	}
+}
+
+func TestSigningKeyPathWithPatternCharsIsRejected(t *testing.T) {
+	requireAgentTools(t)
+	pubFile, priv, _ := agentKey(t)
+	for _, ch := range []string{"*", "?", "[", "]", "(", ")"} {
+		dir := filepath.Join(t.TempDir(), "a"+ch+"b")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for name, src := range map[string]string{"private": priv, "public": pubFile} {
+			b, err := os.ReadFile(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "key")
+			if err := os.WriteFile(path, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(SigningKeyEnv, path)
+			_, err = EnsureSigningKey(context.Background(), t.TempDir())
+			if err == nil || !strings.Contains(err.Error(), "must not contain any of") || !strings.Contains(err.Error(), SigningKeyEnv) {
+				t.Fatalf("%s key in %q: error = %v", name, dir, err)
+			}
+		}
+	}
+}
+
+func TestAgentSigningTimesOut(t *testing.T) {
+	requireAgentTools(t)
+	e, job, start, s := newSessionCommitter(t)
+	pubFile, priv, _ := agentKey(t)
+	sock := startAgent(t, priv)
+	t.Setenv(SigningKeyEnv, pubFile)
+	t.Setenv(AgentSocketEnv, sock)
+	// A signer that waits for an approval nobody gives.
+	fake := t.TempDir()
+	writeScript(t, filepath.Join(fake, "ssh-keygen"), "#!/bin/sh\nexec sleep 60\n")
+	t.Setenv("PATH", fake+string(os.PathListSeparator)+os.Getenv("PATH"))
+	old := signTimeout
+	signTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { signTimeout = old })
+
+	head := s.commit(start, []byte("feat: x\n"))
+	began := time.Now()
+	_, err := e.runner.signCommits(context.Background(), job, start, head)
+	if err == nil || !strings.Contains(err.Error(), "needs the owner at the device") {
+		t.Fatalf("signCommits error = %v, want the timeout message", err)
+	}
+	if time.Since(began) > 30*time.Second {
+		t.Fatalf("signing hung for %s", time.Since(began))
 	}
 }
