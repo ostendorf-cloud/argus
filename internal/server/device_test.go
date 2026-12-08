@@ -63,6 +63,40 @@ func TestRenameDevice(t *testing.T) {
 	e.noJob(linux)
 }
 
+func TestRemoveRevokedDevice(t *testing.T) {
+	e := newEnv(t)
+	mac := e.enrol("mac")
+	e.enrol("linux")
+	path := "/api/v1/devices/" + mac.id
+
+	// A device that is not revoked cannot be removed.
+	e.must(http.StatusConflict, http.MethodDelete, path, nil, nil)
+	e.must(http.StatusNotFound, http.MethodDelete, "/api/v1/devices/missing", nil, nil)
+
+	var revoked api.Device
+	e.must(http.StatusOK, http.MethodPost, path+"/revoke", nil, &revoked)
+	if !revoked.Revoked || revoked.RevokedAt == nil {
+		t.Fatalf("revoked device = %+v", revoked)
+	}
+	e.must(http.StatusNoContent, http.MethodDelete, path, nil, nil)
+	e.must(http.StatusNotFound, http.MethodDelete, path, nil, nil)
+	e.must(http.StatusNotFound, http.MethodPatch, path, map[string]any{"name": "again"}, nil)
+
+	var devices []api.Device
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/devices", nil, &devices)
+	if len(devices) != 1 || devices[0].Name != "linux" {
+		t.Fatalf("devices after the removal = %+v", devices)
+	}
+	// The old key stays refused, and the name can enrol again.
+	if status := e.runner(mac, "/runner/v1/poll", currentPoll, nil); status != http.StatusForbidden {
+		t.Fatalf("poll of a removed device = %d, want 403", status)
+	}
+	again := e.enrol("mac")
+	if again.id == mac.id {
+		t.Fatal("the machine enrolled again must be a new device")
+	}
+}
+
 func TestRateLimitsAreStoredPerDevice(t *testing.T) {
 	e := newEnv(t)
 	mac := e.enrol("mac")

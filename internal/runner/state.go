@@ -107,13 +107,47 @@ type EnrolOptions struct {
 	ClaudePath string
 }
 
+// EnrolAgainCommand is the command that replaces the enrolment of this device at server. An
+// empty server gives a placeholder.
+func EnrolAgainCommand(server string) string {
+	if server == "" {
+		server = "<server>"
+	}
+	return "argus-runner enrol --server " + server + " --force"
+}
+
+// CheckNotEnrolled returns an error that says what to run when dir already holds an enrolment.
+// server is the URL the person gave, or empty. The error uses the server of the existing
+// enrolment in that case.
+func CheckNotEnrolled(dir, server string) error {
+	b, err := os.ReadFile(filepath.Join(dir, configFile))
+	if err != nil {
+		return nil
+	}
+	var existing Config
+	// An unreadable file still counts as an enrolment, and only the server is then unknown.
+	_ = json.Unmarshal(b, &existing)
+	known := existing.ServerURL
+	if server == "" {
+		server = known
+	}
+	where := "This device is already enrolled"
+	if known != "" {
+		where += " at " + known
+	}
+	return fmt.Errorf("%s (state directory %s).\nTo enrol it again, run:\n\n  %s\n\nPass the one time token from the web app as --token or in $ARGUS_ENROL_TOKEN",
+		where, dir, EnrolAgainCommand(server))
+}
+
 // Enrol creates the device key, registers the device and writes the state directory.
 func Enrol(ctx context.Context, o EnrolOptions) (Config, error) {
+	if !o.Force {
+		if err := CheckNotEnrolled(o.Dir, o.Server); err != nil {
+			return Config{}, err
+		}
+	}
 	if o.Server == "" || o.Token == "" {
 		return Config{}, errors.New("server and token are required")
-	}
-	if _, err := os.Stat(filepath.Join(o.Dir, configFile)); err == nil && !o.Force {
-		return Config{}, fmt.Errorf("%s already holds an enrolment, use --force to replace it", o.Dir)
 	}
 	if o.Name == "" {
 		host, err := os.Hostname()

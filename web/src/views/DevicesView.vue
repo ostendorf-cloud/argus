@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import type { Device, EnrolmentToken } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
@@ -9,6 +10,7 @@ import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import { t } from '../i18n'
+import { groupDevices, parseShowRevoked, toRevokedQuery } from '../lib/deviceFilter'
 import { formatDateTime } from '../lib/format'
 import { usePolling } from '../lib/poll'
 import { enrolCommands } from '../lib/project'
@@ -30,9 +32,24 @@ async function load(): Promise<void> {
 
 const refresh = usePolling(load)
 
+// The switch lives in the URL query, so a link and a reload keep it. Revoked devices are
+// hidden by default.
+const route = useRoute()
+const router = useRouter()
+const showRevoked = computed(() => parseShowRevoked(route.query))
+
+function setShowRevoked(show: boolean): void {
+  void router.replace({ query: toRevokedQuery(show) })
+}
+
+const groups = computed(() => groupDevices(devices.value ?? []))
+const shown = computed(() => (showRevoked.value ? devices.value ?? [] : groups.value.active))
+// A machine of a revoked device still holds its enrolment, so the command must replace it.
+const hasRevoked = computed(() => groups.value.revoked.length > 0)
+
 // The server is the address this app was loaded from: the runner talks to the same one.
 const commands = computed(() =>
-  enrolCommands(window.location.origin, enrolment.value?.token ?? '', deviceName.value),
+  enrolCommands(window.location.origin, enrolment.value?.token ?? '', deviceName.value, hasRevoked.value),
 )
 
 async function addDevice(): Promise<void> {
@@ -71,18 +88,31 @@ async function copy(which: 'install' | 'manual'): Promise<void> {
   <div class="page wide">
     <SkeletonList v-if="devices === null" :rows="3" tall :label="t('device.loading')" />
 
-    <EmptyState
-      v-else-if="devices.length === 0"
-      icon="devices"
-      :title="t('device.emptyTitle')"
-      :hint="t('device.emptyHint')"
-    >
-      <button type="button" class="btn primary" :disabled="busy" @click="addDevice">{{ t('device.add') }}</button>
-    </EmptyState>
+    <template v-else>
+      <label v-if="hasRevoked" class="check-label show-revoked">
+        <input
+          type="checkbox"
+          :checked="showRevoked"
+          data-test="show-revoked"
+          @change="setShowRevoked(($event.target as HTMLInputElement).checked)"
+        />
+        {{ t('device.showRevoked', { count: groups.revoked.length }) }}
+      </label>
 
-    <div v-else class="device-grid">
-      <DeviceCard v-for="device in devices" :key="device.id" :device="device" @changed="refresh" />
-    </div>
+      <EmptyState
+        v-if="shown.length === 0"
+        icon="devices"
+        :title="hasRevoked ? t('device.noneActiveTitle') : t('device.emptyTitle')"
+        :hint="hasRevoked ? t('device.noneActiveHint') : t('device.emptyHint')"
+        data-test="empty"
+      >
+        <button type="button" class="btn primary" :disabled="busy" @click="addDevice">{{ t('device.add') }}</button>
+      </EmptyState>
+
+      <div v-else class="device-grid">
+        <DeviceCard v-for="device in shown" :key="device.id" :device="device" @changed="refresh" />
+      </div>
+    </template>
   </div>
 
   <ModalDialog :open="enrolment !== null" :label="t('device.add')" @close="enrolment = null">
@@ -130,6 +160,7 @@ async function copy(which: 'install' | 'manual'): Promise<void> {
         </div>
       </section>
 
+      <p v-if="hasRevoked" class="muted small" data-test="force-note">{{ t('device.forceNote') }}</p>
       <p class="muted small">
         {{ t('device.tokenNote', { time: formatDateTime(enrolment.expires_at) }) }}
       </p>
@@ -146,6 +177,10 @@ async function copy(which: 'install' | 'manual'): Promise<void> {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
   gap: var(--s5);
   align-items: start;
+}
+
+.show-revoked {
+  margin-bottom: var(--s4);
 }
 
 .way {

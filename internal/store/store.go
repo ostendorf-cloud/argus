@@ -26,6 +26,8 @@ var (
 	ErrRunExists = errors.New("work item already has a running run")
 	// ErrDeviceRevoked means the device is revoked and takes no run.
 	ErrDeviceRevoked = errors.New("device is revoked")
+	// ErrDeviceActive means the device is not revoked and cannot be removed.
+	ErrDeviceActive = errors.New("device is not revoked")
 	// ErrCardOpen means the work item already has an open card.
 	ErrCardOpen = errors.New("work item already has an open card")
 	// ErrCardWithdrawn means the card was closed without an answer.

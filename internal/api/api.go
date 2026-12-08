@@ -540,12 +540,15 @@ type Msg = core.Msg
 
 // Device is a registered runner.
 type Device struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Slots      int        `json:"slots"`
-	Busy       int        `json:"busy"`
-	Online     bool       `json:"online"`
-	Revoked    bool       `json:"revoked"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Slots   int    `json:"slots"`
+	Busy    int    `json:"busy"`
+	Online  bool   `json:"online"`
+	Revoked bool   `json:"revoked"`
+	// RevokedAt is nil for a device that is not revoked, and for one revoked before the
+	// server kept the date.
+	RevokedAt  *time.Time `json:"revoked_at"`
 	LastSeenAt *time.Time `json:"last_seen_at"`
 	Inventory  Inventory  `json:"inventory"`
 	// Protocol says whether the runner protocol of the device fits the server. A device

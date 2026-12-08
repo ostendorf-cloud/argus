@@ -508,7 +508,19 @@ export default {
   'device.add': 'Add device',
   'device.loading': 'Loading devices',
   'device.emptyTitle': 'No device is registered',
-  'device.emptyHint': 'Work runs on your own devices. Add one to get a command that enrols it.',
+  'device.emptyHint':
+    'Work runs on your own devices. Choose Add device. You get one command to run on the machine. It installs the runner and enrols the machine.',
+  'device.noneActiveTitle': 'No active device',
+  'device.noneActiveHint':
+    'Every device is revoked. Choose Add device to enrol a machine again. The command replaces the old enrolment on that machine.',
+  'device.showRevoked': 'Show revoked devices ({count})',
+  'device.revokedOn': 'Revoked on {date}',
+  'device.revokedOnUnknown': 'Revoked',
+  'device.remove': 'Remove',
+  'device.removeLabel': 'Remove {name}',
+  'device.removeConfirm': 'Remove "{name}" from the list? Past runs keep the device name.',
+  'device.forceNote':
+    'The command has --force because a device was revoked. It replaces the enrolment the machine still holds.',
   'device.state.online': 'Online',
   'device.state.offline': 'Offline',
   'device.state.revoked': 'Revoked',

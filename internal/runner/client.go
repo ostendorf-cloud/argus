@@ -117,6 +117,22 @@ func protocolRefusal(err error) (api.ProtocolRefusal, bool) {
 	return ref, ref.Reason == api.ProtocolRunnerTooOld || ref.Reason == api.ProtocolServerTooOld
 }
 
+// deviceRevokedText is how the server answers every signed call of a revoked device, with 403.
+// The server sets it in internal/server/runner.go.
+const deviceRevokedText = "device is revoked"
+
+// isRevoked reports whether the server answered that the device is revoked.
+func isRevoked(err error) bool {
+	var se *statusError
+	return errors.As(err, &se) && se.Code == http.StatusForbidden && se.Text == deviceRevokedText
+}
+
+// revokedAdvice is the one line the runner logs when the server revoked the device.
+func revokedAdvice(server string) string {
+	return "the server revoked this device and refuses it. To enrol it again, run: " +
+		EnrolAgainCommand(server) + " and then restart the runner. Pass the token from the web app as --token or in $ARGUS_ENROL_TOKEN"
+}
+
 // protocolAdvice is the one line the runner logs when the server refuses its protocol.
 func protocolAdvice(ref api.ProtocolRefusal) string {
 	what := "update the runner: install the release that matches the server and restart it"
