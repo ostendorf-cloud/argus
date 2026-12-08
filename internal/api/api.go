@@ -14,6 +14,7 @@
 //	PUT    /api/v1/settings                    Settings -> Settings
 //	GET    /api/v1/repositories                -> []Repository
 //	POST   /api/v1/repositories                NewRepository -> Repository
+//	GET    /api/v1/github/repositories         -> GitHubRepositories (?refresh=1 skips the cache of one minute, 502 when GitHub fails)
 //	PATCH  /api/v1/repositories/{id}           RepositoryPatch -> Repository
 //	DELETE /api/v1/repositories/{id}           -> 204 (409 while a work item is not done or cancelled)
 //	GET    /api/v1/repositories/{id}/concept   -> Concept
@@ -131,6 +132,23 @@ type Repository struct {
 type NewRepository struct {
 	Name          string `json:"name"`
 	DefaultBranch string `json:"default_branch"`
+}
+
+// GitHubRepository is a repository the GitHub credentials of the server can reach.
+// Added is true when it is connected in Argus already.
+type GitHubRepository struct {
+	Name          string `json:"name"`
+	DefaultBranch string `json:"default_branch"`
+	Private       bool   `json:"private"`
+	Archived      bool   `json:"archived"`
+	Added         bool   `json:"added"`
+}
+
+// GitHubRepositories is the answer of GET /github/repositories. Truncated is true when
+// GitHub offers more repositories than the list holds. Nothing is added by listing.
+type GitHubRepositories struct {
+	Repositories []GitHubRepository `json:"repositories"`
+	Truncated    bool               `json:"truncated"`
 }
 
 // RepositoryPatch changes the fields that are set.

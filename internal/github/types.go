@@ -22,6 +22,8 @@
 //	    Turns a draft pull request into a ready one. A pull request that is ready already is no error.
 //	Commits(ctx, repo, number) ([]Commit, error)
 //	    The commits of the pull request with author, committer and signature verification.
+//	ListRepositories(ctx) (RepoList, error)
+//	    The repositories the credentials can reach, at most 1000, for the repository picker.
 //	Merge(ctx, repo, number, sha, title, message) error
 //	    Squash merges when the head still is sha, with title and message as the squash
 //	    commit. ErrMergeBlocked when GitHub refuses the merge for a reason a new commit can

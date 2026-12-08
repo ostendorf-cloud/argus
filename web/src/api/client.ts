@@ -7,6 +7,7 @@ import type {
   Device,
   DevicePatch,
   EnrolmentToken,
+  GitHubRepositories,
   Me,
   NewRepository,
   NewWorkItem,
@@ -120,6 +121,8 @@ export const api = {
 
   repositories: () => list<Repository>(`${v1}/repositories`),
   addRepository: (body: NewRepository) => request<Repository>('POST', `${v1}/repositories`, body),
+  githubRepositories: (refresh = false) =>
+    request<GitHubRepositories>('GET', `${v1}/github/repositories${refresh ? '?refresh=1' : ''}`),
   patchRepository: (repositoryId: string, body: RepositoryPatch) =>
     request<Repository>('PATCH', `${v1}/repositories/${id(repositoryId)}`, body),
   removeRepository: (repositoryId: string) =>

@@ -40,6 +40,7 @@ type GitHub interface {
 	MarkReady(ctx context.Context, repo string, number int) error
 	Commits(ctx context.Context, repo string, number int) ([]github.Commit, error)
 	Merge(ctx context.Context, repo string, number int, sha, title, message string) error
+	ListRepositories(ctx context.Context) (github.RepoList, error)
 }
 
 // Pusher sends one web push message. It returns webpush.ErrGone for a dead subscription.
@@ -106,6 +107,10 @@ type Server struct {
 	replays replayGuard
 	// background tracks the web push deliveries, which outlive their request.
 	background sync.WaitGroup
+
+	// reachable caches the list of the repositories GitHub offers for a short time.
+	reachableMu sync.Mutex
+	reachable   reachableCache
 
 	// The rest is the memory of the reconcile loop. Only Tick touches it, and a restart
 	// that empties it costs one more pass.
