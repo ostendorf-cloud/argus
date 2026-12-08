@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError } from '../api/client'
 import type { Card, WorkItemDetail } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
@@ -9,9 +9,11 @@ import InboxCard from '../components/InboxCard.vue'
 import MarkdownText from '../components/MarkdownText.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PipelineLine from '../components/PipelineLine.vue'
 import PlanGate from '../components/PlanGate.vue'
 import SkeletonList from '../components/SkeletonList.vue'
-import { lp, t } from '../i18n'
+import TabBar from '../components/TabBar.vue'
+import { lp, t, tn } from '../i18n'
 import {
   formatCost,
   formatDateTime,
@@ -36,6 +38,7 @@ import { reportError } from '../state'
 
 const props = defineProps<{ id: string }>()
 const router = useRouter()
+const route = useRoute()
 
 const item = ref<WorkItemDetail | null>(null)
 const missing = ref(false)
@@ -108,6 +111,36 @@ const cancelDeleteQuestion = computed(() => {
 const deleteQuestion = computed(() =>
   item.value ? [t('workItem.deleteConfirm', { title: item.value.title }), t('workItem.deleteEffects')].join('\n') : '',
 )
+const openCards = computed(() => cards.value.filter((card) => card.answered_at === null && card.withdrawn_at === null))
+// The plan gate is decided in the plan tab. Every other open card is answered in the header.
+const gateOpen = computed(() => openCards.value.some((card) => card.reason === 'plan_gate'))
+const answerCards = computed(() => openCards.value.filter((card) => card.reason !== 'plan_gate'))
+const closedCards = computed(() => cards.value.filter((card) => !openCards.value.includes(card)))
+const runs = computed(() => item.value?.runs ?? [])
+
+type TabId = 'overview' | 'plan' | 'runs' | 'history'
+
+// A tab without content is not offered.
+const tabs = computed<{ id: TabId; label: string }[]>(() => {
+  const list: { id: TabId; label: string }[] = [{ id: 'overview', label: t('workItem.tabOverview') }]
+  if (item.value?.plan) list.push({ id: 'plan', label: t('workItem.tabPlan') })
+  if (runs.value.length > 0) list.push({ id: 'runs', label: t('workItem.tabRuns') })
+  list.push({ id: 'history', label: t('workItem.tabHistory') })
+  return list
+})
+
+// The tab lives in the URL as ?tab=. A missing or unknown value, or a tab that is not offered,
+// falls back to the default: the plan while the gate is open, else the overview.
+const defaultTab = computed<TabId>(() => (gateOpen.value && item.value?.plan ? 'plan' : 'overview'))
+const activeTab = computed<TabId>(() => {
+  const wanted = Array.isArray(route.query.tab) ? route.query.tab[0] : route.query.tab
+  return tabs.value.find((tab) => tab.id === wanted)?.id ?? defaultTab.value
+})
+
+function selectTab(id: string): void {
+  void router.replace({ query: { ...route.query, tab: id } })
+}
+
 const finished = computed(() => (item.value ? isFinished(item.value.phase) : true))
 const title = computed(() => item.value?.title ?? (missing.value ? t('workItem.missingTitle') : t('nav.workItem')))
 
@@ -266,13 +299,40 @@ async function retryCleanup(): Promise<void> {
         </div>
       </section>
 
-      <section class="card stack" :aria-label="t('workItem.status')">
+      <section class="card stack" :aria-label="t('workItem.status')" data-test="item-header">
         <div class="row">
           <span class="badge" :class="phaseTone(item.phase)">{{ statusText(item) }}</span>
           <span v-if="item.paused" class="badge warn">{{ t('state.paused') }}</span>
           <span v-if="item.delete_requested" class="badge warn" data-test="deleting">{{ t('workItem.deleting') }}</span>
           <span v-else-if="item.cleanup_pending" class="badge warn" data-test="cleaning-up">{{ t('workItem.cleaningUp') }}</span>
+          <span class="muted small">{{ item.repository_name }}</span>
+          <a v-if="item.pr_url" class="small" :href="item.pr_url" target="_blank" rel="noopener noreferrer"
+            >#{{ item.pr_number }}</a
+          >
         </div>
+        <PipelineLine :item="item" :runs="runs" />
+        <div v-if="gateOpen && item.plan" class="row call" data-test="plan-call">
+          <strong>{{ t('workItem.waitingForYou') }}</strong>
+          <button type="button" class="btn primary small" data-test="open-plan" @click="selectTab('plan')">
+            {{ t('workItem.openPlan') }}
+          </button>
+        </div>
+      </section>
+
+      <InboxCard v-for="card in answerCards" :key="card.id" :card="card" :link-work-item="false" @answered="refresh" />
+
+      <TabBar :tabs="tabs" :model-value="activeTab" :label="t('workItem.tabs')" id-prefix="item" @update:model-value="selectTab" />
+
+      <div
+        :id="`item-panel-${activeTab}`"
+        class="panel stack"
+        role="tabpanel"
+        tabindex="0"
+        :aria-labelledby="`item-tab-${activeTab}`"
+        :data-panel="activeTab"
+      >
+      <template v-if="activeTab === 'overview'">
+      <section class="card stack" :aria-label="t('workItem.tabOverview')">
         <dl class="facts">
           <div>
             <dt>{{ t('work.colPullRequest') }}</dt>
@@ -336,18 +396,20 @@ async function retryCleanup(): Promise<void> {
         </dl>
       </section>
 
-      <section v-if="cards.length > 0" class="stack section" aria-labelledby="cards-heading">
-        <h2 id="cards-heading" class="section-title">{{ t('workItem.cards') }}</h2>
-        <InboxCard
-          v-for="card in cards"
-          :key="card.id"
-          :card="card"
-          :link-work-item="false"
-          @answered="refresh"
-        />
+      <section v-if="item.feedback" class="card stack" aria-labelledby="feedback-heading">
+        <h2 id="feedback-heading">{{ t('workItem.feedback') }}</h2>
+        <p class="prewrap">{{ item.feedback }}</p>
       </section>
 
-      <PlanGate v-if="item.plan" :item="item" @changed="refresh" />
+      <section v-if="item.parent" class="stack section" aria-labelledby="parent-heading">
+        <h2 id="parent-heading" class="section-title">{{ t('workItem.sliceOf') }}</h2>
+        <ul class="rows card links" data-test="parent">
+          <li class="row spread">
+            <RouterLink :to="lp(`/work/${item.parent.id}`)">{{ item.parent.title }}</RouterLink>
+            <span class="badge" :class="phaseTone(item.parent.phase)">{{ statusText({ phase: item.parent.phase, next_step: '', card_reason: '' }) }}</span>
+          </li>
+        </ul>
+      </section>
 
       <section v-if="children.length > 0" class="stack section" aria-labelledby="slices-heading">
         <h2 id="slices-heading" class="section-title">{{ t('workItem.slices') }}</h2>
@@ -367,11 +429,6 @@ async function retryCleanup(): Promise<void> {
             <span class="badge" :class="phaseTone(other.phase)">{{ statusText({ phase: other.phase, next_step: '', card_reason: '' }) }}</span>
           </li>
         </ul>
-      </section>
-
-      <section v-if="item.feedback" class="card stack" aria-labelledby="feedback-heading">
-        <h2 id="feedback-heading">{{ t('workItem.feedback') }}</h2>
-        <p class="prewrap">{{ item.feedback }}</p>
       </section>
 
       <section class="card stack" aria-labelledby="plan-heading">
@@ -417,6 +474,63 @@ async function retryCleanup(): Promise<void> {
             </dl>
           </div>
         </details>
+      </section>
+      </template>
+
+      <PlanGate v-else-if="activeTab === 'plan' && item.plan" :item="item" @changed="refresh" />
+
+      <section v-else-if="activeTab === 'runs'" class="card stack" aria-labelledby="runs-heading" data-test="runs">
+        <h2 id="runs-heading">{{ t('workItem.tabRuns') }}</h2>
+        <div class="scroll">
+          <table class="data">
+            <thead>
+              <tr>
+                <th scope="col">{{ t('workItem.colRun') }}</th>
+                <th scope="col">{{ t('work.colStatus') }}</th>
+                <th scope="col">{{ t('workItem.colDevice') }}</th>
+                <th scope="col">{{ t('workItem.colModel') }}</th>
+                <th scope="col" class="right">{{ t('workItem.colDuration') }}</th>
+                <th scope="col" class="right">{{ t('work.colTokens') }}</th>
+                <th scope="col" class="right">{{ t('work.colCost') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="run in runs" :key="run.id">
+                <th scope="row">
+                  {{ stepLabel(run.step) }}
+                  <span class="sub muted small num">{{ formatDateTime(run.started_at) }}</span>
+                </th>
+                <td>
+                  <span class="badge" :class="runTone(run.status)">{{ runLabel(run.status) }}</span>
+                </td>
+                <td>{{ run.device_name || run.device_id || t('workItem.noDevice') }}</td>
+                <td>{{ run.model || t('usage.defaultModel') }}</td>
+                <td class="right num nowrap">
+                  {{ formatDuration(runSeconds(run.started_at, run.finished_at, run.usage.wall_seconds)) }}
+                </td>
+                <td class="right num nowrap" :title="tn('count.tokens', totalTokens(run.usage))">
+                  {{ formatTokens(totalTokens(run.usage)) }}
+                </td>
+                <td class="right num nowrap">{{ formatCost(run.usage) }}</td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr>
+                <th scope="row">{{ t('workItem.runsTotal') }}</th>
+                <td colspan="3">{{ tn('count.runs', runs.length) }}</td>
+                <td class="right num nowrap">{{ formatDuration(item.usage.wall_seconds) }}</td>
+                <td class="right num nowrap">{{ formatTokens(totalTokens(item.usage)) }}</td>
+                <td class="right num nowrap">{{ formatCost(item.usage) }}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </section>
+
+      <template v-else-if="activeTab === 'history'">
+      <section v-if="closedCards.length > 0" class="stack section" aria-labelledby="cards-heading">
+        <h2 id="cards-heading" class="section-title">{{ t('workItem.decisions') }}</h2>
+        <InboxCard v-for="card in closedCards" :key="card.id" :card="card" :link-work-item="false" />
       </section>
 
       <section class="stack section" aria-labelledby="timeline-heading">
@@ -478,6 +592,8 @@ async function retryCleanup(): Promise<void> {
           </li>
         </ol>
       </section>
+      </template>
+      </div>
     </template>
   </div>
 
@@ -510,6 +626,22 @@ async function retryCleanup(): Promise<void> {
 <style scoped>
 .crumbs {
   margin-bottom: 2px;
+}
+
+.call {
+  justify-content: space-between;
+  padding: var(--s3) var(--s4);
+  border-radius: var(--radius-sm);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.panel {
+  min-width: 0;
+}
+
+.scroll {
+  overflow-x: auto;
 }
 
 .links {

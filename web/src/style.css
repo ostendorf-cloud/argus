@@ -700,6 +700,10 @@ textarea {
   cursor: pointer;
   text-decoration: none;
   white-space: nowrap;
+  /* Buttons and links side by side in a line sit on the same middle, with or without icon. */
+  vertical-align: middle;
+  box-sizing: border-box;
+  height: var(--target);
 }
 
 .btn:hover:not(:disabled) {
@@ -736,7 +740,8 @@ textarea {
 
 /* Smaller in type and padding, not in height below the least target. */
 .btn.small {
-  min-height: max(36px, var(--target) - 4px);
+  height: max(36px, var(--target) - 4px);
+  min-height: 0;
   padding: var(--s1) var(--s3);
   font-size: 0.9rem;
 }

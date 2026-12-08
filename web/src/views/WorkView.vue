@@ -6,6 +6,7 @@ import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PipelineLine from '../components/PipelineLine.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import WorkItemForm from '../components/WorkItemForm.vue'
 import { lp, t, tn } from '../i18n'
@@ -113,6 +114,7 @@ function onCreated(): void {
                 <span class="badge" :class="phaseTone(item.phase)">{{ statusText(item) }}</span>
                 <span v-if="item.paused" class="badge warn">{{ t('state.paused') }}</span>
               </span>
+              <PipelineLine class="steps":item="item" compact />
             </td>
             <td :data-label="t('work.colReworkLong')" class="right num">{{ item.rework_rounds }}</td>
             <!-- The tokens stand on the page of the item. Here they are the tooltip of the cost. -->
@@ -157,5 +159,9 @@ function onCreated(): void {
 /* Two badges stand below each other when the table is short of room. */
 .status {
   gap: var(--s2);
+}
+
+.steps {
+  margin-top: var(--s2);
 }
 </style>
