@@ -46,6 +46,23 @@ tasks:
       - go build -trimpath -o bin/argus-api ./cmd/argus-api
       - go build -trimpath -o bin/argus-runner ./cmd/argus-runner
 
+  runner:test:
+    desc: Vet and test what the runner is built from, then cross-build it
+    cmds:
+      # The packages of this module that the binary links, and the binary itself. The
+      # server and its database are not part of the runner.
+      - go list -deps -f '{{`{{if and .Module .Module.Main}}{{.ImportPath}}{{end}}`}}' ./cmd/argus-runner | xargs go vet
+      - go list -deps -f '{{`{{if and .Module .Module.Main}}{{.ImportPath}}{{end}}`}}' ./cmd/argus-runner | xargs go test -race
+      - |
+        out="$(mktemp -d)"
+        for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
+          os="${target%/*}"
+          arch="${target#*/}"
+          CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
+            -o "$out/argus-runner_${os}_${arch}" ./cmd/argus-runner || exit 1
+        done
+        rm -rf "$out"
+
   check:
     desc: Everything CI runs
     cmds:
