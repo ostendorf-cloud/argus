@@ -32,6 +32,7 @@ const (
 
 	maxSliceTitle       = 120
 	maxSliceDescription = 8000
+	maxSliceSummary     = 300
 	maxAcceptance       = 20
 	maxAcceptanceText   = 500
 	maxPaths            = 50
@@ -61,7 +62,10 @@ type Slice struct {
 	// leading or trailing "-". The branch is Type + "/" + Branch.
 	Branch string `json:"branch"`
 	// Title is one line: what the change does, as the subject of a commit without the type.
-	Title       string   `json:"title"`
+	Title string `json:"title"`
+	// Summary is one or two sentences for the owner, in the language of the owner. It is
+	// optional, shown at the gate and on the work item, and never sent to GitHub.
+	Summary     string   `json:"summary,omitempty"`
 	Description string   `json:"description"`
 	Acceptance  []string `json:"acceptance"`
 	// DependsOn lists the keys of the slices whose merged code this one needs.
@@ -234,6 +238,11 @@ func (s Slice) validate(n, maxChangedLines int, keys map[string]bool) error {
 	}
 	if err := text(where+" title", s.Title, 1, maxSliceTitle, false); err != nil {
 		return err
+	}
+	if s.Summary != "" {
+		if err := text(where+" summary", s.Summary, 1, maxSliceSummary, true); err != nil {
+			return err
+		}
 	}
 	if err := text(where+" description", s.Description, 1, maxSliceDescription, true); err != nil {
 		return err

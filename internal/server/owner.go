@@ -78,6 +78,7 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/me", s.me)
 	mux.HandleFunc("GET /api/v1/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/v1/settings", s.putSettings)
+	mux.HandleFunc("PUT /api/v1/settings/owner-locale", s.putOwnerLocale)
 	mux.HandleFunc("GET /api/v1/settings/steps", s.getStepSettings)
 	mux.HandleFunc("PUT /api/v1/settings/steps", s.putStepSettings)
 	mux.HandleFunc("GET /api/v1/repositories", s.listRepositories)
@@ -157,7 +158,7 @@ func toCard(c store.CardInfo) api.Card {
 		options = append(options, api.CardOption{Key: o.Key, Label: o.Label})
 	}
 	return api.Card{ID: c.ID, WorkItemID: c.WorkItemID, WorkItemTitle: c.WorkItemTitle,
-		RepositoryName: c.RepositoryName, Reason: c.Reason, Question: c.Question, Options: options,
+		RepositoryName: c.RepositoryName, Reason: c.Reason, Question: c.Question, Msg: c.Msg, Options: options,
 		Recommend: c.Recommend, Answer: c.Answer,
 		OpenedAt: c.OpenedAt, AnsweredAt: c.AnsweredAt, WithdrawnAt: c.WithdrawnAt}
 }
@@ -199,7 +200,21 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, api.Settings{GlobalPause: p.Global, GitIdentity: s.cfg.GitIdentity})
+	s.writeSettings(w, r, p.Global)
+}
+
+// writeSettings answers with the settings. The identity is configuration of the server.
+func (s *Server) writeSettings(w http.ResponseWriter, r *http.Request, pause bool) {
+	tag, err := s.store.OwnerLocale(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := api.Settings{GlobalPause: pause, GitIdentity: s.cfg.GitIdentity, OwnerLocale: tag, OwnerLocaleSet: tag != ""}
+	if tag == "" {
+		out.OwnerLocale = s.cfg.DefaultLocale
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -211,8 +226,54 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	// The identity is configuration of the server. What the request says about it is ignored.
-	writeJSON(w, http.StatusOK, api.Settings{GlobalPause: req.GlobalPause, GitIdentity: s.cfg.GitIdentity})
+	// The identity is configuration of the server and the language has its own route.
+	// What the request says about them is ignored.
+	s.writeSettings(w, r, req.GlobalPause)
+}
+
+// ownerLocale is the language of the texts sessions write to the owner: the stored choice,
+// else the default locale of the configuration.
+func (s *Server) ownerLocale(ctx context.Context) (string, error) {
+	tag, err := s.store.OwnerLocale(ctx)
+	if err != nil {
+		return "", err
+	}
+	if tag == "" {
+		return s.cfg.DefaultLocale, nil
+	}
+	return tag, nil
+}
+
+// putOwnerLocale stores the language of the texts sessions write to the owner. The web app
+// sends it when the owner switches the locale. The server does not know which locales the
+// web app has, so it checks only the form of the tag.
+func (s *Server) putOwnerLocale(w http.ResponseWriter, r *http.Request) {
+	var req api.OwnerLocale
+	if !decode(w, r, &req) {
+		return
+	}
+	if err := ValidLocale(req.OwnerLocale); err != nil {
+		writeError(w, http.StatusBadRequest, "owner_locale: "+err.Error())
+		return
+	}
+	if req.OnlyIfUnset {
+		if _, err := s.store.SetOwnerLocaleIfUnset(r.Context(), req.OwnerLocale); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		stored, err := s.store.OwnerLocale(r.Context())
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, api.OwnerLocale{OwnerLocale: stored})
+		return
+	}
+	if err := s.store.SetOwnerLocale(r.Context(), req.OwnerLocale); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.OwnerLocale{OwnerLocale: req.OwnerLocale})
 }
 
 func (s *Server) stepSettingsResponse(w http.ResponseWriter, r *http.Request) {
@@ -523,11 +584,11 @@ func (s *Server) getWorkItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := api.WorkItemDetail{
-		WorkItem: toWorkItem(item), Body: item.Body, PlannedPaths: cleanPaths(item.PlannedPaths),
+		WorkItem: toWorkItem(item), Body: item.Body, Summary: item.Summary, PlannedPaths: cleanPaths(item.PlannedPaths),
 		GeneratedPaths: cleanPaths(item.GeneratedPaths), Feedback: item.Feedback, Limits: toLimits(item.Limits),
 		Runs: mapSlice(runs, toRun), Cards: mapSlice(cards, toCard),
 		Audit: mapSlice(audit, func(a store.AuditEntry) api.AuditEntry {
-			return api.AuditEntry{At: a.At, Event: a.Event, SHA: a.SHA, Reason: a.Reason}
+			return api.AuditEntry{At: a.At, Event: a.Event, SHA: a.SHA, Reason: a.Reason, Msg: a.Msg}
 		}),
 		Children: []api.WorkItem{}, DependsOn: []api.WorkItemRef{},
 	}
@@ -604,7 +665,7 @@ func (s *Server) cancelWorkItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if item.Phase == core.PhaseDone || item.Phase == core.PhaseCancelled {
-		writeError(w, http.StatusConflict, "work item is already "+string(item.Phase))
+		writeErrorMsg(w, http.StatusConflict, "work item is already "+string(item.Phase), core.NewMsg("err.already."+string(item.Phase)))
 		return
 	}
 	if err := s.cancel(ctx, id); err != nil {
@@ -634,7 +695,8 @@ func (s *Server) cancel(ctx context.Context, id string) error {
 		return err
 	}
 	for _, other := range also {
-		e := scheduler.Event{Kind: scheduler.EventCancelled, Reason: "cancelled with " + id}
+		e := scheduler.Event{Kind: scheduler.EventCancelled, Reason: "cancelled with " + id,
+			Msg: core.NewMsg("reason.cancelledWith", "id", id)}
 		if _, err := s.apply(ctx, other, e); err != nil {
 			// It may have finished meanwhile. The owner's cancel of the main item stands.
 			s.log.Warn("cancel of a related work item skipped", "work_item", other, "error", err)
@@ -665,7 +727,7 @@ func (s *Server) deleteWorkItem(w http.ResponseWriter, r *http.Request) {
 	}
 	final := item.Phase == core.PhaseDone || item.Phase == core.PhaseCancelled
 	if !final && !cancel {
-		writeError(w, http.StatusConflict, "cancel the work item first")
+		writeErrorMsg(w, http.StatusConflict, "cancel the work item first", core.NewMsg("err.cancelFirst"))
 		return
 	}
 	if item.ParentID != "" {
@@ -675,7 +737,8 @@ func (s *Server) deleteWorkItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if parent.Phase != core.PhaseDone && parent.Phase != core.PhaseCancelled {
-			writeError(w, http.StatusConflict, "the work item is a slice of an open work item, cancel or delete that one")
+			writeErrorMsg(w, http.StatusConflict, "the work item is a slice of an open work item, cancel or delete that one",
+				core.NewMsg("err.parentOpen"))
 			return
 		}
 	}
@@ -685,7 +748,8 @@ func (s *Server) deleteWorkItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if item.CleanupPending && !cancel {
-		writeError(w, http.StatusConflict, "the cleanup of the work item is not finished, try again in a moment")
+		writeErrorMsg(w, http.StatusConflict, "the cleanup of the work item is not finished, try again in a moment",
+			core.NewMsg("err.cleanupPending"))
 		return
 	}
 	force := r.URL.Query().Get("force") == "1"
@@ -705,9 +769,9 @@ func (s *Server) deleteWorkItem(w http.ResponseWriter, r *http.Request) {
 		}
 		s.writeWorkItemStatus(w, r, id, http.StatusAccepted)
 	case errors.Is(err, store.ErrHasDependants):
-		writeError(w, http.StatusConflict, "open work items wait for this one, cancel them first")
+		writeErrorMsg(w, http.StatusConflict, "open work items wait for this one, cancel them first", core.NewMsg("err.hasDependants"))
 	case errors.Is(err, store.ErrParentOpen), errors.Is(err, store.ErrNotFinal):
-		writeError(w, http.StatusConflict, "the work item or one of its slices is still open")
+		writeErrorMsg(w, http.StatusConflict, "the work item or one of its slices is still open", core.NewMsg("err.notFinal"))
 	default:
 		s.fail(w, r, err)
 	}
@@ -785,14 +849,14 @@ func (s *Server) answerCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if card.Reason == string(core.CardPlanGate) {
-		writeError(w, http.StatusConflict, "answer a plan gate with approve or reject")
+		writeErrorMsg(w, http.StatusConflict, "answer a plan gate with approve or reject", core.NewMsg("err.answerPlanGate"))
 		return
 	}
 	d, err := s.store.AnswerCard(ctx, id, req.Answer)
 	switch {
 	case errors.Is(err, store.ErrAlreadyAnswered), errors.Is(err, store.ErrCardWithdrawn),
 		errors.Is(err, store.ErrNotWaitingOwner):
-		writeError(w, http.StatusConflict, "card is no longer open")
+		writeErrorMsg(w, http.StatusConflict, "card is no longer open", core.NewMsg("err.cardClosed"))
 		return
 	case err != nil:
 		s.fail(w, r, err)

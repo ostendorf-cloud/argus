@@ -9,6 +9,7 @@ import type {
   EnrolmentToken,
   GitHubRepositories,
   Me,
+  Msg,
   NewRepository,
   NewWorkItem,
   PauseRequest,
@@ -26,6 +27,7 @@ import type {
   WorkItem,
   WorkItemDetail,
 } from './types'
+import { serverText } from '../lib/servertext'
 
 /** An HTTP error of the API. Status 0 means the request never got an answer. */
 export class ApiError extends Error {
@@ -55,8 +57,9 @@ async function errorText(response: Response): Promise<string> {
   try {
     const data: unknown = await response.json()
     if (data && typeof data === 'object' && 'error' in data) {
-      const text = (data as { error: unknown }).error
-      if (typeof text === 'string' && text !== '') return text
+      const body = data as { error: unknown; msg?: Msg | null }
+      // An error the server keyed is shown in the language of the app, else as it is.
+      if (typeof body.error === 'string' && body.error !== '') return serverText(body.msg, body.error)
     }
   } catch {
     // The body is not JSON. The status has to do.
@@ -122,6 +125,14 @@ export const api = {
   settings: () => request<Settings>('GET', `${v1}/settings`),
   // Only the switch is sent. The commit identity is read only.
   putSettings: (body: Pick<Settings, 'global_pause'>) => request<Settings>('PUT', `${v1}/settings`, body),
+
+  /** The language of the texts that sessions write to the owner. */
+  putOwnerLocale: (ownerLocale: string, onlyIfUnset = false) =>
+    request<{ owner_locale: string }>('PUT', `${v1}/settings/owner-locale`, {
+      owner_locale: ownerLocale,
+      // The server then writes only when no language is stored, and answers with the one that stands.
+      ...(onlyIfUnset ? { only_if_unset: true } : {}),
+    }),
 
   stepSettings: () => request<StepSettings>('GET', `${v1}/settings/steps`),
   putStepSettings: (body: StepSettings) => request<StepSettings>('PUT', `${v1}/settings/steps`, body),

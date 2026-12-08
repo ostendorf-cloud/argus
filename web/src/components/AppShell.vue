@@ -4,11 +4,11 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api/client'
-import { t } from '../i18n'
+import { locale, t } from '../i18n'
 import { NARROW_QUERY, useMediaQuery } from '../lib/media'
 import { usePolling } from '../lib/poll'
 import { readPref, writePref } from '../lib/prefs'
-import { attempt, me, openCardCount, savingPause, setGlobalPause, settings } from '../state'
+import { attempt, ensureOwnerLocale, me, openCardCount, savingPause, setGlobalPause, settings } from '../state'
 import AppIcon from './AppIcon.vue'
 import ErrorBanner from './ErrorBanner.vue'
 import ModalDialog from './ModalDialog.vue'
@@ -34,6 +34,7 @@ usePolling(async () => {
   if (cards) openCardCount.value = cards.length
   if (current && !savingPause.value) settings.value = current
   if (!me.value) me.value = (await attempt(() => api.me())) ?? null
+  await ensureOwnerLocale(locale.value)
 })
 
 function toggleCollapse(): void {

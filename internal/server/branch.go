@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/ostendorf-cloud/argus/internal/commitrules"
+	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
@@ -57,14 +58,18 @@ func (s *Server) moveToNextBranch(ctx context.Context, itemID string) {
 		return
 	}
 	item.Branch = ""
+	var m core.Msg
 	next, err := s.pickBranch(ctx, item, repo)
 	if err != nil {
 		// The next job picks again and fails with the reason if no name is free.
 		s.log.Warn("no next branch name", "work_item", itemID, "error", err)
 		next = "none yet"
+		m = core.NewMsg("audit.branchExistsNoNext", "leftover", leftover)
+	} else {
+		m = core.NewMsg("audit.branchExists", "leftover", leftover, "next", next)
 	}
 	s.audit(ctx, itemID, "branch_exists", fmt.Sprintf("branch %s exists at GitHub and no push of this work item is recorded for it. "+
-		"It is not used and not deleted: delete it by hand if it is a leftover. The next attempt uses %s.", leftover, next))
+		"It is not used and not deleted: delete it by hand if it is a leftover. The next attempt uses %s.", leftover, next), m)
 }
 
 // pickBranch chooses the branch of a work item that has none yet and stores it. The name is
@@ -76,7 +81,7 @@ func (s *Server) pickBranch(ctx context.Context, item store.WorkItemInfo, repo s
 	slug := item.BranchSlug
 	if slug == "" {
 		// An item made before the naming rule has no slug. The title gives one.
-		slug = commitrules.Slugify(item.Title)
+		slug = commitrules.Slugify(item.GitHubTitle())
 	}
 	if !commitrules.ValidSlug(slug) {
 		return "", fmt.Errorf("the work item has no usable branch slug (%q) and its title gives none", slug)

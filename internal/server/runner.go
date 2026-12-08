@@ -291,6 +291,9 @@ func (s *Server) buildJob(ctx context.Context, run store.Run, item store.WorkIte
 		return nil, err
 	}
 	in := briefFor(run.Step, item, repo.DefaultBranch, cards)
+	if in.OwnerLocale, err = s.ownerLocale(ctx); err != nil {
+		return nil, err
+	}
 	if item.Attempts > 0 {
 		runs, err := s.store.ListRuns(ctx, item.ID)
 		if err != nil {
@@ -493,7 +496,8 @@ func outcome(step core.StepType, req api.FinishRequest, maxChangedLines int) (st
 	case api.OutcomeFailed:
 		return store.RunFailed, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: req.Error}, req.Error, true
 	case api.OutcomeCancelled:
-		return store.RunCancelled, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: "run cancelled"}, req.Error, true
+		return store.RunCancelled, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: "run cancelled",
+			Msg: core.NewMsg("reason.runCancelled")}, req.Error, true
 	}
 	return "", scheduler.Event{}, "", false
 }

@@ -35,12 +35,16 @@ let wrapper: VueWrapper | null = null
 let router: Router
 let requests: Recorded[] = []
 let globalPause = false
+let ownerLocale = 'en-US'
+let ownerLocaleSet = true
 let identity = { name: 'Ada Lovelace', email: 'ada@example.org' }
 let concepts: Record<string, Concept> = {}
 
 /** A server that knows every endpoint the shell and the plain views call. */
 function server(): void {
   globalPause = false
+  ownerLocale = 'en-US'
+  ownerLocaleSet = true
   identity = { name: 'Ada Lovelace', email: 'ada@example.org' }
   concepts = {
     r1: { text: conceptText, updated_at: '2026-12-05T10:00:00Z' },
@@ -62,7 +66,14 @@ function server(): void {
       case 'GET /api/v1/cards':
         return { body: [card('c1'), card('c2')] }
       case 'GET /api/v1/settings':
-        return { body: { global_pause: globalPause, git_identity: identity } }
+        return { body: { global_pause: globalPause, git_identity: identity, owner_locale: ownerLocale, owner_locale_set: ownerLocaleSet } }
+      case 'PUT /api/v1/settings/owner-locale':
+        // Like the server: with only_if_unset a stored language stands.
+        if (!(request.body as { only_if_unset?: boolean }).only_if_unset || !ownerLocaleSet) {
+          ownerLocale = (request.body as { owner_locale: string }).owner_locale
+        }
+        ownerLocaleSet = true
+        return { body: { owner_locale: ownerLocale } }
       case 'GET /api/v1/settings/steps':
         return {
           body: {
@@ -316,6 +327,54 @@ describe('language in the path', () => {
     expect(app.find('h1').text()).toBe('Einstellungen')
     expect(app.find('[data-test="settings-language"] [data-locale-option="de-DE"]').attributes('aria-checked')).toBe('true')
     expect(app.find('[data-test="settings-link"]').attributes('href')).toBe('/de-DE/settings')
+  })
+
+  it('tells the server in which language sessions write to the owner, and shows it in the settings', async () => {
+    const app = await start('/en-US/settings')
+    expect(app.find('[data-test="owner-language-name"]').text()).toBe('English')
+
+    await app.find('[data-test="settings-language"] [data-locale-option="de-DE"]').trigger('click')
+    await flushPromises()
+
+    const puts = requests.filter((r) => r.method === 'PUT' && r.url === '/api/v1/settings/owner-locale')
+    expect(puts.map((r) => r.body)).toEqual([{ owner_locale: 'de-DE' }])
+    expect(ownerLocale).toBe('de-DE')
+    expect(app.find('[data-test="owner-language-name"]').text()).toBe('Deutsch')
+    expect(app.find('[data-test="owner-language"]').text()).toContain('Texte an dich')
+  })
+
+  it('tells the server also when the owner picks the language that is already active', async () => {
+    ownerLocale = 'de-DE'
+    const app = await start('/en-US/settings')
+    await app.find('[data-test="settings-language"] [data-locale-option="en-US"]').trigger('click')
+    await flushPromises()
+    expect(ownerLocale).toBe('en-US')
+  })
+
+  it('sets the language of the texts once from the active locale when the owner never chose one', async () => {
+    ownerLocaleSet = false
+    await start('/de-DE/inbox')
+    const puts = requests.filter((r) => r.method === 'PUT' && r.url === '/api/v1/settings/owner-locale')
+    expect(puts.map((r) => r.body)).toEqual([{ owner_locale: 'de-DE', only_if_unset: true }])
+    expect(ownerLocale).toBe('de-DE')
+    // Later passes of the polling do not ask again.
+    await go('/de-DE/work')
+    expect(requests.filter((r) => r.method === 'PUT' && r.url.endsWith('owner-locale'))).toHaveLength(1)
+  })
+
+  it('never overwrites a stored language on load', async () => {
+    ownerLocale = 'en-US'
+    ownerLocaleSet = true
+    await start('/de-DE/inbox')
+    expect(requests.some((r) => r.method === 'PUT' && r.url.endsWith('owner-locale'))).toBe(false)
+    expect(ownerLocale).toBe('en-US')
+  })
+
+  it('does not tell the server on the login page, where nobody is logged in', async () => {
+    const app = await start('/de-DE/login')
+    await app.find('[data-locale-option="en-US"]').trigger('click')
+    await flushPromises()
+    expect(requests.some((r) => r.url.includes('owner-locale'))).toBe(false)
   })
 
   it('switches the language in the account menu on a deep route and keeps the menu open', async () => {

@@ -584,7 +584,8 @@ func TestCardsDecisionsAndAudit(t *testing.T) {
 		}
 	}
 
-	if err := s.AppendAudit(ctx, w.ID, "pull_request_closed", "abc", "closed outside"); err != nil {
+	if err := s.AppendAudit(ctx, w.ID, "pull_request_closed", "abc", "closed outside",
+		core.NewMsg("reason.prClosedOutside", "n", 2, "nested", core.NewMsg("step.plan"))); err != nil {
 		t.Fatal(err)
 	}
 	audit, err := s.ListAudit(ctx, w.ID)
@@ -594,6 +595,18 @@ func TestCardsDecisionsAndAudit(t *testing.T) {
 	if audit[0].Event != "asked" || audit[1].Event != "owner_answered" || audit[2].Event != "pull_request_closed" ||
 		audit[2].SHA != "abc" || audit[2].Reason != "closed outside" {
 		t.Fatalf("audit = %+v", audit)
+	}
+	// The message survives the round trip, nested messages and numbers included. A row
+	// written without one reads back without one.
+	if m := audit[2].Msg; m == nil || m.Key != "reason.prClosedOutside" || m.Params["n"] != float64(2) {
+		t.Fatalf("message of the audit row = %+v", m)
+	}
+	nested, _ := audit[2].Msg.Params["nested"].(map[string]any)
+	if nested["key"] != "step.plan" {
+		t.Fatalf("nested message = %+v", audit[2].Msg.Params)
+	}
+	if m := audit[0].Msg; m == nil || m.Key != "audit.ownerCalled" {
+		t.Fatalf("message of the asked row = %+v", m)
 	}
 }
 

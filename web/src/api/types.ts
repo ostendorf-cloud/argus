@@ -22,8 +22,21 @@ export interface TokenLogin {
   token: string
 }
 
+/**
+ * A sentence of the server as data: a key and its parameters. A parameter is text, a number,
+ * another message or a list of those. See lib/servertext.ts.
+ */
+export interface Msg {
+  key: string
+  params?: Record<string, unknown>
+}
+
 export interface Settings {
   global_pause: boolean
+  /** The language of the texts sessions write to the owner, a tag like "de-DE". */
+  owner_locale?: string
+  /** False while the owner never chose a language. owner_locale then holds the server default. */
+  owner_locale_set?: boolean
   /** Read only: it comes from the configuration of the server, and a PUT ignores it. */
   git_identity: GitIdentity
 }
@@ -222,6 +235,8 @@ export interface Slice {
   /** The slug of the branch name. The branch is `type/branch`. */
   branch: string
   title: string
+  /** One or two sentences for the owner, in the language of the owner. Never sent to GitHub. */
+  summary?: string
   description: string
   acceptance: string[]
   depends_on: string[]
@@ -336,6 +351,8 @@ export interface Card {
   repository_name: string
   reason: CardReason | string
   question: string
+  /** The question as a message, for a card the server wrote. The question is the fallback. */
+  msg?: Msg | null
   /** The answers the card offers, empty for a free text card. */
   options?: CardOption[] | null
   /** 1-based index of the recommended option, 0 for none. */
@@ -364,11 +381,15 @@ export interface AuditEntry {
   event: string
   sha: string
   reason: string
+  /** The reason as a message. The reason is the fallback for rows without one. */
+  msg?: Msg | null
 }
 
 // Go encodes a nil slice as null, so the list fields may be null.
 export interface WorkItemDetail extends WorkItem {
   body: string
+  /** The summary of the slice for the owner. Absent for an item without one. */
+  summary?: string
   planned_paths: string[] | null
   generated_paths: string[] | null
   feedback: string

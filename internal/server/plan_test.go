@@ -112,6 +112,55 @@ func TestIdeaGoesThroughThePlanStepToTheGate(t *testing.T) {
 	e.noJob(dev)
 }
 
+func TestOneSlicePlanKeepsTheOwnerTitleOffGitHub(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	slice := testSlice("a")
+	slice.Title = "Speed up the service"
+	slice.Summary = "Der Dienst wird schneller."
+	idea := e.newIdea("Mach den Dienst schneller", "Er ist langsam.")
+	e.planned(dev, e.job(dev), testPlan(slice))
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items/"+idea.ID+"/plan/approve", api.PlanApproval{Round: 1}, nil)
+
+	d := e.detail(idea.ID)
+	// The owner still sees the title they typed, and the summary of the slice is kept.
+	if d.Title != "Mach den Dienst schneller" || d.Summary != slice.Summary {
+		t.Fatalf("item = %q, summary %q", d.Title, d.Summary)
+	}
+	e.merge(dev, idea.ID, e.job(dev), sha1)
+	var titles []string
+	for _, pr := range e.gh.prs {
+		titles = append(titles, pr.Title)
+	}
+	if len(titles) != 1 || titles[0] != "feat: speed up the service" {
+		t.Fatalf("pull request titles = %q", titles)
+	}
+	if got := e.gh.squash[0]; !strings.HasPrefix(got, "feat: speed up the service (#") || strings.Contains(got, "Mach") {
+		t.Fatalf("squash title = %q", got)
+	}
+}
+
+func TestSliceSummaryReachesTheChildAndNeverGitHub(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	a, b := testSlice("a"), testSlice("b", "a")
+	a.Summary = "Eine Ansicht bekommt einen roten Modus."
+	item, gate := e.toGate(dev, testPlan(a, b))
+	if gate.Plan.Slices[0].Summary != a.Summary || gate.Plan.Slices[1].Summary != "" {
+		t.Fatalf("slices at the gate = %+v", gate.Plan.Slices)
+	}
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items/"+item.ID+"/plan/approve", api.PlanApproval{Round: 1}, nil)
+	parent := e.state(item.ID, "waiting_children", "plan")
+	first, second := e.detail(parent.Children[0].ID), e.detail(parent.Children[1].ID)
+	if first.Summary != a.Summary || second.Summary != "" {
+		t.Fatalf("summaries of the children = %q, %q", first.Summary, second.Summary)
+	}
+	// The summary is not part of the body, which feeds the pull request.
+	if strings.Contains(first.Body, "roten Modus") || strings.Contains(prBody(first.Body, first.Title), "roten Modus") {
+		t.Errorf("the summary reached the body: %q", first.Body)
+	}
+}
+
 func TestApproveWithSeveralSlicesRunsThemInOrder(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("mac")

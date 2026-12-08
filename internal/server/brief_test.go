@@ -146,8 +146,59 @@ func TestBriefsStayShort(t *testing.T) {
 	for _, step := range []core.StepType{core.StepImplement, core.StepRework, core.StepReview} {
 		in := briefInputFor(step)
 		in.Plan, in.Feedback, in.ReviewNotes, in.Decisions = "", "", "", nil
-		if n := len(buildBrief(in)); n > 1700 {
-			t.Errorf("the fixed text of the %s brief has %d bytes, want at most 1700", step, n)
+		// The limit was 1700. The language rule and the rules for texts that reach GitHub
+		// added 295 bytes to the longest brief, the rework brief, which has 1913. Raised by 250.
+		if n := len(buildBrief(in)); n > 1950 {
+			t.Errorf("the fixed text of the %s brief has %d bytes, want at most 1950", step, n)
 		}
+	}
+}
+
+func TestBriefsNameTheLanguageOfTheOwner(t *testing.T) {
+	for _, step := range []core.StepType{core.StepImplement, core.StepRework, core.StepReview, core.StepPlan} {
+		in := briefInputFor(step)
+		in.MaxContextTokens, in.MaxPlanRounds, in.PlanRound = 150000, 3, 1
+		in.OwnerLocale = "de-DE"
+		requireAll(t, buildBrief(in), []string{"`de-DE`"}, nil)
+		// Without a choice the default locale of the server counts.
+		in.OwnerLocale = ""
+		requireAll(t, buildBrief(in), []string{"`en-US`"}, []string{"de-DE"})
+	}
+	in := briefInputFor(core.StepImplement)
+	in.OwnerLocale = "de-DE"
+	requireAll(t, buildBrief(in), []string{"Write the summary, each question and each option for the owner in `de-DE`",
+		"Write commit messages in English"}, nil)
+	in.Step = core.StepReview
+	requireAll(t, buildBrief(in), []string{"Write the summary and the findings in `de-DE`"}, nil)
+}
+
+func TestPlanBriefSplitsOwnerTextFromTextForGitHub(t *testing.T) {
+	in := briefInputFor(core.StepPlan)
+	in.MaxContextTokens, in.MaxPlanRounds, in.PlanRound, in.OwnerLocale = 150000, 3, 1, "de-DE"
+	requireAll(t, buildBrief(in), []string{
+		"The owner reads `plan`, the summary, each slice `summary` (1 or 2 sentences) and each question in `de-DE`.",
+		`"summary": "<for the owner>"`,
+		"Write `title`, `description`, `acceptance` and `branch` in English. They become the commits and the pull request.",
+		"at most 8 lines and 600 characters", "The server cuts the rest.", "at most 5 acceptance criteria",
+		"a tour of the repository, a file list", "at most 20 words",
+	}, nil)
+}
+
+func TestBriefsTellWhatToLeaveOutOfGitHubTexts(t *testing.T) {
+	want := []string{"at most 5 lines", "No tour of the repository, file list, restated task", "note on the process or the tool",
+		"at most 20 words, no filler"}
+	for _, step := range []core.StepType{core.StepImplement, core.StepRework} {
+		requireAll(t, buildBrief(briefInputFor(step)), want, nil)
+	}
+	// The review session writes nothing to the repository or to GitHub.
+	requireAll(t, buildBrief(briefInputFor(core.StepReview)), nil, []string{"commit messages in English"})
+}
+
+// TestPullRequestBoundInTheBriefMatchesTheServer keeps the numbers the plan brief names and
+// the bound prBody enforces the same.
+func TestPullRequestBoundInTheBriefMatchesTheServer(t *testing.T) {
+	if maxPRDescriptionLines != 8 || maxPRDescription != 600 || maxPRCriteria != 5 {
+		t.Fatalf("the bound changed to %d lines, %d characters, %d criteria: change the plan brief with it",
+			maxPRDescriptionLines, maxPRDescription, maxPRCriteria)
 	}
 }

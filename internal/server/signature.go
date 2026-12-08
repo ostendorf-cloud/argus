@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
@@ -80,6 +81,49 @@ func signatureCardText(bad []github.Commit, device, key string) string {
 	}
 	b.WriteString("\n\nWhen you fixed it, choose the check again option. Argus then checks the pull request once more. It checks only when you ask, so it does not poll GitHub.")
 	return b.String()
+}
+
+// signatureCard returns signatureCardText and the same card as a message for the web app.
+func signatureCard(bad []github.Commit, device, key string) (string, core.Msg) {
+	const listed = 5
+	var commits []any
+	for i, c := range bad {
+		if i == listed {
+			break
+		}
+		var reason any = c.Reason
+		if c.Reason == "" {
+			reason = core.NewMsg("sig.noReason")
+		}
+		commits = append(commits, core.NewMsg("sig.commit", "sha", shortSHA(c.SHA),
+			"reason", reason, "advice", signatureAdviceMsg(c.Reason, c.CommitterEmail)))
+	}
+	var more, keyMsg any = "", ""
+	if len(bad) > listed {
+		more = core.NewMsg("sig.more", "n", len(bad)-listed)
+	}
+	if key != "" {
+		keyMsg = core.NewMsg("sig.key", "device", device, "publicKey", key)
+	}
+	return signatureCardText(bad, device, key),
+		core.NewMsg("card.signature", "count", len(bad), "commits", commits, "more", more, "signingKey", keyMsg)
+}
+
+// signatureAdviceMsg is signatureAdvice as a message. Reasons without a text of their own
+// share sig.advice.other, which names the reason.
+func signatureAdviceMsg(reason, email string) core.Msg {
+	register := core.NewMsg("sig.register", "email", email)
+	switch reason {
+	case "unknown_key", "no_user", "bad_email", "":
+		return core.NewMsg("sig.advice."+orDefault(reason, "none"), "email", email, "register", register)
+	case "unverified_email":
+		return core.NewMsg("sig.advice.unverified_email", "email", email)
+	case "expired_key", "not_signing_key", "unsigned", "unknown_signature_type":
+		return core.NewMsg("sig.advice." + reason)
+	case "malformed_signature", "invalid":
+		return core.NewMsg("sig.advice.invalid")
+	}
+	return core.NewMsg("sig.advice.other", "reason", reason, "register", register)
 }
 
 // deviceSigningKey returns the name and the public signing key of the device that made the

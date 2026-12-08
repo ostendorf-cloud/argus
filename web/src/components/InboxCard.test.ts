@@ -1,6 +1,7 @@
 import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Card } from '../api/types'
+import { setLocale } from '../i18n'
 import { clearErrors } from '../state'
 import { stubFetch } from '../test/fetch'
 import InboxCard from './InboxCard.vue'
@@ -41,6 +42,32 @@ afterEach(() => {
   wrapper = null
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+})
+
+describe('InboxCard text of the server', () => {
+  const msg = { key: 'card.overBudget', params: { step: { key: 'step.implement' }, reason: 'token limit' } }
+  const stored = 'step implement exceeded its budget: token limit'
+
+  afterEach(() => setLocale('en-US'))
+
+  it('renders the message in the language of the app', () => {
+    setLocale('de-DE')
+    const w = mountCard(card({ reason: 'budget', question: stored, msg }))
+    expect(w.find('.question').text()).toBe('Schritt Umsetzung hat sein Budget überschritten: token limit')
+  })
+
+  it('shows the stored text for a card without a message or with an unknown key', () => {
+    setLocale('de-DE')
+    expect(mountCard(card({ question: stored })).find('.question').text()).toBe(stored)
+    wrapper?.unmount()
+    expect(mountCard(card({ question: stored, msg: { key: 'card.fromTheFuture' } })).find('.question').text()).toBe(stored)
+  })
+
+  it('does not translate the question of a session, which is text', () => {
+    setLocale('de-DE')
+    const w = mountCard(card({ question: 'Which database?', msg: { key: 'card.question', params: { text: 'Welche Datenbank?' } } }))
+    expect(w.find('.question').text()).toBe('Frage der Sitzung: Welche Datenbank?')
+  })
 })
 
 describe('InboxCard choices', () => {

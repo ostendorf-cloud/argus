@@ -104,6 +104,10 @@ type Event struct {
 	Time time.Time
 	// Reason is free text for the audit log, the card and the next brief.
 	Reason string
+	// Msg is Reason as a message key with parameters, when the caller wrote Reason itself.
+	// The web app shows Msg in the language of the owner. Reason stays the English fallback.
+	// An empty Msg means Reason is raw text, such as a comment of the owner or an error.
+	Msg core.Msg
 	// Slices is the number of slices of a plan. Only the plan events read it.
 	Slices int
 	// Options and Recommend are the answers an EventAsked offers. The caller has checked them.
@@ -133,6 +137,8 @@ type Action struct {
 	// SHA is the commit the action must act on. The caller refuses it when the head moved.
 	SHA    string
 	Reason string
+	// Msg is Reason as a message key with parameters. It is empty for raw text.
+	Msg core.Msg
 	// Options and Recommend belong to an ActionOpenCard: the answers the card offers.
 	Options   []core.CardOption
 	Recommend int
@@ -144,6 +150,41 @@ type Decision struct {
 	Actions []Action
 	// Reason goes into the audit log.
 	Reason string
+	// Msg is Reason as a message key with parameters, stored beside it.
+	Msg core.Msg
+}
+
+// msg builds a message. kv are pairs of a parameter name and its value.
+func msg(key string, kv ...any) core.Msg { return core.NewMsg(key, kv...) }
+
+// stepMsg names a step as a message, so the web app can translate the step.
+func stepMsg(s core.StepType) core.Msg { return msg("step." + string(s)) }
+
+// reasonOf is the reason of an event as a message parameter: its keyed form when the
+// caller gave one, else the raw text.
+func reasonOf(e Event) any {
+	if !e.Msg.IsZero() {
+		return e.Msg
+	}
+	return e.Reason
+}
+
+// eventMsg is the message of an audit row that shows the reason of the event as it is: the
+// keyed form, or blank when the event gave no text, else none. Raw text has no message.
+func eventMsg(e Event, blank core.Msg) core.Msg {
+	if !e.Msg.IsZero() {
+		return e.Msg
+	}
+	if strings.TrimSpace(e.Reason) == "" {
+		return blank
+	}
+	return core.Msg{}
+}
+
+// why pairs an English sentence with the same sentence as a message.
+type why struct {
+	en string
+	m  core.Msg
 }
 
 // Apply returns the decision for one event. It never performs I/O and never reads the clock.
@@ -156,7 +197,8 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 	switch e.Kind {
 	case EventCancelled:
 		w.Phase = core.PhaseCancelled
-		return Decision{Item: w, Reason: orText(e.Reason, "cancelled by the owner")}, nil
+		return Decision{Item: w, Reason: orText(e.Reason, "cancelled by the owner"),
+			Msg: eventMsg(e, msg("audit.cancelledOwner"))}, nil
 
 	case EventTriaged:
 		if w.Phase != core.PhaseTriage {
@@ -164,7 +206,7 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		}
 		w.Phase = core.PhaseReady
 		w.Next = core.StepImplement
-		return Decision{Item: w, Reason: "triaged, implement follows"}, nil
+		return Decision{Item: w, Reason: "triaged, implement follows", Msg: msg("audit.triaged")}, nil
 
 	case EventOwnerAnswered:
 		// A plan gate is answered by approving or sending back, never by free text.
@@ -182,10 +224,12 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		if e.Slices == 1 {
 			w.Next = core.StepImplement
 			w.Phase = core.PhaseReady
-			return Decision{Item: w, Reason: "plan approved with one slice, implement follows: " + e.Reason}, nil
+			return Decision{Item: w, Reason: "plan approved with one slice, implement follows: " + e.Reason,
+				Msg: msg("audit.planApprovedOne", "reason", reasonOf(e))}, nil
 		}
 		w.Phase = core.PhaseWaitingChildren
-		return Decision{Item: w, Reason: fmt.Sprintf("plan approved with %d slices: %s", e.Slices, e.Reason)}, nil
+		return Decision{Item: w, Reason: fmt.Sprintf("plan approved with %d slices: %s", e.Slices, e.Reason),
+			Msg: msg("audit.planApprovedMany", "slices", e.Slices, "reason", reasonOf(e))}, nil
 
 	case EventPlanRejected:
 		if !atPlanGate(w) {
@@ -198,14 +242,16 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		w.Attempts = 0
 		w.Next = core.StepPlan
 		w.Phase = core.PhaseReady
-		return Decision{Item: w, Reason: "plan sent back, round " + fmt.Sprint(w.PlanRounds+1) + " follows: " + e.Reason}, nil
+		return Decision{Item: w, Reason: "plan sent back, round " + fmt.Sprint(w.PlanRounds+1) + " follows: " + e.Reason,
+			Msg: msg("audit.planSentBack", "round", w.PlanRounds+1, "reason", reasonOf(e))}, nil
 
 	case EventChildrenDone:
 		if w.Phase != core.PhaseWaitingChildren {
 			return invalid(w, e)
 		}
 		w.Phase = core.PhaseDone
-		return Decision{Item: w, Reason: orText(e.Reason, "every slice is finished")}, nil
+		return Decision{Item: w, Reason: orText(e.Reason, "every slice is finished"),
+			Msg: eventMsg(e, msg("audit.childrenDone"))}, nil
 	}
 
 	if e.Kind == EventHeadMoved {
@@ -224,7 +270,8 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		w.PlanRounds++
 		w.Attempts = 0
 		return card(w, core.CardPlanGate, fmt.Sprintf("plan round %d of %d, %d slices: %s",
-			w.PlanRounds, w.Limits.MaxPlanRounds, e.Slices, e.Reason)), nil
+			w.PlanRounds, w.Limits.MaxPlanRounds, e.Slices, e.Reason),
+			msg("card.planRound", "round", w.PlanRounds, "max", w.Limits.MaxPlanRounds, "slices", e.Slices, "summary", reasonOf(e))), nil
 
 	case EventStepStarted:
 		if w.Phase != core.PhaseReady || !w.Next.NeedsSession() {
@@ -240,13 +287,14 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 			t := e.Time
 			w.StartedAt = &t
 		}
-		return Decision{Item: w, Reason: "step " + string(w.Next) + " started"}, nil
+		return Decision{Item: w, Reason: "step " + string(w.Next) + " started",
+			Msg: msg("audit.stepStarted", "step", stepMsg(w.Next))}, nil
 
 	case EventAsked:
 		if w.Phase != core.PhaseRunning {
 			return invalid(w, e)
 		}
-		d := card(w, core.CardQuestion, "question from the agent: "+e.Reason)
+		d := card(w, core.CardQuestion, "question from the agent: "+e.Reason, msg("card.question", "text", reasonOf(e)))
 		for _, o := range e.Options {
 			d.Actions[0].Options = append(d.Actions[0].Options, core.CardOption{Label: o})
 		}
@@ -262,7 +310,7 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		if err := checkHead(w, e); err != nil {
 			return Decision{Item: w}, err
 		}
-		return card(w, core.CardSignature, e.Reason), nil
+		return card(w, core.CardSignature, e.Reason, e.Msg), nil
 
 	case EventSubjectFailed:
 		if w.Phase != core.PhaseRunning || w.Next != core.StepPrecheck {
@@ -271,19 +319,21 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		if err := checkHead(w, e); err != nil {
 			return Decision{Item: w}, err
 		}
-		return card(w, core.CardSubject, e.Reason), nil
+		return card(w, core.CardSubject, e.Reason, e.Msg), nil
 
 	case EventOverBudget:
 		if w.Phase != core.PhaseRunning {
 			return invalid(w, e)
 		}
-		return card(w, core.CardBudget, "step "+string(w.Next)+" exceeded its budget: "+e.Reason), nil
+		return card(w, core.CardBudget, "step "+string(w.Next)+" exceeded its budget: "+e.Reason,
+			msg("card.overBudget", "step", stepMsg(w.Next), "reason", reasonOf(e))), nil
 
 	case EventStepFailed, EventLeaseExpired:
 		if w.Phase != core.PhaseRunning {
 			return invalid(w, e)
 		}
-		return retry(w, core.CardAttempts, fmt.Sprintf("%s in step %s: %s", e.Kind, w.Next, e.Reason)), nil
+		return retry(w, core.CardAttempts, why{fmt.Sprintf("%s in step %s: %s", e.Kind, w.Next, e.Reason),
+			msg("why."+string(e.Kind), "step", stepMsg(w.Next), "reason", reasonOf(e))}), nil
 
 	case EventStepSucceeded:
 		if w.Phase != core.PhaseRunning || (w.Next != core.StepImplement && w.Next != core.StepRework) {
@@ -293,7 +343,7 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 			return Decision{Item: w}, errors.New("event step_succeeded needs the new head commit")
 		}
 		w = newHead(w, e.SHA)
-		return Decision{Item: w, Reason: "change pushed, waiting for CI"}, nil
+		return Decision{Item: w, Reason: "change pushed, waiting for CI", Msg: msg("audit.pushed")}, nil
 
 	case EventCI:
 		return applyCI(w, e)
@@ -310,11 +360,12 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 			w.Next = core.StepReview
 			w.Phase = core.PhaseReady
 			w.Attempts = 0
-			return Decision{Item: w, Reason: "pre-checks green, review follows"}, nil
+			return Decision{Item: w, Reason: "pre-checks green, review follows", Msg: msg("audit.prechecksGreen")}, nil
 		case core.GateRed:
-			return rework(w, "pre-check failed: "+e.Reason), nil
+			return rework(w, why{"pre-check failed: " + e.Reason, msg("why.precheckFailed", "reason", reasonOf(e))}), nil
 		default:
-			return retry(w, core.CardUnavailable, "pre-checks unavailable: "+e.Reason), nil
+			return retry(w, core.CardUnavailable, why{"pre-checks unavailable: " + e.Reason,
+				msg("why.prechecksUnavailable", "reason", reasonOf(e))}), nil
 		}
 
 	case EventReview:
@@ -331,12 +382,14 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 			w.Phase = core.PhaseWaitingCI
 			w.Attempts = 0
 			return Decision{
-				Item:    w,
-				Actions: []Action{{Kind: ActionMarkReady, SHA: w.HeadSHA, Reason: "review approved"}},
-				Reason:  "review approved, merge follows when CI is green on the head commit",
+				Item: w,
+				Actions: []Action{{Kind: ActionMarkReady, SHA: w.HeadSHA, Reason: "review approved",
+					Msg: msg("action.reviewApproved")}},
+				Reason: "review approved, merge follows when CI is green on the head commit",
+				Msg:    msg("audit.reviewApproved"),
 			}, nil
 		case VerdictRework:
-			return rework(w, "review asks for rework: "+e.Reason), nil
+			return rework(w, why{"review asks for rework: " + e.Reason, msg("why.reviewRework", "reason", reasonOf(e))}), nil
 		default:
 			return invalid(w, e)
 		}
@@ -353,7 +406,8 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		}
 		w.Ready = true
 		w.Attempts = 0
-		return Decision{Item: w, Reason: "pull request ready, merge follows when CI is green on the head commit"}, nil
+		return Decision{Item: w, Reason: "pull request ready, merge follows when CI is green on the head commit",
+			Msg: msg("audit.markedReady")}, nil
 
 	case EventMerged:
 		if w.Phase != core.PhaseRunning || w.Next != core.StepMerge {
@@ -363,7 +417,7 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 			return Decision{Item: w}, err
 		}
 		w.Phase = core.PhaseDone
-		return Decision{Item: w, Reason: "merged"}, nil
+		return Decision{Item: w, Reason: "merged", Msg: msg("audit.merged")}, nil
 
 	case EventMergeBlocked:
 		if w.Phase != core.PhaseRunning || w.Next != core.StepMerge {
@@ -372,7 +426,7 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		if err := checkHead(w, e); err != nil {
 			return Decision{Item: w}, err
 		}
-		return rework(w, "merge blocked: "+e.Reason), nil
+		return rework(w, why{"merge blocked: " + e.Reason, msg("why.mergeBlocked", "reason", reasonOf(e))}), nil
 	}
 
 	return invalid(w, e)
@@ -411,7 +465,8 @@ func answered(w core.WorkItem) Decision {
 		// The card interrupted a step the scheduler does itself. It starts again with CI.
 		w.Phase = core.PhaseWaitingCI
 	}
-	return Decision{Item: w, Reason: "owner answered, " + string(w.Next) + " continues"}
+	return Decision{Item: w, Reason: "owner answered, " + string(w.Next) + " continues",
+		Msg: msg("audit.ownerAnswered", "step", stepMsg(w.Next))}
 }
 
 // checkHead rejects a result for a commit that is not the head.
@@ -443,23 +498,28 @@ func applyCI(w core.WorkItem, e Event) (Decision, error) {
 			if !w.Ready {
 				// A draft pull request cannot merge. The ready event comes back before the merge.
 				return Decision{
-					Item:    w,
-					Actions: []Action{{Kind: ActionMarkReady, SHA: w.HeadSHA, Reason: "approved and CI green, pull request is still a draft"}},
-					Reason:  "CI green, marking the pull request ready",
+					Item: w,
+					Actions: []Action{{Kind: ActionMarkReady, SHA: w.HeadSHA, Reason: "approved and CI green, pull request is still a draft",
+						Msg: msg("action.markReadyDraft")}},
+					Reason: "CI green, marking the pull request ready",
+					Msg:    msg("audit.ciGreenMarkReady"),
 				}, nil
 			}
 			w.Phase = core.PhaseRunning
 			return Decision{
-				Item:    w,
-				Actions: []Action{{Kind: ActionMerge, SHA: w.HeadSHA, Reason: "approve verdict and green CI on the head commit"}},
-				Reason:  "CI green, merging",
+				Item: w,
+				Actions: []Action{{Kind: ActionMerge, SHA: w.HeadSHA, Reason: "approve verdict and green CI on the head commit",
+					Msg: msg("action.merge")}},
+				Reason: "CI green, merging",
+				Msg:    msg("audit.ciGreenMerging"),
 			}, nil
 		case core.StepPrecheck:
 			w.Phase = core.PhaseRunning
 			return Decision{
 				Item:    w,
-				Actions: []Action{{Kind: ActionRunPrechecks, SHA: w.HeadSHA}},
+				Actions: []Action{{Kind: ActionRunPrechecks, SHA: w.HeadSHA, Msg: msg("action.runPrechecks")}},
 				Reason:  "CI green, running pre-checks",
+				Msg:     msg("audit.ciGreenPrechecks"),
 			}, nil
 		}
 		return invalid(w, e)
@@ -470,19 +530,22 @@ func applyCI(w core.WorkItem, e Event) (Decision, error) {
 		if e.CIFailure == CIFailureInfrastructure && w.CIReruns < w.Limits.MaxCIReruns {
 			w.CIReruns++
 			return Decision{
-				Item:    w,
-				Actions: []Action{{Kind: ActionRerunCI, SHA: w.HeadSHA, Reason: e.Reason}},
-				Reason:  fmt.Sprintf("CI failed outside the change, rerun %d of %d", w.CIReruns, w.Limits.MaxCIReruns),
+				Item: w,
+				Actions: []Action{{Kind: ActionRerunCI, SHA: w.HeadSHA, Reason: e.Reason,
+					Msg: msg("action.rerunCI", "reason", reasonOf(e))}},
+				Reason: fmt.Sprintf("CI failed outside the change, rerun %d of %d", w.CIReruns, w.Limits.MaxCIReruns),
+				Msg:    msg("audit.ciRerun", "n", w.CIReruns, "max", w.Limits.MaxCIReruns),
 			}, nil
 		}
-		return rework(w, "CI failed: "+e.Reason), nil
+		return rework(w, why{"CI failed: " + e.Reason, msg("why.ciFailed", "reason", reasonOf(e))}), nil
 
 	default:
 		w.CIUnavailable++
 		if w.CIUnavailable >= w.Limits.MaxAttempts {
-			return card(w, core.CardUnavailable, fmt.Sprintf("CI result unavailable %d times: %s", w.CIUnavailable, e.Reason)), nil
+			return card(w, core.CardUnavailable, fmt.Sprintf("CI result unavailable %d times: %s", w.CIUnavailable, e.Reason),
+				msg("card.ciUnavailable", "n", w.CIUnavailable, "reason", reasonOf(e))), nil
 		}
-		return Decision{Item: w, Reason: "CI result unavailable, checking again"}, nil
+		return Decision{Item: w, Reason: "CI result unavailable, checking again", Msg: msg("audit.ciUnavailable")}, nil
 	}
 }
 
@@ -516,7 +579,7 @@ func headMoved(w core.WorkItem, e Event) (Decision, error) {
 		// The card stays open. The answer continues with CI on the new head.
 		w.Phase = core.PhaseWaitingOwner
 	}
-	return Decision{Item: w, Reason: "head moved to " + e.SHA + ", waiting for CI"}, nil
+	return Decision{Item: w, Reason: "head moved to " + e.SHA + ", waiting for CI", Msg: msg("audit.headMoved", "sha", e.SHA)}, nil
 }
 
 // applyActionFailed retries a failed action through the next CI poll, up to the attempt cap.
@@ -544,28 +607,33 @@ func applyActionFailed(w core.WorkItem, e Event) (Decision, error) {
 	if err := checkHead(w, e); err != nil {
 		return Decision{Item: w}, err
 	}
-	return retry(w, core.CardAttempts, fmt.Sprintf("action %s failed: %s", e.Action, e.Reason)), nil
+	return retry(w, core.CardAttempts, why{fmt.Sprintf("action %s failed: %s", e.Action, e.Reason),
+		msg("why.actionFailed", "action", msg("action.name."+string(e.Action)), "reason", reasonOf(e))}), nil
 }
 
 // retry counts one failed try of the current step. A session step goes back to ready.
 // A step without a session goes back to waiting_ci, so the next CI poll triggers it again.
 // At the cap the owner is called with the given reason kind.
-func retry(w core.WorkItem, kind core.CardReason, why string) Decision {
+func retry(w core.WorkItem, kind core.CardReason, y why) Decision {
 	w.Attempts++
 	if w.Attempts >= w.Limits.MaxAttempts {
-		return card(w, kind, fmt.Sprintf("step %s failed %d times: %s", w.Next, w.Attempts, why))
+		return card(w, kind, fmt.Sprintf("step %s failed %d times: %s", w.Next, w.Attempts, y.en),
+			msg("card.attempts", "step", stepMsg(w.Next), "n", w.Attempts, "why", y.m))
 	}
 	w.Phase = core.PhaseWaitingCI
 	if w.Next.NeedsSession() {
 		w.Phase = core.PhaseReady
 	}
-	return Decision{Item: w, Reason: fmt.Sprintf("%s, attempt %d of %d follows", why, w.Attempts+1, w.Limits.MaxAttempts)}
+	return Decision{Item: w, Reason: fmt.Sprintf("%s, attempt %d of %d follows", y.en, w.Attempts+1, w.Limits.MaxAttempts),
+		Msg: msg("audit.retry", "why", y.m, "attempt", w.Attempts+1, "max", w.Limits.MaxAttempts)}
 }
 
 // rework sends the work item back to an agent, or to the owner when the cap is reached.
-func rework(w core.WorkItem, reason string) Decision {
+func rework(w core.WorkItem, y why) Decision {
+	reason := y.en
 	if w.ReworkRounds >= w.Limits.MaxReworkRounds {
-		return card(w, core.CardReworkCap, fmt.Sprintf("rework cap of %d rounds reached, last reason: %s", w.Limits.MaxReworkRounds, reason))
+		return card(w, core.CardReworkCap, fmt.Sprintf("rework cap of %d rounds reached, last reason: %s", w.Limits.MaxReworkRounds, reason),
+			msg("card.reworkCap", "max", w.Limits.MaxReworkRounds, "why", y.m))
 	}
 	w.ReworkRounds++
 	w.Next = core.StepRework
@@ -575,18 +643,24 @@ func rework(w core.WorkItem, reason string) Decision {
 	w.CIUnavailable = 0
 	w.ApprovedSHA = ""
 	w.Ready = false
-	return Decision{Item: w, Reason: fmt.Sprintf("rework round %d of %d: %s", w.ReworkRounds, w.Limits.MaxReworkRounds, reason)}
+	return Decision{Item: w, Reason: fmt.Sprintf("rework round %d of %d: %s", w.ReworkRounds, w.Limits.MaxReworkRounds, reason),
+		Msg: msg("audit.rework", "round", w.ReworkRounds, "max", w.Limits.MaxReworkRounds, "why", y.m)}
 }
 
 // card stops the work item and calls the owner. The kind decides how the answer continues.
-func card(w core.WorkItem, kind core.CardReason, reason string) Decision {
+// m is the text of the card as a message, empty for raw text.
+func card(w core.WorkItem, kind core.CardReason, reason string, m core.Msg) Decision {
 	w.Phase = core.PhaseWaitingOwner
 	w.CardReason = kind
-	return Decision{
+	d := Decision{
 		Item:    w,
-		Actions: []Action{{Kind: ActionOpenCard, Reason: reason, Options: core.FixedOptions(kind)}},
+		Actions: []Action{{Kind: ActionOpenCard, Reason: reason, Msg: m, Options: core.FixedOptions(kind)}},
 		Reason:  "owner called: " + reason,
 	}
+	if !m.IsZero() {
+		d.Msg = msg("audit.ownerCalled", "card", m)
+	}
+	return d
 }
 
 func invalid(w core.WorkItem, e Event) (Decision, error) {

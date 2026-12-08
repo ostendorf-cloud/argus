@@ -35,6 +35,9 @@ type briefInput struct {
 	// PreviousError is the stored error of the failed attempt before this one. Empty on a
 	// first attempt.
 	PreviousError string
+	// OwnerLocale is the language of the texts addressed to the owner, a tag like "de-DE".
+	// Empty means DefaultLocale.
+	OwnerLocale string
 
 	// The rest is read by the plan step only.
 	// Concept is the concept document of the repository.
@@ -121,7 +124,8 @@ func buildBrief(in briefInput) string {
 - Do not change, create or delete any file. Do not commit.
 - Approve only when all four answers are fine. Otherwise the verdict is rework, with one finding per problem.
 - Finish with `+"`argus report --verdict approve|rework --summary \"<text>\" --finding \"<text>\"...`"+`.
-`), in.BaseBranch))
+- Write the summary and the findings in `+"`%s`"+`.
+`), in.BaseBranch, ownerLocale(in)))
 	default:
 		if in.Step == core.StepRework {
 			section(&b, "Feedback to fix", "The last gate sent this change back. The text below says why. "+
@@ -136,12 +140,25 @@ func buildBrief(in briefInput) string {
 - Commit all work locally. Do not push: you have no GitHub credential and maybe no network.
 - Write each commit message as one conventional commit subject (`+"`type(scope)!: subject`"+`, type one of %s, at most 72 characters, no final period), plus a body when it helps. This change is a `+"`%s`"+`.
 - Add no co-author line and no tool attribution line to a commit message.
+- `+githubTextRules+`
+- Write the summary, each question and each option for the owner in `+"`%s`"+`.
 - To ask the owner, run `+"`argus ask \"<question>\"`"+` and stop working right after it.
 - When you ask and there are distinct ways forward, give each as `+"`--option \"<label>\"`"+` (2 to 6, one line each) and do not put them into the question text. Add `+"`--recommend <n>`"+` with the number of the option you recommend when you can.
 - When everything is committed, finish with `+"`argus report --summary \"<text>\"`"+`.
-`), in.MaxChangedLines, commitrules.TypeList(), commitType(in.CommitType)))
+`), in.MaxChangedLines, commitrules.TypeList(), commitType(in.CommitType), ownerLocale(in)))
 	}
 	return b.String()
+}
+
+// githubTextRules is the rule for every text that reaches GitHub. The server bounds the
+// pull request description the same way, see prBody.
+const githubTextRules = "Write commit messages in English: what changes and why, at most 5 lines. " +
+	"No tour of the repository, file list, restated task or note on the process or the tool. " +
+	"Short active sentences of at most 20 words, no filler."
+
+// ownerLocale is the language of the texts addressed to the owner.
+func ownerLocale(in briefInput) string {
+	return orDefault(in.OwnerLocale, DefaultLocale)
 }
 
 // buildPlanBrief returns the prompt of a plan step. The session reads the repository and
@@ -194,6 +211,12 @@ func buildPlanBrief(in briefInput) string {
 - Give each slice a Conventional Commits `+"`type`"+` (`+commitrules.TypeList()+`) and a `+"`branch`"+` slug.
   The branch becomes `+"`<type>/<branch>`"+`: 3 to 50 characters of a-z, 0-9 and "-", no leading or trailing "-", unique among the slices.
 - The `+"`title`"+` is the subject of the commit without the type: one line, imperative, no final period.
+- The owner reads `+"`plan`"+`, the summary, each slice `+"`summary`"+` (1 or 2 sentences) and each question in `+"`"+ownerLocale(in)+"`"+`.
+- Write `+"`title`, `description`, `acceptance` and `branch`"+` in English. They become the commits and the pull request.
+- The `+"`description`"+` becomes the pull request description. Say what changes and why, in at most 8 lines and 600 characters.
+  The server cuts the rest. Leave out a tour of the repository, a file list, the idea restated and notes on the process or the tool.
+- Give at most 5 acceptance criteria, one short line each.
+- Use short active sentences of at most 20 words, no filler.
 `))
 	section(&b, "Limits", fmt.Sprintf(strings.TrimSpace(`
 - At most %d changed lines per slice, generated files not counted.
@@ -207,18 +230,19 @@ func buildPlanBrief(in briefInput) string {
 
     {"plan": "<what changes and why, Markdown>",
      "slices": [{"key": "short-name", "type": "feat", "branch": "short-branch-slug",
-                 "title": "<one line>", "description": "<what to build>",
+                 "title": "<one line>", "summary": "<for the owner>", "description": "<what to build>",
                  "acceptance": ["<one testable criterion>"], "depends_on": [],
                  "estimated_lines": 300, "planned_paths": ["internal/x"], "generated_paths": []}]}
 
 - Finish with ` + "`argus report --summary \"<two sentences>\" --plan \"$ARGUS_OUT/plan.json\"`" + `.
 - Fix what the command rejects and run it again.
 - To ask the owner, run ` + "`argus ask \"<question>\"`" + ` only when the idea cannot be planned at all, and stop working right after it.
+  Write the question and each option in ` + "`" + ownerLocale(in) + "`" + `.
 - When you ask and there are distinct ways forward, give each as ` + "`--option \"<label>\"`" + ` (2 to 6, one line each) and do not put them into the question text. Add ` + "`--recommend <n>`" + ` with the number of the option you recommend when you can.`)
 	if concept != "" && !cut {
 		rules += "\n" + strings.TrimSpace(`
 - Propose a change of the concept document only when the idea adds something the concept does not cover or contradicts it.
-  Add to the plan JSON the key `+"`concept_change`"+` with `+"`reason`"+` (why, at most 2,000 characters) and `+"`text`"+`
+  Add to the plan JSON the key `+"`concept_change`"+` with `+"`reason`"+` (why, at most 2,000 characters, in the language of the owner) and `+"`text`"+`
   (the full new concept document). Keep everything else of the document unchanged.
 - Never edit a file to change the concept. The owner decides on the proposal.`)
 	} else if cut {

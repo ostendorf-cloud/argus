@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/ostendorf-cloud/argus/internal/core"
 )
 
 var (
@@ -256,7 +258,8 @@ func (s *Store) DeleteWorkItem(ctx context.Context, id string, force bool) error
 			return err
 		}
 		for _, x := range family {
-			if err := appendAudit(ctx, tx, s.workspaceID, x, "deleted", "", "the owner deleted the work item", nil); err != nil {
+			if err := appendAudit(ctx, tx, s.workspaceID, x, "deleted", "", "the owner deleted the work item",
+				core.NewMsg("audit.deleted"), nil); err != nil {
 				return err
 			}
 		}

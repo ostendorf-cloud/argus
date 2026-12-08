@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/commitrules"
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
+	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
 func TestValidGitIdentity(t *testing.T) {
@@ -96,7 +98,7 @@ func TestDescriptionAndBodies(t *testing.T) {
 	if got := prBody("  ", "The title"); got != "The title" {
 		t.Errorf("prBody without a description = %q", got)
 	}
-	if got := prBody(strings.Repeat("word ", 3000), "T"); len([]rune(got)) > maxPRBody+3 || !strings.HasSuffix(got, "...") {
+	if got := prBody(strings.Repeat("word ", 3000), "T"); len([]rune(got)) > maxPRDescription+3 || !strings.HasSuffix(got, "...") {
 		t.Errorf("prBody is not bounded: %d characters", len([]rune(got)))
 	}
 	for in, want := range map[string]string{
@@ -111,6 +113,123 @@ func TestDescriptionAndBodies(t *testing.T) {
 	}
 }
 
+func TestPullRequestBodyIsBoundedAtSentenceEnds(t *testing.T) {
+	sentence := "This sentence has exactly fifty characters in it ok." // 52 characters with the period
+	long := strings.TrimSpace(strings.Repeat(sentence+" ", 30))
+	got := prBody(long, "T")
+	if n := len([]rune(got)); n > maxPRDescription {
+		t.Errorf("description has %d characters, want at most %d", n, maxPRDescription)
+	}
+	if !strings.HasSuffix(got, "ok.") || strings.Contains(got, "...") {
+		t.Errorf("the cut is not at a sentence end: %q", got[max(0, len(got)-40):])
+	}
+	// 11 sentences take 582 characters, a twelfth would take 635.
+	if n := strings.Count(got, sentence); n != 11 {
+		t.Errorf("%d sentences kept, want 11", n)
+	}
+
+	// Lines count too: nine short lines keep eight, and the cut falls on the end of a sentence.
+	var lines []string
+	for i := 1; i <= 9; i++ {
+		lines = append(lines, fmt.Sprintf("Line %d.", i))
+	}
+	got = prBody(strings.Join(lines, "\n"), "T")
+	if strings.Count(got, "\n")+1 != maxPRDescriptionLines || !strings.HasSuffix(got, "Line 8.") {
+		t.Errorf("lines = %q", got)
+	}
+	// Blank lines between paragraphs do not count as lines.
+	if got = prBody("One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix.\n\nSeven.\n\nEight.", "T"); !strings.HasSuffix(got, "Eight.") {
+		t.Errorf("paragraphs = %q", got)
+	}
+
+	// One sentence longer than the bound has no sentence end to cut at: it is cut at a word.
+	got = prBody(strings.Repeat("alpha beta ", 100), "T")
+	if !strings.HasSuffix(got, "alpha...") && !strings.HasSuffix(got, "beta...") || len([]rune(got)) > maxPRDescription+3 {
+		t.Errorf("a long sentence = %q", got)
+	}
+	// A mark inside a word is no sentence end, and no word is cut in two.
+	got = prBody("Bump to v1.2 now. "+strings.Repeat("filler word ", 60)+"v1.2.3 ends", "T")
+	if got != "Bump to v1.2 now." {
+		t.Errorf("mark inside a word = %q", got)
+	}
+	for _, in := range []string{strings.Repeat("abcdefghi ", 80), strings.Repeat("Sentence number one. ", 40), long} {
+		out := prBody(in, "T")
+		out = strings.TrimSuffix(out, "...")
+		words := strings.Fields(in)
+		last := strings.Fields(out)[len(strings.Fields(out))-1]
+		found := false
+		for _, w := range words {
+			found = found || w == last
+		}
+		if !found {
+			t.Errorf("the body ends inside a word: %q", last)
+		}
+	}
+}
+
+func TestPullRequestBodyNeverCutsInsideACodeFence(t *testing.T) {
+	// A cut by the line bound inside a fence drops the fence, or the criteria below would render as code.
+	body := "Change the parser.\n\n```go\nx := 1\ny := 2\nz := 3\nw := 4\nv := 5\nu := 6\n```\n\nDone.\n\n## Acceptance criteria\n\n- It works."
+	got := prBody(body, "T")
+	if strings.Count(got, "```")%2 != 0 || strings.Contains(got, "x := 1") {
+		t.Errorf("open fence in %q", got)
+	}
+	if !strings.HasPrefix(got, "Change the parser.") || !strings.HasSuffix(got, "- It works.") {
+		t.Errorf("body = %q", got)
+	}
+	// The same for a cut by the character bound.
+	body = "Intro sentence.\n\n```\n" + strings.Repeat("code line\n", 80) + "```\n"
+	if got = prBody(body, "T"); strings.Count(got, "```")%2 != 0 || got != "Intro sentence." {
+		t.Errorf("character cut = %q", got)
+	}
+	// A closed fence inside the bound stays.
+	if got = prBody("Intro.\n\n```\nx\n```\n\nEnd.", "T"); got != "Intro.\n\n```\nx\n```\n\nEnd." {
+		t.Errorf("closed fence = %q", got)
+	}
+}
+
+func TestPullRequestBodyDoesNotEndAtAListNumber(t *testing.T) {
+	// Cut by lines after "3.": the number is no sentence end, so the cut falls on the sentence before.
+	body := "The change does two things.\n1. First thing\n2. Second thing\n3. Third thing\n4. Fourth thing\n5. Fifth\n6. Sixth\n7. Seventh\n8. Eighth\n9. Ninth"
+	got := prBody(body, "T")
+	if strings.HasSuffix(got, "3.") || strings.HasSuffix(got, "8.") {
+		t.Errorf("cut at a list number: %q", got)
+	}
+	if i := lastSentenceEnd("Intro. 3. item", true); i != len("Intro.") {
+		t.Errorf("sentence end = %d", i)
+	}
+	if i := lastSentenceEnd("v1.2 and 12. text", true); i != 0 {
+		t.Errorf("sentence end = %d, want none", i)
+	}
+}
+
+func TestPullRequestBodyShowsFiveCriteria(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("Make Add return a named sum.\n\n## Acceptance criteria\n\n")
+	for i := 1; i <= 8; i++ {
+		fmt.Fprintf(&b, "- Criterion %d.\n", i)
+	}
+	b.WriteString("- " + strings.Repeat("long ", 100) + "\n\n## Context\n\nslice 1 of 2\n")
+	got := prBody(b.String(), "T")
+	if n := strings.Count(got, "- Criterion"); n != maxPRCriteria {
+		t.Errorf("%d criteria shown, want %d:\n%s", n, maxPRCriteria, got)
+	}
+	if strings.Contains(got, "Criterion 6") || strings.Contains(got, "slice 1 of 2") {
+		t.Errorf("body shows more than it should:\n%s", got)
+	}
+	// A long criterion is cut at a word.
+	b.Reset()
+	b.WriteString("Do it.\n\n## Acceptance criteria\n\n- " + strings.Repeat("long ", 100) + "\n")
+	crit := strings.Split(prBody(b.String(), "T"), "\n- ")[1]
+	if len([]rune(crit)) > maxPRCriterion+3 || !strings.HasSuffix(crit, "long...") {
+		t.Errorf("criterion = %q", crit)
+	}
+	// Only criteria and no description: the heading still stands alone, no empty paragraph.
+	if got := prBody("## Acceptance criteria\n\n- It works.", "T"); got != "## Acceptance criteria\n\n- It works." {
+		t.Errorf("criteria only = %q", got)
+	}
+}
+
 // TestNothingTheServerWritesNamesTheTool checks every text the server generates for GitHub
 // from neutral input: the branch, the pull request title and body, the squash commit and
 // the comment. The tool is no subject of these texts. Text a session writes is not covered.
@@ -122,11 +241,42 @@ func TestNothingTheServerWritesNamesTheTool(t *testing.T) {
 		texts = append(texts, title, message)
 	}
 	texts = append(texts, prBody("Make Add return a named sum.\n\n## Acceptance criteria\n\n- It works.\n\n## Context\n\nslice 1 of 2", "Add the named sum"),
-		prBody("", "Add the named sum"), closedComment)
+		prBody("", "Add the named sum"), closedComment,
+		// The bound cuts a long description and a long list of criteria. The cut adds no text of its own.
+		prBody(strings.Repeat("Make Add return a named sum. ", 40)+"\n\n## Acceptance criteria\n\n"+strings.Repeat("- It works.\n", 9), "T"),
+		prBody(strings.Repeat("sum ", 400), "T"))
 	for _, text := range texts {
 		if commitrules.MentionsTool(text) {
 			t.Errorf("generated text names the tool: %q", text)
 		}
+	}
+	// Text for the owner, such as the summary of a slice, reaches no text for GitHub.
+	const ownerText = "Nur fuer den Besitzer."
+	slice := api.Slice{Key: "a", Type: "feat", Title: "Add the named sum", Summary: ownerText,
+		Description: "Make Add return a named sum.", Acceptance: []string{"It works."}}
+	other := slice
+	other.Key, other.Summary = "b", ownerText
+	plan := api.Plan{Text: ownerText, Slices: []api.Slice{slice, other}}
+	for i := range plan.Slices {
+		body := renderSliceBody(plan, i, "Parent", "The request.")
+		title, message := squashCommit("", "feat", slice.Title, body, 9, testIdentity)
+		for _, text := range []string{body, prBody(body, slice.Title), prTitle("feat", slice.Title), title, message} {
+			if strings.Contains(text, ownerText) {
+				t.Errorf("text for the owner reached a text for GitHub: %q", text)
+			}
+		}
+	}
+	// A planned item writes the English title of its slice, not the title of the owner. An item
+	// that never had a plan has only the title of the owner.
+	planned := store.WorkItemInfo{ChangeTitle: "Add the named sum"}
+	planned.Title = "Füge die benannte Summe hinzu"
+	if got := prTitle("feat", planned.GitHubTitle()); got != "feat: add the named sum" {
+		t.Errorf("title of a planned item = %q", got)
+	}
+	unplanned := store.WorkItemInfo{}
+	unplanned.Title = "Add the sum"
+	if got := unplanned.GitHubTitle(); got != "Add the sum" {
+		t.Errorf("title of an unplanned item = %q", got)
 	}
 	// The generators never add the id of a work item.
 	const id = "0d3f6c2a-9a2b-4c1e-8f40-5b7c1a2e9d10"

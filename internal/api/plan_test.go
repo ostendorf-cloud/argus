@@ -27,6 +27,30 @@ func TestValidateAcceptsAGoodPlan(t *testing.T) {
 	}
 }
 
+func TestValidateSliceSummary(t *testing.T) {
+	with := func(summary string) error {
+		s := okSlice("one")
+		s.Summary = summary
+		return okPlan(s).Validate(5000)
+	}
+	// The summary is optional. An old plan has none.
+	for _, ok := range []string{"", "Ein Satz.\nZwei Sätze.", strings.Repeat("ä", 300)} {
+		if err := with(ok); err != nil {
+			t.Errorf("summary %.20q: %v", ok, err)
+		}
+	}
+	for name, bad := range map[string]string{
+		"blank":         "   ",
+		"above limit":   strings.Repeat("ä", 301),
+		"control":       "a\x07b",
+		"invalid UTF-8": "a\xffb",
+	} {
+		if err := with(bad); err == nil || !strings.Contains(err.Error(), "summary") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
 func TestValidateRejects(t *testing.T) {
 	long := func(n int) string { return strings.Repeat("x", n) }
 	with := func(f func(s *Slice)) Plan {

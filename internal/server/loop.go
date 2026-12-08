@@ -107,7 +107,8 @@ func (s *Server) expireRuns(ctx context.Context) {
 			}
 			continue
 		}
-		s.stepLost(ctx, run.WorkItemID, scheduler.Event{Kind: scheduler.EventLeaseExpired, Reason: reason})
+		s.stepLost(ctx, run.WorkItemID, scheduler.Event{Kind: scheduler.EventLeaseExpired, Reason: reason,
+			Msg: core.NewMsg("reason.leaseExpired")})
 	}
 
 	stranded, err := s.store.StrandedWorkItems(ctx, s.cfg.Lease)
@@ -116,7 +117,8 @@ func (s *Server) expireRuns(ctx context.Context) {
 		return
 	}
 	for _, id := range stranded {
-		s.stepLost(ctx, id, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: "the run ended without a result"})
+		s.stepLost(ctx, id, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: "the run ended without a result",
+			Msg: core.NewMsg("reason.noResult")})
 	}
 }
 
@@ -178,14 +180,17 @@ func (s *Server) reconcileChildren(ctx context.Context, item store.WorkItemInfo)
 		return errors.New("a work item waits for slices and has none")
 	}
 	if done == 0 {
-		_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventCancelled, Reason: "every slice was cancelled"})
+		_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventCancelled, Reason: "every slice was cancelled",
+			Msg: core.NewMsg("reason.slicesCancelled")})
 		return err
 	}
 	reason := fmt.Sprintf("%d of %d slices merged", done, len(children))
+	m := core.NewMsg("reason.slicesMerged", "done", done, "total", len(children))
 	if cancelled > 0 {
 		reason += fmt.Sprintf(", %d cancelled", cancelled)
+		m = core.NewMsg("reason.slicesMergedCancelled", "done", done, "total", len(children), "cancelled", cancelled)
 	}
-	_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventChildrenDone, Reason: reason})
+	_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventChildrenDone, Reason: reason, Msg: m})
 	return err
 }
 
@@ -211,7 +216,7 @@ func (s *Server) waitCI(ctx context.Context, item store.WorkItemInfo, repo store
 		}
 		delete(s.failingSince, item.ID)
 		e = &scheduler.Event{Kind: scheduler.EventCI, Gate: core.GateUnavailable, SHA: item.HeadSHA,
-			Reason: "GitHub calls keep failing: " + err.Error()}
+			Reason: "GitHub calls keep failing: " + err.Error(), Msg: core.NewMsg("reason.githubFailing", "error", err.Error())}
 	} else {
 		delete(s.failingSince, item.ID)
 	}
@@ -270,7 +275,7 @@ func (s *Server) observe(ctx context.Context, item *store.WorkItemInfo, repo sto
 		}
 		if !found {
 			if pr, err = s.gh.CreateDraftPR(ctx, repo.Name, item.Branch, repo.DefaultBranch,
-				prTitle(item.CommitType, item.Title), prBody(item.Body, item.Title)); err != nil {
+				prTitle(item.CommitType, item.GitHubTitle()), prBody(item.Body, item.GitHubTitle())); err != nil {
 				return nil, fmt.Errorf("create pull request: %w", err)
 			}
 		}
@@ -284,18 +289,19 @@ func (s *Server) observe(ctx context.Context, item *store.WorkItemInfo, repo sto
 		return nil, fmt.Errorf("get pull request: %w", err)
 	}
 	if pr.Merged || pr.State == "closed" {
-		reason := "pull request closed outside Argus"
+		reason, m := "pull request closed outside Argus", core.NewMsg("reason.prClosedOutside")
 		if pr.Merged {
-			reason = "pull request merged outside Argus"
+			reason, m = "pull request merged outside Argus", core.NewMsg("reason.prMergedOutside")
 		}
 		// The scheduler knows only the owner as the source of a cancel. The audit log says why.
-		if err := s.store.AppendAudit(ctx, item.ID, "pull_request_closed", pr.HeadSHA, reason); err != nil {
+		if err := s.store.AppendAudit(ctx, item.ID, "pull_request_closed", pr.HeadSHA, reason, m); err != nil {
 			return nil, err
 		}
-		return &scheduler.Event{Kind: scheduler.EventCancelled, Reason: reason}, nil
+		return &scheduler.Event{Kind: scheduler.EventCancelled, Reason: reason, Msg: m}, nil
 	}
 	if pr.HeadSHA != item.HeadSHA {
-		return &scheduler.Event{Kind: scheduler.EventHeadMoved, SHA: pr.HeadSHA, Reason: "the head of the pull request moved"}, nil
+		return &scheduler.Event{Kind: scheduler.EventHeadMoved, SHA: pr.HeadSHA, Reason: "the head of the pull request moved",
+			Msg: core.NewMsg("reason.headMoved")}, nil
 	}
 
 	ci, err := s.gh.CI(ctx, repo.Name, item.HeadSHA)
@@ -322,7 +328,7 @@ func (s *Server) observe(ctx context.Context, item *store.WorkItemInfo, repo sto
 			return nil, nil
 		}
 		e.Gate = core.GateUnavailable
-		e.Reason = "no check reported"
+		e.Reason, e.Msg = "no check reported", core.NewMsg("reason.noCheck")
 	default:
 		return nil, nil
 	}
@@ -435,17 +441,19 @@ func (s *Server) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo
 		}
 		red, pending := commitFindings(commits, s.cfg.GitIdentity)
 		if text := subjectCardText(red); text != "" {
+			m := subjectCardMsg(commits, s.cfg.GitIdentity)
 			// The commits of the pull request are pushed. No session can rewrite them, and the
 			// runner refuses to push such a subject, so this is the owner's to fix. A rework
 			// loop would only repeat it.
-			_, err := s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventSubjectFailed, SHA: item.HeadSHA, Reason: text})
+			_, err := s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventSubjectFailed, SHA: item.HeadSHA, Reason: text, Msg: m})
 			return err
 		}
 		if bad := unverifiedCommits(commits); len(bad) > 0 {
 			// Only the owner can fix a signature GitHub does not verify.
 			device, key := s.deviceSigningKey(ctx, item.ID)
+			text, m := signatureCard(bad, device, key)
 			_, err := s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventSignatureFailed, SHA: item.HeadSHA,
-				Reason: signatureCardText(bad, device, key)})
+				Reason: text, Msg: m})
 			return err
 		}
 		switch {
@@ -502,7 +510,7 @@ func (s *Server) merge(ctx context.Context, item store.WorkItemInfo, repo store.
 	if !pr.Merged {
 		// The owner may have changed the title of the pull request. It still is the subject
 		// as long as it is a Conventional Commit.
-		title, message := squashCommit(pr.Title, item.CommitType, item.Title, item.Body, item.PRNumber, s.cfg.GitIdentity)
+		title, message := squashCommit(pr.Title, item.CommitType, item.GitHubTitle(), item.Body, item.PRNumber, s.cfg.GitIdentity)
 		err = s.gh.Merge(ctx, repo.Name, item.PRNumber, item.HeadSHA, title, message)
 		if errors.Is(err, github.ErrMergeBlocked) {
 			_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventMergeBlocked, SHA: item.HeadSHA, Reason: err.Error()})

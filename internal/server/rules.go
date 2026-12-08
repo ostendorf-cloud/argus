@@ -3,9 +3,12 @@ package server
 import (
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/commitrules"
+	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/precheck"
 )
@@ -41,8 +44,14 @@ const legacyType = "chore"
 const (
 	// maxSquashBody is the longest description in the body of a squash commit, in characters.
 	maxSquashBody = 600
-	// maxPRBody is the longest description in the body of a pull request, in characters.
-	maxPRBody = 6000
+	// maxPRDescription and maxPRDescriptionLines bound the description in the body of a pull
+	// request. The briefs ask a session for the same bound, the server enforces it.
+	maxPRDescription      = 600
+	maxPRDescriptionLines = 8
+	// maxPRCriteria is how many acceptance criteria the pull request shows, each cut at
+	// maxPRCriterion characters. The work item keeps all of them for the implementer.
+	maxPRCriteria  = 5
+	maxPRCriterion = 200
 )
 
 // commitType returns the type of the item, or legacyType.
@@ -121,14 +130,120 @@ func cutWords(s string, max int) string {
 	return strings.TrimRight(cut, " \n.,;:") + "..."
 }
 
-// prBody is the body of the pull request of a work item: the description and the acceptance
-// criteria of its plan, bounded. It names neither the work item nor the tool.
+// criteriaHeading starts the acceptance criteria in the body of a work item.
+const criteriaHeading = "## Acceptance criteria"
+
+// prBody is the body of the pull request of a work item: the description and the first
+// acceptance criteria of its plan, bounded. The description keeps at most
+// maxPRDescriptionLines lines and maxPRDescription characters, cut at a sentence end. A
+// session that writes more than that loses the rest here. It names neither the work item
+// nor the tool.
 func prBody(itemBody, itemTitle string) string {
-	body := cutWords(descriptionOf(itemBody), maxPRBody)
-	if body == "" {
+	desc, criteria, _ := strings.Cut(descriptionOf(itemBody), criteriaHeading)
+	var parts []string
+	if d := boundText(desc, maxPRDescriptionLines, maxPRDescription); d != "" {
+		parts = append(parts, d)
+	}
+	var lines []string
+	for _, l := range strings.Split(criteria, "\n") {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "- ") && len(lines) < maxPRCriteria {
+			lines = append(lines, "- "+cutWords(strings.TrimSpace(l[2:]), maxPRCriterion))
+		}
+	}
+	if len(lines) > 0 {
+		parts = append(parts, criteriaHeading+"\n\n"+strings.Join(lines, "\n"))
+	}
+	if len(parts) == 0 {
 		return strings.TrimSpace(itemTitle)
 	}
-	return body
+	return strings.Join(parts, "\n\n")
+}
+
+// boundText keeps at most maxLines lines with text and maxChars characters of s. When it
+// has to cut, it cuts at a sentence end, and at a word end only when no sentence ends
+// within the bound. It never cuts inside a word.
+func boundText(s string, maxLines, maxChars int) string {
+	var kept []string
+	n, cut := 0, false
+	for _, l := range strings.Split(strings.TrimSpace(s), "\n") {
+		if strings.TrimSpace(l) != "" {
+			if n == maxLines {
+				cut = true
+				break
+			}
+			n++
+		}
+		kept = append(kept, strings.TrimRight(l, " \t"))
+	}
+	text := strings.TrimSpace(strings.Join(kept, "\n"))
+	over := utf8.RuneCountInString(text) > maxChars
+	if !cut && !over {
+		return text
+	}
+	head, atBoundary := text, true
+	if over {
+		r := []rune(text)
+		head = string(r[:maxChars])
+		// A mark at the very end of the head ends a sentence only when white space follows.
+		atBoundary = unicode.IsSpace(r[maxChars])
+	}
+	if i := lastSentenceEnd(head, atBoundary); i > 0 {
+		return beforeOpenFence(strings.TrimSpace(head[:i]))
+	}
+	if over {
+		return beforeOpenFence(cutWords(text, maxChars))
+	}
+	return beforeOpenFence(head)
+}
+
+// beforeOpenFence drops a code fence that the cut left open, with the code after it. A
+// fence that stays open would turn the text below the description into code.
+func beforeOpenFence(s string) string {
+	lines := strings.Split(s, "\n")
+	open := -1
+	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "```") {
+			if open < 0 {
+				open = i
+			} else {
+				open = -1
+			}
+		}
+	}
+	if open < 0 {
+		return s
+	}
+	return strings.TrimSpace(strings.Join(lines[:open], "\n"))
+}
+
+// isListNumber reports whether the "." at index i of s ends a list number such as "3.": digits
+// that start a line or follow white space.
+func isListNumber(s string, i int) bool {
+	j := i
+	for j > 0 && s[j-1] >= '0' && s[j-1] <= '9' {
+		j--
+	}
+	return j < i && (j == 0 || s[j-1] == ' ' || s[j-1] == '\n' || s[j-1] == '\t')
+}
+
+// lastSentenceEnd returns the byte index after the last ".", "!" or "?" of s that ends a
+// sentence: a mark followed by white space, or by the end of s when that is a boundary.
+// It returns 0 when there is none. A mark inside a word, such as "v1.2", does not count.
+func lastSentenceEnd(s string, endIsBoundary bool) int {
+	end := 0
+	for i, r := range s {
+		if r != '.' && r != '!' && r != '?' {
+			continue
+		}
+		if r == '.' && isListNumber(s, i) {
+			continue
+		}
+		next := i + 1
+		if (next == len(s) && endIsBoundary) || (next < len(s) && (s[next] == ' ' || s[next] == '\n' || s[next] == '\t')) {
+			end = next
+		}
+	}
+	return end
 }
 
 // closedComment is what the pull request of a cancelled item gets.
@@ -152,6 +267,19 @@ func subjectCardText(red []precheck.Finding) string {
 	return "A commit of the pull request has a subject that breaks the Conventional Commits rule:\n" + strings.Join(lines, "\n") +
 		"\n\nNo session can rewrite a pushed commit. Rewrite the history of the branch so every subject follows `type(scope): subject` " +
 		"and push it, then choose \"I rewrote the history, check again\". Or cancel the work item."
+}
+
+// subjectCardMsg is the card of subjectCardText as a message for the web app: the same
+// commits, found with the same rule.
+func subjectCardMsg(commits []github.Commit, id api.GitIdentity) core.Msg {
+	var lines []any
+	for _, c := range commits {
+		p := commitrules.Check(c.Message, id.Name, id.Email)
+		if p.Subject != "" && c.Parents < 2 {
+			lines = append(lines, core.NewMsg("finding.commitSubject", "sha", shortSHA(c.SHA), "subject", p.Subject))
+		}
+	}
+	return core.NewMsg("card.subject", "commits", lines)
 }
 
 // commitFindings checks the commits of a pull request against the rules of the owner.

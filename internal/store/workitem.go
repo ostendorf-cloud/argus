@@ -235,7 +235,7 @@ func (s *Store) saveDecision(ctx context.Context, tx pgx.Tx, e scheduler.Event, 
 	if !e.Time.IsZero() {
 		at = e.Time
 	}
-	if err := appendAudit(ctx, tx, s.workspaceID, w.ID, string(e.Kind), e.SHA, d.Reason, at); err != nil {
+	if err := appendAudit(ctx, tx, s.workspaceID, w.ID, string(e.Kind), e.SHA, d.Reason, d.Msg, at); err != nil {
 		return err
 	}
 	if w.Phase != core.PhaseWaitingOwner {
@@ -245,7 +245,7 @@ func (s *Store) saveDecision(ctx context.Context, tx pgx.Tx, e scheduler.Event, 
 	}
 	for _, a := range d.Actions {
 		if a.Kind != scheduler.ActionOpenCard {
-			if err := appendAudit(ctx, tx, s.workspaceID, w.ID, "action:"+string(a.Kind), a.SHA, a.Reason, at); err != nil {
+			if err := appendAudit(ctx, tx, s.workspaceID, w.ID, "action:"+string(a.Kind), a.SHA, a.Reason, a.Msg, at); err != nil {
 				return err
 			}
 			continue
@@ -254,9 +254,13 @@ func (s *Store) saveDecision(ctx context.Context, tx pgx.Tx, e scheduler.Event, 
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO card (workspace_id, work_item_id, reason, question, options, recommend)
-				VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
-			s.workspaceID, w.ID, string(w.CardReason), a.Reason, string(options), a.Recommend); err != nil {
+		enc, err := encodeMsg(a.Msg)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO card (workspace_id, work_item_id, reason, question, options, recommend, msg)
+				VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb)`,
+			s.workspaceID, w.ID, string(w.CardReason), a.Reason, string(options), a.Recommend, enc); err != nil {
 			if isConstraint(err, "card_one_open_per_work_item") {
 				return ErrCardOpen
 			}
@@ -328,8 +332,38 @@ func closeCards(ctx context.Context, tx pgx.Tx, workspaceID string, w core.WorkI
 }
 
 // appendAudit writes one audit row. A nil at lets the database set the time.
-func appendAudit(ctx context.Context, tx pgx.Tx, workspaceID, workItemID, event, sha, reason string, at any) error {
-	_, err := tx.Exec(ctx, `INSERT INTO audit_log (workspace_id, work_item_id, event, sha, reason, at)
-		VALUES ($1, $2, $3, $4, $5, COALESCE($6, now()))`, workspaceID, workItemID, event, sha, reason, at)
+// m is the reason as a message for the web app, empty for raw text.
+func appendAudit(ctx context.Context, tx pgx.Tx, workspaceID, workItemID, event, sha, reason string, m core.Msg, at any) error {
+	enc, err := encodeMsg(m)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO audit_log (workspace_id, work_item_id, event, sha, reason, msg, at)
+		VALUES ($1, $2, $3, $4, $5, $6::jsonb, COALESCE($7, now()))`, workspaceID, workItemID, event, sha, reason, enc, at)
 	return err
+}
+
+// encodeMsg returns the JSON of a message for a jsonb column, or nil for no message.
+func encodeMsg(m core.Msg) (any, error) {
+	if m.IsZero() {
+		return nil, nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil, fmt.Errorf("encode message %q: %w", m.Key, err)
+	}
+	return string(b), nil
+}
+
+// decodeMsg returns the message stored in a jsonb column, nil when the column is empty or
+// holds no key.
+func decodeMsg(raw []byte) *core.Msg {
+	if len(raw) == 0 {
+		return nil
+	}
+	var m core.Msg
+	if json.Unmarshal(raw, &m) != nil || m.IsZero() {
+		return nil
+	}
+	return &m
 }

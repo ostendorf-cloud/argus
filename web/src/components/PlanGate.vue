@@ -31,6 +31,7 @@ interface DraftSlice {
   type: string
   branch: string
   title: string
+  summary: string
   description: string
   acceptance: string
   planned: string
@@ -48,6 +49,7 @@ function toDraft(slice: Slice): DraftSlice {
     type: slice.type,
     branch: slice.branch,
     title: slice.title,
+    summary: slice.summary ?? '',
     description: slice.description,
     acceptance: slice.acceptance.join('\n'),
     planned: slice.planned_paths.join('\n'),
@@ -73,6 +75,8 @@ function toPlan(): Plan {
       type: slice.type,
       branch: slice.branch.trim(),
       title: slice.title.trim(),
+      // An empty summary is left out: the server refuses a blank one.
+      ...(slice.summary.trim() === '' ? {} : { summary: slice.summary.trim() }),
       description: slice.description,
       acceptance: splitLines(slice.acceptance),
       depends_on: slice.depends.filter((key) => keys.has(key) && key !== slice.key),
@@ -91,6 +95,7 @@ function addSlice(): void {
     type: 'feat',
     branch: '',
     title: '',
+    summary: '',
     description: '',
     acceptance: '',
     planned: '',
@@ -284,6 +289,11 @@ function keyFor(index: number, name: string): string {
             >
             <template v-else>{{ t('plan.noDependencies') }}</template>
           </p>
+          <!-- The summary is for the owner. The rest becomes the pull request. -->
+          <template v-if="slice.summary">
+            <p class="prewrap" data-test="slice-summary">{{ slice.summary }}</p>
+            <p class="muted small" data-test="slice-github-note">{{ t('plan.githubNote') }}</p>
+          </template>
           <MarkdownText :source="slice.description" />
           <div class="stack tight">
             <h5>{{ t('plan.acceptance') }}</h5>
@@ -331,6 +341,11 @@ function keyFor(index: number, name: string): string {
               />
               <span class="hint">{{ t('plan.sliceBranchHint', { name: branchName(slice.type, slice.branch.trim()) }) }}</span>
             </div>
+          </div>
+          <div class="field">
+            <label :for="keyFor(index, 'summary')">{{ t('plan.sliceSummary') }}</label>
+            <textarea :id="keyFor(index, 'summary')" v-model="slice.summary" rows="2" maxlength="300"></textarea>
+            <span class="hint">{{ t('plan.sliceSummaryHint') }}</span>
           </div>
           <div class="field">
             <label :for="keyFor(index, 'description')">{{ t('plan.sliceDescription') }}</label>

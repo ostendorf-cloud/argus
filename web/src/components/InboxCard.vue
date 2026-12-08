@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import type { Card, CardOption } from '../api/types'
 import { lp, t, type MessageKey } from '../i18n'
 import { formatDateTime, formatRelative } from '../lib/format'
+import { serverText } from '../lib/servertext'
 import { isContinueReason, reasonLabel, reasonTone } from '../lib/status'
 import { reportError } from '../state'
 import DictateButton from './DictateButton.vue'
@@ -104,7 +105,7 @@ async function send(answer: string): Promise<void> {
       </div>
     </header>
 
-    <p class="prewrap question">{{ card.question }}</p>
+    <p class="prewrap question">{{ serverText(card.msg, card.question) }}</p>
 
     <!-- A plan gate is decided on the page of the work item, with the plan in view. -->
     <div v-if="open && card.reason === 'plan_gate'" class="row">

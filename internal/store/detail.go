@@ -34,6 +34,12 @@ type WorkItemInfo struct {
 	// are empty for an item made before the naming rule.
 	CommitType string
 	BranchSlug string
+	// Summary is the summary of the slice in the language of the owner, empty for an item
+	// without one. It never goes to GitHub.
+	Summary string
+	// ChangeTitle is the English title of the slice, empty for an item that never had a plan.
+	// Everything written to GitHub uses GitHubTitle, never the title of the owner.
+	ChangeTitle string
 	// BranchCreated is true when the push of a run created Branch at GitHub. Only then does
 	// the cleanup of a cancel delete it.
 	BranchCreated bool
@@ -55,10 +61,19 @@ type WorkItemInfo struct {
 	CleanupFailed bool
 }
 
+// GitHubTitle is the title for texts that go to GitHub: the English title of the slice, else
+// the title of the owner for an item that never had a plan.
+func (i WorkItemInfo) GitHubTitle() string {
+	if i.ChangeTitle != "" {
+		return i.ChangeTitle
+	}
+	return i.Title
+}
+
 // The lateral joins expose only columns with new names, so workItemColumns stays unambiguous.
 const workItemInfoSelect = `SELECT ` + workItemColumns + `,
 		body, generated_paths, branch, pr_number, feedback, review_notes, ci_wait_since,
-		commit_type, branch_slug, branch_created,
+		commit_type, branch_slug, branch_created, summary, change_title,
 		rn.repository_name, u.in_tokens, u.out_tokens, u.read_tokens, u.creation_tokens, u.cost, u.wall,
 		u.cost_kind, ch.children_total, ch.children_done, delete_requested,
 			(cleanup_state IN ('pending', 'verify')), (cleanup_state = 'failed')
@@ -85,7 +100,7 @@ func scanWorkItemInfo(row pgx.Row) (WorkItemInfo, error) {
 	var i WorkItemInfo
 	err := row.Scan(append(x.dest(),
 		&i.Body, &i.GeneratedPaths, &i.Branch, &i.PRNumber, &i.Feedback, &i.ReviewNotes, &i.CIWaitSince,
-		&i.CommitType, &i.BranchSlug, &i.BranchCreated, &i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
+		&i.CommitType, &i.BranchSlug, &i.BranchCreated, &i.Summary, &i.ChangeTitle, &i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
 		&i.Usage.CacheCreationTokens, &i.Usage.EstimatedCostUSD, &i.Usage.WallSeconds, &i.Usage.CostKind,
 		&i.ChildrenTotal, &i.ChildrenDone, &i.DeleteRequested, &i.CleanupPending, &i.CleanupFailed)...)
 	i.WorkItem = x.item()
@@ -465,12 +480,14 @@ type CardInfo struct {
 	RepositoryName string
 	Reason         string
 	Question       string
-	Options        []CardOption
-	Recommend      int
-	Answer         *string
-	OpenedAt       time.Time
-	AnsweredAt     *time.Time
-	WithdrawnAt    *time.Time
+	// Msg is Question as a message for the web app, nil for a card without one.
+	Msg         *core.Msg
+	Options     []CardOption
+	Recommend   int
+	Answer      *string
+	OpenedAt    time.Time
+	AnsweredAt  *time.Time
+	WithdrawnAt *time.Time
 }
 
 // CardOption is one answer a card offers, as stored in the options column.
@@ -480,13 +497,15 @@ type CardOption struct {
 }
 
 const cardSelect = `SELECT c.id, c.work_item_id, w.title, p.name, c.reason, c.question, c.options, c.recommend,
-		c.answer, c.opened_at, c.answered_at, c.withdrawn_at
+		c.answer, c.opened_at, c.answered_at, c.withdrawn_at, c.msg
 	FROM card c JOIN work_item w ON w.id = c.work_item_id JOIN repository p ON p.id = w.repository_id`
 
 func scanCard(row pgx.Row) (CardInfo, error) {
 	var c CardInfo
+	var raw []byte
 	err := row.Scan(&c.ID, &c.WorkItemID, &c.WorkItemTitle, &c.RepositoryName, &c.Reason, &c.Question,
-		&c.Options, &c.Recommend, &c.Answer, &c.OpenedAt, &c.AnsweredAt, &c.WithdrawnAt)
+		&c.Options, &c.Recommend, &c.Answer, &c.OpenedAt, &c.AnsweredAt, &c.WithdrawnAt, &raw)
+	c.Msg = decodeMsg(raw)
 	c.OpenedAt = c.OpenedAt.UTC()
 	c.AnsweredAt = utcPtr(c.AnsweredAt)
 	c.WithdrawnAt = utcPtr(c.WithdrawnAt)
@@ -565,15 +584,19 @@ type AuditEntry struct {
 	Event  string
 	SHA    string
 	Reason string
+	// Msg is Reason as a message for the web app, nil for a row without one.
+	Msg *core.Msg
 }
 
 // ListAudit returns the audit log of a work item, oldest first.
 func (s *Store) ListAudit(ctx context.Context, workItemID string) ([]AuditEntry, error) {
-	rows, err := s.pool.Query(ctx, `SELECT at, event, sha, reason FROM audit_log
+	rows, err := s.pool.Query(ctx, `SELECT at, event, sha, reason, msg FROM audit_log
 		WHERE work_item_id = $1 AND workspace_id = $2 ORDER BY at, id`, workItemID, s.workspaceID)
 	out, err := collect(rows, err, func(row pgx.Row) (AuditEntry, error) {
 		var a AuditEntry
-		err := row.Scan(&a.At, &a.Event, &a.SHA, &a.Reason)
+		var raw []byte
+		err := row.Scan(&a.At, &a.Event, &a.SHA, &a.Reason, &raw)
+		a.Msg = decodeMsg(raw)
 		a.At = a.At.UTC()
 		return a, err
 	})
@@ -585,9 +608,10 @@ func (s *Store) ListAudit(ctx context.Context, workItemID string) ([]AuditEntry,
 
 // AppendAudit writes an audit row for something the scheduler did not decide, such as a
 // pull request closed on GitHub.
-func (s *Store) AppendAudit(ctx context.Context, workItemID, event, sha, reason string) error {
+// m is the reason as a message for the web app, empty for raw text.
+func (s *Store) AppendAudit(ctx context.Context, workItemID, event, sha, reason string, m core.Msg) error {
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		return appendAudit(ctx, tx, s.workspaceID, workItemID, event, sha, reason, nil)
+		return appendAudit(ctx, tx, s.workspaceID, workItemID, event, sha, reason, m, nil)
 	})
 	if err != nil {
 		return fmt.Errorf("append audit for %s: %w", workItemID, err)

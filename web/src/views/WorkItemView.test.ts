@@ -303,6 +303,79 @@ function selected(view: VueWrapper): string {
   return view.get('[role="tab"][aria-selected="true"]').attributes('data-tab') ?? ''
 }
 
+describe('WorkItemView timeline texts of the server', () => {
+  const planned = {
+    at: '2026-12-08T08:00:00Z',
+    event: 'planned',
+    sha: '',
+    reason: 'owner called: plan round 1 of 3, 1 slices: One slice adds a red colour mode.',
+    msg: {
+      key: 'audit.ownerCalled',
+      params: {
+        card: {
+          key: 'card.planRound',
+          params: { round: 1, max: 3, slices: 1, summary: 'Eine Ansicht bekommt einen roten Modus.' },
+        },
+      },
+    },
+  }
+  const old = { at: '2026-12-08T07:00:00Z', event: 'something_new', sha: '', reason: 'old row, English only' }
+
+  afterEach(() => setLocale('en'))
+
+  async function timeline(locale: string): Promise<string[]> {
+    setLocale(locale)
+    server(item({ audit: [planned, old] }))
+    const view = mountView()
+    await router.push('/?tab=history')
+    await flushPromises()
+    return view.findAll('[data-test="audit-reason"]').map((p) => p.text())
+  }
+
+  it('renders the message in the language of the app', async () => {
+    expect((await timeline('de-DE'))[0]).toBe(
+      'Du wirst gebraucht: Planrunde 1 von 3, ein Teil: Eine Ansicht bekommt einen roten Modus.',
+    )
+    wrapper?.unmount()
+    expect((await timeline('en-US'))[0]).toBe(
+      'Owner called: Plan round 1 of 3, one slice: Eine Ansicht bekommt einen roten Modus.',
+    )
+  })
+
+  it('shows the stored text of a row without a message', async () => {
+    expect((await timeline('de-DE'))[1]).toBe('old row, English only')
+  })
+
+  it('translates the name of the event and keeps one it does not know', async () => {
+    setLocale('de-DE')
+    server(item({ audit: [planned, old] }))
+    const view = mountView()
+    await router.push('/?tab=history')
+    await flushPromises()
+    const names = view.findAll('.timeline li strong').map((s) => s.text())
+    expect(names).toContain('Geplant')
+    expect(names).toContain('something_new')
+  })
+})
+
+describe('WorkItemView summary of a slice', () => {
+  it('shows the summary on the overview, above the text that goes to GitHub', async () => {
+    server(item({ summary: 'Eine Ansicht bekommt einen roten Modus.' }))
+    const view = mountView()
+    await flushPromises()
+    expect(view.get('[data-test="item-summary"]').text()).toBe('Eine Ansicht bekommt einen roten Modus.')
+    expect(view.text()).toContain('Goes to GitHub, in English')
+  })
+
+  it('shows nothing extra for an item without a summary', async () => {
+    server(item({}))
+    const view = mountView()
+    await flushPromises()
+    expect(view.find('[data-test="item-summary"]').exists()).toBe(false)
+    expect(view.text()).not.toContain('Goes to GitHub')
+  })
+})
+
 describe('WorkItemView tabs', () => {
   it('offers only the tabs that have content', async () => {
     server(item({ phase: 'ready', next_step: 'implement', plan: null, runs: [] }))

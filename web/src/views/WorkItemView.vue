@@ -34,6 +34,7 @@ import {
   stepLabel,
   verdictLabel,
 } from '../lib/status'
+import { eventLabel, serverText } from '../lib/servertext'
 import { mergeTimeline } from '../lib/timeline'
 import { reportError } from '../state'
 
@@ -323,7 +324,7 @@ async function retryCleanup(): Promise<void> {
         <div v-else-if="gateOpen" class="stack call" role="alert" data-test="plan-missing">
           <strong>{{ t('workItem.waitingForYou') }}</strong>
           <p>{{ t('workItem.planMissing') }}</p>
-          <p v-for="card in gateCards" :key="card.id" class="prewrap">{{ card.question }}</p>
+          <p v-for="card in gateCards" :key="card.id" class="prewrap">{{ serverText(card.msg, card.question) }}</p>
         </div>
       </section>
 
@@ -447,6 +448,11 @@ async function retryCleanup(): Promise<void> {
 
       <section class="card stack" aria-labelledby="plan-heading">
         <h2 id="plan-heading">{{ bodyHeading }}</h2>
+        <!-- The summary of the slice is for the owner. The text below goes to GitHub. -->
+        <template v-if="item.summary">
+          <p class="prewrap" data-test="item-summary">{{ item.summary }}</p>
+          <p class="muted small">{{ t('plan.githubNote') }}</p>
+        </template>
         <MarkdownText v-if="item.body.trim() !== ''" :source="item.body" />
         <p v-else class="muted">{{ t('workItem.noIdeaText') }}</p>
         <details v-if="(item.planned_paths?.length ?? 0) + (item.generated_paths?.length ?? 0) > 0">
@@ -553,14 +559,17 @@ async function retryCleanup(): Promise<void> {
         <p v-if="timeline.length === 0" class="card muted">{{ t('workItem.timelineEmpty') }}</p>
         <ol v-else class="timeline">
           <li v-for="entry in timeline" :key="entry.key" :class="entry.kind">
-            <!-- Event and reason of an audit entry are data of the scheduler. -->
+            <!-- The event and the reason of an audit entry come from the server. The reason is a
+                 message the app renders in its language, else the stored English text. -->
             <template v-if="entry.kind === 'audit'">
               <div class="row">
                 <time class="muted small num" :datetime="entry.at">{{ formatDateTime(entry.at) }}</time>
-                <strong>{{ entry.audit.event }}</strong>
+                <strong>{{ eventLabel(entry.audit.event) }}</strong>
                 <span v-if="entry.audit.sha" class="mono muted">{{ entry.audit.sha.slice(0, 10) }}</span>
               </div>
-              <p v-if="entry.audit.reason" class="small prewrap">{{ entry.audit.reason }}</p>
+              <p v-if="entry.audit.msg || entry.audit.reason" class="small prewrap" data-test="audit-reason">
+                {{ serverText(entry.audit.msg, entry.audit.reason) }}
+              </p>
             </template>
 
             <template v-else>

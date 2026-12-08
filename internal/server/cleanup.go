@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/commitrules"
+	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
@@ -105,7 +106,8 @@ func (s *Server) cleanup(ctx context.Context) {
 				s.log.Error("tick: clear delete request", "work_item", id, "error", err)
 				continue
 			}
-			s.audit(ctx, id, "delete_stopped", "the cleanup at GitHub failed, the work item is not deleted: retry the cleanup or delete it anyway")
+			s.audit(ctx, id, "delete_stopped", "the cleanup at GitHub failed, the work item is not deleted: retry the cleanup or delete it anyway",
+				core.NewMsg("audit.deleteStopped"))
 		default:
 			// The request cannot be met, for example because an open item waits for this one.
 			s.log.Warn("tick: delete skipped", "work_item", id, "error", err)
@@ -128,19 +130,24 @@ func (s *Server) cleanupItem(ctx context.Context, job store.CleanupJob) {
 			return
 		}
 		if len(done) > 0 {
-			s.audit(ctx, job.ID, "cleanup", strings.Join(done, ", "))
+			s.audit(ctx, job.ID, "cleanup", joinDone(done), core.NewMsg("audit.cleanup", "done", doneMsgs(done)))
 		}
 		return
 	}
 	s.log.Warn("tick: cleanup failed", "work_item", job.ID, "attempt", job.Attempts+1, "error", err)
 	reason := fmt.Sprintf("try %d of %d: %v", job.Attempts+1, maxCleanupAttempts, err)
+	wait := cleanupBackoff[min(job.Attempts, len(cleanupBackoff)-1)]
+	m := core.NewMsg("audit.cleanupFailed", "try", job.Attempts+1, "max", maxCleanupAttempts, "error", err.Error())
 	if job.Attempts+1 < maxCleanupAttempts {
-		reason += fmt.Sprintf(" (next try in %s)", cleanupBackoff[min(job.Attempts, len(cleanupBackoff)-1)])
+		reason += fmt.Sprintf(" (next try in %s)", wait)
+		m = core.NewMsg("audit.cleanupFailedRetry", "try", job.Attempts+1, "max", maxCleanupAttempts, "error", err.Error(),
+			"minutes", int(wait.Minutes()))
 	}
 	if len(done) > 0 {
-		reason = strings.Join(done, ", ") + "; " + reason
+		reason = joinDone(done) + "; " + reason
+		m = core.NewMsg("audit.cleanupFailedAfter", "done", doneMsgs(done), "failure", m)
 	}
-	s.audit(ctx, job.ID, "cleanup_failed", reason)
+	s.audit(ctx, job.ID, "cleanup_failed", reason, m)
 	next := s.now().Add(cleanupBackoff[min(job.Attempts, len(cleanupBackoff)-1)])
 	gaveUp, ferr := s.store.FailCleanup(ctx, job.ID, maxCleanupAttempts, next)
 	if ferr != nil {
@@ -148,7 +155,8 @@ func (s *Server) cleanupItem(ctx context.Context, job store.CleanupJob) {
 		return
 	}
 	if gaveUp {
-		s.audit(ctx, job.ID, "cleanup_gave_up", "the pull request or the branch may still be open at GitHub, close or delete it by hand")
+		s.audit(ctx, job.ID, "cleanup_gave_up", "the pull request or the branch may still be open at GitHub, close or delete it by hand",
+			core.NewMsg("audit.cleanupGaveUp"))
 	}
 }
 
@@ -174,12 +182,14 @@ func (s *Server) verifyCleanup(ctx context.Context, job store.CleanupJob) {
 			err = s.gh.DeleteBranch(ctx, job.RepositoryName, job.Branch)
 		}
 		if err == nil {
-			s.audit(ctx, job.ID, "cleanup_branch_returned", "branch "+job.Branch+" existed again after the cleanup, deleted once more")
+			s.audit(ctx, job.ID, "cleanup_branch_returned", "branch "+job.Branch+" existed again after the cleanup, deleted once more",
+				core.NewMsg("audit.cleanupBranchReturned", "branch", job.Branch))
 		}
 	}
 	if err != nil {
 		s.log.Warn("tick: verify cleanup failed", "work_item", job.ID, "error", err)
-		s.audit(ctx, job.ID, "cleanup_verify_failed", fmt.Sprintf("branch %s: %v", job.Branch, err))
+		s.audit(ctx, job.ID, "cleanup_verify_failed", fmt.Sprintf("branch %s: %v", job.Branch, err),
+			core.NewMsg("audit.cleanupVerifyFailed", "branch", job.Branch, "error", err.Error()))
 	}
 	// One extra pass only, whatever it found.
 	if err := s.store.FinishVerify(ctx, job.ID); err != nil {
@@ -188,16 +198,39 @@ func (s *Server) verifyCleanup(ctx context.Context, job store.CleanupJob) {
 }
 
 // audit writes a timeline row. A failure is logged and changes nothing.
-func (s *Server) audit(ctx context.Context, id, event, reason string) {
-	if err := s.store.AppendAudit(ctx, id, event, "", reason); err != nil {
+// m is the reason as a message for the web app. The English reason stays the fallback.
+func (s *Server) audit(ctx context.Context, id, event, reason string, m core.Msg) {
+	if err := s.store.AppendAudit(ctx, id, event, "", reason, m); err != nil {
 		s.log.Error("tick: append audit", "work_item", id, "event", event, "error", err)
 	}
+}
+
+// doneStep is one thing the cleanup did at GitHub, as English text and as a message.
+type doneStep struct {
+	en string
+	m  core.Msg
+}
+
+func joinDone(done []doneStep) string {
+	parts := make([]string, 0, len(done))
+	for _, d := range done {
+		parts = append(parts, d.en)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func doneMsgs(done []doneStep) []any {
+	out := make([]any, 0, len(done))
+	for _, d := range done {
+		out = append(out, d.m)
+	}
+	return out
 }
 
 // cleanupGitHub closes the open pull request of the item and deletes its branch. It touches
 // only the pull request and the branch Argus stored for the item, and only a branch that a
 // push of Argus created, see branchRefusal. done lists what it did.
-func (s *Server) cleanupGitHub(ctx context.Context, job store.CleanupJob) (done []string, err error) {
+func (s *Server) cleanupGitHub(ctx context.Context, job store.CleanupJob) (done []doneStep, err error) {
 	branch := job.Branch
 	if !ownsBranch(job) {
 		// The item never reached a push that creates its branch, so there is nothing of ours.
@@ -238,7 +271,8 @@ func (s *Server) cleanupGitHub(ctx context.Context, job store.CleanupJob) (done 
 			if err := s.gh.ClosePR(ctx, job.RepositoryName, number); err != nil {
 				return nil, err
 			}
-			done = append(done, fmt.Sprintf("pull request #%d closed", number))
+			done = append(done, doneStep{fmt.Sprintf("pull request #%d closed", number),
+				core.NewMsg("cleanup.prClosed", "number", number)})
 			// The comment is a courtesy. The pull request is closed, a retry would not post it.
 			if err := s.gh.CommentPR(ctx, job.RepositoryName, number, closedComment); err != nil {
 				s.log.Warn("tick: comment on the closed pull request failed", "work_item", job.ID, "error", err)
@@ -248,5 +282,5 @@ func (s *Server) cleanupGitHub(ctx context.Context, job store.CleanupJob) (done 
 	if err := s.gh.DeleteBranch(ctx, job.RepositoryName, branch); err != nil {
 		return done, err
 	}
-	return append(done, "branch "+branch+" deleted"), nil
+	return append(done, doneStep{"branch " + branch + " deleted", core.NewMsg("cleanup.branchDeleted", "branch", branch)}), nil
 }
