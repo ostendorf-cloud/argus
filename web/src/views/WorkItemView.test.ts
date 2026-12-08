@@ -1,7 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
-import type { WorkItem, WorkItemDetail } from '../api/types'
+import type { Card, PlanInfo, Run, WorkItem, WorkItemDetail } from '../api/types'
 import { setLocale } from '../i18n'
 import { clearErrors, errors } from '../state'
 import { stubFetch, type Recorded, type Reply } from '../test/fetch'
@@ -226,6 +226,189 @@ describe('WorkItemView delete', () => {
     await flushPromises()
     expect(view.find('[data-test="cleaning-up"]').exists()).toBe(true)
     expect(view.get('[data-test="delete"]').attributes('disabled')).toBeDefined()
+  })
+})
+
+const planInfo: PlanInfo = {
+  round: 1,
+  state: 'proposed',
+  summary: 'Two slices.',
+  base_sha: 'abc',
+  edited: false,
+  comment: '',
+  created_at: '2026-12-08T08:00:00Z',
+  decided_at: null,
+  concept_state: 'none',
+  concept_stale: false,
+  plan: '## Plan',
+  slices: [],
+}
+
+const someRun: Run = {
+  id: 'run1',
+  work_item_id: 'wi1',
+  step: 'implement',
+  device_id: 'd1',
+  device_name: 'studio',
+  session_id: 's1',
+  model: '',
+  status: 'succeeded',
+  started_at: '2026-12-01T01:00:00Z',
+  finished_at: '2026-12-01T01:10:00Z',
+  usage,
+  context_tokens: 0,
+  result: {},
+  error: '',
+}
+
+const gateCard: Card = {
+  id: 'c1',
+  work_item_id: 'wi1',
+  work_item_title: 'Faster start',
+  repository_name: 'acme/app',
+  reason: 'plan_gate',
+  question: 'round 1',
+  answer: null,
+  opened_at: '2026-12-08T08:00:00Z',
+  answered_at: null,
+  withdrawn_at: null,
+}
+
+function tabNames(view: VueWrapper): string[] {
+  return view.findAll('[role="tab"]').map((tab) => tab.attributes('data-tab') ?? '')
+}
+
+function selected(view: VueWrapper): string {
+  return view.get('[role="tab"][aria-selected="true"]').attributes('data-tab') ?? ''
+}
+
+describe('WorkItemView tabs', () => {
+  it('offers only the tabs that have content', async () => {
+    server(item({ phase: 'ready', next_step: 'implement', plan: null, runs: [] }))
+    const view = mountView()
+    await flushPromises()
+    expect(tabNames(view)).toEqual(['overview', 'history'])
+    expect(selected(view)).toBe('overview')
+  })
+
+  it('offers plan and runs when there is a plan and a run', async () => {
+    server(item({ plan: { ...planInfo, state: 'approved' }, runs: [someRun] }))
+    const view = mountView()
+    await flushPromises()
+    expect(tabNames(view)).toEqual(['overview', 'plan', 'runs', 'history'])
+  })
+
+  it('opens the plan tab while the plan gate is open', async () => {
+    server(item({ phase: 'waiting_owner', next_step: 'plan', card_reason: 'plan_gate', plan: planInfo, cards: [gateCard] }))
+    const view = mountView()
+    await flushPromises()
+    expect(selected(view)).toBe('plan')
+    expect(view.find('[data-test="plan-gate"]').exists()).toBe(true)
+    expect(view.find('[data-test="plan-call"]').exists()).toBe(true)
+  })
+
+  it('keeps the edit of a plan across a tab switch and a refresh', async () => {
+    const { requests } = server(item({ phase: 'waiting_owner', next_step: 'plan', card_reason: 'plan_gate', plan: planInfo, cards: [gateCard] }))
+    const view = mountView()
+    await flushPromises()
+    await view.get('[data-test="plan-edit"]').trigger('click')
+    await view.get('#plan-text').setValue('My edited plan')
+    await view.get('[data-test="plan-send-back"]').trigger('click')
+    await view.get('#plan-comment').setValue('Please split it')
+
+    await view.get('[data-tab="overview"]').trigger('click')
+    await flushPromises()
+    expect(selected(view)).toBe('overview')
+    await view.get('[data-tab="plan"]').trigger('click')
+    await flushPromises()
+    expect(selected(view)).toBe('plan')
+    expect((view.get('#plan-text').element as HTMLTextAreaElement).value).toBe('My edited plan')
+    expect((view.get('#plan-comment').element as HTMLTextAreaElement).value).toBe('Please split it')
+
+    // The poll replaces the item with the same round. The draft stays.
+    const loads = requests.filter((r) => r.method === 'GET').length
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(requests.filter((r) => r.method === 'GET').length).toBeGreaterThan(loads)
+    expect((view.get('#plan-text').element as HTMLTextAreaElement).value).toBe('My edited plan')
+    expect((view.get('#plan-comment').element as HTMLTextAreaElement).value).toBe('Please split it')
+  })
+
+  it('shows the card text and a note when a plan gate card has no plan', async () => {
+    server(item({ phase: 'waiting_owner', next_step: 'plan', card_reason: 'plan_gate', plan: null, cards: [gateCard] }))
+    const view = mountView()
+    await flushPromises()
+    const note = view.get('[data-test="plan-missing"]')
+    expect(note.text()).toContain('the plan is missing')
+    expect(note.text()).toContain('round 1')
+    expect(view.find('[data-test="open-plan"]').exists()).toBe(false)
+    expect(selected(view)).toBe('overview')
+  })
+
+  it('reads the tab from the URL and writes it back on a click', async () => {
+    server(item({ runs: [someRun] }))
+    const view = mountView()
+    await router.push('/en-US/work/wi1?tab=runs')
+    await flushPromises()
+    expect(selected(view)).toBe('runs')
+    expect(view.find('[data-test="runs"]').exists()).toBe(true)
+
+    await view.get('[data-tab="history"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query.tab).toBe('history')
+    expect(selected(view)).toBe('history')
+  })
+
+  it('falls back to the default for a tab that is not offered', async () => {
+    server(item({ runs: [] }))
+    const view = mountView()
+    await router.push('/en-US/work/wi1?tab=runs')
+    await flushPromises()
+    expect(selected(view)).toBe('overview')
+  })
+
+  it('moves with the arrow keys, Home and End and keeps the focus on the tab', async () => {
+    server(item({ plan: { ...planInfo, state: 'approved' }, runs: [someRun] }))
+    const view = mountView()
+    await flushPromises()
+    await view.get('[data-tab="overview"]').trigger('keydown', { key: 'ArrowRight' })
+    await flushPromises()
+    expect(selected(view)).toBe('plan')
+    expect(document.activeElement?.getAttribute('data-tab')).toBe('plan')
+
+    await view.get('[data-tab="plan"]').trigger('keydown', { key: 'End' })
+    await flushPromises()
+    expect(selected(view)).toBe('history')
+
+    // The row wraps around.
+    await view.get('[data-tab="history"]').trigger('keydown', { key: 'ArrowRight' })
+    await flushPromises()
+    expect(selected(view)).toBe('overview')
+    await view.get('[data-tab="overview"]').trigger('keydown', { key: 'ArrowLeft' })
+    await flushPromises()
+    expect(selected(view)).toBe('history')
+    await view.get('[data-tab="history"]').trigger('keydown', { key: 'Home' })
+    await flushPromises()
+    expect(selected(view)).toBe('overview')
+  })
+
+  it('has one tab in the tab order and links the panel to its tab', async () => {
+    server(item({ runs: [someRun] }))
+    const view = mountView()
+    await flushPromises()
+    const tabs = view.findAll('[role="tab"]')
+    expect(tabs.filter((tab) => tab.attributes('tabindex') === '0')).toHaveLength(1)
+    expect(view.find('[role="tablist"]').exists()).toBe(true)
+    const panel = view.get('[role="tabpanel"]')
+    expect(panel.attributes('aria-labelledby')).toBe('item-tab-overview')
+  })
+
+  it('shows the pipeline line in the header on every tab', async () => {
+    server(item({ runs: [someRun] }))
+    const view = mountView()
+    await router.push('/en-US/work/wi1?tab=history')
+    await flushPromises()
+    expect(view.get('[data-test="pipeline"]').findAll('li')).toHaveLength(4)
   })
 })
 

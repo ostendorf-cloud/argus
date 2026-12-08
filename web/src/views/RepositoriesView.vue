@@ -144,19 +144,21 @@ async function remove(repository: Repository): Promise<void> {
               </label>
             </td>
             <td class="right nowrap">
-              <RouterLink class="btn small" :to="lp(`/repositories/${repository.id}/concept`)">
-                <AppIcon name="book" :size="16" />
-                {{ repository.concept_updated_at ? t('repo.openConcept') : t('repo.writeConcept') }}
-              </RouterLink>
-              <button
-                type="button"
-                class="btn small danger"
-                data-test="remove-repository"
-                :aria-label="t('repo.removeLabel', { name: repository.name })"
-                @click="remove(repository)"
-              >
-                {{ t('repo.remove') }}
-              </button>
+              <span class="btn-group">
+                <RouterLink class="btn small" :to="lp(`/repositories/${repository.id}/concept`)">
+                  <AppIcon name="book" :size="16" />
+                  {{ repository.concept_updated_at ? t('repo.openConcept') : t('repo.writeConcept') }}
+                </RouterLink>
+                <button
+                  type="button"
+                  class="btn small danger"
+                  data-test="remove-repository"
+                  :aria-label="t('repo.removeLabel', { name: repository.name })"
+                  @click="remove(repository)"
+                >
+                  {{ t('repo.remove') }}
+                </button>
+              </span>
             </td>
           </tr>
         </tbody>
