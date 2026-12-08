@@ -40,6 +40,17 @@ func (s *Server) moveToNextBranch(ctx context.Context, itemID string) {
 		s.log.Error("move to the next branch", "work_item", itemID, "error", err)
 		return
 	}
+	// The error text comes from the runner and may hold session output, and a network error
+	// carries the same marker. Only a branch that exists at GitHub is a leftover. When it does
+	// not, or GitHub cannot say, the name stays and the normal retry runs.
+	exists, err := s.gh.BranchExists(ctx, repo.Name, item.Branch)
+	if err != nil {
+		s.log.Warn("move to the next branch: check the branch", "work_item", itemID, "branch", item.Branch, "error", err)
+		return
+	}
+	if !exists {
+		return
+	}
 	leftover := item.Branch
 	if err := s.store.SetBranch(ctx, itemID, ""); err != nil {
 		s.log.Error("move to the next branch", "work_item", itemID, "error", err)

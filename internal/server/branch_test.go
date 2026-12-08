@@ -198,6 +198,44 @@ func TestRefusedCreatePushMovesTheItemToTheNextName(t *testing.T) {
 	}
 }
 
+// The marker in an error text renames nothing by itself: the branch must exist at GitHub.
+func TestMarkerRenamesOnlyABranchThatExists(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		exists     bool
+		existsErr  error
+		wantBranch string
+		wantRow    int
+	}{
+		{"branch exists", true, nil, "feat/marker-case-2", 1},
+		{"branch does not exist", false, nil, "feat/marker-case", 0},
+		{"GitHub cannot say", false, errBoom, "feat/marker-case", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			dev := e.enrol("mac")
+			item := e.newItem("Marker case")
+			job := e.job(dev)
+			if tc.exists {
+				e.gh.pushed(job.Branch, sha1)
+			}
+			e.gh.set(func(f *fakeGitHub) { f.existsErr = tc.existsErr })
+			// Session output or a network error can carry the marker text.
+			e.finish(dev, job, api.FinishRequest{Outcome: api.OutcomeFailed,
+				Error: "push failed: dial tcp: i/o timeout " + api.BranchExistsMarker})
+			d := e.detail(item.ID)
+			if d.Branch != tc.wantBranch || audited(d, "branch_exists", "") != tc.wantRow {
+				t.Fatalf("branch %q, audit %+v", d.Branch, d.Audit)
+			}
+			// The retry works with the name that is stored.
+			e.gh.set(func(f *fakeGitHub) { f.existsErr = nil })
+			if again := e.job(dev); again.Branch != tc.wantBranch {
+				t.Fatalf("retry branch = %q, want %q", again.Branch, tc.wantBranch)
+			}
+		})
+	}
+}
+
 func TestSameTitleWithAnotherTypeIsAnotherBranch(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("mac")
