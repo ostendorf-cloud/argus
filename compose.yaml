@@ -28,8 +28,8 @@ services:
     environment:
       ARGUS_DATABASE_URL: postgres://argus:argus-local@postgres:5432/argus?sslmode=disable
       ARGUS_PUBLIC_URL: http://localhost:8080
-      ARGUS_GIT_AUTHOR_NAME: ${ARGUS_GIT_AUTHOR_NAME:?set ARGUS_GIT_AUTHOR_NAME in .env}
-      ARGUS_GIT_AUTHOR_EMAIL: ${ARGUS_GIT_AUTHOR_EMAIL:?set ARGUS_GIT_AUTHOR_EMAIL in .env}
+      # The key that seals the GitHub tokens of the users. It has no default on purpose.
+      ARGUS_TOKEN_KEY: ${ARGUS_TOKEN_KEY:?set ARGUS_TOKEN_KEY in .env, create one with openssl rand -base64 32}
 
   # The one origin of the trial: it serves the app and proxies /api, /auth and /runner.
   frontend:

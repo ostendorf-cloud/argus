@@ -1,6 +1,6 @@
 {{- $secret := required "existingSecret is required" .Values.existingSecret -}}
-{{- if and .Values.github.privateKeyFile (not .Values.github.appID) }}
-{{- fail "github.appID is required with github.privateKeyFile" }}
+{{- if and (or .Values.oidc.requiredGroup .Values.oidc.groupsClaim) (not .Values.oidc.issuer) }}
+{{- fail "oidc.issuer is required with oidc.requiredGroup and oidc.groupsClaim" }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -58,10 +58,6 @@ spec:
               value: ":8080"
             - name: ARGUS_PUBLIC_URL
               value: {{ required "publicURL is required" .Values.publicURL | quote }}
-            - name: ARGUS_GIT_AUTHOR_NAME
-              value: {{ required "git.authorName is required" .Values.git.authorName | quote }}
-            - name: ARGUS_GIT_AUTHOR_EMAIL
-              value: {{ required "git.authorEmail is required" .Values.git.authorEmail | quote }}
             {{- with .Values.defaultLocale }}
             - name: ARGUS_DEFAULT_LOCALE
               value: {{ . | quote }}
@@ -71,33 +67,13 @@ spec:
               value: {{ .Values.oidc.issuer | quote }}
             - name: ARGUS_OIDC_CLIENT_ID
               value: {{ required "oidc.clientID is required with oidc.issuer" .Values.oidc.clientID | quote }}
-            {{- if not (or .Values.oidc.ownerSubject .Values.oidc.ownerEmail) }}
-            {{- fail "oidc.ownerSubject or oidc.ownerEmail is required with oidc.issuer" }}
-            {{- end }}
-            {{- with .Values.oidc.ownerSubject }}
-            - name: ARGUS_OWNER_SUBJECT
+            {{- with .Values.oidc.requiredGroup }}
+            - name: ARGUS_OIDC_REQUIRED_GROUP
               value: {{ . | quote }}
             {{- end }}
-            {{- with .Values.oidc.ownerEmail }}
-            - name: ARGUS_OWNER_EMAIL
+            {{- with .Values.oidc.groupsClaim }}
+            - name: ARGUS_OIDC_GROUPS_CLAIM
               value: {{ . | quote }}
-            {{- end }}
-            {{- end }}
-            {{- if .Values.github.appID }}
-            - name: ARGUS_GITHUB_APP_ID
-              # int64 first: a number from a values file would render as 1.234567e+06.
-              value: {{ .Values.github.appID | int64 | quote }}
-            {{- if .Values.github.privateKeyFile }}
-            # The chart mounts nothing here: something else, for example the Vault agent
-            # injector, puts the file into the pod.
-            - name: ARGUS_GITHUB_APP_PRIVATE_KEY_FILE
-              value: {{ .Values.github.privateKeyFile | quote }}
-            {{- else }}
-            - name: ARGUS_GITHUB_APP_PRIVATE_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $secret }}
-                  key: ARGUS_GITHUB_APP_PRIVATE_KEY
             {{- end }}
             {{- end }}
             {{- range $name, $value := .Values.settings }}
@@ -105,13 +81,13 @@ spec:
               value: {{ $value | quote }}
             {{- end }}
             # Listed one by one, so no other key of the Secret becomes a variable.
-            {{- range list "ARGUS_DATABASE_URL" "ARGUS_OIDC_CLIENT_SECRET" "ARGUS_OWNER_TOKEN" "ARGUS_GITHUB_TOKEN" }}
+            {{- range list "ARGUS_DATABASE_URL" "ARGUS_TOKEN_KEY" "ARGUS_TOKEN_KEY_OLD" "ARGUS_OIDC_CLIENT_SECRET" "ARGUS_OWNER_TOKEN" }}
             - name: {{ . }}
               valueFrom:
                 secretKeyRef:
                   name: {{ $secret }}
                   key: {{ . }}
-                  optional: {{ ne . "ARGUS_DATABASE_URL" }}
+                  optional: {{ not (has . (list "ARGUS_DATABASE_URL" "ARGUS_TOKEN_KEY")) }}
             {{- end }}
           readinessProbe:
             httpGet:
