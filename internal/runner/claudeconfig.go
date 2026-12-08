@@ -31,17 +31,27 @@ func ProvidedClaudeConfigDir() string { return strings.TrimSpace(os.Getenv(Claud
 // ClaudeConfigDir is the configuration directory of the sessions: the one the owner
 // provides, else "claude" in the state directory. Sessions never use ~/.claude.
 func ClaudeConfigDir(stateDir string) (string, error) {
-	if dir := ProvidedClaudeConfigDir(); dir != "" {
-		if !filepath.IsAbs(dir) {
-			return "", fmt.Errorf("%s=%s must be an absolute path", ClaudeConfigDirEnv, dir)
+	var dir string
+	if provided := ProvidedClaudeConfigDir(); provided != "" {
+		if !filepath.IsAbs(provided) {
+			return "", fmt.Errorf("%s=%s must be an absolute path", ClaudeConfigDirEnv, provided)
 		}
-		return filepath.Clean(dir), nil
+		dir = filepath.Clean(provided)
+	} else {
+		abs, err := filepath.Abs(stateDir)
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(abs, claudeConfigDirName)
 	}
-	abs, err := filepath.Abs(stateDir)
-	if err != nil {
-		return "", err
+	// The path goes into Read and Edit deny rules, where these characters act as patterns.
+	if strings.ContainsAny(dir, patternChars) {
+		return "", fmt.Errorf("the configuration directory %s must not contain any of %s. Set %s to another path", dir, patternChars, ClaudeConfigDirEnv)
 	}
-	return filepath.Join(abs, claudeConfigDirName), nil
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil && strings.ContainsAny(resolved, patternChars) {
+		return "", fmt.Errorf("the target of the symlink, %s, must not contain any of %s", resolved, patternChars)
+	}
+	return dir, nil
 }
 
 // EnsureClaudeConfigDir creates the configuration directory with mode 0700. The mode of a

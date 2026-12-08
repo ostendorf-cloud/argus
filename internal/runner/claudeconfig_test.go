@@ -54,6 +54,35 @@ func TestClaudeConfigDir(t *testing.T) {
 	}
 }
 
+func TestClaudeConfigDirRejectsPatternCharacters(t *testing.T) {
+	t.Setenv(ClaudeConfigDirEnv, "")
+	// A state directory with such a character gives a default path with it.
+	for _, c := range strings.Split(patternChars, "") {
+		state := filepath.Join(t.TempDir(), "st"+c+"te")
+		if _, err := ClaudeConfigDir(state); err == nil || !strings.Contains(err.Error(), "must not contain any of") {
+			t.Errorf("default path with %q: %v", c, err)
+		}
+		t.Setenv(ClaudeConfigDirEnv, filepath.Join(t.TempDir(), "cl"+c+"ude"))
+		if _, err := ClaudeConfigDir(t.TempDir()); err == nil || !strings.Contains(err.Error(), "must not contain any of") {
+			t.Errorf("override with %q: %v", c, err)
+		}
+		t.Setenv(ClaudeConfigDirEnv, "")
+	}
+	// A symlink whose target holds one is refused as well.
+	target := filepath.Join(t.TempDir(), "t[x]")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(ClaudeConfigDirEnv, link)
+	if _, err := ClaudeConfigDir(t.TempDir()); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("symlink to a pattern path: %v", err)
+	}
+}
+
 func TestEnsureClaudeConfigDir(t *testing.T) {
 	t.Setenv(ClaudeConfigDirEnv, "")
 	state := filepath.Join(t.TempDir(), "state")
