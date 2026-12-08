@@ -22,9 +22,12 @@ function states(item: PipelineInput, runs?: Run[]): string {
     .join(' ')
 }
 
-function run(step: string, tokens = 100, cost = 0.5, kind: 'reported' | 'estimated' = 'reported'): Run {
+let clock = 0
+
+function run(step: string, tokens = 100, cost = 0.5, kind: 'reported' | 'estimated' = 'reported', fields: Partial<Run> = {}): Run {
+  clock++
   return {
-    id: `r-${step}-${tokens}`,
+    id: `r-${step}-${tokens}-${clock}`,
     work_item_id: 'wi1',
     step,
     device_id: 'd',
@@ -32,7 +35,7 @@ function run(step: string, tokens = 100, cost = 0.5, kind: 'reported' | 'estimat
     session_id: 's',
     model: '',
     status: 'succeeded',
-    started_at: '2026-12-01T00:00:00Z',
+    started_at: new Date(Date.UTC(2026, 11, 1, 0, clock)).toISOString(),
     finished_at: null,
     usage: {
       input_tokens: tokens,
@@ -46,20 +49,18 @@ function run(step: string, tokens = 100, cost = 0.5, kind: 'reported' | 'estimat
     context_tokens: 0,
     result: {},
     error: '',
+    ...fields,
   }
 }
 
 const planned = { plan_rounds: 1 }
+const tail = 'implement:pending checks:pending review:pending merge:pending'
 
 describe('pipeline stations', () => {
   it('leaves the plan stations out of a ready slice and of a slice', () => {
-    expect(pipeline(input()).map((s) => s.key)).toEqual(['implement', 'review', 'ci', 'merge'])
-    expect(pipeline(input({ parent_id: 'p', plan_rounds: 1 })).map((s) => s.key)).toEqual([
-      'implement',
-      'review',
-      'ci',
-      'merge',
-    ])
+    const keys = ['implement', 'checks', 'review', 'merge']
+    expect(pipeline(input()).map((s) => s.key)).toEqual(keys)
+    expect(pipeline(input({ parent_id: 'p', plan_rounds: 1 })).map((s) => s.key)).toEqual(keys)
   })
 
   it('has the plan stations for an idea', () => {
@@ -67,8 +68,8 @@ describe('pipeline stations', () => {
       'plan',
       'approval',
       'implement',
+      'checks',
       'review',
-      'ci',
       'merge',
     ])
   })
@@ -91,28 +92,31 @@ describe('pipeline phases', () => {
   const plan = { next_step: 'plan', ...planned }
 
   it.each([
-    ['triage', input({ phase: 'triage', next_step: 'plan' }), 'plan:current approval:pending implement:pending review:pending ci:pending merge:pending'],
-    ['queued for plan', input({ phase: 'ready', ...plan }), 'plan:current approval:pending implement:pending review:pending ci:pending merge:pending'],
-    ['running plan', input({ phase: 'running', ...plan }), 'plan:current approval:pending implement:pending review:pending ci:pending merge:pending'],
-    ['plan gate', input({ phase: 'waiting_owner', card_reason: 'plan_gate', ...plan }), 'plan:done approval:waiting implement:pending review:pending ci:pending merge:pending'],
-    ['plan question', input({ phase: 'waiting_owner', card_reason: 'question', ...plan }), 'plan:waiting approval:pending implement:pending review:pending ci:pending merge:pending'],
-    ['ready slice queued', input({ phase: 'ready' }), 'implement:current review:pending ci:pending merge:pending'],
-    ['running implement', input(), 'implement:current review:pending ci:pending merge:pending'],
-    ['running rework', input({ next_step: 'rework', rework_rounds: 2 }), 'implement:current review:pending ci:pending merge:pending'],
-    ['waiting for the pre-checks CI', input({ phase: 'waiting_ci', next_step: 'precheck' }), 'implement:current review:pending ci:pending merge:pending'],
-    ['running review', input({ next_step: 'review' }), 'implement:done review:current ci:pending merge:pending'],
-    ['waiting for CI before the merge', input({ phase: 'waiting_ci', next_step: 'merge' }), 'implement:done review:done ci:current merge:pending'],
-    ['merging', input({ phase: 'running', next_step: 'merge' }), 'implement:done review:done ci:done merge:current'],
-    ['done', input({ phase: 'done', next_step: 'merge' }), 'implement:done review:done ci:done merge:done'],
-    ['cancelled in review', input({ phase: 'cancelled', next_step: 'review' }), 'implement:done review:failed ci:pending merge:pending'],
-    ['cancelled before the first run', input({ phase: 'cancelled' }), 'implement:failed review:pending ci:pending merge:pending'],
+    ['triage', input({ phase: 'triage', next_step: 'plan' }), `plan:current approval:pending ${tail}`],
+    ['queued for plan', input({ phase: 'ready', ...plan }), `plan:current approval:pending ${tail}`],
+    ['running plan', input({ phase: 'running', ...plan }), `plan:current approval:pending ${tail}`],
+    ['plan gate', input({ phase: 'waiting_owner', card_reason: 'plan_gate', ...plan }), `plan:done approval:waiting ${tail}`],
+    ['plan question', input({ phase: 'waiting_owner', card_reason: 'question', ...plan }), `plan:waiting approval:pending ${tail}`],
+    ['ready slice queued', input({ phase: 'ready' }), tail.replace('implement:pending', 'implement:current')],
+    ['running implement', input(), 'implement:current checks:pending review:pending merge:pending'],
+    ['running rework', input({ next_step: 'rework', rework_rounds: 2 }), 'implement:current checks:pending review:pending merge:pending'],
+    ['waiting for CI of the change', input({ phase: 'waiting_ci', next_step: 'precheck' }), 'implement:done checks:current review:pending merge:pending'],
+    ['running the pre-checks', input({ phase: 'running', next_step: 'precheck' }), 'implement:done checks:current review:pending merge:pending'],
+    ['queued for review', input({ phase: 'ready', next_step: 'review' }), 'implement:done checks:done review:current merge:pending'],
+    ['running review', input({ next_step: 'review' }), 'implement:done checks:done review:current merge:pending'],
+    ['waiting for CI before the merge', input({ phase: 'waiting_ci', next_step: 'merge' }), 'implement:done checks:done review:done merge:current'],
+    ['merging', input({ phase: 'running', next_step: 'merge' }), 'implement:done checks:done review:done merge:current'],
+    ['done', input({ phase: 'done', next_step: 'merge' }), 'implement:done checks:done review:done merge:done'],
+    ['cancelled in review', input({ phase: 'cancelled', next_step: 'review' }), 'implement:done checks:done review:failed merge:pending'],
+    ['cancelled in the checks', input({ phase: 'cancelled', next_step: 'precheck' }), 'implement:done checks:failed review:pending merge:pending'],
+    ['cancelled before the first run', input({ phase: 'cancelled' }), 'implement:failed checks:pending review:pending merge:pending'],
   ])('%s', (_name, item, expected) => {
     expect(states(item)).toBe(expected)
   })
 
   it('marks a done item with a plan done everywhere', () => {
     expect(states(input({ phase: 'done', next_step: 'merge', ...planned }))).toBe(
-      'plan:done approval:done implement:done review:done ci:done merge:done',
+      'plan:done approval:done implement:done checks:done review:done merge:done',
     )
   })
 
@@ -127,13 +131,13 @@ describe('pipeline card reasons', () => {
   const at = (reason: string, next_step: string): string => states(input({ phase: 'waiting_owner', card_reason: reason, next_step }))
 
   it.each<[string, string, string]>([
-    ['question', 'implement', 'implement:waiting review:pending ci:pending merge:pending'],
-    ['budget', 'implement', 'implement:failed review:pending ci:pending merge:pending'],
-    ['attempts', 'review', 'implement:done review:failed ci:pending merge:pending'],
-    ['rework_cap', 'rework', 'implement:failed review:pending ci:pending merge:pending'],
-    ['unavailable', 'precheck', 'implement:failed review:pending ci:pending merge:pending'],
-    ['unavailable', 'merge', 'implement:done review:done ci:failed merge:pending'],
-    ['question', 'merge', 'implement:done review:done ci:done merge:waiting'],
+    ['question', 'implement', 'implement:waiting checks:pending review:pending merge:pending'],
+    ['budget', 'implement', 'implement:failed checks:pending review:pending merge:pending'],
+    ['attempts', 'review', 'implement:done checks:done review:failed merge:pending'],
+    ['rework_cap', 'rework', 'implement:failed checks:pending review:pending merge:pending'],
+    ['unavailable', 'precheck', 'implement:done checks:failed review:pending merge:pending'],
+    ['unavailable', 'merge', 'implement:done checks:done review:done merge:failed'],
+    ['question', 'merge', 'implement:done checks:done review:done merge:waiting'],
   ])('%s at %s', (reason, step, expected) => {
     expect(at(reason, step)).toBe(expected)
   })
@@ -144,14 +148,46 @@ describe('pipeline card reasons', () => {
   })
 
   it('keeps an unknown reason as stopped', () => {
-    expect(at('something_new', 'implement')).toBe('implement:failed review:pending ci:pending merge:pending')
+    expect(at('something_new', 'implement')).toBe('implement:failed checks:pending review:pending merge:pending')
+  })
+})
+
+describe('pipeline checks and rework', () => {
+  it('marks the checks failed when a red check sent the item back to rework', () => {
+    const item = input({ phase: 'ready', next_step: 'rework', rework_rounds: 1 })
+    expect(states(item, [run('implement')])).toBe('implement:current checks:failed review:pending merge:pending')
+    expect(states(item, [run('implement'), run('review', 1, 0, 'reported', { result: { verdict: 'rework' } }), run('rework')])).toBe(
+      'implement:current checks:failed review:pending merge:pending',
+    )
+  })
+
+  it('leaves the checks alone when the review asked for the rework', () => {
+    const item = input({ phase: 'ready', next_step: 'rework', rework_rounds: 1 })
+    const runs = [run('implement'), run('review', 1, 0, 'reported', { result: { verdict: 'rework' } })]
+    expect(states(item, runs)).toBe('implement:current checks:pending review:pending merge:pending')
+  })
+
+  it('claims nothing about the checks without runs', () => {
+    expect(states(input({ phase: 'ready', next_step: 'rework', rework_rounds: 1 }))).toBe(
+      'implement:current checks:pending review:pending merge:pending',
+    )
+  })
+
+  it('shows the wait for the CI gate on the merge station only', () => {
+    const waiting = (item: PipelineInput): StationKey[] =>
+      pipeline(item)
+        .filter((s) => s.waitingCi)
+        .map((s) => s.key)
+    expect(waiting(input({ phase: 'waiting_ci', next_step: 'merge' }))).toEqual(['merge'])
+    expect(waiting(input({ phase: 'running', next_step: 'merge' }))).toEqual([])
+    expect(waiting(input({ phase: 'waiting_ci', next_step: 'precheck' }))).toEqual([])
   })
 })
 
 describe('pipeline numbers', () => {
-  it('counts rework rounds on the review station', () => {
+  it('counts rework rounds on the implement station', () => {
     const list = pipeline(input({ next_step: 'review', rework_rounds: 2 }))
-    expect(list.map((s) => s.rework)).toEqual([0, 2, 0, 0])
+    expect(list.map((s) => s.rework)).toEqual([2, 0, 0, 0])
   })
 
   it('sums runs and usage per station, rework with implement', () => {
@@ -165,8 +201,9 @@ describe('pipeline numbers', () => {
     expect(implement?.usage?.input_tokens).toBe(150)
     expect(implement?.usage?.estimated_cost_usd).toBeCloseTo(1.5)
     expect(implement?.usage?.cost_kind).toBe('estimated')
-    expect(list[1]?.runs).toBe(1)
-    expect(list[2]?.usage).toBeNull()
+    expect(list[1]?.runs).toBe(0)
+    expect(list[2]?.runs).toBe(1)
+    expect(list[1]?.usage).toBeNull()
   })
 
   it('has no usage without runs', () => {

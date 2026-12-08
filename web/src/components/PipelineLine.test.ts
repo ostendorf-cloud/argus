@@ -49,20 +49,28 @@ describe('PipelineLine', () => {
   it('writes the state of every station as text', () => {
     const view = mount(PipelineLine, { props: { item: base } })
     const stations = view.findAll('li')
-    expect(stations.map((li) => li.attributes('data-state'))).toEqual(['done', 'current', 'pending', 'pending'])
+    expect(stations.map((li) => li.attributes('data-state'))).toEqual(['done', 'done', 'current', 'pending'])
     expect(stations[0]?.text()).toContain('Implement')
     expect(stations[0]?.text()).toContain('Done')
-    expect(stations[1]?.text()).toContain('In progress')
-    expect(stations[2]?.text()).toContain('Not reached')
+    expect(stations[1]?.text()).toContain('Checks')
+    expect(stations[2]?.text()).toContain('In progress')
+    expect(stations[3]?.text()).toContain('Not reached')
   })
 
   it('shows rework rounds, runs, tokens and cost', () => {
     const view = mount(PipelineLine, { props: { item: base, runs: [run('implement'), run('rework'), run('review')] } })
-    const [implement, review] = view.findAll('li')
-    expect(implement?.text()).toContain('2 runs, 3K tokens')
-    expect(implement?.text()).toContain('$2.50')
-    expect(review?.text()).toContain('Rework rounds: 2')
-    expect(review?.text()).toContain('1 run, 1.5K tokens')
+    const implement = view.get('[data-station="implement"]')
+    const review = view.get('[data-station="review"]')
+    expect(implement.text()).toContain('2 runs, 3K tokens')
+    expect(implement.text()).toContain('$2.50')
+    expect(implement.text()).toContain('Rework rounds: 2')
+    expect(review.text()).toContain('1 run, 1.5K tokens')
+  })
+
+  it('says that the merge waits for CI', () => {
+    const view = mount(PipelineLine, { props: { item: { ...base, phase: 'waiting_ci', next_step: 'merge' } } })
+    expect(view.get('[data-station="merge"]').text()).toContain('Waiting for CI')
+    expect(view.get('[data-station="merge"]').attributes('data-state')).toBe('current')
   })
 
   it('names a stop and a wait in words', () => {
@@ -86,9 +94,9 @@ describe('PipelineLine', () => {
     expect(line.findAll('li')).toHaveLength(4)
     expect(line.text()).toBe('')
     expect(line.attributes('role')).toBe('img')
-    expect(line.attributes('aria-label')).toContain('Implement: Done')
+    expect(line.attributes('aria-label')).toContain('Implement: Done (Rework rounds: 2)')
     expect(line.attributes('aria-label')).toContain('Review: In progress')
-    expect(line.findAll('li').map((li) => li.classes()[0])).toEqual(['done', 'current', 'pending', 'pending'])
+    expect(line.findAll('li').map((li) => li.classes()[0])).toEqual(['done', 'done', 'current', 'pending'])
   })
 
   it('follows the language', () => {

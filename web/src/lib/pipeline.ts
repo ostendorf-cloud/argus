@@ -4,7 +4,7 @@ import type { CostKind, Run, Usage, WorkItem } from '../api/types'
 // The mapping is a pure function of the data the API gives. The list has no runs, so the
 // runs are optional: without them a station has no usage.
 
-export type StationKey = 'plan' | 'approval' | 'implement' | 'review' | 'ci' | 'merge' | 'slices'
+export type StationKey = 'plan' | 'approval' | 'implement' | 'checks' | 'review' | 'merge' | 'slices'
 
 /**
  * done: passed. current: work happens or is queued here. waiting: the owner has to decide.
@@ -20,8 +20,10 @@ export interface Station {
   runs: number
   /** The summed usage of those runs, null when there are none. */
   usage: Usage | null
-  /** Rework rounds, on the review station only. */
+  /** Rework rounds, on the implement station only. */
   rework: number
+  /** True on the merge station while it waits for the CI gate right before the merge. */
+  waitingCi: boolean
   /** Merged slices and all slices, on the slices station only. */
   merged: number
   total: number
@@ -73,16 +75,15 @@ function cursor(item: PipelineInput, keys: StationKey[]): { key: StationKey; sta
       return parent ? at('slices') : at('plan')
     case 'implement':
     case 'rework':
-    // The pre-checks run on the change before the review. They count to the implement station.
-    case 'precheck':
       return parent ? at('slices') : at('implement')
+    // CI and the pre-checks of the change, after an implement or a rework run.
+    case 'precheck':
+      return parent ? at('slices') : at('checks')
     case 'review':
       return parent ? at('slices') : at('review')
     case 'merge':
-      if (parent) return at('slices')
-      // CI is the gate of the merge. Once CI is green, the merge itself runs.
-      if (item.phase === 'waiting_ci' || item.phase === 'ready' || item.card_reason === 'unavailable') return at('ci')
-      return at('merge')
+      // The CI gate right before the merge belongs to the merge station.
+      return parent ? at('slices') : at('merge')
     default:
       return { key: first, state }
   }
@@ -113,12 +114,27 @@ function sumUsage(runs: Run[]): Usage | null {
   return total
 }
 
+/**
+ * True when the rework that is due came from the checks and not from a review. The runs tell:
+ * a review run with the verdict rework after the last implement or rework run means the review.
+ * Without runs there is no way to know, so nothing is claimed.
+ */
+function checksFailed(runs: Run[] | null | undefined): boolean {
+  const sorted = [...(runs ?? [])]
+    .filter((run) => ['implement', 'rework', 'review'].includes(run.step))
+    .sort((a, b) => a.started_at.localeCompare(b.started_at))
+  const last = sorted[sorted.length - 1]
+  if (!last) return false
+  // A failed session run is a retry of the same step. It says nothing about the checks.
+  return last.step !== 'review' && last.status === 'succeeded'
+}
+
 /** The stations of a work item, left to right. */
 export function pipeline(item: PipelineInput, runs?: Run[] | null): Station[] {
   const parent = item.children_total > 0
   const keys: StationKey[] = [
     ...(hasPlanStage(item, runs) ? (['plan', 'approval'] as const) : []),
-    ...(parent ? (['slices'] as const) : (['implement', 'review', 'ci', 'merge'] as const)),
+    ...(parent ? (['slices'] as const) : (['implement', 'checks', 'review', 'merge'] as const)),
   ]
 
   const at = item.phase === 'done' || item.phase === 'cancelled' ? null : cursor(item, keys)
@@ -138,13 +154,20 @@ export function pipeline(item: PipelineInput, runs?: Run[] | null): Station[] {
       state = 'done'
     }
 
+    // A red check sent the item back: the checks failed and the implement station works again.
+    if (key === 'checks' && item.next_step === 'rework' && item.phase !== 'done' && item.phase !== 'cancelled' && checksFailed(runs)) {
+      state = 'failed'
+    }
+
     const own = (runs ?? []).filter((run) => (stationSteps[key] ?? []).includes(run.step))
     return {
       key,
       state,
       runs: own.length,
       usage: sumUsage(own),
-      rework: key === 'review' ? item.rework_rounds : 0,
+      rework: key === 'implement' ? item.rework_rounds : 0,
+      waitingCi:
+        key === 'merge' && state === 'current' && item.next_step === 'merge' && (item.phase === 'waiting_ci' || item.phase === 'ready'),
       merged: key === 'slices' ? item.children_done : 0,
       total: key === 'slices' ? item.children_total : 0,
     }

@@ -14,8 +14,8 @@ const names: Record<StationKey, MessageKey> = {
   plan: 'pipeline.plan',
   approval: 'pipeline.approval',
   implement: 'pipeline.implement',
+  checks: 'pipeline.checks',
   review: 'pipeline.review',
-  ci: 'pipeline.ci',
   merge: 'pipeline.merge',
   slices: 'pipeline.slices',
 }
@@ -48,7 +48,8 @@ interface Row {
 function notes(station: Station): string[] {
   const result: string[] = []
   if (station.key === 'slices') result.push(t('work.sliceCount', { done: station.merged, total: station.total }))
-  if (station.rework > 0) result.push(t('pipeline.rework', { count: station.rework }))
+  if (station.waitingCi) result.push(t('phase.waitingCi'))
+  if (station.rework > 0)result.push(t('pipeline.rework', { count: station.rework }))
   if (station.runs > 0 && station.usage) {
     result.push(
       t('pipeline.runUsage', {
