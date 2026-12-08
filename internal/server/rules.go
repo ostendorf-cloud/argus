@@ -151,7 +151,7 @@ func subjectCardText(red []precheck.Finding) string {
 	}
 	return "A commit of the pull request has a subject that breaks the Conventional Commits rule:\n" + strings.Join(lines, "\n") +
 		"\n\nNo session can rewrite a pushed commit. Rewrite the history of the branch so every subject follows `type(scope): subject` " +
-		"and push it, then choose \"check again\". Or cancel the work item."
+		"and push it, then choose \"I rewrote the history, check again\". Or cancel the work item."
 }
 
 // commitFindings checks the commits of a pull request against the rules of the owner.

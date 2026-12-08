@@ -353,8 +353,8 @@ type Card struct {
 	WorkItemID     string `json:"work_item_id"`
 	WorkItemTitle  string `json:"work_item_title"`
 	RepositoryName string `json:"repository_name"`
-	// Reason is question, budget, attempts, rework_cap, unavailable, plan_gate or
-	// commit_signature.
+	// Reason is question, budget, attempts, rework_cap, unavailable, plan_gate,
+	// commit_signature or commit_subject.
 	Reason   string `json:"reason"`
 	Question string `json:"question"`
 	// Options are the answers the card offers, empty for a free text card. The answer of a

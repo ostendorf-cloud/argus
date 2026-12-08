@@ -154,6 +154,9 @@ const (
 	// CardSignature means a commit of the pull request fails a check that only the owner can
 	// fix, such as a signing key that is not registered at GitHub.
 	CardSignature CardReason = "commit_signature"
+	// CardSubject means a pushed commit of the pull request has a subject that is no
+	// Conventional Commit. No session can rewrite a pushed commit, so the owner does.
+	CardSubject CardReason = "commit_subject"
 )
 
 // Keys of the options the server puts on its own cards. The web app translates them. An
@@ -162,6 +165,7 @@ const (
 	OptionContinue = "continue"
 	OptionCancel   = "cancel"
 	OptionRecheck  = "recheck"
+	OptionRewrote  = "rewrote"
 )
 
 // CardOption is one answer an owner card offers.
@@ -185,6 +189,8 @@ func FixedOptions(reason CardReason) []CardOption {
 		return []CardOption{cont, cancel}
 	case CardSignature:
 		return []CardOption{{Key: OptionRecheck, Label: "I registered the key, check again"}, cancel}
+	case CardSubject:
+		return []CardOption{{Key: OptionRewrote, Label: "I rewrote the history, check again"}, cancel}
 	}
 	return nil
 }

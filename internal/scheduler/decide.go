@@ -40,6 +40,10 @@ const (
 	// fix, such as a signing key GitHub does not know. Reason says what the owner must do.
 	// The owner is called without a rework round.
 	EventSignatureFailed EventKind = "signature_failed"
+	// EventSubjectFailed: a pushed commit of the pull request at SHA has a subject that is no
+	// Conventional Commit. Reason names the commits. The owner is called without a rework
+	// round, because a session cannot rewrite a pushed commit.
+	EventSubjectFailed EventKind = "subject_failed"
 	// EventReview: the review session returned a verdict for the commit in SHA.
 	EventReview EventKind = "review"
 	// EventActionFailed: a pre-check, merge, mark-ready or CI rerun action failed.
@@ -259,6 +263,15 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 			return Decision{Item: w}, err
 		}
 		return card(w, core.CardSignature, e.Reason), nil
+
+	case EventSubjectFailed:
+		if w.Phase != core.PhaseRunning || w.Next != core.StepPrecheck {
+			return invalid(w, e)
+		}
+		if err := checkHead(w, e); err != nil {
+			return Decision{Item: w}, err
+		}
+		return card(w, core.CardSubject, e.Reason), nil
 
 	case EventOverBudget:
 		if w.Phase != core.PhaseRunning {

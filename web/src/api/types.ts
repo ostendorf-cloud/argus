@@ -285,6 +285,7 @@ export type CardReason =
   | 'unavailable'
   | 'plan_gate'
   | 'commit_signature'
+  | 'commit_subject'
 
 /** One answer a card offers. The key is set on options of the server, empty on options of a session. */
 export interface CardOption {

@@ -59,6 +59,24 @@ func TestFixedCardsOfTheServerCarryOnlyOptionsTheCodeImplements(t *testing.T) {
 	}
 }
 
+func TestSubjectFailureCallsTheOwnerWithItsOwnCard(t *testing.T) {
+	w := item(core.PhaseRunning, core.StepPrecheck)
+	d := mustApply(t, w, Event{Kind: EventSubjectFailed, SHA: head, Reason: "commit abc: no Conventional Commit"})
+	if d.Item.Phase != core.PhaseWaitingOwner || d.Item.CardReason != core.CardSubject || d.Item.ReworkRounds != 0 {
+		t.Fatalf("item = %+v", d.Item)
+	}
+	got := cardAction(t, d)
+	if len(got.Options) != 2 || got.Options[0].Key != "rewrote" || got.Options[0].Label != "I rewrote the history, check again" || got.Options[1].Key != "cancel" {
+		t.Fatalf("options = %+v", got.Options)
+	}
+	again := mustApply(t, d.Item, Event{Kind: EventOwnerAnswered, Reason: got.Options[0].Label})
+	if again.Item.Phase != core.PhaseWaitingCI || again.Item.Next != core.StepPrecheck || again.Item.ReworkRounds != 0 {
+		t.Fatalf("after the answer: %+v", again.Item)
+	}
+	mustReject(t, item(core.PhaseRunning, core.StepReview), Event{Kind: EventSubjectFailed, SHA: head})
+	mustReject(t, w, Event{Kind: EventSubjectFailed, SHA: "other"})
+}
+
 func TestSignatureFailureCallsTheOwnerWithoutAReworkRound(t *testing.T) {
 	w := item(core.PhaseRunning, core.StepPrecheck)
 	d := mustApply(t, w, Event{Kind: EventSignatureFailed, SHA: head, Reason: "commit abc: unknown_key"})
