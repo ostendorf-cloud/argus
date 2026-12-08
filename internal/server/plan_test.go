@@ -82,7 +82,7 @@ func TestIdeaGoesThroughThePlanStepToTheGate(t *testing.T) {
 
 	job := e.job(dev)
 	if job.Step != "plan" || job.Branch != "" || job.HeadSHA != "" || job.BaseBranch != "main" || job.Git.Token != "git-token-read" ||
-		job.Model != "model-plan" || job.MaxChangedLines != 5000 || job.MaxContextTokens != 150000 ||
+		job.Model != "model-plan" || job.Effort != "max" || job.MaxChangedLines != 5000 || job.MaxContextTokens != 150000 ||
 		!strings.Contains(job.Prompt, "The service is slow.") || !strings.Contains(job.Prompt, "Fast things.") {
 		t.Fatalf("plan job = %+v", job)
 	}

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ostendorf-cloud/argus/internal/core"
 )
 
 func env(values map[string]string) func(string) string {
@@ -30,9 +32,13 @@ func TestLoadConfigDefaults(t *testing.T) {
 		t.Fatalf("config = %+v", c)
 	}
 	s := c.server
-	if s.Tick != 15*time.Second || s.Lease != 90*time.Second || s.MaxWallTime != 45*time.Minute || s.CIGrace != 10*time.Minute ||
-		s.ModelImplement != "" || s.ModelReview != "" {
+	if s.Tick != 15*time.Second || s.Lease != 90*time.Second || s.MaxWallTime != 45*time.Minute || s.CIGrace != 10*time.Minute {
 		t.Fatalf("server config = %+v", s)
+	}
+	for step, want := range core.DefaultStepSettings() {
+		if c.stepSeed[step] != want {
+			t.Fatalf("seed of %s = %+v, want the default %+v", step, c.stepSeed[step], want)
+		}
 	}
 }
 
@@ -62,9 +68,25 @@ func TestLoadConfigReadsEverything(t *testing.T) {
 		t.Fatalf("config = %+v", c.github.AppID)
 	}
 	s := c.server
-	if s.Tick != 5*time.Second || s.Lease != 2*time.Minute || s.MaxWallTime != time.Hour || s.CIGrace != 30*time.Second ||
-		s.ModelImplement != "a" || s.ModelReview != "b" {
+	if s.Tick != 5*time.Second || s.Lease != 2*time.Minute || s.MaxWallTime != time.Hour || s.CIGrace != 30*time.Second {
 		t.Fatalf("server config = %+v", s)
+	}
+	seed := c.stepSeed
+	def := core.DefaultStepSettings()
+	if seed[core.StepImplement].Model != "a" || seed[core.StepRework].Model != "a" || seed[core.StepReview].Model != "b" ||
+		seed[core.StepPlan] != def[core.StepPlan] || seed[core.StepImplement].Effort != def[core.StepImplement].Effort {
+		t.Fatalf("seed = %+v", seed)
+	}
+}
+
+func TestLoadConfigRejectsABadSeedModel(t *testing.T) {
+	_, err := loadConfig(env(map[string]string{
+		"ARGUS_GIT_AUTHOR_NAME": "Ada Owner", "ARGUS_GIT_AUTHOR_EMAIL": "ada@example.com",
+		"ARGUS_DATABASE_URL": "postgres://localhost/argus", "ARGUS_PUBLIC_URL": "https://argus.example",
+		"ARGUS_GITHUB_TOKEN": "t", "ARGUS_MODEL_PLAN": "opus --dangerous",
+	}), noFile)
+	if err == nil || !strings.Contains(err.Error(), "ARGUS_MODEL_PLAN") {
+		t.Fatalf("err = %v, want one that names ARGUS_MODEL_PLAN", err)
 	}
 }
 

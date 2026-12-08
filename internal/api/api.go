@@ -12,6 +12,8 @@
 //	GET    /api/v1/me                          -> Me
 //	GET    /api/v1/settings                    -> Settings
 //	PUT    /api/v1/settings                    Settings -> Settings
+//	GET    /api/v1/settings/steps              -> StepSettings
+//	PUT    /api/v1/settings/steps              StepSettings -> StepSettings (400 for an unknown step, a bad model or a bad effort, nothing is stored then)
 //	GET    /api/v1/repositories                -> []Repository
 //	POST   /api/v1/repositories                NewRepository -> Repository
 //	GET    /api/v1/github/repositories         -> GitHubRepositories (?refresh=1 skips the cache of one minute, 502 when GitHub fails)
@@ -113,6 +115,22 @@ type Settings struct {
 	// GitIdentity is the name and email every commit of Argus carries. It comes from the
 	// configuration of the server and is read only here: a PUT ignores it.
 	GitIdentity GitIdentity `json:"git_identity"`
+}
+
+// StepSetting is the model and the reasoning effort of one step that runs a session.
+type StepSetting struct {
+	// Step is plan, implement, rework or review.
+	Step string `json:"step"`
+	// Model is an alias or a model id: 1 to 64 letters, digits, '-', '.', '_', '[' and ']', starting with a letter or digit.
+	Model string `json:"model"`
+	// Effort is low, medium, high, xhigh or max.
+	Effort string `json:"effort"`
+}
+
+// StepSettings lists the settings per step. A GET lists every step in pipeline order. A PUT
+// may list only the steps to change, each at most once.
+type StepSettings struct {
+	Steps []StepSetting `json:"steps"`
 }
 
 // GitIdentity is the author and committer of the commits Argus makes, and the name in
@@ -309,7 +327,11 @@ type Run struct {
 	DeviceID   string `json:"device_id"`
 	DeviceName string `json:"device_name"`
 	SessionID  string `json:"session_id"`
-	Model      string `json:"model"`
+	// Model and Effort are what the server asked the session for. ModelUsed is the model id
+	// the session stream reported, empty before the first message.
+	Model     string `json:"model"`
+	Effort    string `json:"effort"`
+	ModelUsed string `json:"model_used"`
 	// Status is running, succeeded, failed, lost, over_budget or cancelled.
 	Status        string     `json:"status"`
 	StartedAt     time.Time  `json:"started_at"`
@@ -541,8 +563,11 @@ type Job struct {
 	MaxChangedLines int `json:"max_changed_lines"`
 	// Prompt is the complete brief.
 	Prompt string `json:"prompt"`
-	// Model is passed to the session. Empty means the default of the CLI.
+	// Model is passed to --model and Effort to --effort. The server always sets both. A runner
+	// leaves a flag out when its field is empty. A runner older than the effort field ignores
+	// it and the session uses the default effort of the model.
 	Model            string `json:"model"`
+	Effort           string `json:"effort"`
 	MaxContextTokens int64  `json:"max_context_tokens"`
 	MaxWallSeconds   int    `json:"max_wall_seconds"`
 	// LeaseSeconds is the lease a heartbeat renews. The runner sends a heartbeat at least
@@ -563,6 +588,8 @@ type HeartbeatRequest struct {
 	SessionID     string `json:"session_id"`
 	Usage         Usage  `json:"usage"`
 	ContextTokens int64  `json:"context_tokens"`
+	// Model is the model id of the last message of the main thread, empty before the first.
+	Model string `json:"model,omitempty"`
 	// RateLimits holds the limit windows the session saw. SeenAt is ignored.
 	RateLimits []RateLimit `json:"rate_limits,omitempty"`
 }
@@ -593,6 +620,8 @@ type FinishRequest struct {
 	SessionID     string `json:"session_id"`
 	Usage         Usage  `json:"usage"`
 	ContextTokens int64  `json:"context_tokens"`
+	// Model is the model id of the last message of the main thread, empty when none came.
+	Model string `json:"model,omitempty"`
 	// HeadSHA is the pushed head commit of Branch for implement and rework, and the reviewed
 	// commit for review.
 	HeadSHA string    `json:"head_sha"`

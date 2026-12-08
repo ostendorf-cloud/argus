@@ -21,6 +21,7 @@ import {
   formatUSD,
   totalTokens,
 } from '../lib/format'
+import { runModelLabel } from '../lib/model'
 import { usePolling } from '../lib/poll'
 import { stepLabel } from '../lib/status'
 import { reportError } from '../state'
@@ -147,7 +148,7 @@ const contextRuns = computed<BarItem[]>(() =>
     values: [run.context_tokens],
     flagged: run.context_tokens > CONTEXT_LIMIT,
     note: [
-      run.model || t('usage.defaultModel'),
+      runModelLabel(run),
       run.context_tokens > CONTEXT_LIMIT ? t('usage.overLine', { limit: formatInt(CONTEXT_LIMIT) }) : '',
     ]
       .filter((part) => part !== '')

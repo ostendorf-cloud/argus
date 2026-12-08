@@ -46,6 +46,10 @@ type Spec struct {
 	Prompt string
 	// Model is passed to --model. Empty leaves the flag out.
 	Model string
+	// Effort is passed to --effort (low, medium, high, xhigh or max). Empty leaves the flag
+	// out. The variable CLAUDE_CODE_EFFORT_LEVEL would override the flag, so the runner does
+	// not pass it on to a session.
+	Effort string
 	// SettingsJSON is passed to --settings. Empty leaves the flag out. Nothing is written
 	// into WorkDir: a headless session in a folder nobody trusted ignores the allow rules
 	// of project settings.
@@ -88,8 +92,10 @@ type Result struct {
 	RateLimits []RateLimit
 	// ContextTokens is the context size of the last assistant message of the main thread.
 	ContextTokens int64
-	WallTime      time.Duration
-	Stop          StopReason
+	// Model is the model id of the last main thread message, empty when none came.
+	Model    string
+	WallTime time.Duration
+	Stop     StopReason
 	// ExitCode is -1 when the process was killed by a signal or did not start.
 	ExitCode int
 	// Stderr is the tail of the standard error output, for diagnosis.
@@ -223,6 +229,9 @@ func Run(ctx context.Context, spec Spec, onEvent func(Event)) (Result, error) {
 				return
 			}
 			res.ContextTokens = ev.Usage.ContextTokens()
+			if ev.Model != "" {
+				res.Model = ev.Model
+			}
 			if spec.MaxContextTokens > 0 && res.ContextTokens > spec.MaxContextTokens {
 				terminate(StopOverTokenBudget)
 			}
@@ -354,6 +363,9 @@ func buildArgs(s Spec) []string {
 	}
 	if s.Model != "" {
 		args = append(args, "--model", s.Model)
+	}
+	if s.Effort != "" {
+		args = append(args, "--effort", s.Effort)
 	}
 	args = append(args,
 		"--setting-sources", "project",

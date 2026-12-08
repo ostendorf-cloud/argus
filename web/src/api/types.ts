@@ -28,6 +28,19 @@ export interface Settings {
   git_identity: GitIdentity
 }
 
+/** The model and the reasoning effort of one step that runs a session. */
+export interface StepSetting {
+  /** plan, implement, rework or review. */
+  step: string
+  model: string
+  /** low, medium, high, xhigh or max. */
+  effort: string
+}
+
+export interface StepSettings {
+  steps: StepSetting[]
+}
+
 /** The author and committer of the commits Argus makes, and the name in their sign-off. */
 export interface GitIdentity {
   name: string
@@ -253,7 +266,11 @@ export interface Run {
   device_id: string
   device_name: string
   session_id: string
+  /** What the server asked for. Empty for a run from before the step settings. */
   model: string
+  effort: string
+  /** The model id the session stream reported. Empty before the first message. */
+  model_used: string
   /** running, succeeded, failed, lost, over_budget or cancelled. */
   status: string
   started_at: string

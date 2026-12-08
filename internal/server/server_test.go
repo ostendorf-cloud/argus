@@ -33,7 +33,7 @@ func TestHappyPathFromWorkItemToMerged(t *testing.T) {
 	wantBranch := "argus/" + item.ID
 	if job.Step != "implement" || job.Branch != wantBranch || job.BaseBranch != "main" || job.HeadSHA != "" ||
 		job.Repository != "acme/app" || job.CloneURL != "https://github.com/acme/app.git" || job.Git.Token != "git-token-write" ||
-		job.Model != "model-implement" || job.MaxContextTokens != 150000 || job.MaxWallSeconds != 2700 || job.LeaseSeconds != 90 ||
+		job.Model != "model-implement" || job.Effort != "low" || job.MaxContextTokens != 150000 || job.MaxWallSeconds != 2700 || job.LeaseSeconds != 90 ||
 		!strings.Contains(job.Prompt, "Named sum") || !strings.Contains(job.Prompt, "Make Add return a named sum.") {
 		t.Fatalf("implement job = %+v", job)
 	}
@@ -42,7 +42,7 @@ func TestHappyPathFromWorkItemToMerged(t *testing.T) {
 
 	var beat api.HeartbeatResponse
 	if status := e.runner(dev, "/runner/v1/runs/"+job.RunID+"/heartbeat", api.HeartbeatRequest{SessionID: "sess-live",
-		Usage: api.Usage{InputTokens: 10}, ContextTokens: 5000}, &beat); status != http.StatusOK || beat.Cancel {
+		Usage: api.Usage{InputTokens: 10}, ContextTokens: 5000, Model: "claude-real-1"}, &beat); status != http.StatusOK || beat.Cancel {
 		t.Fatalf("heartbeat = %d, %+v", status, beat)
 	}
 	var token api.GitToken
@@ -50,7 +50,7 @@ func TestHappyPathFromWorkItemToMerged(t *testing.T) {
 		t.Fatalf("token = %d, %+v", status, token)
 	}
 	if d := e.detail(item.ID); len(d.Runs) != 1 || d.Runs[0].SessionID != "sess-live" || d.Runs[0].ContextTokens != 5000 ||
-		d.Runs[0].Usage.InputTokens != 10 || d.Runs[0].Model != "model-implement" || d.Runs[0].DeviceName != "mac" {
+		d.Runs[0].Usage.InputTokens != 10 || d.Runs[0].Model != "model-implement" || d.Runs[0].Effort != "low" || d.Runs[0].ModelUsed != "claude-real-1" || d.Runs[0].DeviceName != "mac" {
 		t.Fatalf("running run = %+v", d.Runs)
 	}
 

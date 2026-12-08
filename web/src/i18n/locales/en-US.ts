@@ -86,6 +86,19 @@ export default {
   'settings.identityName': 'Name',
   'settings.identityEmail': 'Email',
   'settings.identityMissing': 'Not configured',
+  'pipeline.title': 'Pipeline',
+  'pipeline.text':
+    'The model and the reasoning effort each step runs with. A change applies to the next step that starts. A step that is running keeps its values.',
+  'pipeline.model': 'Model',
+  'pipeline.effort': 'Effort',
+  'pipeline.invalidModel':
+    'A model is 1 to 64 letters, digits and the characters - . _ [ ]. It starts with a letter or digit.',
+  'pipeline.footnote':
+    'Use an alias such as opus or sonnet, or a full model id. The CLI does not check the name up front, so a typo fails the first request of the step. A runner older than this setting ignores the effort.',
+  'pipeline.help.plan': 'Reads the idea and the concept and proposes slices. It decides what gets built, so a stronger model pays off.',
+  'pipeline.help.implement': 'Writes the code and the tests. The largest part of the cost.',
+  'pipeline.help.rework': 'Fixes the findings of a review. It can use the same values as implement.',
+  'pipeline.help.review': 'Reads the diff and gives the verdict. A second pair of eyes is worth a strong model.',
   'settings.notifications': 'Notifications',
   'settings.notificationsText':
     'A push notification tells you when a card opens. It is set per browser, so switch it on on every device that should ring.',
@@ -517,7 +530,7 @@ export default {
   'usage.contextSeries': 'Context',
   'usage.contextChart': 'Bars: context size of the recent runs with the line at {limit} tokens',
   'usage.overLine': 'over the line of {limit}',
-  'usage.defaultModel': 'default model',
+  'usage.defaultModel': 'model not recorded',
   'usage.unknownModel': 'unknown',
   'usage.deletedItem': '{title} (deleted)',
   'usage.tokensCompact': '{tokens} tokens',

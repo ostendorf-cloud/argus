@@ -34,6 +34,8 @@ function run(step: string, tokens = 100, cost = 0.5, kind: 'reported' | 'estimat
     device_name: 'd',
     session_id: 's',
     model: '',
+    effort: '',
+    model_used: '',
     status: 'succeeded',
     started_at: new Date(Date.UTC(2026, 11, 1, 0, clock)).toISOString(),
     finished_at: null,
