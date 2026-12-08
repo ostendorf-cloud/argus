@@ -55,7 +55,7 @@ jobs:
 
   plan:
     # Decides once whether this tag becomes the latest release.
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read # list the releases
@@ -100,7 +100,7 @@ jobs:
 
   release:
     needs: [checks, plan]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     permissions:
       contents: write # create the draft release and upload its assets
@@ -116,6 +116,14 @@ jobs:
           if [[ ! "$TAG" =~ $semver ]]; then
             echo "::error::$TAG is not a semantic version tag such as v1.2.3 or v1.2.3-rc.1"
             exit 1
+          fi
+      - name: Install missing build tools
+        # A no-op on GitHub's runners. Lean self-hosted images lack a C compiler for cgo.
+        run: |
+          set -eu
+          if ! command -v gcc >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends build-essential
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -155,7 +163,7 @@ jobs:
 
   images:
     needs: release
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -204,7 +212,7 @@ jobs:
   chart:
     # After the images, so a chart in the registry never names images that do not exist.
     needs: images
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -234,7 +242,7 @@ jobs:
     # Moves the image tag `latest` to this version. Only when plan found the highest stable
     # version. Otherwise the steps are skipped and `latest` stays where it is.
     needs: [chart, plan]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       packages: write # push the tag latest
@@ -260,7 +268,7 @@ jobs:
   publish:
     # Last: the release becomes visible when everything it names exists.
     needs: [latest, plan]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: write # publish the draft release
