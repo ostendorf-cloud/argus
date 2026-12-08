@@ -4,7 +4,40 @@
 export interface Me {
   subject: string
   name: string
-  email: string
+  /** How the user signed in: "oidc" or "owner". */
+  kind: string
+  /**
+   * The state of the workspace of the user. With "reauth" GitHub rejects the stored token, and
+   * the user stores a new one in the profile.
+   */
+  account_state: 'active' | 'reauth' | 'suspended'
+  /** False while the profile lacks the author name, the email or the token. */
+  setup_complete: boolean
+}
+
+/** What GitHub reported when the token was stored. The token itself never leaves the server. */
+export interface GitHubToken {
+  /** "classic" or "fine_grained". */
+  kind: string
+  /** The GitHub account the token acts for. */
+  login: string
+  /** The scopes of a classic token. A fine-grained token has none. */
+  scopes: string[]
+  repositories: number
+  repositories_truncated: boolean
+  verified_at: string
+}
+
+export interface Profile {
+  git_name: string
+  git_email: string
+  /** Null while no token is stored. */
+  token: GitHubToken | null
+}
+
+export interface ProfileUpdate {
+  git_name: string
+  git_email: string
 }
 
 /** What the app needs before anyone is logged in. GET /api/v1/config, without a session. */
@@ -37,8 +70,6 @@ export interface Settings {
   owner_locale?: string
   /** False while the owner never chose a language. owner_locale then holds the server default. */
   owner_locale_set?: boolean
-  /** Read only: it comes from the configuration of the server, and a PUT ignores it. */
-  git_identity: GitIdentity
 }
 
 /** The model and the reasoning effort of one step that runs a session. */
@@ -52,12 +83,6 @@ export interface StepSetting {
 
 export interface StepSettings {
   steps: StepSetting[]
-}
-
-/** The author and committer of the commits Argus makes, and the name in their sign-off. */
-export interface GitIdentity {
-  name: string
-  email: string
 }
 
 export interface Repository {

@@ -2,7 +2,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, type Router } from 'vue-router'
 import App from './App.vue'
-import type { Card, Concept, Repository } from './api/types'
+import type { Card, Concept, Profile, Repository } from './api/types'
 import { DEFAULT_LOCALE, LOCALE_KEY, setDefaultLocale, setLocale } from './i18n'
 import type { Recognition } from './lib/dictation'
 import { INSTALL_SCRIPT_URL } from './lib/project'
@@ -37,15 +37,28 @@ let requests: Recorded[] = []
 let globalPause = false
 let ownerLocale = 'en-US'
 let ownerLocaleSet = true
-let identity = { name: 'Ada Lovelace', email: 'ada@example.org' }
+const storedToken = {
+  kind: 'classic',
+  login: 'octocat',
+  scopes: ['repo', 'read:org'],
+  repositories: 12,
+  repositories_truncated: false,
+  verified_at: '2026-12-07T09:00:00Z',
+}
+let profile: Profile = { git_name: 'Ada Lovelace', git_email: 'ada@example.org', token: storedToken }
+// The state of the account as GET /me reports it.
+let account: { account_state: string } = { account_state: 'active' }
 let concepts: Record<string, Concept> = {}
+
+const setupComplete = (): boolean => profile.git_name !== '' && profile.git_email !== '' && profile.token !== null
 
 /** A server that knows every endpoint the shell and the plain views call. */
 function server(): void {
   globalPause = false
   ownerLocale = 'en-US'
   ownerLocaleSet = true
-  identity = { name: 'Ada Lovelace', email: 'ada@example.org' }
+  profile = { git_name: 'Ada Lovelace', git_email: 'ada@example.org', token: storedToken }
+  account = { account_state: 'active' }
   concepts = {
     r1: { text: conceptText, updated_at: '2026-12-05T10:00:00Z' },
     r2: { text: '', updated_at: null },
@@ -66,7 +79,7 @@ function server(): void {
       case 'GET /api/v1/cards':
         return { body: [card('c1'), card('c2')] }
       case 'GET /api/v1/settings':
-        return { body: { global_pause: globalPause, git_identity: identity, owner_locale: ownerLocale, owner_locale_set: ownerLocaleSet } }
+        return { body: { global_pause: globalPause, owner_locale: ownerLocale, owner_locale_set: ownerLocaleSet } }
       case 'PUT /api/v1/settings/owner-locale':
         // Like the server: with only_if_unset a stored language stands.
         if (!(request.body as { only_if_unset?: boolean }).only_if_unset || !ownerLocaleSet) {
@@ -87,9 +100,28 @@ function server(): void {
         }
       case 'PUT /api/v1/settings':
         globalPause = (request.body as { global_pause: boolean }).global_pause
-        return { body: { global_pause: globalPause, git_identity: identity } }
+        return { body: { global_pause: globalPause } }
       case 'GET /api/v1/me':
-        return { body: { subject: 's', name: 'Ada Lovelace', email: 'ada@example.org' } }
+        return { body: { subject: 's', name: 'Ada Lovelace', kind: 'oidc', ...account, setup_complete: setupComplete() } }
+      case 'GET /api/v1/profile':
+        return { body: profile }
+      case 'PUT /api/v1/profile': {
+        const update = request.body as { git_name: string; git_email: string }
+        profile = { ...profile, git_name: update.git_name, git_email: update.git_email }
+        return { body: profile }
+      }
+      case 'PUT /api/v1/profile/token': {
+        // Like the server: GitHub decides, and a rejected token is not stored.
+        if ((request.body as { token: string }).token === 'ghp_bad') {
+          return { status: 422, body: { error: 'GitHub does not accept this token.' } }
+        }
+        profile = { ...profile, token: { ...storedToken, login: 'ada-new' } }
+        account = { account_state: 'active' }
+        return { body: profile }
+      }
+      case 'DELETE /api/v1/profile/token':
+        profile = { ...profile, token: null }
+        return { body: profile }
       case 'GET /api/v1/repositories':
         return { body: repositories }
       case 'GET /api/v1/work-items':
@@ -538,11 +570,11 @@ describe('drawer on a narrow screen', () => {
 })
 
 describe('account menu', () => {
-  it('shows name, email and initials of the owner', async () => {
+  it('shows the user, the way of the login and initials', async () => {
     const app = await start('/en-US/work')
     const trigger = app.find('.account-trigger')
     expect(trigger.text()).toContain('Ada Lovelace')
-    expect(trigger.text()).toContain('ada@example.org')
+    expect(trigger.text()).toContain('Single sign-on')
     expect(trigger.find('.avatar').text()).toBe('AL')
     expect(trigger.attributes('aria-expanded')).toBe('false')
     expect(app.find('#account-panel').exists()).toBe(false)
@@ -605,6 +637,184 @@ describe('account menu', () => {
   })
 })
 
+describe('setup flow', () => {
+  it('shows nothing of it when the profile is complete', async () => {
+    const app = await start('/en-US/work')
+    expect(app.find('[data-test="setup-flow"]').exists()).toBe(false)
+    expect(app.find('[data-test="token-banner"]').exists()).toBe(false)
+  })
+
+  it('asks for the identity first, then for the token, and then gives way to the views', async () => {
+    profile = { git_name: '', git_email: '', token: null }
+    const app = await start('/en-US/work')
+    expect(app.find('[data-test="setup-flow"]').exists()).toBe(true)
+    expect(app.find('[data-test="setup-step"]').text()).toBe('Step 1 of 2')
+    expect(app.find('[data-test="identity-form"]').exists()).toBe(true)
+    expect(app.find('[data-test="token-form"]').exists()).toBe(false)
+    // The view of the route is not shown while the setup is open.
+    expect(app.find('[data-test="setup-flow"]').exists()).toBe(true)
+    expect(path()).toBe('/en-US/work')
+
+    // An incomplete form is not sent.
+    await app.find('[data-test="identity-form"]').trigger('submit')
+    expect(requests.some((request) => request.method === 'PUT')).toBe(false)
+    expect(app.find('[data-test="identity-problem"]').text()).toBe('Enter a name and an email address.')
+
+    await app.find('[data-test="identity-name-input"]').setValue('  Ada Lovelace ')
+    await app.find('[data-test="identity-email-input"]').setValue('ada@example.org')
+    await app.find('[data-test="identity-form"]').trigger('submit')
+    await flushPromises()
+    expect(requests.find((request) => request.method === 'PUT')?.body).toEqual({
+      git_name: 'Ada Lovelace',
+      git_email: 'ada@example.org',
+    })
+    expect(app.find('[data-test="setup-step"]').text()).toBe('Step 2 of 2')
+    // The help names the permissions.
+    const help = app.find('[data-test="token-help"]').text()
+    expect(help).toContain('Contents: read and write')
+    expect(help).toContain('Pull requests: read and write')
+    expect(help).toContain('Checks or commit statuses: read')
+    expect(help).toContain('repositories it should reach')
+
+    // GitHub refuses the token: the flow stays, the text says why.
+    const field = app.find('[data-test="token-input"]')
+    expect(field.attributes('type')).toBe('password')
+    await field.setValue('ghp_bad')
+    await app.find('[data-test="token-form"]').trigger('submit')
+    await flushPromises()
+    expect(app.find('[data-test="token-problem"]').text()).toBe('GitHub does not accept this token.')
+    expect(app.find('[data-test="setup-flow"]').exists()).toBe(true)
+
+    await field.setValue('ghp_good')
+    await app.find('[data-test="token-form"]').trigger('submit')
+    await flushPromises()
+    expect(app.find('[data-test="setup-flow"]').exists()).toBe(false)
+    // The token was sent once to the token route and nowhere else.
+    const sent = requests.filter((request) => JSON.stringify(request.body ?? '').includes('ghp_good'))
+    expect(sent.map((request) => `${request.method} ${request.url}`)).toEqual(['PUT /api/v1/profile/token'])
+  })
+
+  it('starts at the token when the identity is done, and keeps devices and the profile open', async () => {
+    profile = { git_name: 'Ada Lovelace', git_email: 'ada@example.org', token: null }
+    const app = await start('/en-US/inbox')
+    expect(app.find('[data-test="setup-step"]').text()).toBe('Step 2 of 2')
+    // Devices can be enrolled before the setup is done.
+    expect(app.find('[data-test="setup-devices"]').attributes('href')).toBe('/en-US/devices')
+    await go('/en-US/devices')
+    expect(app.find('[data-test="setup-flow"]').exists()).toBe(false)
+    await go('/en-US/profile')
+    expect(app.find('[data-test="setup-flow"]').exists()).toBe(false)
+    expect(app.find('[data-test="token-none"]').exists()).toBe(true)
+  })
+
+  it('is in German', async () => {
+    profile = { git_name: '', git_email: '', token: null }
+    const app = await start('/de-DE/inbox')
+    expect(app.find('[data-test="setup-step"]').text()).toBe('Schritt 1 von 2')
+    expect(app.text()).toContain('Konto einrichten')
+  })
+})
+
+describe('profile', () => {
+  it('shows what GitHub reported about the token and never the token', async () => {
+    const app = await start('/en-US/profile')
+    expect(app.find('h1').text()).toBe('Profile')
+    expect((app.find('[data-test="identity-name-input"]').element as HTMLInputElement).value).toBe('Ada Lovelace')
+    expect((app.find('[data-test="identity-email-input"]').element as HTMLInputElement).value).toBe('ada@example.org')
+    expect(app.find('[data-test="token-login"]').text()).toBe('octocat')
+    expect(app.find('[data-test="token-kind"]').text()).toBe('Classic token')
+    expect(app.find('[data-test="token-scopes"]').text()).toBe('repo, read:org')
+    expect(app.find('[data-test="token-reach"]').text()).toBe('12 repositories')
+    expect((app.find('[data-test="token-input"]').element as HTMLInputElement).value).toBe('')
+    expect(app.find('[data-test="account-name"]').text()).toBe('Ada Lovelace')
+  })
+
+  it('shows a fine-grained token without scopes', async () => {
+    profile = { ...profile, token: { ...storedToken, kind: 'fine_grained', scopes: [], repositories: 1, repositories_truncated: true } }
+    const app = await start('/en-US/profile')
+    expect(app.find('[data-test="token-kind"]').text()).toBe('Fine-grained token')
+    expect(app.find('[data-test="token-scopes"]').exists()).toBe(false)
+    expect(app.find('[data-test="token-reach"]').text()).toBe('at least 1 repository')
+  })
+
+  it('saves the identity and replaces the token', async () => {
+    const app = await start('/en-US/profile')
+    await app.find('[data-test="identity-name-input"]').setValue('Ada King')
+    await app.find('[data-test="identity-form"]').trigger('submit')
+    await flushPromises()
+    expect(profile.git_name).toBe('Ada King')
+    expect(app.find('[data-test="identity-saved"]').exists()).toBe(true)
+
+    await app.find('[data-test="token-input"]').setValue('ghp_other')
+    await app.find('[data-test="token-form"]').trigger('submit')
+    await flushPromises()
+    expect(app.find('[data-test="token-login"]').text()).toBe('ada-new')
+    expect((app.find('[data-test="token-input"]').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('removes the token after a confirmation, and the setup comes back', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const app = await start('/en-US/profile')
+    await app.find('[data-test="token-remove"]').trigger('click')
+    await flushPromises()
+    expect(profile.token).not.toBeNull()
+    await app.find('[data-test="token-remove"]').trigger('click')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(profile.token).toBeNull()
+    expect(app.find('[data-test="token-none"]').exists()).toBe(true)
+    await go('/en-US/inbox')
+    expect(app.find('[data-test="setup-flow"]').exists()).toBe(true)
+  })
+
+  it('is reached from the account menu', async () => {
+    const app = await start('/en-US/work')
+    await app.find('.account-trigger').trigger('click')
+    await flushPromises()
+    expect(app.find('[data-test="account-profile"]').attributes('href')).toBe('/en-US/profile')
+  })
+})
+
+describe('notice for a token that GitHub rejects', () => {
+  it('shows one notice at the top with a link to the profile, on every page', async () => {
+    account = { account_state: 'reauth' }
+    const app = await start('/en-US/work')
+    const banner = app.find('[data-test="token-banner"]')
+    expect(banner.attributes('role')).toBe('alert')
+    expect(banner.text()).toContain('GitHub does not accept your token.')
+    expect(app.findAll('[data-test="token-banner"]')).toHaveLength(1)
+    expect(app.find('[data-test="token-banner-link"]').attributes('href')).toBe('/en-US/profile')
+    await go('/en-US/devices')
+    expect(app.find('[data-test="token-banner"]').exists()).toBe(true)
+  })
+
+  it('goes away when a working token is stored', async () => {
+    account = { account_state: 'reauth' }
+    const app = await start('/en-US/profile')
+    expect(app.find('[data-test="token-banner"]').exists()).toBe(true)
+    expect(app.find('[data-test="token-rejected"]').exists()).toBe(true)
+    await app.find('[data-test="token-input"]').setValue('ghp_new')
+    await app.find('[data-test="token-form"]').trigger('submit')
+    await flushPromises()
+    expect(app.find('[data-test="token-banner"]').exists()).toBe(false)
+    expect(app.find('[data-test="token-rejected"]').exists()).toBe(false)
+  })
+
+  it('is in German', async () => {
+    account = { account_state: 'reauth' }
+    const app = await start('/de-DE/work')
+    expect(app.find('[data-test="token-banner"]').text()).toContain('GitHub akzeptiert dein Token nicht.')
+  })
+
+  it('does not double up with the setup flow when the token is missing', async () => {
+    account = { account_state: 'reauth' }
+    profile = { ...profile, token: null }
+    const app = await start('/en-US/work')
+    expect(app.find('[data-test="setup-flow"]').exists()).toBe(true)
+    expect(app.find('[data-test="token-banner"]').exists()).toBe(false)
+  })
+})
+
 describe('settings and the global pause', () => {
   it('reaches the settings from the sidebar entry', async () => {
     const app = await start('/en-US/work')
@@ -649,36 +859,14 @@ describe('settings and the global pause', () => {
     expect(errors).toHaveLength(0)
   })
 
-  it('shows the commit identity of the server, read only', async () => {
-    const app = await start('/en-US/settings')
-    const section = app.find('[data-test="settings-identity"]')
-    expect(section.find('h2').text()).toBe('Commit identity')
-    expect(section.find('[data-test="identity-name"]').text()).toBe('Ada Lovelace')
-    expect(section.find('[data-test="identity-email"]').text()).toBe('ada@example.org')
-    expect(section.text()).toContain('ARGUS_GIT_AUTHOR_NAME')
-    expect(section.text()).toContain('ARGUS_GIT_AUTHOR_EMAIL')
-    expect(section.text()).toContain('sign-off')
-    expect(section.find('input, button, textarea, select').exists()).toBe(false)
-  })
-
-  it('shows the commit identity in German and keeps it when the pause changes', async () => {
+  it('sends only the switch, and the settings page holds no identity and no environment variable', async () => {
     const app = await start('/de-DE/settings')
-    const section = app.find('[data-test="settings-identity"]')
-    expect(section.find('h2').text()).toBe('Commit-Identität')
-    expect(section.text()).toContain('Sign-off')
+    expect(app.find('[data-test="settings-identity"]').exists()).toBe(false)
+    expect(app.text()).not.toContain('ARGUS_GIT_AUTHOR')
 
     await app.find('[data-test="global-pause"]').setValue(true)
     await flushPromises()
-    // Only the switch is sent. The identity is not the app's to change.
     expect(requests.find((request) => request.method === 'PUT')?.body).toEqual({ global_pause: true })
-    expect(app.find('[data-test="identity-name"]').text()).toBe('Ada Lovelace')
-  })
-
-  it('says so when the server has no commit identity', async () => {
-    identity = { name: '', email: '' }
-    const app = await start('/en-US/settings')
-    expect(app.find('[data-test="identity-name"]').text()).toBe('Not configured')
-    expect(app.find('[data-test="identity-email"]').text()).toBe('Not configured')
   })
 
   it('shows the banner when the server says the pause is on', async () => {

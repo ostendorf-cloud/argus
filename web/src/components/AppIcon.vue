@@ -38,6 +38,7 @@ const shapes = {
     ],
   },
   menu: { paths: ['M4 6h16', 'M4 12h16', 'M4 18h16'] },
+  user: { paths: ['M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M4 20a8 8 0 0 1 16 0'] },
   close: { paths: ['M6 6l12 12', 'M18 6L6 18'] },
   sidebar: { paths: [box, 'M9 4v16'] },
   chevrons: { paths: ['M8 9l4-4 4 4', 'M8 15l4 4 4-4'] },

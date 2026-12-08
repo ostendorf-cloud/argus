@@ -45,22 +45,6 @@ async function onPause(event: Event): Promise<void> {
       <p class="muted small">{{ t('settings.pauseNarrower') }}</p>
     </section>
 
-    <!-- Read only: the server takes it from its configuration. -->
-    <section class="card stack" aria-labelledby="settings-identity" data-test="settings-identity">
-      <h2 id="settings-identity">{{ t('settings.identityTitle') }}</h2>
-      <dl class="facts">
-        <div>
-          <dt>{{ t('settings.identityName') }}</dt>
-          <dd data-test="identity-name">{{ settings?.git_identity?.name || t('settings.identityMissing') }}</dd>
-        </div>
-        <div>
-          <dt>{{ t('settings.identityEmail') }}</dt>
-          <dd data-test="identity-email">{{ settings?.git_identity?.email || t('settings.identityMissing') }}</dd>
-        </div>
-      </dl>
-      <p class="muted">{{ t('settings.identityText') }}</p>
-    </section>
-
     <StepSettingsCard />
 
     <section class="card stack" aria-labelledby="settings-push">

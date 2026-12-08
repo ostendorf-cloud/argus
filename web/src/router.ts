@@ -15,6 +15,7 @@ import DecisionsView from './views/DecisionsView.vue'
 import DevicesView from './views/DevicesView.vue'
 import InboxView from './views/InboxView.vue'
 import LoginView from './views/LoginView.vue'
+import ProfileView from './views/ProfileView.vue'
 import RepositoriesView from './views/RepositoriesView.vue'
 import SettingsView from './views/SettingsView.vue'
 import WorkItemView from './views/WorkItemView.vue'
@@ -72,6 +73,7 @@ const pages: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.adr' },
   },
   { path: 'settings', name: 'settings', component: SettingsView, meta: { titleKey: 'nav.settings' } },
+  { path: 'profile', name: 'profile', component: ProfileView, meta: { titleKey: 'nav.profile' } },
   // An unknown page of a known language.
   { path: ':pathMatch(.*)*', redirect: (to) => `/${String(to.params.locale)}/inbox` },
 ]

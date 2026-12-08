@@ -94,12 +94,6 @@ export default {
       'Solange die Pause an ist, startet in keinem Repository ein neuer Schritt. Karten kannst du weiter beantworten und Aufgaben weiter anlegen. Ein Hinweis oben auf jeder Seite zeigt, dass die Pause an ist.',
     'settings.pauseNarrower':
       'Wenn du weniger anhalten willst: Pausiere ein einzelnes Repository unter Repositorys oder eine einzelne Aufgabe auf ihrer Seite.',
-    'settings.identityTitle': 'Commit-Identität',
-    'settings.identityText':
-      'Sie wird auf dem Server mit ARGUS_GIT_AUTHOR_NAME und ARGUS_GIT_AUTHOR_EMAIL festgelegt. Jeder Commit von Argus trägt sie als Autor und Committer, mit einem Sign-off.',
-    'settings.identityName': 'Name',
-    'settings.identityEmail': 'E-Mail',
-    'settings.identityMissing': 'Nicht festgelegt',
     'pipeline.title': 'Pipeline',
     'pipeline.text':
       'Modell und Denkaufwand, mit denen jeder Schritt läuft. Eine Änderung gilt für den nächsten Schritt, der startet. Ein laufender Schritt behält seine Werte.',
@@ -918,4 +912,79 @@ export default {
     'settings.ownerLanguageText':
         'Sitzungen schreiben die Zusammenfassung eines Plans, ihre Fragen und die Funde des Reviews in dieser Sprache. Alles, was ins Repository oder zu GitHub geht, bleibt Englisch. Die Sprache folgt dem Schalter oben.',
     'settings.ownerLanguageSaving': 'Speichert ...',
+
+    // Das Profil, das GitHub-Token und die Einrichtung nach dem Login
+    'nav.profile': 'Profil',
+    'account.profile': 'Profil',
+    'count.repositories': '{count} Repository | {count} Repositories',
+    'setup.title': 'Konto einrichten',
+    'setup.text':
+      'Argus arbeitet in deinem Namen auf GitHub. Bevor du Repositories und Arbeit anlegen kannst, braucht es zwei Dinge: von wem die Commits stammen und ein GitHub-Token.',
+    'setup.step': 'Schritt {step} von {total}',
+    'setup.identityTitle': 'Von wem sind die Commits?',
+    'setup.identityText':
+      'Jeder Commit von Argus trägt diesen Namen und diese E-Mail als Autor und Committer, mit einem Sign-off. Nimm die E-Mail deines GitHub-Kontos, damit GitHub die Signaturen prüfen kann.',
+    'setup.tokenTitle': 'Dein GitHub-Token',
+    'setup.next': 'Weiter',
+    'setup.finish': 'Prüfen und abschließen',
+    'setup.back': 'Zurück zu Name und E-Mail',
+    'setup.devicesText': 'Geräte kannst du jederzeit anmelden, auch bevor die Einrichtung fertig ist.',
+    'profile.description': 'Von wem die Commits stammen und mit welchem GitHub-Token Argus arbeitet.',
+    'profile.accountTitle': 'Konto',
+    'profile.accountName': 'Angemeldet als',
+    'profile.accountWay': 'Anmeldung',
+    'profile.wayOidc': 'Single Sign-on',
+    'profile.wayOwner': 'Owner-Token',
+    'profile.identityTitle': 'Commit-Identität',
+    'profile.identityText':
+      'Jeder Commit von Argus trägt sie als Autor und Committer, mit einem Sign-off. Sie gilt ab dem nächsten Commit. Bestehende Commits bleiben, wie sie sind.',
+    'profile.saved': 'Gespeichert.',
+    'profile.tokenTitle': 'GitHub-Token',
+    'identity.name': 'Name',
+    'identity.email': 'E-Mail',
+    'identity.emailHint': 'Eine E-Mail-Adresse, die in deinem GitHub-Konto bestätigt ist.',
+    'identity.invalid': 'Gib einen Namen und eine E-Mail-Adresse ein.',
+    'token.label': 'Personal Access Token',
+    'token.hint':
+      'Argus fragt GitHub nach dem Token, bevor es ihn speichert. Er wird verschlüsselt gespeichert und nie wieder angezeigt.',
+    'token.empty': 'Füge ein Token ein.',
+    'token.checking': 'Prüft ...',
+    'token.save': 'Prüfen und speichern',
+    'token.replace': 'Prüfen und ersetzen',
+    'token.remove': 'Token entfernen',
+    'token.removeConfirm':
+      'Token entfernen? Bis du ein neues speicherst, läuft für dich nichts auf GitHub, und die Arbeit wartet.',
+    'token.saved': 'Das Token ist gespeichert.',
+    'token.none': 'Es ist kein Token gespeichert.',
+    'token.storedText':
+      'Das Token ist verschlüsselt gespeichert. Argus zeigt, was GitHub gemeldet hat, nie das Token.',
+    'token.account': 'GitHub-Konto',
+    'token.kind': 'Art',
+    'token.kindClassic': 'Klassisches Token',
+    'token.kindFine': 'Fine-grained Token',
+    'token.scopes': 'Scopes',
+    'token.noScopes': 'Keine',
+    'token.reach': 'Erreicht',
+    'token.reachMore': 'mindestens {count}',
+    'token.checked': 'Geprüft',
+    'token.brokenTitle': 'GitHub akzeptiert dein Token nicht.',
+    'token.brokenText':
+      'Es kann abgelaufen oder widerrufen sein. Bis du ein neues speicherst, läuft für dich nichts.',
+    'token.brokenAction': 'Profil öffnen',
+    'token.helpIntro': 'Das Token braucht diese Rechte auf den Repositories, die du nutzen willst:',
+    'token.helpContents': 'Contents: lesen und schreiben',
+    'token.helpPulls': 'Pull requests: lesen und schreiben',
+    'token.helpChecks': 'Checks oder Commit-Status: lesen',
+    'token.helpFine':
+      'Ein Fine-grained Token braucht zusätzlich die Repositories, die es erreichen soll. Du wählst sie beim Anlegen.',
+    'token.helpClassic': 'Ein klassisches Token braucht den Scope repo.',
+    'token.helpPrivacy':
+      'Ein Runner bekommt das ganze Token für das Repository, an dem er arbeitet, denn GitHub kann es nicht einschränken. Nimm ein Token, das nur du kontrollierst.',
+    'srv.err.setupIncomplete':
+      'Schließe zuerst die Einrichtung ab: Das Profil braucht deinen Namen, deine E-Mail und ein GitHub-Token.',
+    'srv.err.tokenRejected':
+      'GitHub akzeptiert dieses Token nicht. Prüfe, ob es stimmt, nicht abgelaufen und nicht widerrufen ist.',
+    'srv.err.tokenInvalid': 'Das sieht nicht wie ein GitHub-Token aus.',
+    'srv.err.githubUnreachable': 'GitHub hat nicht geantwortet. Versuche es gleich noch einmal.',
+    'srv.err.identityInvalid': 'Der Name oder die E-Mail ist nicht gültig: {reason}',
 } satisfies MessageSchema
