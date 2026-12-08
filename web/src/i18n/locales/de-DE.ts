@@ -683,6 +683,7 @@ export default {
 
     // Anmeldung
     'login.loading': 'Die Anmeldewege werden geladen.',
+    'login.github': 'Mit GitHub anmelden',
     'login.submit': 'Anmelden',
     'login.or': 'oder',
     'login.token': 'Zugangstoken',
@@ -987,4 +988,37 @@ export default {
     'srv.err.tokenInvalid': 'Das sieht nicht wie ein GitHub-Token aus.',
     'srv.err.githubUnreachable': 'GitHub hat nicht geantwortet. Versuche es gleich noch einmal.',
     'srv.err.identityInvalid': 'Der Name oder die E-Mail ist nicht gültig: {reason}',
+    'srv.err.identityFixed': 'Der Name stammt aus deinem GitHub-Konto und lässt sich hier nicht ändern.',
+    'srv.err.emailNotVerified': 'Diese Adresse ist keine bestätigte Adresse deines GitHub-Kontos.',
+    'srv.err.tokenFromLogin':
+      'Das Token eines GitHub-Nutzers stammt aus der Anmeldung. Melde dich neu an, um es zu erneuern.',
+    'srv.err.notGitHubUser': 'Nur wer sich mit GitHub angemeldet hat, kann eine Adresse wählen.',
+    'srv.err.signInAgain': 'GitHub akzeptiert deine Anmeldung nicht mehr. Melde dich neu an.',
+
+    // Mit GitHub anmelden
+    'setup.githubTitle': 'Commit-Identität prüfen',
+    'setup.githubText':
+      'Du hast dich mit GitHub angemeldet, und Argus arbeitet mit dieser Anmeldung auf GitHub. Es gibt kein Token zu speichern. Name und E-Mail der Commits stammen aus deinem GitHub-Konto. Prüfe die E-Mail unten.',
+    'setup.githubConfirm': 'Bestätigen und weiter',
+    'profile.descriptionGitHub':
+      'Von wem die Commits stammen. Name und E-Mail kommen aus deinem GitHub-Konto, und Argus arbeitet mit dem Token deiner Anmeldung.',
+    'profile.wayGitHub': 'Mit GitHub angemeldet',
+    'profile.githubId': 'GitHub-ID',
+    'profile.identityGitHubText':
+      'Der Name ist der Name deines GitHub-Kontos oder sein Login. Wähle die bestätigte E-Mail-Adresse, die die Commits tragen. Sie gilt ab dem nächsten Commit.',
+    'profile.tokenTitleGitHub': 'GitHub-Zugriff',
+    'identity.githubName': 'Name aus deinem GitHub-Konto',
+    'identity.pickEmail': 'E-Mail für die Commits',
+    'identity.pickEmailHint':
+      'Es erscheinen nur bestätigte Adressen deines GitHub-Kontos. Die private Adresse von GitHub hält deine echte Adresse aus den Commits heraus.',
+    'identity.noreply': '{email} (private Adresse von GitHub)',
+    'identity.primary': '{email} (Hauptadresse)',
+    'token.kindOAuth': 'Anmelde-Token',
+    'token.scopesGranted': 'Erteilte Scopes',
+    'token.signInAgain': 'Neu anmelden',
+    'token.brokenGitHubTitle': 'GitHub akzeptiert deine Anmeldung nicht mehr.',
+    'token.brokenGitHubText':
+      'Die Anmeldung kann abgelaufen oder widerrufen sein. Bis du dich neu anmeldest, läuft für dich nichts.',
+    'token.storedGitHubText':
+      'Das Anmelde-Token ist verschlüsselt gespeichert, und Argus erneuert es vor dem Ablauf. Argus zeigt, was GitHub gemeldet hat, nie das Token.',
 } satisfies MessageSchema

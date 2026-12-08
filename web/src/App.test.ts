@@ -5,11 +5,18 @@ import App from './App.vue'
 import type { Card, Concept, Profile, Repository } from './api/types'
 import { DEFAULT_LOCALE, LOCALE_KEY, setDefaultLocale, setLocale } from './i18n'
 import type { Recognition } from './lib/dictation'
+import { navigate } from './lib/navigate'
 import { INSTALL_SCRIPT_URL } from './lib/project'
 import { theme, THEME_KEY } from './lib/theme'
 import { createAppRouter } from './router'
 import { errors, resetSession } from './state'
 import { stubFetch, type Recorded } from './test/fetch'
+
+// A full page navigation cannot run in the test DOM. The test sees where it would go.
+vi.mock('./lib/navigate', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./lib/navigate')>()),
+  navigate: vi.fn(),
+}))
 
 const card = (id: string): Card => ({
   id,
@@ -50,10 +57,29 @@ let profile: Profile = { git_name: 'Ada Lovelace', git_email: 'ada@example.org',
 let account: { account_state: string } = { account_state: 'active' }
 let concepts: Record<string, Concept> = {}
 
-const setupComplete = (): boolean => profile.git_name !== '' && profile.git_email !== '' && profile.token !== null
+// The way the user signed in: oidc (the default of these tests) or github.
+let way: 'oidc' | 'github' = 'oidc'
+let emailsFail = false
+const githubEmails = [
+  { email: '70595012+ada@users.noreply.github.com', primary: false, noreply: true },
+  { email: 'ada@example.org', primary: true, noreply: false },
+]
+const githubToken = {
+  kind: 'oauth',
+  login: 'ada-gh',
+  scopes: ['repo', 'user:email', 'write:ssh_signing_key'],
+  repositories: 0,
+  repositories_truncated: false,
+  verified_at: '2026-12-07T09:00:00Z',
+}
+
+const setupComplete = (): boolean =>
+  profile.git_name !== '' && profile.git_email !== '' && profile.token !== null && (way !== 'github' || profile.confirmed === true)
 
 /** A server that knows every endpoint the shell and the plain views call. */
 function server(): void {
+  way = 'oidc'
+  emailsFail = false
   globalPause = false
   ownerLocale = 'en-US'
   ownerLocaleSet = true
@@ -102,11 +128,23 @@ function server(): void {
         globalPause = (request.body as { global_pause: boolean }).global_pause
         return { body: { global_pause: globalPause } }
       case 'GET /api/v1/me':
-        return { body: { subject: 's', name: 'Ada Lovelace', kind: 'oidc', ...account, setup_complete: setupComplete() } }
+        return { body: { subject: way === 'github' ? '70595012' : 's', name: 'Ada Lovelace', kind: way, ...account, setup_complete: setupComplete() } }
       case 'GET /api/v1/profile':
         return { body: profile }
+      case 'GET /api/v1/profile/emails':
+        if (way !== 'github') return { status: 409, body: { error: 'only a user who signed in with GitHub has addresses to pick' } }
+        if (emailsFail) return { status: 502, body: { error: 'GitHub did not answer, try again' } }
+        return { body: { emails: githubEmails } }
       case 'PUT /api/v1/profile': {
         const update = request.body as { git_name: string; git_email: string }
+        if (way === 'github') {
+          // Like the server: the name stays, the email must be in the list of the account.
+          if (!githubEmails.some((entry) => entry.email === update.git_email)) {
+            return { status: 400, body: { error: 'that address is not a verified address of the GitHub account' } }
+          }
+          profile = { ...profile, git_email: update.git_email, confirmed: true }
+          return { body: profile }
+        }
         profile = { ...profile, git_name: update.git_name, git_email: update.git_email }
         return { body: profile }
       }
@@ -131,7 +169,7 @@ function server(): void {
       case 'POST /api/v1/enrolment-tokens':
         return { body: { token: 'tok123', expires_at: '2026-12-07T13:00:00Z', command: 'argus-runner enrol --token tok123' } }
       case 'GET /auth/config':
-        return { body: { oidc: false, token: true } }
+        return { body: way === 'github' ? { github: true, oidc: false, token: false } : { oidc: false, token: true } }
       case 'POST /auth/logout':
         return { status: 204 }
       default:
@@ -1117,5 +1155,129 @@ describe('dictation', () => {
     vi.stubGlobal('webkitSpeechRecognition', FakeRecognition)
     const app = await start('/en-US/inbox')
     expect(app.findAll('article [data-test="dictate"]')).toHaveLength(2)
+  })
+})
+
+/** The server of a user who signed in with GitHub: identity from the account, token from the login. */
+function githubUser(confirmed: boolean): void {
+  way = 'github'
+  profile = { git_name: 'Ada Lovelace', git_email: githubEmails[0]!.email, confirmed, token: githubToken }
+}
+
+describe('sign in with GitHub', () => {
+  it('shows the one way on the login page and goes to the server', async () => {
+    way = 'github'
+    const app = await start('/en-US/login')
+    const button = app.find('[data-test="login-github"]')
+    expect(button.text()).toBe('Sign in with GitHub')
+    expect(app.find('#login-token').exists()).toBe(false)
+    expect(app.text()).not.toContain('The server offers no way to log in')
+    await button.trigger('click')
+    expect(navigate).toHaveBeenCalledWith('/auth/github/login')
+  })
+
+  it('is in German on the login page', async () => {
+    way = 'github'
+    const app = await start('/de-DE/login')
+    expect(app.find('[data-test="login-github"]').text()).toBe('Mit GitHub anmelden')
+  })
+
+  it('asks for nothing but the confirmation of the email at the first sign in', async () => {
+    githubUser(false)
+    const app = await start('/en-US/work')
+    expect(app.find('[data-test="setup-github"]').exists()).toBe(true)
+    // No step counter, no free text, no token field.
+    expect(app.find('[data-test="setup-step"]').exists()).toBe(false)
+    expect(app.find('[data-test="identity-name-input"]').exists()).toBe(false)
+    expect(app.find('[data-test="identity-email-input"]').exists()).toBe(false)
+    expect(app.find('[data-test="token-form"]').exists()).toBe(false)
+    expect(app.find('[data-test="github-identity-name"]').text()).toBe('Ada Lovelace')
+    const options = app.findAll('[data-test="github-email-option"]')
+    expect(options).toHaveLength(2)
+    // The chosen email is the one from the account, shown with its kind.
+    expect((options[0]!.element as HTMLInputElement).checked).toBe(true)
+    expect(app.find('[data-test="setup-github"]').text()).toContain('private address of GitHub')
+
+    await app.find('[data-test="github-identity-form"]').trigger('submit')
+    await flushPromises()
+    // The name is not sent: it stays the one of the account.
+    expect(requests.find((request) => request.method === 'PUT')?.body).toEqual({
+      git_name: '',
+      git_email: githubEmails[0]!.email,
+    })
+    expect(app.find('[data-test="setup-flow"]').exists()).toBe(false)
+  })
+
+  it('does not show the setup again for a confirmed user', async () => {
+    githubUser(true)
+    const app = await start('/en-US/work')
+    expect(app.find('[data-test="setup-flow"]').exists()).toBe(false)
+  })
+
+  it('shows the account, the id, the email picker and the granted scopes in the profile', async () => {
+    githubUser(true)
+    const app = await start('/en-US/profile')
+    expect(app.find('[data-test="account-way"]').text()).toBe('Sign in with GitHub')
+    expect(app.find('[data-test="account-login"]').text()).toBe('ada-gh')
+    expect(app.find('[data-test="account-id"]').text()).toBe('70595012')
+    expect(app.find('[data-test="identity-name-input"]').exists()).toBe(false)
+    const options = app.findAll('[data-test="github-email-option"]')
+    expect(options.map((option) => (option.element as HTMLInputElement).value)).toEqual(githubEmails.map((entry) => entry.email))
+    expect(app.find('[data-test="token-kind"]').text()).toBe('Login token')
+    expect(app.find('[data-test="token-scopes"]').text()).toBe('repo, user:email, write:ssh_signing_key')
+    // No token to paste, replace or remove, and no reach: the login brought the token.
+    expect(app.find('[data-test="token-input"]').exists()).toBe(false)
+    expect(app.find('[data-test="token-remove"]').exists()).toBe(false)
+    expect(app.find('[data-test="token-reach"]').exists()).toBe(false)
+    expect(app.find('[data-test="sign-in-again"]').exists()).toBe(false)
+  })
+
+  it('saves another verified address and nothing else', async () => {
+    githubUser(true)
+    const app = await start('/en-US/profile')
+    await app.findAll('[data-test="github-email-option"]')[1]!.setValue(true)
+    await app.find('[data-test="github-identity-form"]').trigger('submit')
+    await flushPromises()
+    expect(profile.git_email).toBe('ada@example.org')
+    expect(requests.find((request) => request.method === 'PUT')?.body).toEqual({ git_name: '', git_email: 'ada@example.org' })
+    expect(app.find('[data-test="identity-saved"]').exists()).toBe(true)
+  })
+
+  it('says why the addresses are missing when GitHub does not answer', async () => {
+    githubUser(true)
+    emailsFail = true
+    const app = await start('/en-US/profile')
+    expect(app.find('[data-test="identity-problem"]').text()).toBe('GitHub did not answer, try again')
+    expect(app.findAll('[data-test="github-email-option"]')).toHaveLength(0)
+    expect(app.find('[data-test="identity-save"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('tells the user to sign in again when GitHub rejects the login, in the notice and in the profile', async () => {
+    githubUser(true)
+    account = { account_state: 'reauth' }
+    const app = await start('/en-US/work')
+    const banner = app.find('[data-test="token-banner"]')
+    expect(banner.text()).toContain('GitHub does not accept your login any more.')
+    expect(app.find('[data-test="token-banner-link"]').exists()).toBe(false)
+    await app.find('[data-test="token-banner-signin"]').trigger('click')
+    expect(navigate).toHaveBeenLastCalledWith('/auth/github/login?next=%2F')
+
+    await go('/en-US/profile')
+    expect(app.find('[data-test="token-rejected"]').text()).toContain('sign in again')
+    await app.find('[data-test="sign-in-again"]').trigger('click')
+    expect(navigate).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows the way in the account menu, in German too', async () => {
+    githubUser(true)
+    const app = await start('/de-DE/work')
+    expect(app.find('.account-trigger').text()).toContain('Mit GitHub angemeldet')
+  })
+
+  it('leaves the other ways as they were', async () => {
+    const app = await start('/en-US/profile')
+    expect(app.find('[data-test="identity-name-input"]').exists()).toBe(true)
+    expect(app.find('[data-test="github-identity-form"]').exists()).toBe(false)
+    expect(app.find('[data-test="token-form"]').exists()).toBe(true)
   })
 })

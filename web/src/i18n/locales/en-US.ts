@@ -680,6 +680,7 @@ export default {
 
   // Login
   'login.loading': 'Loading the login options.',
+  'login.github': 'Sign in with GitHub',
   'login.submit': 'Log in',
   'login.or': 'or',
   'login.token': 'Access token',
@@ -984,4 +985,36 @@ export default {
   'srv.err.tokenInvalid': 'That does not look like a GitHub token.',
   'srv.err.githubUnreachable': 'GitHub did not answer. Try again in a moment.',
   'srv.err.identityInvalid': 'The name or the email is not valid: {reason}',
+  'srv.err.identityFixed': 'The name comes from your GitHub account and cannot be changed here.',
+  'srv.err.emailNotVerified': 'That address is not a verified address of your GitHub account.',
+  'srv.err.tokenFromLogin': 'The token of a GitHub user comes from the login. Sign in again to renew it.',
+  'srv.err.notGitHubUser': 'Only a user who signed in with GitHub has addresses to pick.',
+  'srv.err.signInAgain': 'GitHub does not accept your login any more. Sign in again.',
+
+  // Sign in with GitHub
+  'setup.githubTitle': 'Check your commit identity',
+  'setup.githubText':
+    'You signed in with GitHub, and Argus works on GitHub with that login. There is no token to store. Name and email of the commits come from your GitHub account. Check the email below.',
+  'setup.githubConfirm': 'Confirm and continue',
+  'profile.descriptionGitHub':
+    'Who the commits are from. Name and email come from your GitHub account, and Argus works with the token of your login.',
+  'profile.wayGitHub': 'Sign in with GitHub',
+  'profile.githubId': 'GitHub id',
+  'profile.identityGitHubText':
+    'The name is the name of your GitHub account, or its login. Pick the verified email address the commits carry. It is used for the next commit.',
+  'profile.tokenTitleGitHub': 'GitHub access',
+  'identity.githubName': 'Name from your GitHub account',
+  'identity.pickEmail': 'Email for the commits',
+  'identity.pickEmailHint':
+    'Only verified addresses of your GitHub account are listed. The private address of GitHub keeps your real address out of the commits.',
+  'identity.noreply': '{email} (private address of GitHub)',
+  'identity.primary': '{email} (primary address)',
+  'token.kindOAuth': 'Login token',
+  'token.scopesGranted': 'Granted scopes',
+  'token.signInAgain': 'Sign in again',
+  'token.brokenGitHubTitle': 'GitHub does not accept your login any more.',
+  'token.brokenGitHubText':
+    'The login may have expired or been revoked. Nothing runs for you until you sign in again.',
+  'token.storedGitHubText':
+    'The login token is stored encrypted and renewed by Argus before it expires. Argus shows what GitHub reported, never the token.',
 }
