@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
@@ -26,9 +28,13 @@ const (
 	verdictRework  = "rework"
 )
 
+// defaultMaxChangedLines is the size limit of a slice when the session names none. It is
+// the default limit of a work item.
+const defaultMaxChangedLines = 5000
+
 const agentUsage = `usage:
   argus ask "<question>"
-  argus report --summary "<text>" [--verdict approve|rework] [--finding "<text>"]...`
+  argus report --summary "<text>" [--verdict approve|rework] [--finding "<text>"]... [--plan <file>]`
 
 // usageError is a wrong call. The usage text follows its message.
 type usageError string
@@ -74,6 +80,8 @@ func agentCLI(args []string, stdout io.Writer) error {
 			res.Findings = append(res.Findings, v)
 			return nil
 		})
+		var planFile string
+		fs.StringVar(&planFile, "plan", "", "the file with the plan of a plan step")
 		if err := fs.Parse(args[1:]); err != nil {
 			return usageError(err.Error())
 		}
@@ -86,6 +94,13 @@ func agentCLI(args []string, stdout io.Writer) error {
 		if res.Verdict != "" && !validVerdict(res.Verdict) {
 			return usageError(fmt.Sprintf("verdict %q is not approve or rework", res.Verdict))
 		}
+		if planFile != "" {
+			p, err := readPlanFile(planFile)
+			if err != nil {
+				return err
+			}
+			res.Plan = &p
+		}
 		b, err := json.Marshal(res)
 		if err != nil {
 			return err
@@ -97,6 +112,40 @@ func agentCLI(args []string, stdout io.Writer) error {
 		return nil
 	}
 	return usageError(fmt.Sprintf("unknown command %q", args[0]))
+}
+
+// readPlanFile reads and checks the plan file of a plan step. A plan that breaks a rule is an
+// error, so the session fixes the file in the same run.
+func readPlanFile(name string) (api.Plan, error) {
+	var p api.Plan
+	f, err := os.Open(name)
+	if err != nil {
+		return p, fmt.Errorf("read the plan: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, api.MaxPlanBytes+1))
+	if err != nil {
+		return p, fmt.Errorf("read the plan: %w", err)
+	}
+	if len(b) > api.MaxPlanBytes {
+		return p, fmt.Errorf("the plan file is larger than %d bytes", api.MaxPlanBytes)
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		return api.Plan{}, fmt.Errorf("the plan file is not a valid plan: %w", err)
+	}
+	if dec.More() {
+		return api.Plan{}, errors.New("the plan file holds more than one JSON value")
+	}
+	maxLines := defaultMaxChangedLines
+	if v, err := strconv.Atoi(os.Getenv("ARGUS_MAX_CHANGED_LINES")); err == nil && v > 0 {
+		maxLines = v
+	}
+	if err := p.Validate(maxLines); err != nil {
+		return api.Plan{}, fmt.Errorf("the plan is invalid: %w", err)
+	}
+	return p, nil
 }
 
 func validVerdict(v string) bool { return v == verdictApprove || v == verdictRework }

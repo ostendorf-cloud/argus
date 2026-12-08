@@ -231,8 +231,14 @@ func (r *Runner) prepare(ctx context.Context, job api.Job) (string, error) {
 	if _, err := r.git(ctx, inCache, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+job.BaseBranch); err != nil {
 		return "", fmt.Errorf("base branch %q does not exist on the remote", job.BaseBranch)
 	}
+	// A review looks at the commit of the job. A plan reads the default branch. Both stay
+	// detached, so nothing can be committed to a branch.
+	detached := job.Step == stepReview || job.Step == stepPlan
 	start := job.HeadSHA
-	if job.Step != stepReview {
+	switch {
+	case job.Step == stepPlan:
+		start = "refs/remotes/origin/" + job.BaseBranch
+	case job.Step != stepReview:
 		start = "refs/remotes/origin/" + job.Branch
 		if _, err := r.git(ctx, inCache, "show-ref", "--verify", "--quiet", start); err != nil {
 			start = "refs/remotes/origin/" + job.BaseBranch
@@ -263,7 +269,7 @@ func (r *Runner) prepare(ctx context.Context, job api.Job) (string, error) {
 		return "", err
 	}
 	checkout := []string{"checkout", "--quiet", "--detach", startSHA}
-	if job.Step != stepReview {
+	if !detached {
 		checkout = []string{"checkout", "--quiet", "--no-track", "-B", job.Branch, startSHA}
 	}
 	if _, err := r.git(ctx, clone, checkout...); err != nil {
