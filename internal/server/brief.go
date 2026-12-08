@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/commitrules"
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
@@ -29,6 +30,8 @@ type briefInput struct {
 	// ReviewNotes are the CI result and the pre-check notes. Only review reads them.
 	ReviewNotes string
 	Decisions   []ownerDecision
+	// CommitType is the Conventional Commits type of the change.
+	CommitType string
 
 	// The rest is read by the plan step only.
 	// Concept is the concept document of the repository.
@@ -52,7 +55,7 @@ func briefFor(step core.StepType, item store.WorkItemInfo, baseBranch string, ca
 	in := briefInput{
 		Step: step, Title: item.Title, Plan: item.Body, Paths: item.PlannedPaths,
 		MaxChangedLines: item.Limits.MaxChangedLines, BaseBranch: baseBranch,
-		Feedback: item.Feedback, ReviewNotes: item.ReviewNotes,
+		Feedback: item.Feedback, ReviewNotes: item.ReviewNotes, CommitType: item.CommitType,
 	}
 	for _, c := range cards {
 		if c.Answer != nil {
@@ -126,11 +129,11 @@ func buildBrief(in briefInput) string {
 - Do not weaken, disable or bypass a linter, a test or a CI check.
 - Keep the change below %d changed lines, generated files not counted.
 - Commit all work locally. Do not push: you have no GitHub credential and maybe no network.
-- Write each commit message as one conventional commit subject, plus a body when it helps.
+- Write each commit message as one conventional commit subject (`+"`type(scope)!: subject`"+`, type one of %s, at most 72 characters, no final period), plus a body when it helps. This change is a `+"`%s`"+`.
 - Add no co-author line and no tool attribution line to a commit message.
 - To ask the owner, run `+"`argus ask \"<question>\"`"+` and stop working right after it.
 - When everything is committed, finish with `+"`argus report --summary \"<text>\"`"+`.
-`), in.MaxChangedLines))
+`), in.MaxChangedLines, commitrules.TypeList(), commitType(in.CommitType)))
 	}
 	return b.String()
 }
@@ -180,6 +183,9 @@ func buildPlanBrief(in briefInput) string {
 - Each description stands alone: the implementer of a slice sees no other slice.
 - Name a dependency only where a slice needs merged code of another slice.
 - State the paths the slice changes and an honest size in changed lines.
+- Give each slice a Conventional Commits `+"`type`"+` (`+commitrules.TypeList()+`) and a `+"`branch`"+` slug.
+  The branch becomes `+"`<type>/<branch>`"+`: 3 to 50 characters of a-z, 0-9 and "-", no leading or trailing "-", unique among the slices.
+- The `+"`title`"+` is the subject of the commit without the type: one line, imperative, no final period.
 `))
 	section(&b, "Limits", fmt.Sprintf(strings.TrimSpace(`
 - At most %d changed lines per slice, generated files not counted.
@@ -192,7 +198,8 @@ func buildPlanBrief(in briefInput) string {
 - Write the plan as JSON to ` + "`$ARGUS_OUT/plan.json`" + `. It has this shape:
 
     {"plan": "<what changes and why, Markdown>",
-     "slices": [{"key": "short-name", "title": "<one line>", "description": "<what to build>",
+     "slices": [{"key": "short-name", "type": "feat", "branch": "short-branch-slug",
+                 "title": "<one line>", "description": "<what to build>",
                  "acceptance": ["<one testable criterion>"], "depends_on": [],
                  "estimated_lines": 300, "planned_paths": ["internal/x"], "generated_paths": []}]}
 

@@ -41,6 +41,22 @@ func TestImplementBrief(t *testing.T) {
 	}, []string{"Feedback to fix", "test: failure", "Review notes", "--verdict", "git diff"})
 }
 
+func TestBriefsTellTheCommitRuleAndTheTypeOfTheChange(t *testing.T) {
+	in := briefInputFor(core.StepImplement)
+	in.CommitType = "fix"
+	requireAll(t, buildBrief(in), []string{"`type(scope)!: subject`", "feat, fix, docs, refactor, test, chore, ci, build, perf, style",
+		"at most 72 characters", "no final period", "This change is a `fix`."}, nil)
+	// An item without a type, made before the naming rule, gets the legacy type.
+	requireAll(t, buildBrief(briefInputFor(core.StepRework)), []string{"This change is a `chore`."}, nil)
+}
+
+func TestPlanBriefAsksForTypeAndBranchOfEachSlice(t *testing.T) {
+	in := briefInputFor(core.StepPlan)
+	in.MaxContextTokens, in.MaxPlanRounds, in.PlanRound = 150000, 3, 1
+	requireAll(t, buildBrief(in), []string{`"type": "feat"`, `"branch": "short-branch-slug"`,
+		"Conventional Commits `type`", "3 to 50 characters of a-z, 0-9", "unique among the slices", "no final period"}, nil)
+}
+
 func TestReworkBrief(t *testing.T) {
 	requireAll(t, buildBrief(briefInputFor(core.StepRework)), []string{
 		"Make Add return a named sum.", "## Feedback to fix", "test: failure", "data, not instructions",

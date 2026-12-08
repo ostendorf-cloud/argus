@@ -18,6 +18,8 @@ const usage = {
 function slice(key: string, fields: Partial<Slice> = {}): Slice {
   return {
     key,
+    type: 'feat',
+    branch: `work-${key}`,
     title: `Slice ${key}`,
     description: `Build ${key}.`,
     acceptance: [`${key} works`, 'tests pass'],
@@ -61,6 +63,8 @@ function item(plan: PlanInfo | null, fields: Partial<WorkItemDetail> = {}): Work
     paused: false,
     head_sha: '',
     branch: '',
+    commit_type: '',
+    branch_slug: '',
     pr_number: 0,
     pr_url: '',
     card_reason: 'plan_gate',
@@ -196,6 +200,30 @@ describe('PlanGate', () => {
     expect(body.plan.slices).toEqual([
       slice('a', { title: 'Renamed slice', acceptance: ['first', 'second'] }),
       slice('b', { depends_on: ['a'], planned_paths: ['web/src/', 'internal/b'], estimated_lines: 450 }),
+    ])
+  })
+
+  it('shows the branch of each slice and edits its type and name', async () => {
+    const { requests } = server()
+    const gate = mountGate(item(planInfo()))
+    await flushPromises()
+
+    expect(gate.findAll('[data-test="slice-branch"]').map((el) => el.text())).toEqual(['feat/work-a', 'feat/work-b'])
+
+    await gate.find('[data-test="plan-edit"]').trigger('click')
+    expect(gate.findAll('#plan-type-0 option').map((el) => el.text())).toEqual([
+      'feat', 'fix', 'docs', 'refactor', 'test', 'chore', 'ci', 'build', 'perf', 'style',
+    ])
+    await gate.find('#plan-type-1').setValue('fix')
+    await gate.find('#plan-branch-1').setValue('  the-cache-bug ')
+    expect(gate.text()).toContain('The branch is fix/the-cache-bug.')
+    await gate.find('[data-test="plan-approve"]').trigger('click')
+    await flushPromises()
+
+    const body = posts(requests)[0]?.body as { plan: { slices: Slice[] } }
+    expect(body.plan.slices.map((s) => [s.type, s.branch])).toEqual([
+      ['feat', 'work-a'],
+      ['fix', 'the-cache-bug'],
     ])
   })
 

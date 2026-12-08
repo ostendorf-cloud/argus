@@ -137,15 +137,75 @@ func TestRemoveRepository(t *testing.T) {
 	}
 }
 
+func TestClaimBranch(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	repo, _, first := fixture(t, s)
+	other, err := s.CreateRepository(ctx, "ostendorf-cloud/other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.CreateWorkItem(ctx, core.WorkItem{RepositoryID: repo, Title: "second", Phase: core.PhaseReady, Next: core.StepImplement})
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := s.CreateWorkItem(ctx, core.WorkItem{RepositoryID: other, Title: "third", Phase: core.PhaseReady, Next: core.StepImplement})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if used, err := s.BranchInUse(ctx, repo, "feat/same-name"); err != nil || used {
+		t.Fatalf("free branch: used = %v, err = %v", used, err)
+	}
+	if ok, err := s.ClaimBranch(ctx, first.ID, "feat/same-name"); err != nil || !ok {
+		t.Fatalf("first claim = %v, %v", ok, err)
+	}
+	if used, err := s.BranchInUse(ctx, repo, "feat/same-name"); err != nil || !used {
+		t.Fatalf("claimed branch: used = %v, err = %v", used, err)
+	}
+	// Another open item of the repository cannot take the name. One of another repository can.
+	if ok, err := s.ClaimBranch(ctx, second.ID, "feat/same-name"); err != nil || ok {
+		t.Fatalf("second claim of the name = %v, %v", ok, err)
+	}
+	if ok, err := s.ClaimBranch(ctx, third.ID, "feat/same-name"); err != nil || !ok {
+		t.Fatalf("claim in another repository = %v, %v", ok, err)
+	}
+	// An item that has a branch keeps it.
+	if ok, err := s.ClaimBranch(ctx, first.ID, "feat/other-name"); err != nil || ok {
+		t.Fatalf("claim over a branch = %v, %v", ok, err)
+	}
+	// A cancelled item frees the name.
+	if _, err := s.Decide(ctx, first.ID, scheduler.Event{Kind: scheduler.EventCancelled}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.ClaimBranch(ctx, second.ID, "feat/same-name"); err != nil || !ok {
+		t.Fatalf("claim after the cancel = %v, %v", ok, err)
+	}
+
+	if err := s.MarkBranchCreated(ctx, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	info, err := s.GetWorkItemInfo(ctx, second.ID)
+	if err != nil || !info.BranchCreated || info.Branch != "feat/same-name" {
+		t.Fatalf("item = %+v, %v", info, err)
+	}
+	if err := s.MarkBranchCreated(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+}
+
 func TestWorkItemInfoPlanFieldsAndUsage(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 	repo, device, first := fixture(t, s)
 
 	item, err := s.CreatePlannedWorkItem(ctx, core.WorkItem{RepositoryID: repo, Title: "planned",
-		PlannedPaths: []string{"internal/server"}}, "# Plan", []string{"web/dist"})
+		PlannedPaths: []string{"internal/server"}}, "# Plan", []string{"web/dist"}, Naming{CommitType: "fix", BranchSlug: "the-fix"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if item.CommitType != "fix" || item.BranchSlug != "the-fix" || item.BranchCreated {
+		t.Fatalf("naming of the new item = %+v", item)
 	}
 	if item.Body != "# Plan" || len(item.GeneratedPaths) != 1 || item.RepositoryName != "ostendorf-cloud/argus" ||
 		item.Phase != core.PhaseReady || item.Next != core.StepImplement || item.Limits != core.DefaultLimits() ||

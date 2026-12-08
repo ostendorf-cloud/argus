@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ostendorf-cloud/argus/internal/commitrules"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
@@ -19,11 +20,31 @@ const (
 	// maxCleanupAttempts is how often the loop tries to clean up at GitHub. Then the cleanup
 	// counts as failed and the owner sees why in the timeline.
 	maxCleanupAttempts = 5
-	// branchPrefix starts the name of every branch Argus creates.
-	branchPrefix = "argus/"
-	// cancelComment is what the pull request of a cancelled item gets.
-	cancelComment = "Cancelled in Argus."
+	// legacyBranchPrefix started the name of every branch before the naming rule. The cleanup
+	// still deletes such a branch of an item that recorded its creation.
+	legacyBranchPrefix = "argus/"
 )
+
+// branchRefusal says why the branch of a cleanup must not be deleted, or returns "". Only a
+// branch that a push of Argus created for the item qualifies, under the exact name stored
+// for it. The default branch and the names that conventionally hold shared history never do.
+func branchRefusal(job store.CleanupJob) string {
+	switch {
+	case !job.BranchCreated:
+		return "no push of the work item created it"
+	case commitrules.Protected(job.Branch, job.DefaultBranch):
+		return "it is the default branch or a protected name"
+	case commitrules.CheckBranch(job.Branch) != nil && job.Branch != legacyBranchPrefix+job.ID:
+		return "it is not a branch name the work item gets"
+	}
+	return ""
+}
+
+// ownsBranch reports whether the cleanup has anything to do at GitHub: the item has a branch
+// that a push of its own created.
+func ownsBranch(job store.CleanupJob) bool {
+	return job.Branch != "" && job.BranchCreated
+}
 
 // cleanup finishes what a cancel leaves open, and deletes the work items the owner asked to
 // delete. It runs also during a pause: the owner asked for it, and it starts no work.
@@ -82,7 +103,7 @@ func (s *Server) cleanupItem(ctx context.Context, job store.CleanupJob) {
 	if err == nil {
 		// Without a branch nothing was touched and there is nothing to look at again.
 		finish := s.store.FinishCleanup
-		if job.Branch == "" {
+		if !ownsBranch(job) {
 			finish = s.store.FinishVerify
 		}
 		if err := finish(ctx, job.ID); err != nil {
@@ -118,10 +139,16 @@ func (s *Server) cleanupItem(ctx context.Context, job store.CleanupJob) {
 // delete. A runner whose run was marked lost may still hold a token and push late. When the
 // branch is back it is deleted once more and the timeline says so. That is the last look.
 func (s *Server) verifyCleanup(ctx context.Context, job store.CleanupJob) {
+	if !ownsBranch(job) {
+		if err := s.store.FinishVerify(ctx, job.ID); err != nil {
+			s.log.Error("tick: finish verify", "work_item", job.ID, "error", err)
+		}
+		return
+	}
 	exists, err := s.gh.BranchExists(ctx, job.RepositoryName, job.Branch)
 	if err == nil && exists {
-		if job.Branch != branchPrefix+job.ID || job.Branch == job.DefaultBranch {
-			err = fmt.Errorf("the stored branch %q is not the branch of the work item", job.Branch)
+		if why := branchRefusal(job); why != "" {
+			err = fmt.Errorf("the stored branch %q is not deleted: %s", job.Branch, why)
 		} else {
 			err = s.gh.DeleteBranch(ctx, job.RepositoryName, job.Branch)
 		}
@@ -147,16 +174,16 @@ func (s *Server) audit(ctx context.Context, id, event, reason string) {
 }
 
 // cleanupGitHub closes the open pull request of the item and deletes its branch. It touches
-// only the pull request and the branch Argus stored for the item, and only a branch named
-// "argus/" plus the id of the item that is not the default branch. done lists what it did.
+// only the pull request and the branch Argus stored for the item, and only a branch that a
+// push of Argus created, see branchRefusal. done lists what it did.
 func (s *Server) cleanupGitHub(ctx context.Context, job store.CleanupJob) (done []string, err error) {
 	branch := job.Branch
-	if branch == "" {
-		// The item never reached a session that pushes.
+	if !ownsBranch(job) {
+		// The item never reached a push that creates its branch, so there is nothing of ours.
 		return nil, nil
 	}
-	if branch != branchPrefix+job.ID || branch == job.DefaultBranch {
-		return nil, fmt.Errorf("the stored branch %q is not the branch of the work item, nothing is touched", branch)
+	if why := branchRefusal(job); why != "" {
+		return nil, fmt.Errorf("the stored branch %q is not deleted: %s, nothing is touched", branch, why)
 	}
 	number := job.PRNumber
 	if number == 0 {
@@ -188,7 +215,7 @@ func (s *Server) cleanupGitHub(ctx context.Context, job store.CleanupJob) (done 
 			}
 			done = append(done, fmt.Sprintf("pull request #%d closed", number))
 			// The comment is a courtesy. The pull request is closed, a retry would not post it.
-			if err := s.gh.CommentPR(ctx, job.RepositoryName, number, cancelComment); err != nil {
+			if err := s.gh.CommentPR(ctx, job.RepositoryName, number, closedComment); err != nil {
 				s.log.Warn("tick: comment on the closed pull request failed", "work_item", job.ID, "error", err)
 			}
 		}

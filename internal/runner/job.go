@@ -390,6 +390,8 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		return fail("push failed: %s", scrub(err.Error(), token.Token))
 	}
 	fin.Outcome, fin.HeadSHA = api.OutcomeSucceeded, head
+	// The branch did not exist before this run, so this push created it.
+	fin.BranchCreated = job.CreateBranch
 	if hasReport {
 		fin.Result = api.RunResult{Summary: report.Summary, Findings: report.Findings}
 	}

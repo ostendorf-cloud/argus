@@ -272,10 +272,11 @@ func (s *Server) assignment(ctx context.Context, deviceID string) (*scheduler.As
 func (s *Server) buildJob(ctx context.Context, run store.Run, item store.WorkItemInfo, repo store.Repository, token github.Token) (*api.Job, error) {
 	// A plan step changes nothing, so it has no branch.
 	if item.Branch == "" && run.Step != core.StepPlan {
-		item.Branch = "argus/" + item.ID
-		if err := s.store.SetBranch(ctx, item.ID, item.Branch); err != nil {
+		branch, err := s.pickBranch(ctx, item, repo)
+		if err != nil {
 			return nil, err
 		}
+		item.Branch = branch
 	}
 	cards, err := s.store.ListCardsOf(ctx, item.ID)
 	if err != nil {
@@ -297,11 +298,13 @@ func (s *Server) buildJob(ctx context.Context, run store.Run, item store.WorkIte
 			return nil, err
 		}
 	}
-	return &api.Job{
+	job := &api.Job{
 		Identity: s.cfg.GitIdentity,
 		RunID:    run.ID, WorkItemID: item.ID, Title: item.Title, Step: string(run.Step),
 		Repository: repo.Name, CloneURL: "https://github.com/" + repo.Name + ".git",
 		BaseBranch: repo.DefaultBranch, Branch: item.Branch, HeadSHA: item.HeadSHA,
+		// The branch must not exist at the remote until a push of ours creates it.
+		CreateBranch:     run.Step.Pushes() && !item.BranchCreated,
 		MaxChangedLines:  item.Limits.MaxChangedLines,
 		Prompt:           buildBrief(in),
 		Model:            model,
@@ -309,7 +312,11 @@ func (s *Server) buildJob(ctx context.Context, run store.Run, item store.WorkIte
 		MaxWallSeconds:   int(s.cfg.MaxWallTime.Seconds()),
 		LeaseSeconds:     int(s.cfg.Lease.Seconds()),
 		Git:              api.GitToken{Token: token.Value, ExpiresAt: token.ExpiresAt},
-	}, nil
+	}
+	if run.Step != core.StepPlan {
+		job.CommitType = commitType(item.CommitType)
+	}
+	return job, nil
 }
 
 func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo, body []byte) {
@@ -481,6 +488,14 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, dev store.Device
 	if !ok {
 		writeError(w, http.StatusBadRequest, "unknown outcome")
 		return
+	}
+	// The record comes before the end of the run. While the run is open the cleanup of a
+	// cancel waits, so it never misses a branch this push created.
+	if req.BranchCreated && req.Outcome == api.OutcomeSucceeded && run.Step.Pushes() {
+		if err := s.store.MarkBranchCreated(ctx, run.WorkItemID); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 	}
 	result, err := json.Marshal(req.Result)
 	if err == nil {

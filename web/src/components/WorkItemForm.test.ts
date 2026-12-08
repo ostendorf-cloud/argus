@@ -65,6 +65,8 @@ describe('WorkItemForm', () => {
       body: 'Make it faster.',
       priority: 1,
       ready_slice: false,
+      commit_type: '',
+      branch: '',
       planned_paths: [],
       generated_paths: [],
       limits: { ...noLimits },
@@ -106,6 +108,69 @@ describe('WorkItemForm', () => {
     expect(requests[0]?.body).toMatchObject({ ready_slice: true, body: '## Goal\n\nDo it.\n', planned_paths: ['internal/a/'] })
   })
 
+  it('a ready slice picks the type and derives the branch from the title until it is edited', async () => {
+    const { requests } = stubFetch(() => ({ body: created }))
+    const form = mountForm()
+    expect(form.find('#wi-commit-type').exists()).toBe(false)
+    expect(form.find('#wi-branch').exists()).toBe(false)
+
+    await form.find('#wi-ready-slice').setValue(true)
+    expect(form.findAll('#wi-commit-type option').map((option) => option.text())).toEqual([
+      'feat', 'fix', 'docs', 'refactor', 'test', 'chore', 'ci', 'build', 'perf', 'style',
+    ])
+    await form.find('#wi-repository').setValue('r1')
+    await form.find('#wi-title').setValue('Fix the CI cache!')
+    await form.find('#wi-commit-type').setValue('fix')
+    expect((form.find('#wi-branch').element as HTMLInputElement).value).toBe('fix-the-ci-cache')
+    expect(form.find('[data-test="branch-preview"]').text()).toBe('The branch is fix/fix-the-ci-cache. A number is added when the name is taken.')
+
+    // Once the owner edits the name, the title no longer changes it.
+    await form.find('#wi-branch').setValue('ci-cache')
+    await form.find('#wi-title').setValue('Something else entirely')
+    expect((form.find('#wi-branch').element as HTMLInputElement).value).toBe('ci-cache')
+    await form.find('#wi-body').setValue('Plan')
+    await form.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(requests[0]?.body).toMatchObject({ ready_slice: true, commit_type: 'fix', branch: 'ci-cache' })
+  })
+
+  it.each([
+    ['too short', 'ab'],
+    ['upper case', 'Add-It'],
+    ['a slash', 'a/b-c'],
+    ['a trailing dash', 'add-it-'],
+  ])('does not send a ready slice with a branch name that is %s', async (_name, branch) => {
+    const { requests } = stubFetch(() => ({ body: created }))
+    const form = mountForm()
+
+    await form.find('#wi-ready-slice').setValue(true)
+    await form.find('#wi-repository').setValue('r1')
+    await form.find('#wi-title').setValue('Add a thing')
+    await form.find('#wi-body').setValue('Plan')
+    await form.find('#wi-branch').setValue(branch)
+    await form.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(requests).toHaveLength(0)
+    expect(form.find('[role="alert"]').text()).toContain('The branch name needs 3 to 50 characters')
+  })
+
+  it('does not send a ready slice whose title gives no branch name', async () => {
+    const { requests } = stubFetch(() => ({ body: created }))
+    const form = mountForm()
+
+    await form.find('#wi-ready-slice').setValue(true)
+    await form.find('#wi-repository').setValue('r1')
+    await form.find('#wi-title').setValue('!!')
+    await form.find('#wi-body').setValue('Plan')
+    await form.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(requests).toHaveLength(0)
+    expect(form.find('[role="alert"]').text()).toContain('The branch name needs')
+  })
+
   it('sends no paths for an idea, also when they were typed before the box was cleared', async () => {
     const { requests } = stubFetch(() => ({ body: created }))
     const form = mountForm()
@@ -145,6 +210,8 @@ describe('WorkItemForm', () => {
       body: 'Plan',
       priority: 2,
       ready_slice: true,
+      commit_type: 'feat',
+      branch: 'bigger-thing',
       planned_paths: ['internal/a/', 'web/src/'],
       generated_paths: ['internal/store/queries.sql.go'],
       limits: {

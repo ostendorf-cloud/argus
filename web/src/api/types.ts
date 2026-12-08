@@ -138,7 +138,12 @@ export interface WorkItem {
   attempts: number
   paused: boolean
   head_sha: string
+  /** The full branch name, `<commit_type>/<branch_slug>`, empty until the first session step. */
   branch: string
+  /** The Conventional Commits type. Empty for an idea without a plan and for old items. */
+  commit_type: string
+  /** The planned slug of the branch name. */
+  branch_slug: string
   pr_number: number
   pr_url: string
   card_reason: string
@@ -168,6 +173,10 @@ export interface NewWorkItem {
   priority: number | null
   /** True skips the plan step: the body is a finished plan and the paths count. */
   ready_slice: boolean
+  /** Of a ready slice: the Conventional Commits type, required. An idea gets it from its plan. */
+  commit_type: string
+  /** Of a ready slice: the slug of the branch name. Empty lets the server derive it from the title. */
+  branch: string
   planned_paths: string[]
   generated_paths: string[]
   limits: Limits
@@ -176,6 +185,10 @@ export interface NewWorkItem {
 /** One planned pull request. */
 export interface Slice {
   key: string
+  /** The Conventional Commits type: feat, fix, docs, refactor, test, chore, ci, build, perf or style. */
+  type: string
+  /** The slug of the branch name. The branch is `type/branch`. */
+  branch: string
   title: string
   description: string
   acceptance: string[]

@@ -214,6 +214,12 @@ export default {
     'workForm.readySlice': 'Das ist ein fertiger Plan',
     'workForm.readySliceHint':
         'Überspringt die Planung. Die Aufgabe setzt den Text unten sofort um, innerhalb der Pfade, die du angibst.',
+    'workForm.commitType': 'Art der Änderung',
+    'workForm.commitTypeHint': 'Ein Typ nach Conventional Commits. Er steht am Anfang des Branch-Namens und des Pull-Request-Titels.',
+    'workForm.branch': 'Branch-Name',
+    'workForm.branchPreview': 'Der Branch heißt {name}. Ist der Name vergeben, kommt eine Nummer dazu.',
+    'workForm.branchHint': '{min} bis {max} Zeichen aus a-z, 0-9 und "-". Der Titel liefert den ersten Vorschlag.',
+    'workForm.needBranch': 'Der Branch-Name braucht {min} bis {max} Zeichen aus a-z, 0-9 und "-", ohne "-" am Anfang oder Ende.',
     'workForm.idea': 'Idee',
     'workForm.ideaHint':
         'Freier Text, darf leer sein. Ein Planungsschritt liest das Repository, arbeitet die Idee aus und fragt dich bei der Plan-Freigabe.',
@@ -299,6 +305,10 @@ export default {
     'plan.generatedPaths': 'Erzeugte Pfade',
     'plan.acceptance': 'Abnahmekriterien',
     'plan.sliceKey': 'Schlüssel',
+    'plan.branch': 'Branch',
+    'plan.sliceType': 'Art der Änderung',
+    'plan.sliceBranch': 'Branch-Name',
+    'plan.sliceBranchHint': 'Der Branch heißt {name}. Ist der Name vergeben, kommt eine Nummer dazu.',
     'plan.sliceTitle': 'Titel',
     'plan.sliceDescription': 'Beschreibung',
     'plan.sliceAcceptance': 'Abnahmekriterien, eines je Zeile',

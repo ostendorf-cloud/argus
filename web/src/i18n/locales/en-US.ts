@@ -211,6 +211,12 @@ export default {
   'workForm.readySlice': 'This is a finished plan',
   'workForm.readySliceHint':
     'Skips the plan step. The work item implements the text below at once, inside the paths you give.',
+  'workForm.commitType': 'Type of the change',
+  'workForm.commitTypeHint': 'A Conventional Commits type. It starts the branch name and the title of the pull request.',
+  'workForm.branch': 'Branch name',
+  'workForm.branchPreview': 'The branch is {name}. A number is added when the name is taken.',
+  'workForm.branchHint': '{min} to {max} characters of a-z, 0-9 and "-". The title gives the first suggestion.',
+  'workForm.needBranch': 'The branch name needs {min} to {max} characters of a-z, 0-9 and "-", without "-" at the start or the end.',
   'workForm.idea': 'Idea',
   'workForm.ideaHint':
     'Free text, may be empty. A plan step reads the repository, works the idea out and asks you at the plan gate.',
@@ -296,6 +302,10 @@ export default {
   'plan.generatedPaths': 'Generated paths',
   'plan.acceptance': 'Acceptance criteria',
   'plan.sliceKey': 'Key',
+  'plan.branch': 'Branch',
+  'plan.sliceType': 'Type of the change',
+  'plan.sliceBranch': 'Branch name',
+  'plan.sliceBranchHint': 'The branch is {name}. A number is added when the name is taken.',
   'plan.sliceTitle': 'Title',
   'plan.sliceDescription': 'Description',
   'plan.sliceAcceptance': 'Acceptance criteria, one per line',

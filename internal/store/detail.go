@@ -28,7 +28,15 @@ type WorkItemInfo struct {
 	// Body is the plan, Markdown.
 	Body           string
 	GeneratedPaths []string
-	Branch         string
+	// Branch is the full branch name, empty until the first session step starts.
+	Branch string
+	// CommitType and BranchSlug come from the plan, or from the owner for a ready slice. Both
+	// are empty for an item made before the naming rule.
+	CommitType string
+	BranchSlug string
+	// BranchCreated is true when the push of a run created Branch at GitHub. Only then does
+	// the cleanup of a cancel delete it.
+	BranchCreated bool
 	// PRNumber is zero until the pull request exists.
 	PRNumber    int
 	Feedback    string
@@ -50,6 +58,7 @@ type WorkItemInfo struct {
 // The lateral joins expose only columns with new names, so workItemColumns stays unambiguous.
 const workItemInfoSelect = `SELECT ` + workItemColumns + `,
 		body, generated_paths, branch, pr_number, feedback, review_notes, ci_wait_since,
+		commit_type, branch_slug, branch_created,
 		rn.repository_name, u.in_tokens, u.out_tokens, u.read_tokens, u.creation_tokens, u.cost, u.wall,
 		u.cost_kind, ch.children_total, ch.children_done, delete_requested,
 			(cleanup_state IN ('pending', 'verify')), (cleanup_state = 'failed')
@@ -76,7 +85,7 @@ func scanWorkItemInfo(row pgx.Row) (WorkItemInfo, error) {
 	var i WorkItemInfo
 	err := row.Scan(append(x.dest(),
 		&i.Body, &i.GeneratedPaths, &i.Branch, &i.PRNumber, &i.Feedback, &i.ReviewNotes, &i.CIWaitSince,
-		&i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
+		&i.CommitType, &i.BranchSlug, &i.BranchCreated, &i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
 		&i.Usage.CacheCreationTokens, &i.Usage.EstimatedCostUSD, &i.Usage.WallSeconds, &i.Usage.CostKind,
 		&i.ChildrenTotal, &i.ChildrenDone, &i.DeleteRequested, &i.CleanupPending, &i.CleanupFailed)...)
 	i.WorkItem = x.item()
@@ -84,8 +93,16 @@ func scanWorkItemInfo(row pgx.Row) (WorkItemInfo, error) {
 	return i, err
 }
 
-// CreatePlannedWorkItem inserts w together with its plan and the declared generated paths.
-func (s *Store) CreatePlannedWorkItem(ctx context.Context, w core.WorkItem, body string, generated []string) (WorkItemInfo, error) {
+// Naming is the Conventional Commits type and the branch slug of a work item. Both are empty
+// for an idea, which gets them from its plan.
+type Naming struct {
+	CommitType string
+	BranchSlug string
+}
+
+// CreatePlannedWorkItem inserts w together with its plan, the declared generated paths and
+// the naming of its change.
+func (s *Store) CreatePlannedWorkItem(ctx context.Context, w core.WorkItem, body string, generated []string, n Naming) (WorkItemInfo, error) {
 	if generated == nil {
 		generated = []string{}
 	}
@@ -96,7 +113,8 @@ func (s *Store) CreatePlannedWorkItem(ctx context.Context, w core.WorkItem, body
 			return err
 		}
 		id = created.ID
-		_, err = tx.Exec(ctx, `UPDATE work_item SET body = $2, generated_paths = $3 WHERE id = $1`, id, body, generated)
+		_, err = tx.Exec(ctx, `UPDATE work_item SET body = $2, generated_paths = $3, commit_type = $4, branch_slug = $5
+			WHERE id = $1`, id, body, generated, n.CommitType, n.BranchSlug)
 		return err
 	})
 	if err != nil {
@@ -145,6 +163,38 @@ func (s *Store) workItemUpdate(ctx context.Context, id, set string, args ...any)
 // SetBranch stores the branch of the pull request.
 func (s *Store) SetBranch(ctx context.Context, id, branch string) error {
 	return s.workItemUpdate(ctx, id, `branch = $3`, branch)
+}
+
+// ClaimBranch stores branch as the branch of an item that has none yet. It returns false
+// when another open item of the repository holds the name, or when the item has a branch
+// already.
+func (s *Store) ClaimBranch(ctx context.Context, id, branch string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE work_item SET branch = $3 WHERE id = $1 AND workspace_id = $2 AND branch = ''`,
+		id, s.workspaceID, branch)
+	if isConstraint(err, "work_item_open_branch_idx") {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("claim branch of %s: %w", id, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// BranchInUse reports whether an open work item of the repository holds the branch.
+func (s *Store) BranchInUse(ctx context.Context, repositoryID, branch string) (bool, error) {
+	var used bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM work_item
+		WHERE workspace_id = $1 AND repository_id = $2 AND branch = $3 AND deleted_at IS NULL
+			AND phase NOT IN ('done', 'cancelled'))`, s.workspaceID, repositoryID, branch).Scan(&used)
+	if err != nil {
+		return false, fmt.Errorf("branch in use: %w", err)
+	}
+	return used, nil
+}
+
+// MarkBranchCreated records that the push of a run created the branch of the item at GitHub.
+func (s *Store) MarkBranchCreated(ctx context.Context, id string) error {
+	return s.workItemUpdate(ctx, id, `branch_created = true`)
 }
 
 // SetPRNumber stores the pull request number.

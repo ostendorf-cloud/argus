@@ -30,8 +30,8 @@ func TestHappyPathFromWorkItemToMerged(t *testing.T) {
 	}
 
 	job := e.job(dev)
-	wantBranch := "argus/" + item.ID
-	if job.Step != "implement" || job.Branch != wantBranch || job.BaseBranch != "main" || job.HeadSHA != "" ||
+	wantBranch := "feat/named-sum"
+	if job.Step != "implement" || job.Branch != wantBranch || job.CommitType != "feat" || !job.CreateBranch || job.BaseBranch != "main" || job.HeadSHA != "" ||
 		job.Repository != "acme/app" || job.CloneURL != "https://github.com/acme/app.git" || job.Git.Token != "git-token-write" ||
 		job.Model != "model-implement" || job.MaxContextTokens != 150000 || job.MaxWallSeconds != 2700 || job.LeaseSeconds != 90 ||
 		!strings.Contains(job.Prompt, "Named sum") || !strings.Contains(job.Prompt, "Make Add return a named sum.") {
@@ -79,6 +79,10 @@ func TestHappyPathFromWorkItemToMerged(t *testing.T) {
 
 	// A review can only read: its job token cannot push and it gets no push token.
 	review := e.job(dev)
+	// The branch exists now, so no later job expects to create it.
+	if review.CreateBranch {
+		t.Fatalf("the review job expects to create the branch: %+v", review)
+	}
 	if review.Step != "review" || review.HeadSHA != sha1 || review.Branch != wantBranch || review.Model != "model-review" ||
 		review.Git.Token != "git-token-read" ||
 		!strings.Contains(review.Prompt, "CI is green on commit "+sha1) || !strings.Contains(review.Prompt, "git diff origin/main...HEAD") {
@@ -697,7 +701,7 @@ func TestPullRequestChangedOutsideArgus(t *testing.T) {
 	e.tick()
 
 	// Someone pushes to the branch: the new head starts at CI again.
-	e.gh.pushed("argus/"+moved.ID, sha2)
+	e.gh.pushed("feat/moved", sha2)
 	e.tick()
 	if d := e.state(moved.ID, "waiting_ci", "precheck"); d.HeadSHA != sha2 {
 		t.Fatalf("head = %s, want %s", d.HeadSHA, sha2)
@@ -1110,6 +1114,17 @@ func TestRepositoriesConceptAndValidation(t *testing.T) {
 		"unknown repository": {RepositoryID: "missing", Title: "x"},
 		"bad priority":       {RepositoryID: repo.ID, Title: "x", Priority: &bad},
 		"negative limit":     {RepositoryID: repo.ID, Title: "x", Limits: api.Limits{MaxAttempts: -1}},
+		// A ready slice names its change: a type of the list, and a slug that works as a branch.
+		"ready slice without a type":     {RepositoryID: repo.ID, Title: "Add it", ReadySlice: true},
+		"ready slice with unknown type":  {RepositoryID: repo.ID, Title: "Add it", ReadySlice: true, CommitType: "feature"},
+		"ready slice with upper type":    {RepositoryID: repo.ID, Title: "Add it", ReadySlice: true, CommitType: "Feat"},
+		"ready slice with a short slug":  {RepositoryID: repo.ID, Title: "Add it", ReadySlice: true, CommitType: "feat", Branch: "ab"},
+		"ready slice with a long slug":   {RepositoryID: repo.ID, Title: "Add it", ReadySlice: true, CommitType: "feat", Branch: strings.Repeat("a", 51)},
+		"ready slice with a slash":       {RepositoryID: repo.ID, Title: "Add it", ReadySlice: true, CommitType: "feat", Branch: "a/b-c"},
+		"ready slice with a space":       {RepositoryID: repo.ID, Title: "Add it", ReadySlice: true, CommitType: "feat", Branch: "add it"},
+		"ready slice with an upper slug": {RepositoryID: repo.ID, Title: "Add it", ReadySlice: true, CommitType: "feat", Branch: "Add-It"},
+		"ready slice with a dash slug":   {RepositoryID: repo.ID, Title: "Add it", ReadySlice: true, CommitType: "feat", Branch: "-add-it"},
+		"ready slice, title gives none":  {RepositoryID: repo.ID, Title: "!!", ReadySlice: true, CommitType: "feat"},
 	} {
 		if status := e.api(http.MethodPost, "/api/v1/work-items", body, nil); status != http.StatusBadRequest {
 			t.Errorf("work item with %s = %d, want 400", name, status)
@@ -1118,8 +1133,17 @@ func TestRepositoriesConceptAndValidation(t *testing.T) {
 	high := 2
 	var item api.WorkItem
 	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: repo.ID, Title: " Limits ", Priority: &high,
-		Body: "plan", ReadySlice: true, PlannedPaths: []string{" a ", ""}, GeneratedPaths: []string{"gen"}, Limits: api.Limits{MaxReworkRounds: 2}}, &item)
+		Body: "plan", ReadySlice: true, CommitType: "perf", PlannedPaths: []string{" a ", ""}, GeneratedPaths: []string{"gen"}, Limits: api.Limits{MaxReworkRounds: 2}}, &item)
 	d := e.detail(item.ID)
+	// The slug comes from the title when the owner gives none, the type is the owner's.
+	if d.CommitType != "perf" || d.BranchSlug != "limits" || d.Branch != "" {
+		t.Fatalf("naming = %q, %q, %q", d.CommitType, d.BranchSlug, d.Branch)
+	}
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: repo.ID, Title: "Other title", ReadySlice: true,
+		CommitType: "docs", Branch: " own-slug ", PlannedPaths: []string{"a"}}, &item)
+	if d := e.detail(item.ID); d.CommitType != "docs" || d.BranchSlug != "own-slug" {
+		t.Fatalf("naming by the owner = %q, %q", d.CommitType, d.BranchSlug)
+	}
 	if d.Title != "Limits" || d.Priority != 2 || d.Body != "plan" || len(d.PlannedPaths) != 1 || d.PlannedPaths[0] != "a" ||
 		len(d.GeneratedPaths) != 1 || d.Limits.MaxReworkRounds != 2 || d.Limits.MaxChangedLines != 5000 ||
 		d.Limits.MaxContextTokens != 150000 || d.Limits.MaxAttempts != 3 || d.Limits.MaxCIReruns != 1 ||

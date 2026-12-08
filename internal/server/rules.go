@@ -12,7 +12,8 @@ import (
 
 // This file holds the rules of the owner that the server enforces or checks in code:
 // commits carry only the configured identity, a sign-off and a signature, no co-author
-// and no tool attribution, and a pull request becomes one squash commit.
+// and no tool attribution, every subject is a Conventional Commit, and a pull request
+// becomes one squash commit. Nothing the server writes to GitHub names the tool.
 
 // maxSubject is the longest subject line of a commit.
 const maxSubject = 72
@@ -33,19 +34,105 @@ func signOff(id api.GitIdentity) string {
 	return commitrules.SignOff(id.Name, id.Email)
 }
 
-// prTitle turns the title of a work item into the title of its pull request. GitHub uses
-// it as the subject of the squash commit, so it is one line and leaves room for the
-// number. The owner writes the title: nothing is added to it.
-func prTitle(title string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(title), "\n")
-	return truncate(strings.Join(strings.Fields(line), " "), maxSubject-subjectRoom)
+// legacyType is the Conventional Commits type of an item that has none: one made before the
+// naming rule. Its pull request and its squash commit still follow the rule.
+const legacyType = "chore"
+
+const (
+	// maxSquashBody is the longest description in the body of a squash commit, in characters.
+	maxSquashBody = 600
+	// maxPRBody is the longest description in the body of a pull request, in characters.
+	maxPRBody = 6000
+)
+
+// commitType returns the type of the item, or legacyType.
+func commitType(t string) string {
+	if commitrules.ValidType(t) {
+		return t
+	}
+	return legacyType
+}
+
+// prTitle builds the title of the pull request of a work item as a Conventional Commit
+// subject: the type, a colon and the title with a lower case first letter and no period.
+// GitHub uses it as the subject of the squash commit, so it is one line and leaves room for
+// the number.
+func prTitle(typ, title string) string {
+	prefix := commitType(typ) + ": "
+	text := commitrules.SubjectText(title, maxSubject-subjectRoom-len(prefix))
+	if text == "" {
+		text = "update"
+	}
+	return prefix + text
 }
 
 // squashCommit returns the subject and the body of the squash commit of a pull request.
-// The body names the work item and signs off. The plan is not copied: it lives in Argus.
-func squashCommit(prTitleNow string, number int, workItemID string, id api.GitIdentity) (title, message string) {
-	return fmt.Sprintf("%s (#%d)", prTitle(prTitleNow), number), "Argus work item " + workItemID + "\n\n" + signOff(id)
+// The subject is the title of the pull request when that is a Conventional Commit, else the
+// title built from the type and the title of the item. The body is the first paragraph of the
+// description and the sign-off. Nothing names the work item or the tool.
+func squashCommit(prTitleNow, typ, itemTitle, itemBody string, number int, id api.GitIdentity) (title, message string) {
+	current := strings.TrimSpace(prTitleNow)
+	title = fmt.Sprintf("%s (#%d)", current, number)
+	if commitrules.CheckSubject(current) != nil || commitrules.CheckSubject(title) != nil {
+		title = fmt.Sprintf("%s (#%d)", prTitle(typ, itemTitle), number)
+	}
+	if desc := firstParagraph(itemBody, maxSquashBody); desc != "" {
+		message = desc + "\n\n"
+	}
+	return title, message + signOff(id)
 }
+
+// descriptionOf returns what a work item body says about the change. The sections the
+// server adds for the implementer, the context of the other slices and the original request,
+// are not part of it.
+func descriptionOf(body string) string {
+	body = strings.TrimSpace(body)
+	for _, heading := range []string{"\n## Context", "\n## Original request"} {
+		if i := strings.Index(body, heading); i >= 0 {
+			body = body[:i]
+		}
+	}
+	return strings.TrimSpace(body)
+}
+
+// firstParagraph returns the first paragraph of the description that is no heading, at most
+// max characters, cut at a word end.
+func firstParagraph(body string, max int) string {
+	for _, p := range strings.Split(descriptionOf(body), "\n\n") {
+		if p = strings.TrimSpace(p); p != "" && !strings.HasPrefix(p, "#") {
+			return cutWords(p, max)
+		}
+	}
+	return ""
+}
+
+// cutWords shortens s to at most max characters at a word end where it can.
+func cutWords(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	cut := string(r[:max])
+	if r[max] != ' ' && r[max] != '\n' {
+		if i := strings.LastIndexAny(cut, " \n"); i > max/2 {
+			cut = cut[:i]
+		}
+	}
+	return strings.TrimRight(cut, " \n.,;:") + "..."
+}
+
+// prBody is the body of the pull request of a work item: the description and the acceptance
+// criteria of its plan, bounded. It names neither the work item nor the tool.
+func prBody(itemBody, itemTitle string) string {
+	body := cutWords(descriptionOf(itemBody), maxPRBody)
+	if body == "" {
+		return strings.TrimSpace(itemTitle)
+	}
+	return body
+}
+
+// closedComment is what the pull request of a cancelled item gets.
+const closedComment = "Closed without merging."
 
 // commitFindings checks the commits of a pull request against the rules of the owner.
 // Every finding names the short hash of its commit. pending lists what GitHub could not
@@ -65,6 +152,9 @@ func commitFindings(commits []github.Commit, id api.GitIdentity) (red []precheck
 		}
 		// The runner cleans messages with the same rules.
 		p := commitrules.Check(c.Message, id.Name, id.Email)
+		if p.Subject != "" {
+			add(c, "has a subject that is no Conventional Commit: %s", p.Subject)
+		}
 		if p.NoSignOff {
 			add(c, "lacks the line %q", want)
 		}

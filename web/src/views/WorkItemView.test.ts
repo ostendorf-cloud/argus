@@ -27,7 +27,7 @@ const limits = {
 }
 
 function slice(id: string, phase: string): WorkItem {
-  return { ...item({ id, title: `Slice ${id}`, phase, parent_id: 'wi1', branch: `argus/${id}`, pr_number: id === 's2' ? 8 : 0 }) }
+  return { ...item({ id, title: `Slice ${id}`, phase, parent_id: 'wi1', branch: `feat/slice-${id}`, pr_number: id === 's2' ? 8 : 0 }) }
 }
 
 function item(fields: Partial<WorkItemDetail> = {}): WorkItemDetail {
@@ -43,7 +43,9 @@ function item(fields: Partial<WorkItemDetail> = {}): WorkItemDetail {
     attempts: 1,
     paused: false,
     head_sha: 'abc',
-    branch: 'argus/wi1',
+    branch: 'feat/work-item-one',
+    commit_type: 'feat',
+    branch_slug: 'work-item-one',
     pr_number: 7,
     pr_url: 'https://github.com/acme/app/pull/7',
     card_reason: '',
@@ -130,12 +132,12 @@ describe('WorkItemView cancel', () => {
     expect(text).toContain('Cancel "Faster start"?')
     expect(text).toContain('A running session is stopped and its clone is removed.')
     expect(text).toContain('pull request #7 is closed')
-    expect(text).toContain('branch argus/wi1 is deleted')
+    expect(text).toContain('branch feat/work-item-one is deleted')
     expect(text).toContain('open question is closed')
     expect(text).toContain('Open slices cancelled with it: 2.')
     expect(text).toContain('Slice "Slice s2": its pull request #8 is closed.')
-    expect(text).toContain('Slice "Slice s2": its branch argus/s2 is deleted.')
-    expect(text).toContain('Slice "Slice s3": its branch argus/s3 is deleted.')
+    expect(text).toContain('Slice "Slice s2": its branch feat/slice-s2 is deleted.')
+    expect(text).toContain('Slice "Slice s3": its branch feat/slice-s3 is deleted.')
     // A finished slice has nothing left to clean up.
     expect(text).not.toContain('Slice s1')
     expect(requests.some((r) => r.method === 'POST')).toBe(false)
@@ -243,7 +245,7 @@ describe('WorkItemView failed cleanup', () => {
     await flushPromises()
     const section = view.get('[data-test="cleanup-failed"]')
     const links = section.findAll('a').map((a) => a.attributes('href'))
-    expect(links).toEqual(['https://github.com/acme/app/pull/7', 'https://github.com/acme/app/tree/argus/wi1'])
+    expect(links).toEqual(['https://github.com/acme/app/pull/7', 'https://github.com/acme/app/tree/feat/work-item-one'])
     await view.get('[data-test="retry-cleanup"]').trigger('click')
     await flushPromises()
     expect(requests.filter((r) => r.method === 'POST').map((r) => r.url)).toEqual([
@@ -263,7 +265,7 @@ describe('WorkItemView failed cleanup', () => {
     expect(requests.some((r) => r.method === 'DELETE')).toBe(false)
     const dialog = view.get('[data-test="force-dialog"]')
     expect(dialog.text()).toContain('Pull request #7 on GitHub')
-    expect(dialog.text()).toContain('Branch argus/wi1 on GitHub')
+    expect(dialog.text()).toContain('Branch feat/work-item-one on GitHub')
 
     await view.get('[data-test="force-delete"]').trigger('click')
     await flushPromises()

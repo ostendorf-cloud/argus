@@ -269,7 +269,8 @@ func (s *Server) observe(ctx context.Context, item *store.WorkItemInfo, repo sto
 			return nil, fmt.Errorf("find pull request: %w", err)
 		}
 		if !found {
-			if pr, err = s.gh.CreateDraftPR(ctx, repo.Name, item.Branch, repo.DefaultBranch, prTitle(item.Title), item.Body); err != nil {
+			if pr, err = s.gh.CreateDraftPR(ctx, repo.Name, item.Branch, repo.DefaultBranch,
+				prTitle(item.CommitType, item.Title), prBody(item.Body, item.Title)); err != nil {
 				return nil, fmt.Errorf("create pull request: %w", err)
 			}
 		}
@@ -485,8 +486,9 @@ func (s *Server) merge(ctx context.Context, item store.WorkItemInfo, repo store.
 		return nil
 	}
 	if !pr.Merged {
-		// The owner may have changed the title of the pull request. It still is the subject.
-		title, message := squashCommit(orDefault(pr.Title, item.Title), item.PRNumber, item.ID, s.cfg.GitIdentity)
+		// The owner may have changed the title of the pull request. It still is the subject
+		// as long as it is a Conventional Commit.
+		title, message := squashCommit(pr.Title, item.CommitType, item.Title, item.Body, item.PRNumber, s.cfg.GitIdentity)
 		err = s.gh.Merge(ctx, repo.Name, item.PRNumber, item.HeadSHA, title, message)
 		if errors.Is(err, github.ErrMergeBlocked) {
 			_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventMergeBlocked, SHA: item.HeadSHA, Reason: err.Error()})

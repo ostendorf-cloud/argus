@@ -536,7 +536,9 @@ func (r *Runner) signCommits(ctx context.Context, job api.Job, start, head strin
 		call.env = append(append([]string{}, sign.env...), "GIT_AUTHOR_DATE="+commit.authorDate)
 		message := cleanMessage(commit.message, job.Identity)
 		// Nothing the server rejects may be pushed: history cannot be rewritten afterwards.
-		if p := commitrules.Check(message, job.Identity.Name, job.Identity.Email); p.Any() {
+		if p := commitrules.Check(message, job.Identity.Name, job.Identity.Email); p.Subject != "" {
+			return "", fmt.Errorf("commit %s has a subject that is no Conventional Commit: %s. Nothing is pushed. Write every commit subject as `type(scope): subject`", short(sha), p.Subject)
+		} else if p.Any() {
 			return "", fmt.Errorf("the cleaned message of commit %s would still fail the owner rules (%s)", short(sha), p)
 		}
 		call.stdin = message

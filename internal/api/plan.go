@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/ostendorf-cloud/argus/internal/commitrules"
 )
 
 // Limits of a plan. The agent CLI, the runner, the server and the owner edit all check them
@@ -50,7 +52,15 @@ type Plan struct {
 // Slice is one planned pull request.
 type Slice struct {
 	// Key names the slice inside the plan: lowercase letters, digits and "-".
-	Key         string   `json:"key"`
+	Key string `json:"key"`
+	// Type is the Conventional Commits type of the change: feat, fix, docs, refactor, test,
+	// chore, ci, build, perf or style. It starts the branch name and the title of the pull
+	// request.
+	Type string `json:"type"`
+	// Branch is the slug of the branch name: 3 to 50 characters of a-z, 0-9 and "-", with no
+	// leading or trailing "-". The branch is Type + "/" + Branch.
+	Branch string `json:"branch"`
+	// Title is one line: what the change does, as the subject of a commit without the type.
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
 	Acceptance  []string `json:"acceptance"`
@@ -146,10 +156,16 @@ func (p Plan) Validate(maxChangedLines int) error {
 		return fmt.Errorf("the plan has %d slices, the limit is %d", len(p.Slices), MaxSlices)
 	}
 	keys := make(map[string]bool, len(p.Slices))
+	branches := make(map[string]string, len(p.Slices))
 	for i, s := range p.Slices {
 		if err := s.validate(i+1, maxChangedLines, keys); err != nil {
 			return err
 		}
+		name := commitrules.BranchName(s.Type, s.Branch)
+		if other, taken := branches[name]; taken {
+			return fmt.Errorf("slice %q has the branch %q, which slice %q has too", s.Key, name, other)
+		}
+		branches[name] = s.Key
 	}
 	for _, s := range p.Slices {
 		if len(s.DependsOn) > MaxSlices-1 {
@@ -209,6 +225,13 @@ func (s Slice) validate(n, maxChangedLines int, keys map[string]bool) error {
 	}
 	keys[s.Key] = true
 	where = fmt.Sprintf("slice %q", s.Key)
+	if !commitrules.ValidType(s.Type) {
+		return fmt.Errorf("%s has the type %q, which is none of %s", where, s.Type, commitrules.TypeList())
+	}
+	if !commitrules.ValidSlug(s.Branch) {
+		return fmt.Errorf("%s has the branch %q, which is not %d to %d characters of a-z, 0-9 and \"-\" without a leading, trailing or doubled \"-\"",
+			where, s.Branch, commitrules.MinSlug, commitrules.MaxSlug)
+	}
 	if err := text(where+" title", s.Title, 1, maxSliceTitle, false); err != nil {
 		return err
 	}

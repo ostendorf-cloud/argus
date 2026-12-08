@@ -62,6 +62,8 @@ type CleanupJob struct {
 	Branch   string
 	PRNumber int
 	Attempts int
+	// BranchCreated is true when a push of Argus created Branch. Only such a branch is deleted.
+	BranchCreated bool
 	// Verify is true for the one more look at the branch after the cleanup.
 	Verify bool
 	// Running is true while a run of the item has not ended. The runner may still push.
@@ -72,7 +74,7 @@ type CleanupJob struct {
 // and whose next try is due at now, oldest first.
 func (s *Store) ListCleanups(ctx context.Context, now time.Time) ([]CleanupJob, error) {
 	rows, err := s.pool.Query(ctx, `SELECT w.id, r.name, r.default_branch, w.branch, w.pr_number, w.cleanup_attempts,
-			w.cleanup_state = 'verify',
+			w.branch_created, w.cleanup_state = 'verify',
 			EXISTS (SELECT 1 FROM run x WHERE x.work_item_id = w.id AND x.status = 'running')
 		FROM work_item w JOIN repository r ON r.id = w.repository_id
 		WHERE w.workspace_id = $1 AND w.cleanup_state IN ('pending', 'verify') AND w.deleted_at IS NULL
@@ -80,7 +82,7 @@ func (s *Store) ListCleanups(ctx context.Context, now time.Time) ([]CleanupJob, 
 		ORDER BY w.created_at, w.id`, s.workspaceID, now)
 	out, err := collect(rows, err, func(row pgx.Row) (CleanupJob, error) {
 		var j CleanupJob
-		err := row.Scan(&j.ID, &j.RepositoryName, &j.DefaultBranch, &j.Branch, &j.PRNumber, &j.Attempts, &j.Verify, &j.Running)
+		err := row.Scan(&j.ID, &j.RepositoryName, &j.DefaultBranch, &j.Branch, &j.PRNumber, &j.Attempts, &j.BranchCreated, &j.Verify, &j.Running)
 		return j, err
 	})
 	if err != nil {

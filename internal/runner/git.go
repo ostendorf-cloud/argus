@@ -242,6 +242,10 @@ func (r *Runner) prepare(ctx context.Context, job api.Job) (string, error) {
 		start = "refs/remotes/origin/" + job.Branch
 		if _, err := r.git(ctx, inCache, "show-ref", "--verify", "--quiet", start); err != nil {
 			start = "refs/remotes/origin/" + job.BaseBranch
+		} else if job.CreateBranch {
+			// The server checked that the name is free and no push of ours created it. A
+			// branch that exists is somebody else's: it is never adopted.
+			return "", fmt.Errorf("branch %q exists on the remote although no earlier run created it, so it is not reused", job.Branch)
 		}
 	}
 	startSHA, err := r.git(ctx, inCache, "rev-parse", "--verify", start+"^{commit}")
