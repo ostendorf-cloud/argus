@@ -606,7 +606,7 @@ type PushMessage struct {
 // Do not bump it for a field that a peer may ignore, or for a change that only one side sees.
 // A bump of the server raises the version of the server, so an older runner stays in range
 // as long as MinRunnerProtocol is not raised. Raise MinRunnerProtocol only when the server
-// can no longer serve the older protocol. Add a row to docs/3.reference/4.versions.md with
+// can no longer serve the older protocol. Add a row to docs/user/3.reference/4.versions.md with
 // the bump, and name it in the release notes.
 //
 // History:
