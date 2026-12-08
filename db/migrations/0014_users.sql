@@ -67,7 +67,10 @@ CREATE TABLE user_token (
     scopes       text[] NOT NULL DEFAULT '{}',
     repositories integer NOT NULL DEFAULT 0,
     truncated    boolean NOT NULL DEFAULT false,
-    verified_at  timestamptz NOT NULL DEFAULT now()
+    verified_at  timestamptz NOT NULL DEFAULT now(),
+    -- A new random value for every stored token. A rejection by GitHub counts only for the
+    -- version of the token that was rejected.
+    version      text NOT NULL DEFAULT gen_random_uuid()::text
 );
 
 -- A login session. The id is random, only its hash is stored, so a copy of the database

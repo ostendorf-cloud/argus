@@ -129,8 +129,10 @@ func (d *DB) GetUser(ctx context.Context, id string) (User, error) {
 	return u, nil
 }
 
-// RemoveUser marks the user removed, ends every session of the user at once and suspends the
-// workspace. The data stays. An unknown user gets ErrNotFound.
+// RemoveUser marks the user removed, ends every session of the user at once, deletes the
+// sealed GitHub token and suspends the workspace, all in one transaction. The profile (name and
+// email) and the work of the workspace stay: they hold no credential. An unknown user gets
+// ErrNotFound.
 func (d *DB) RemoveUser(ctx context.Context, id string, now time.Time) error {
 	err := newStore(d.pool, "login").inTx(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE app_user SET removed_at = $2 WHERE id = $1 AND removed_at IS NULL`, id, now)
@@ -141,6 +143,9 @@ func (d *DB) RemoveUser(ctx context.Context, id string, now time.Time) error {
 			return ErrNotFound
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM login_session WHERE user_id = $1`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM user_token WHERE user_id = $1`, id); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE workspace SET state = $2, state_reason = 'the user is removed'
@@ -282,7 +287,8 @@ func (s *Store) SaveToken(ctx context.Context, token string, rec TokenRecord) er
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
 		ON CONFLICT (user_id) DO UPDATE SET sealed = EXCLUDED.sealed, kind = EXCLUDED.kind,
 			github_login = EXCLUDED.github_login, github_id = EXCLUDED.github_id, scopes = EXCLUDED.scopes,
-			repositories = EXCLUDED.repositories, truncated = EXCLUDED.truncated, verified_at = now()`,
+			repositories = EXCLUDED.repositories, truncated = EXCLUDED.truncated, verified_at = now(),
+			version = gen_random_uuid()::text`,
 		userID, sealed, rec.Kind, rec.GitHubLogin, rec.GitHubID, rec.Scopes, rec.Repositories, rec.Truncated)
 	if err != nil {
 		return fmt.Errorf("save token: %w", err)
@@ -324,6 +330,18 @@ func (s *Store) Token(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("open token: %w", err)
 	}
 	return string(plain), nil
+}
+
+// TokenVersion returns the version of the stored token: a value that changes with every
+// SaveToken. A workspace without a token gets ErrNotFound.
+func (s *Store) TokenVersion(ctx context.Context) (string, error) {
+	var v string
+	err := s.pool.QueryRow(ctx, `SELECT t.version FROM user_token t JOIN user_workspace w ON w.user_id = t.user_id
+		WHERE w.workspace_id = $1`, s.workspaceID).Scan(&v)
+	if err != nil {
+		return "", fmt.Errorf("get token version: %w", notFound(err))
+	}
+	return v, nil
 }
 
 // DeleteToken removes the stored token. A workspace without one is no error.

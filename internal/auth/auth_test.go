@@ -1077,6 +1077,18 @@ func TestLogout(t *testing.T) {
 	if rec := e.do(http.MethodGet, "/api/v1/me", "", nil, sess); rec.Code != http.StatusUnauthorized {
 		t.Errorf("the session after the logout: status %d", rec.Code)
 	}
+	// A logout whose delete fails says so and still clears the cookie.
+	login = e.do(http.MethodPost, "/auth/token", `{"token":"`+testToken+`"}`, nil)
+	sess = cookieOf(login, sessionCookie)
+	e.users.deleteErr = errors.New("database is down")
+	rec = e.do(http.MethodPost, "/auth/logout", "", nil, sess)
+	if c := cookieOf(rec, sessionCookie); rec.Code != http.StatusInternalServerError || c == nil || c.MaxAge >= 0 {
+		t.Errorf("failed logout: status %d, cookie %+v", rec.Code, c)
+	}
+	if strings.Contains(rec.Body.String(), "database is down") {
+		t.Error("the answer shows the database error")
+	}
+	e.users.deleteErr = nil
 	// A logout without a session is fine.
 	if rec := e.do(http.MethodPost, "/auth/logout", "", nil); rec.Code != http.StatusNoContent {
 		t.Errorf("logout without a session: status %d", rec.Code)

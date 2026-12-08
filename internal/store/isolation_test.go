@@ -596,6 +596,7 @@ func isolationCases() map[string][]isoCase {
 		}), wantOwn}},
 		"SetupComplete": {{plain((*Store).SetupComplete), wantOwn}},
 		"Token":         {{plain((*Store).Token), wantOwn}},
+		"TokenVersion":  {{plain((*Store).TokenVersion), wantOwn}},
 		"TokenRecord":   {{plain((*Store).TokenRecord), wantOwn}},
 		"RecentRuns": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]RunInfo, error) {
 			return b.RecentRuns(ctx, 100)

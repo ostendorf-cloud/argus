@@ -157,6 +157,10 @@ func (s *wsCtx) openGate(w http.ResponseWriter, r *http.Request, round int) (cor
 }
 
 func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
+	// An approval creates the work items of the slices, so the same setup rule as for a new work item.
+	if !s.requireSetup(w, r) {
+		return
+	}
 	var req api.PlanApproval
 	if !decode(w, r, &req) {
 		return

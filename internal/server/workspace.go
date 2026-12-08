@@ -32,6 +32,9 @@ type wsCtx struct {
 	identity api.GitIdentity
 	// state is the state of the workspace when the context was made.
 	state string
+	// tokenVersion is the version of the stored token when the client was made. A 401 for a
+	// token that was replaced since then does not count.
+	tokenVersion string
 }
 
 // wsKey is the context key of the wsCtx of a request.
@@ -40,6 +43,12 @@ type wsKey struct{}
 // bind makes the context of a workspace. It asks the hooks for the GitHub client and the identity.
 func (s *Server) bind(ctx context.Context, w store.Workspace) (*wsCtx, error) {
 	var inner GitHub
+	// The version is read before the client is made. A token stored in between makes the
+	// client newer than its version, and a rejection is then ignored, which is the safe side.
+	version, err := s.db.Workspace(w.ID).TokenVersion(ctx)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, fmt.Errorf("token version of workspace %s: %w", w.ID, err)
+	}
 	gh, err := s.githubFor(ctx, w.ID)
 	switch {
 	case errors.Is(err, ErrNoGitHubToken):
@@ -56,6 +65,7 @@ func (s *Server) bind(ctx context.Context, w store.Workspace) (*wsCtx, error) {
 		return nil, fmt.Errorf("git identity of workspace %s: %w", w.ID, err)
 	}
 	c := &wsCtx{Server: s, wsMemory: s.memoryOf(w.ID), id: w.ID, store: s.db.Workspace(w.ID), identity: identity, state: w.State}
+	c.tokenVersion = version
 	c.guard = &guardedGitHub{GitHub: inner, onRejected: c.tokenRejected}
 	c.gh = c.guard
 	return c, nil
@@ -67,7 +77,7 @@ func (s *Server) bind(ctx context.Context, w store.Workspace) (*wsCtx, error) {
 // active again.
 func (s *wsCtx) tokenRejected() {
 	ctx := context.Background()
-	changed, err := s.db.SetWorkspaceStateIf(ctx, s.id, store.WorkspaceActive, store.WorkspaceReauth, "GitHub rejects the token of the user")
+	changed, err := s.db.MarkTokenRejected(ctx, s.id, s.tokenVersion, "GitHub rejects the token of the user")
 	if err != nil {
 		s.log.Error("mark the workspace for a new token", "workspace", s.id, "error", err)
 		return

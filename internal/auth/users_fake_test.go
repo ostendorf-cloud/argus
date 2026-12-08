@@ -19,6 +19,8 @@ type memUsers struct {
 	// failLogin makes LoginUser fail, sessionErr makes SessionUser fail.
 	failLogin  error
 	sessionErr error
+	// deleteErr makes DeleteSession fail.
+	deleteErr error
 }
 
 type memSession struct {
@@ -79,6 +81,9 @@ func (m *memUsers) SessionUser(_ context.Context, idHash []byte, now time.Time) 
 func (m *memUsers) DeleteSession(_ context.Context, idHash []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.deleteErr != nil {
+		return m.deleteErr
+	}
 	delete(m.sessions, hex.EncodeToString(idHash))
 	return nil
 }

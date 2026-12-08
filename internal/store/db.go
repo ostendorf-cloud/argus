@@ -161,6 +161,22 @@ func (d *DB) SetWorkspaceStateIf(ctx context.Context, id, from, to, reason strin
 	return tag.RowsAffected() == 1, nil
 }
 
+// MarkTokenRejected moves an active workspace to the state reauth, but only while the stored
+// token still has the given version. A rejection of a token that was replaced in the meantime
+// changes nothing. An empty version means the caller knows no version and the condition is
+// the state alone. It reports whether it changed the row.
+func (d *DB) MarkTokenRejected(ctx context.Context, id, version, reason string) (bool, error) {
+	tag, err := d.pool.Exec(ctx, `UPDATE workspace SET state = $4, state_reason = $5
+		WHERE id = $1 AND state = $6
+		AND ($2 = '' OR EXISTS (SELECT 1 FROM user_token t JOIN user_workspace w ON w.user_id = t.user_id
+			WHERE w.workspace_id = $1 AND t.version = $3))`,
+		id, version, version, WorkspaceReauth, reason, WorkspaceActive)
+	if err != nil {
+		return false, fmt.Errorf("mark the token of workspace %s as rejected: %w", id, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // DeviceByID finds a device in any workspace and returns it with the workspace it belongs to.
 // The runner routes start here: a device names its workspace by existing in it.
 func (d *DB) DeviceByID(ctx context.Context, id string) (DeviceInfo, string, error) {

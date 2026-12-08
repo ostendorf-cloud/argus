@@ -123,6 +123,10 @@ type Server struct {
 	// background tracks the web push deliveries, which outlive their request.
 	background sync.WaitGroup
 
+	// lastPurge is the time of the last deletion of expired login sessions.
+	purgeMu   sync.Mutex
+	lastPurge time.Time
+
 	// memories holds what the server keeps in memory for each workspace.
 	memoriesMu sync.Mutex
 	memories   map[string]*wsMemory

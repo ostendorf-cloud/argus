@@ -338,12 +338,20 @@ func (a *Auth) tokenFailed() {
 // handleLogout deletes the session row, so the cookie is dead at once everywhere, and drops
 // the cookie.
 func (a *Auth) handleLogout(w http.ResponseWriter, r *http.Request) {
+	failed := false
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		if err := a.users.DeleteSession(r.Context(), hashSession(c.Value)); err != nil {
 			slog.Error("auth: delete the session", "error", err)
+			failed = true
 		}
 	}
+	// The cookie goes in any case. A failed delete leaves a row that expires by itself, and the
+	// answer says so, so the browser does not think the session is gone for good.
 	a.clearCookie(w, sessionCookie, "/")
+	if failed {
+		writeError(w, http.StatusInternalServerError, "the session could not be ended, try again")
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

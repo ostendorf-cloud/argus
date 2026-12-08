@@ -36,6 +36,7 @@ func (s *Server) Run(ctx context.Context) {
 // workspace that needs a new sign in or is suspended is skipped. An error in one workspace
 // never stops the pass for the others.
 func (s *Server) Tick(ctx context.Context) {
+	s.purgeSessions(ctx)
 	workspaces, err := s.db.Workspaces(ctx)
 	if err != nil {
 		s.log.Error("tick: list workspaces", "error", err)
@@ -54,6 +55,32 @@ func (s *Server) Tick(ctx context.Context) {
 			continue
 		}
 		ws.tick(ctx)
+	}
+}
+
+// sessionPurgeEvery is how often the loop deletes the login sessions that have expired.
+const sessionPurgeEvery = time.Hour
+
+// purgeSessions deletes expired login sessions, at most once per sessionPurgeEvery. An expired
+// session grants nothing, so this only keeps the table small. The first pass after a start purges.
+func (s *Server) purgeSessions(ctx context.Context) {
+	now := s.now()
+	s.purgeMu.Lock()
+	due := s.lastPurge.IsZero() || now.Sub(s.lastPurge) >= sessionPurgeEvery
+	if due {
+		s.lastPurge = now
+	}
+	s.purgeMu.Unlock()
+	if !due {
+		return
+	}
+	n, err := s.db.PurgeSessions(ctx, now)
+	if err != nil {
+		s.log.Error("tick: purge expired sessions", "error", err)
+		return
+	}
+	if n > 0 {
+		s.log.Info("expired login sessions deleted", "count", n)
 	}
 }
 

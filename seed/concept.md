@@ -131,7 +131,7 @@ The environment variables `ARGUS_MODEL_*` only seed them. The configuration repo
 
 Built in stage 2. A new work item starts with the plan step. A work item created with `ready_slice` skips it.
 
-- The plan step is a session that reads the repository and changes nothing. It runs detached on the default branch with a read-only token.
+- The plan step is a session that reads the repository and changes nothing. It runs detached on the default branch and never pushes. The runner holds the GitHub token of the user for it, as a personal access token cannot be narrowed to read only.
 - The runner fails the step when the session commits or changes a tracked file.
 - The session gives its result through `argus report --summary <text> --plan <file>`. The file is JSON with the plan text and one to twelve slices.
 - A slice has a key, a Conventional Commits type, a branch slug, a title, a description, acceptance criteria, dependencies on other slices, an estimated size and planned paths. Generated paths are optional. The branch is `<type>/<slug>`, see the owner rules.
