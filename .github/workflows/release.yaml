@@ -124,13 +124,7 @@ jobs:
       - name: Test what the runner is built from
         # The packages of this module that the binary links, and the binary itself. The
         # server and its database are not part of a runner release.
-        run: |
-          set -eu
-          module="$(go list -m)"
-          go list -deps ./cmd/argus-runner | grep "^$module/" > packages.txt
-          xargs go vet < packages.txt
-          xargs go test -race < packages.txt
-          rm packages.txt
+        run: task runner:test
       - name: Build the runner
         run: |
           set -eu
