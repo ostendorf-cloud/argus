@@ -374,6 +374,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		log.Warn("ARGUS_OWNER_TOKEN is ignored because another way to sign in is configured, an installation has one way to sign in", "way", login.Way())
 	}
 	var freshen func(context.Context, string) error
+	var checkAllowlist func(context.Context) error
 	var accountEmails func(context.Context, string) ([]ghoauth.Email, error)
 	if gh := cfg.auth.GitHub; gh != nil {
 		lists := gh.Config()
@@ -393,10 +394,15 @@ func run(ctx context.Context, log *slog.Logger) error {
 		}
 		freshen = tokens.Fresh
 		accountEmails = gh.Emails
+		// The loop checks every user once in 24 hours, also those whose token never expires.
+		checkAllowlist = func(ctx context.Context) error {
+			_, err := tokens.CheckDue(ctx)
+			return err
+		}
 	}
 	srv := server.New(cfg.server, server.Deps{
 		DB: st, Auth: login, Log: log,
-		Freshen: freshen, AccountEmails: accountEmails,
+		Freshen: freshen, CheckAllowlist: checkAllowlist, AccountEmails: accountEmails,
 		// Every call to GitHub runs in the name of a user, with the token of that user.
 		NewGitHub: func(token string) (server.GitHub, error) {
 			c, err := github.New(github.Config{Token: token}, githubHTTPClient())

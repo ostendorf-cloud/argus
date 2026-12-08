@@ -84,11 +84,6 @@ func (s *Server) signed(next signedHandler) http.HandlerFunc {
 			s.fail(w, r, err)
 			return
 		}
-		ws, err := s.wsOf(r.Context(), workspaceID)
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
 		now := s.now()
 		if err := api.Verify(r, ed25519.PublicKey(dev.PublicKey), body, now); err != nil {
 			writeError(w, http.StatusUnauthorized, err.Error())
@@ -100,6 +95,13 @@ func (s *Server) signed(next signedHandler) http.HandlerFunc {
 		}
 		if dev.Revoked {
 			writeError(w, http.StatusForbidden, "device is revoked")
+			return
+		}
+		// Only a proven device binds the workspace. Making the client can refresh a token, and a
+		// request that proved nothing must not trigger that.
+		ws, err := s.wsOf(r.Context(), workspaceID)
+		if err != nil {
+			s.fail(w, r, err)
 			return
 		}
 		next(ws, w, r, dev, body)

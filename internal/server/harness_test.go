@@ -377,6 +377,17 @@ type env struct {
 	accountEmails    []ghoauth.Email
 	accountEmailsErr error
 	emailTokens      []string
+	// freshens counts the calls of the refresh hook, allowlistChecks those of the allowlist hook.
+	freshens        int
+	allowlistChecks int
+	checkErr        error
+}
+
+// freshenCount returns how often the refresh hook ran.
+func (e *env) freshenCount() int {
+	e.inspectMu.Lock()
+	defer e.inspectMu.Unlock()
+	return e.freshens
 }
 
 // device is an enrolled fake runner.
@@ -448,11 +459,18 @@ func newEnv(t *testing.T) *env {
 		Freshen: func(ctx context.Context, id string) error {
 			e.inspectMu.Lock()
 			fn := e.freshenFn
+			e.freshens++
 			e.inspectMu.Unlock()
 			if fn != nil {
 				return fn(ctx, id)
 			}
 			return nil
+		},
+		CheckAllowlist: func(context.Context) error {
+			e.inspectMu.Lock()
+			defer e.inspectMu.Unlock()
+			e.allowlistChecks++
+			return e.checkErr
 		},
 		AccountEmails: func(_ context.Context, token string) ([]ghoauth.Email, error) {
 			e.inspectMu.Lock()

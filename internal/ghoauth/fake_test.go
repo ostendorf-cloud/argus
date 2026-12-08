@@ -31,6 +31,8 @@ type fakeGitHub struct {
 	// Tests change them to play a user who left an organisation.
 	orgs   []int64
 	emails []Email
+	// orgCalls counts the calls of GET /user/orgs.
+	orgCalls int
 	// apiStatus overrides the status of the API routes when not zero.
 	apiStatus int
 	// next is a counter for new tokens.
@@ -160,6 +162,7 @@ func (f *fakeGitHub) emailsRoute(w http.ResponseWriter, r *http.Request) {
 func (f *fakeGitHub) orgsRoute(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.orgCalls++
 	if f.apiStatus != 0 {
 		w.WriteHeader(f.apiStatus)
 		return

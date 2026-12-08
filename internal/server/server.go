@@ -103,6 +103,9 @@ type Deps struct {
 	// ghoauth.Tokens.Fresh. It runs before the GitHub client of a workspace is made. A
 	// temporary error is logged and the old token is used. Nil means no token expires.
 	Freshen func(ctx context.Context, workspaceID string) error
+	// CheckAllowlist checks the allowlist for the users whose check is due, see
+	// ghoauth.Tokens.CheckDue. The loop calls it on every pass. Nil means no allowlist.
+	CheckAllowlist func(ctx context.Context) error
 	// AccountEmails lists the verified email addresses of the GitHub account of a token. Nil
 	// means Sign in with GitHub is not configured.
 	AccountEmails func(ctx context.Context, token string) ([]ghoauth.Email, error)
@@ -123,6 +126,7 @@ type Server struct {
 	identityFor func(ctx context.Context, workspaceID string) (api.GitIdentity, error)
 	inspect     func(ctx context.Context, token string) (github.TokenInfo, error)
 	freshen     func(ctx context.Context, workspaceID string) error
+	checkList   func(ctx context.Context) error
 	emails      func(ctx context.Context, token string) ([]ghoauth.Email, error)
 	push        Pusher
 	auth        Auth
@@ -228,7 +232,7 @@ func New(cfg Config, d Deps) *Server {
 		}
 	}
 	return &Server{cfg: cfg, db: d.DB, githubFor: d.GitHubFor, identityFor: d.IdentityFor, inspect: d.InspectToken,
-		freshen: d.Freshen, emails: d.AccountEmails, push: d.Push,
+		freshen: d.Freshen, checkList: d.CheckAllowlist, emails: d.AccountEmails, push: d.Push,
 		auth: d.Auth, now: d.Now, log: d.Log, memories: map[string]*wsMemory{}}
 }
 

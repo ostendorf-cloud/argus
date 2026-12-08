@@ -231,6 +231,7 @@ func TestFreshKeepsTheOldTokenOnATemporaryFailure(t *testing.T) {
 	e.f.mu.Lock()
 	e.f.refresh = nil
 	e.f.mu.Unlock()
+	e.now = e.now.Add(retryAfter)
 	if err := e.tok.Fresh(ctx, e.user.WorkspaceID); err != nil || e.refreshCalls() != 2 {
 		t.Fatalf("retry: %v, %d calls", err, e.refreshCalls())
 	}
@@ -363,5 +364,137 @@ func TestEnforceAllowlistAtStart(t *testing.T) {
 	e.f.mu.Unlock()
 	if removed, err := e.tok.EnforceAllowlist(ctx); err != nil || removed != 0 {
 		t.Fatalf("GitHub down: removed %d, %v", removed, err)
+	}
+}
+
+func TestAnExpiredTokenWithAFailedRefreshIsNotUsedAndTheWorkspaceStaysActive(t *testing.T) {
+	e := newEnv(t, []int64{77}, nil, -time.Minute, true)
+	ctx := context.Background()
+	e.f.refresh = func(int) (int, string) { return 503, `{"error":"unavailable"}` }
+
+	err := e.tok.Fresh(ctx, e.user.WorkspaceID)
+	if !errors.Is(err, ErrExpired) || !errors.Is(err, ErrTemporary) || errors.Is(err, ErrRejected) {
+		t.Fatalf("err = %v, want an expired and temporary failure", err)
+	}
+	if e.state() != store.WorkspaceActive {
+		t.Fatalf("state = %s, want active", e.state())
+	}
+	// No hot loop: the next passes within a minute make no call to GitHub, and still refuse.
+	for range 5 {
+		if err := e.tok.Fresh(ctx, e.user.WorkspaceID); !errors.Is(err, ErrExpired) {
+			t.Fatalf("err = %v", err)
+		}
+	}
+	if got := e.refreshCalls(); got != 1 {
+		t.Fatalf("%d refresh calls within a minute, want 1", got)
+	}
+	e.now = e.now.Add(retryAfter)
+	if err := e.tok.Fresh(ctx, e.user.WorkspaceID); !errors.Is(err, ErrExpired) || e.refreshCalls() != 2 {
+		t.Fatalf("after a minute: %v, %d calls", err, e.refreshCalls())
+	}
+
+	// GitHub is back: the next try recovers without a sign-in.
+	e.f.mu.Lock()
+	e.f.refresh = nil
+	e.f.mu.Unlock()
+	e.now = e.now.Add(retryAfter)
+	if err := e.tok.Fresh(ctx, e.user.WorkspaceID); err != nil || e.refreshCalls() != 3 {
+		t.Fatalf("recovery: %v, %d calls", err, e.refreshCalls())
+	}
+	if token, _ := e.ws().Token(ctx); token == e.access {
+		t.Fatal("the token was not replaced")
+	}
+	if e.state() != store.WorkspaceActive {
+		t.Fatalf("state = %s", e.state())
+	}
+	// And the failure is forgotten: a later due token is refreshed at once.
+	e.now = e.now.Add(28800*time.Second - time.Minute)
+	if err := e.tok.Fresh(ctx, e.user.WorkspaceID); err != nil || e.refreshCalls() != 4 {
+		t.Fatalf("next refresh: %v, %d calls", err, e.refreshCalls())
+	}
+}
+
+func TestAFailedRefreshOfATokenThatIsNotYetExpiredIsNotExpired(t *testing.T) {
+	e := newEnv(t, []int64{77}, nil, 5*time.Minute, true)
+	e.f.refresh = func(int) (int, string) { return 502, `{}` }
+	err := e.tok.Fresh(context.Background(), e.user.WorkspaceID)
+	if !errors.Is(err, ErrTemporary) || errors.Is(err, ErrExpired) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestCheckDueChecksEveryUserOnTheFirstPassAndThenOncePerDay(t *testing.T) {
+	ctx := context.Background()
+	// A user outside the user list who belongs to a listed organization, with a token that
+	// never expires: only the periodic check can see that the user left.
+	e := newEnv(t, nil, []int64{500}, 0, false)
+	e.f.orgs = []int64{500}
+
+	if removed, err := e.tok.CheckDue(ctx); err != nil || removed != 0 {
+		t.Fatalf("first pass: removed %d, %v", removed, err)
+	}
+	if e.f.orgCalls != 1 {
+		t.Fatalf("%d org calls on the first pass, want 1", e.f.orgCalls)
+	}
+	// The user leaves the organization. Passes within the day do not look.
+	e.f.mu.Lock()
+	e.f.orgs = nil
+	e.f.mu.Unlock()
+	for range 3 {
+		e.now = e.now.Add(2 * time.Minute)
+		if removed, err := e.tok.CheckDue(ctx); err != nil || removed != 0 {
+			t.Fatalf("pass within the day: removed %d, %v", removed, err)
+		}
+	}
+	if e.f.orgCalls != 1 || e.state() != store.WorkspaceActive {
+		t.Fatalf("%d org calls, state %s", e.f.orgCalls, e.state())
+	}
+	// After 24 hours the check runs and removes the user.
+	e.now = e.now.Add(CheckEvery)
+	if removed, err := e.tok.CheckDue(ctx); err != nil || removed != 1 {
+		t.Fatalf("after a day: removed %d, %v", removed, err)
+	}
+	if e.state() != store.WorkspaceSuspended {
+		t.Fatalf("state = %s", e.state())
+	}
+	if _, err := e.ws().Token(ctx); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the token of a removed user: %v", err)
+	}
+}
+
+func TestCheckDueKeepsAUserWhenTheCheckCannotRunAndTriesAgainLater(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, nil, []int64{500}, 0, false)
+	e.f.mu.Lock()
+	e.f.apiStatus = 503
+	e.f.mu.Unlock()
+
+	if removed, err := e.tok.CheckDue(ctx); err != nil || removed != 0 {
+		t.Fatalf("GitHub down: removed %d, %v", removed, err)
+	}
+	// No hot loop: passes within the minute do not scan.
+	for range 5 {
+		if _, err := e.tok.CheckDue(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if e.f.orgCalls != 1 {
+		t.Fatalf("%d org calls within a minute, want 1", e.f.orgCalls)
+	}
+	// GitHub is back, the user left: the next scan removes the user, without waiting a day.
+	e.f.mu.Lock()
+	e.f.apiStatus = 0
+	e.f.orgs = nil
+	e.f.mu.Unlock()
+	e.now = e.now.Add(scanEvery)
+	if removed, err := e.tok.CheckDue(ctx); err != nil || removed != 1 {
+		t.Fatalf("retry: removed %d, %v", removed, err)
+	}
+}
+
+func TestCheckDueRemovesAUserOutsideTheUserListAtOnce(t *testing.T) {
+	e := newEnv(t, []int64{1}, nil, 5*time.Minute, true)
+	if removed, err := e.tok.CheckDue(context.Background()); err != nil || removed != 1 {
+		t.Fatalf("removed %d, %v", removed, err)
 	}
 }

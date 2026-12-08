@@ -39,14 +39,66 @@ type Tokens struct {
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
+	// failedAt is the time of the last temporary failure of a refresh, per workspace. While it
+	// is less than retryAfter ago, Fresh does not call GitHub again.
+	failedAt map[string]time.Time
+	// checkedAt is the time of the last allowlist check of a user, lastScan the last pass over
+	// all users.
+	checkedAt map[string]time.Time
+	lastScan  time.Time
 }
+
+const (
+	// retryAfter is the pause after a refresh that failed temporarily. The loop calls Fresh on
+	// every pass, so without it a GitHub outage would be a hot loop.
+	retryAfter = time.Minute
+	// CheckEvery is how often the allowlist is checked for each user.
+	CheckEvery = 24 * time.Hour
+	// scanEvery is how often the loop looks for users whose check is due or failed.
+	scanEvery = time.Minute
+)
+
+// ErrExpired marks a temporary failure at a time when the access token is past its end. The
+// token must not be used then. It wraps ErrTemporary too: the workspace stays active and the
+// next attempt may succeed.
+var ErrExpired = errors.New("ghoauth: the access token is expired and could not be refreshed")
 
 // NewTokens returns the token keeper. log nil means slog.Default.
 func NewTokens(c *Client, db *store.DB, log *slog.Logger) *Tokens {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Tokens{client: c, db: db, log: log, now: time.Now, locks: map[string]*sync.Mutex{}}
+	return &Tokens{client: c, db: db, log: log, now: time.Now, locks: map[string]*sync.Mutex{},
+		failedAt: map[string]time.Time{}, checkedAt: map[string]time.Time{}}
+}
+
+// temporary wraps the failure of a refresh. A token that is past its end gets ErrExpired too.
+func (t *Tokens) temporary(expires *time.Time, err error) error {
+	if expires != nil && !t.now().Before(*expires) {
+		return fmt.Errorf("%w: %w", ErrExpired, err)
+	}
+	return err
+}
+
+// recentFailure returns the error of a refresh that failed less than retryAfter ago.
+func (t *Tokens) recentFailure(workspaceID string, expires *time.Time) error {
+	t.mu.Lock()
+	at, ok := t.failedAt[workspaceID]
+	t.mu.Unlock()
+	if !ok || t.now().Sub(at) >= retryAfter {
+		return nil
+	}
+	return t.temporary(expires, fmt.Errorf("%w: the last refresh failed, the next try is later", ErrTemporary))
+}
+
+func (t *Tokens) setFailed(workspaceID string, failed bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if failed {
+		t.failedAt[workspaceID] = t.now()
+		return
+	}
+	delete(t.failedAt, workspaceID)
 }
 
 // SetClock replaces the clock. Tests use it.
@@ -90,6 +142,10 @@ func (t *Tokens) Fresh(ctx context.Context, workspaceID string) error {
 	}
 	if !due(st.ExpiresAt, t.now()) {
 		return nil
+	}
+	// A refresh that failed a moment ago is not tried again at once.
+	if err := t.recentFailure(workspaceID, st.ExpiresAt); err != nil {
+		return err
 	}
 	l := t.lockOf(workspaceID)
 	l.Lock()
@@ -135,7 +191,11 @@ func (t *Tokens) Fresh(ctx context.Context, workspaceID string) error {
 	})
 	switch {
 	case err == nil:
+		t.setFailed(workspaceID, false)
 		return nil
+	case !denied && !rejected && errors.Is(err, ErrTemporary):
+		t.setFailed(workspaceID, true)
+		return t.temporary(st.ExpiresAt, err)
 	case denied:
 		if rerr := t.db.RemoveUserOfWorkspace(ctx, workspaceID, t.now()); rerr != nil {
 			return fmt.Errorf("remove a user who left the allowlist: %w", rerr)
@@ -157,35 +217,84 @@ func (t *Tokens) Fresh(ctx context.Context, workspaceID string) error {
 // the user belongs to one. A user whose token cannot be checked stays until the next refresh.
 // It returns the number of removed users.
 func (t *Tokens) EnforceAllowlist(ctx context.Context) (int, error) {
+	removed, _, err := t.checkAll(ctx, true)
+	return removed, err
+}
+
+// CheckDue is called by the loop on every pass. It checks the allowlist for every GitHub user
+// whose last check is 24 hours old or missing, so the first pass after a start checks everyone.
+// This also covers a token that does not expire and the time between two refreshes. A check
+// that cannot run (GitHub down) keeps the user and is tried again on a later pass, at most
+// once a minute. It returns the number of removed users.
+func (t *Tokens) CheckDue(ctx context.Context) (int, error) {
+	now := t.now()
+	t.mu.Lock()
+	if !t.lastScan.IsZero() && now.Sub(t.lastScan) < scanEvery {
+		t.mu.Unlock()
+		return 0, nil
+	}
+	t.lastScan = now
+	t.mu.Unlock()
+	removed, _, err := t.checkAll(ctx, false)
+	return removed, err
+}
+
+// checkAll checks the users. With force every user is checked, else only those that are due.
+func (t *Tokens) checkAll(ctx context.Context, force bool) (removed, checked int, err error) {
 	users, err := t.db.GitHubUsers(ctx)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	removed := 0
 	for _, u := range users {
-		if t.client.UserListed(u.GitHubID) {
+		t.mu.Lock()
+		at, seen := t.checkedAt[u.UserID]
+		t.mu.Unlock()
+		if !force && seen && t.now().Sub(at) < CheckEvery {
 			continue
 		}
-		if t.client.OrgListed() {
-			token, err := t.db.Workspace(u.WorkspaceID).Token(ctx)
-			if err != nil {
-				t.log.Warn("the allowlist cannot be checked for a user, no readable token", "workspace", u.WorkspaceID)
-				continue
-			}
-			ok, err := t.client.Allowed(ctx, token, u.GitHubID)
-			if err != nil {
-				t.log.Warn("the allowlist cannot be checked for a user", "workspace", u.WorkspaceID, "error", err)
-				continue
-			}
-			if ok {
-				continue
-			}
+		done, gone, err := t.checkUser(ctx, u)
+		if err != nil {
+			return removed, checked, err
 		}
-		if err := t.db.RemoveUser(ctx, u.UserID, t.now()); err != nil {
-			return removed, err
+		if done {
+			checked++
+			t.mu.Lock()
+			t.checkedAt[u.UserID] = t.now()
+			t.mu.Unlock()
 		}
-		removed++
-		t.log.Warn("a user is not on the allowlist, the user was removed", "workspace", u.WorkspaceID)
+		if gone {
+			removed++
+		}
 	}
-	return removed, nil
+	return removed, checked, nil
+}
+
+// checkUser checks one user. done is false when the check could not run.
+func (t *Tokens) checkUser(ctx context.Context, u store.GitHubUser) (done, gone bool, err error) {
+	if t.client.UserListed(u.GitHubID) {
+		return true, false, nil
+	}
+	if t.client.OrgListed() {
+		token, err := t.db.Workspace(u.WorkspaceID).Token(ctx)
+		if err != nil {
+			t.log.Warn("the allowlist cannot be checked for a user, no readable token", "workspace", u.WorkspaceID)
+			return true, false, nil
+		}
+		ok, err := t.client.Allowed(ctx, token, u.GitHubID)
+		switch {
+		case errors.Is(err, ErrBadToken):
+			// The token is dead. The user signs in again, and that checks the list.
+			return true, false, nil
+		case err != nil:
+			t.log.Warn("the allowlist cannot be checked for a user", "workspace", u.WorkspaceID, "error", err)
+			return false, false, nil
+		case ok:
+			return true, false, nil
+		}
+	}
+	if err := t.db.RemoveUser(ctx, u.UserID, t.now()); err != nil {
+		return false, false, err
+	}
+	t.log.Warn("a user is not on the allowlist, the user was removed", "workspace", u.WorkspaceID)
+	return true, true, nil
 }

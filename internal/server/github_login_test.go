@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -261,5 +262,95 @@ func TestAFailedRefreshKeepsTheOldTokenOrAsksForANewSignIn(t *testing.T) {
 	e.must(http.StatusOK, http.MethodGet, "/api/v1/me", nil, &me)
 	if me.AccountState != "reauth" {
 		t.Fatalf("me = %+v", me)
+	}
+}
+
+func TestAnExpiredTokenThatCannotBeRefreshedMakesNoCallAndKeepsTheWorkspaceActive(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.dueOAuth(-time.Minute)
+	expiredErr := fmt.Errorf("%w: %w", ghoauth.ErrExpired, fmt.Errorf("%w: GitHub is down", ghoauth.ErrTemporary))
+	e.inspectMu.Lock()
+	e.freshenFn = func(context.Context, string) error { return expiredErr }
+	e.inspectMu.Unlock()
+
+	// An API call that needs GitHub fails as a temporary failure, and GitHub is not called.
+	e.must(http.StatusBadGateway, http.MethodGet, "/api/v1/github/repositories", nil, nil)
+	e.must(http.StatusBadGateway, http.MethodGet, "/api/v1/github/repositories?refresh=1", nil, nil)
+	e.tick()
+	e.gh.mu.Lock()
+	calls := e.gh.listCalls
+	e.gh.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("%d calls reached GitHub with an expired token", calls)
+	}
+	if w, _ := e.db.GetWorkspace(ctx, e.store.WorkspaceID()); w.State != store.WorkspaceActive {
+		t.Fatalf("state = %s, want active", w.State)
+	}
+	// The pages that need no GitHub still work.
+	var me api.Me
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/me", nil, &me)
+	if me.AccountState != "active" {
+		t.Fatalf("me = %+v", me)
+	}
+
+	// A later success recovers without a sign-in.
+	e.inspectMu.Lock()
+	e.freshenFn = nil
+	e.inspectMu.Unlock()
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/github/repositories", nil, nil)
+}
+
+func TestARequestWithoutAProvenSignatureTriggersNoRefresh(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	_, strangerKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := e.freshenCount()
+
+	// Unsigned, signed with another key, and unknown: all refused, no refresh.
+	e.call(e.anon, http.MethodPost, "/runner/v1/poll", nil, nil, func(r *http.Request, _ []byte) {
+		r.Header.Set(api.HeaderDevice, dev.id)
+	})
+	status := e.call(e.anon, http.MethodPost, "/runner/v1/poll", nil, nil, func(r *http.Request, raw []byte) {
+		api.Sign(r, dev.id, strangerKey, raw, e.clock.Now())
+	})
+	if status != http.StatusUnauthorized {
+		t.Fatalf("a wrong signature: status %d", status)
+	}
+	e.call(e.anon, http.MethodPost, "/runner/v1/poll", nil, nil, func(r *http.Request, raw []byte) {
+		api.Sign(r, "no-such-device", strangerKey, raw, e.clock.Now())
+	})
+	if got := e.freshenCount(); got != before {
+		t.Fatalf("%d refreshes for requests without a proven signature", got-before)
+	}
+
+	// A good signature binds the workspace and may refresh.
+	e.runner(dev, "/runner/v1/poll", api.PollRequest{Inventory: api.Inventory{Protocol: api.ProtocolVersion, OS: "darwin"}}, nil)
+	if got := e.freshenCount(); got != before+1 {
+		t.Fatalf("a signed request made %d refresh checks, want 1", got-before)
+	}
+}
+
+func TestTheLoopChecksTheAllowlistOnEveryPass(t *testing.T) {
+	e := newEnv(t)
+	e.tick()
+	e.tick()
+	e.inspectMu.Lock()
+	n := e.allowlistChecks
+	e.checkErr = fmt.Errorf("list users: boom")
+	e.inspectMu.Unlock()
+	if n != 2 {
+		t.Fatalf("%d checks in 2 passes", n)
+	}
+	// A failed check is logged and the pass goes on.
+	e.tick()
+	e.inspectMu.Lock()
+	n = e.allowlistChecks
+	e.inspectMu.Unlock()
+	if n != 3 {
+		t.Fatalf("%d checks after 3 passes", n)
 	}
 }
