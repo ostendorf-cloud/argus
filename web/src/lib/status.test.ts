@@ -1,5 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import { reasonLabel, reasonTone, statusText, stepLabel } from './status'
+import { reasonLabel, reasonTone, stateGroup, statusText, stepLabel } from './status'
+
+describe('stateGroup', () => {
+  it.each([
+    ['waiting_owner', 'needs_me'],
+    ['running', 'running'],
+    ['waiting_ci', 'running'],
+    ['triage', 'waiting'],
+    ['ready', 'waiting'],
+    ['waiting_children', 'waiting'],
+    ['done', 'done'],
+    ['cancelled', 'cancelled'],
+    ['something_new', 'waiting'],
+  ])('maps %s to %s', (phase, group) => {
+    expect(stateGroup(phase)).toBe(group)
+  })
+})
 
 describe('plan statuses', () => {
   it('names the plan step and the plan gate', () => {

@@ -204,6 +204,29 @@ export function priorityLabel(priority: number): string {
   return key ? t(key) : String(priority)
 }
 
+/** What the owner thinks in. The filter of the work list uses these five groups. */
+export type StateGroup = 'needs_me' | 'running' | 'waiting' | 'done' | 'cancelled'
+
+/**
+ * Maps a phase to its group. Queued, not yet triaged and parents that wait for slices are
+ * waiting. A phase the app does not know counts as waiting.
+ */
+export function stateGroup(phase: string): StateGroup {
+  switch (phase) {
+    case 'waiting_owner':
+      return 'needs_me'
+    case 'running':
+    case 'waiting_ci':
+      return 'running'
+    case 'done':
+      return 'done'
+    case 'cancelled':
+      return 'cancelled'
+    default:
+      return 'waiting'
+  }
+}
+
 export function isFinished(phase: string): boolean {
   return phase === 'done' || phase === 'cancelled'
 }
