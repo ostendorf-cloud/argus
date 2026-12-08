@@ -370,6 +370,11 @@ func newEnv(t *testing.T, mode string) *env {
 	// configuration of the machine.
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	// No git call of a test needs an identity from the machine: a CI runner has none.
+	t.Setenv("GIT_AUTHOR_NAME", "Test Author")
+	t.Setenv("GIT_AUTHOR_EMAIL", "author@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "Test Committer")
+	t.Setenv("GIT_COMMITTER_EMAIL", "committer@example.com")
 	t.Setenv("ARGUS_OUT", "")
 
 	root := t.TempDir()
