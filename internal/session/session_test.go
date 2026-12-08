@@ -33,7 +33,7 @@ cat "$FIXTURE"
 case "$MODE" in
   exit3) exit 3 ;;
   sleep) sleep 30 ;;
-  ignore) trap '' TERM; sleep 30 ;;
+  ignore) trap '' TERM; : > "$READY_FILE"; sleep 30 ;;
 esac
 `
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
@@ -51,8 +51,10 @@ esac
 		ClaudePath: script,
 		KillGrace:  300 * time.Millisecond,
 		Env: map[string]string{
-			"ARGS_FILE":   filepath.Join(dir, "args"),
-			"PID_FILE":    filepath.Join(dir, "pid"),
+			"ARGS_FILE": filepath.Join(dir, "args"),
+			"PID_FILE":  filepath.Join(dir, "pid"),
+			// Created by mode "ignore" as soon as its TERM trap is installed.
+			"READY_FILE":  filepath.Join(dir, "ready"),
 			"PROMPT_FILE": filepath.Join(dir, "prompt"),
 			"FIXTURE":     abs,
 			"MODE":        mode,
@@ -286,17 +288,29 @@ func TestRunWallTime(t *testing.T) {
 }
 
 func TestRunWallTimeKillsStubbornProcess(t *testing.T) {
-	s := fakeClaude(t, "testdata/over_budget.jsonl", "ignore")
-	s.MaxWallTime = 200 * time.Millisecond
-	start := time.Now()
-	res, _ := run(t, context.Background(), s)
-	d := time.Since(start)
-	if res.Stop != StopOverWallTime {
-		t.Fatalf("stop = %s", res.Stop)
+	// A fresh script can take a second to start, for example while the system scans it. A
+	// SIGTERM before the script installed its trap ends it at once and shows no grace
+	// period. The ready file proves the trap was in place, and a run without it is not a
+	// measurement: it is repeated with a fresh script.
+	for attempt := 1; attempt <= 5; attempt++ {
+		s := fakeClaude(t, "testdata/over_budget.jsonl", "ignore")
+		s.MaxWallTime = 500 * time.Millisecond
+		start := time.Now()
+		res, _ := run(t, context.Background(), s)
+		d := time.Since(start)
+		if _, err := os.Stat(s.Env["READY_FILE"]); err != nil {
+			t.Logf("attempt %d: the trap was not installed before the wall time, trying again", attempt)
+			continue
+		}
+		if res.Stop != StopOverWallTime {
+			t.Fatalf("stop = %s", res.Stop)
+		}
+		if d < 800*time.Millisecond || d > 10*time.Second {
+			t.Fatalf("took %v, want SIGKILL after wall time plus grace", d)
+		}
+		return
 	}
-	if d < 400*time.Millisecond || d > 10*time.Second {
-		t.Fatalf("took %v, want SIGKILL after wall time plus grace", d)
-	}
+	t.Fatal("the script never installed its TERM trap before the wall time")
 }
 
 func TestRunContextCancel(t *testing.T) {
