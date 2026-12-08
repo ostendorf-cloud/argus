@@ -110,6 +110,10 @@ type Event struct {
 	Msg core.Msg
 	// Slices is the number of slices of a plan. Only the plan events read it.
 	Slices int
+	// Edited is true when the owner changed what an EventPlanApproved approves: the plan, the
+	// concept change or an ADR proposal. Apply ignores it. The store reads it to tell a routine
+	// approval from a decision.
+	Edited bool
 	// Options and Recommend are the answers an EventAsked offers. The caller has checked them.
 	Options   []string
 	Recommend int

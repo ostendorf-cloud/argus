@@ -225,9 +225,13 @@ func TestApprovePlanWithOneSliceImplementsTheItem(t *testing.T) {
 	if len(cards) != 1 || cards[0].Answer == nil || *cards[0].Answer != "Approved" {
 		t.Fatalf("the gate card must be answered: %+v", cards)
 	}
-	decisions, err := f.s.ListDecisions(ctx, "")
+	decisions, err := f.s.ListDecisions(ctx, DecisionFilter{})
 	if err != nil || len(decisions) != 1 {
 		t.Fatalf("decisions: %+v, %v", decisions, err)
+	}
+	// A plan approved without edits is a routine approval.
+	if decisions[0].Kind != api.DecisionRoutine || decisions[0].CardReason != string(core.CardPlanGate) {
+		t.Fatalf("decision: %+v", decisions[0])
 	}
 }
 
@@ -326,8 +330,8 @@ func TestRejectPlanWritesTheDecision(t *testing.T) {
 	if row.State != "rejected" || row.Comment != "split it" {
 		t.Fatalf("plan row: %+v", row)
 	}
-	decisions, _ := f.s.ListDecisions(ctx, "")
-	if len(decisions) != 1 || decisions[0].Answer != "split it" {
+	decisions, _ := f.s.ListDecisions(ctx, DecisionFilter{})
+	if len(decisions) != 1 || decisions[0].Answer != "split it" || decisions[0].Kind != api.DecisionDecision {
 		t.Fatalf("decisions: %+v", decisions)
 	}
 	if _, err := f.s.RejectPlan(ctx, f.item.ID, 1, "again"); err == nil {

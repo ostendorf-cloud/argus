@@ -257,6 +257,8 @@ export interface Plan {
   plan: string
   slices: Slice[]
   concept_change?: ConceptChange
+  /** Records the plan session proposes. The owner decides on each one at the gate. */
+  adrs?: ADRProposal[]
 }
 
 export type ConceptState = 'none' | 'proposed' | 'accepted' | 'rejected'
@@ -275,6 +277,8 @@ export interface PlanInfo extends Plan {
   concept_state: ConceptState | string
   /** True while the concept of the repository is not the one the plan session read. */
   concept_stale: boolean
+  /** One state per proposal of adrs, in the same order. */
+  adr_states?: ADRState[] | null
 }
 
 export interface PlanApproval {
@@ -285,6 +289,8 @@ export interface PlanApproval {
   concept?: 'accept' | 'reject' | ''
   /** The concept as the owner edited it. Empty means the proposed text. */
   concept_text?: string
+  /** One choice per proposal of the plan, in order. Required when the plan proposes records. */
+  adrs?: ADRChoice[]
 }
 
 export interface PlanRejection {
@@ -367,13 +373,99 @@ export interface Answer {
   answer: string
 }
 
+/** routine: a fixed option. decision: the owner wrote or changed something. adr: promoted to a record. */
+export type DecisionKind = 'routine' | 'decision' | 'adr'
+
 export interface Decision {
   id: string
   repository_name: string
+  repository_id: string
   work_item_id: string
+  /** True when the work item was deleted. */
+  work_item_deleted?: boolean
+  kind: DecisionKind | string
   question: string
+  /** The question as a message, for a card the server wrote. The question is the fallback. */
+  msg?: Msg | null
   answer: string
+  /** Why the card of the answer was opened. */
+  card_reason: CardReason | string
+  /** The record the decision was promoted to. Absent when it was not. */
+  adr_id?: string
   decided_at: string
+}
+
+export type ADRStatus = 'proposed' | 'accepted' | 'superseded' | 'rejected'
+export type ADRScope = 'repository' | 'global'
+
+/** The text of a record. The plan proposes it and the owner writes it. */
+export interface ADRProposal {
+  title: string
+  context: string
+  decision: string
+  consequences: string
+}
+
+export interface ADREvent {
+  at: string
+  status: ADRStatus | string
+  /** The id of the record that superseded this one, for the status superseded. */
+  note?: string
+}
+
+/** An architecture decision record. */
+export interface ADR extends ADRProposal {
+  id: string
+  /** Counts per scope: one sequence per repository and one for the workspace. */
+  number: number
+  scope: ADRScope | string
+  /** Empty for a global record. */
+  repository_id: string
+  repository_name: string
+  status: ADRStatus | string
+  supersedes_id?: string
+  superseded_by_id?: string
+  work_item_id?: string
+  /** The title of the source work item. Absent when it is deleted. */
+  work_item_title?: string
+  /** True when the source work item was deleted: show it as text, without a link. */
+  work_item_deleted?: boolean
+  decision_id?: string
+  created_at: string
+  updated_at: string
+  /** Only the detail has them. */
+  events?: ADREvent[]
+}
+
+export interface NewADR extends ADRProposal {
+  /** Empty means global. */
+  repository_id: string
+  /** proposed or accepted. Empty means accepted. */
+  status?: 'proposed' | 'accepted' | ''
+  /** An accepted record of the same scope that the new one replaces. */
+  supersedes_id?: string
+  /** A decision to promote. */
+  decision_id?: string
+}
+
+/** A proposed record may change every field. Any other record may only change the title. */
+export interface ADRPatch {
+  title?: string
+  context?: string
+  decision?: string
+  consequences?: string
+}
+
+/** The state of one ADR proposal of a plan. */
+export interface ADRState {
+  state: 'proposed' | 'accepted' | 'rejected' | 'discarded' | string
+  id?: string
+}
+
+export interface ADRChoice {
+  decision: 'accept' | 'reject'
+  /** The proposal as the owner edited it. Only read on accept. */
+  proposal?: ADRProposal
 }
 
 export interface AuditEntry {

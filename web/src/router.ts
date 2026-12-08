@@ -9,6 +9,7 @@ import {
   t,
   type MessageKey,
 } from './i18n'
+import AdrView from './views/AdrView.vue'
 import ConceptView from './views/ConceptView.vue'
 import DecisionsView from './views/DecisionsView.vue'
 import DevicesView from './views/DevicesView.vue'
@@ -63,6 +64,13 @@ const pages: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.usage' },
   },
   { path: 'decisions', name: 'decisions', component: DecisionsView, meta: { titleKey: 'nav.decisions' } },
+  {
+    path: 'decisions/adrs/:id',
+    name: 'adr',
+    component: AdrView,
+    props: (route) => ({ id: String(route.params.id) }),
+    meta: { titleKey: 'nav.adr' },
+  },
   { path: 'settings', name: 'settings', component: SettingsView, meta: { titleKey: 'nav.settings' } },
   // An unknown page of a known language.
   { path: ':pathMatch(.*)*', redirect: (to) => `/${String(to.params.locale)}/inbox` },

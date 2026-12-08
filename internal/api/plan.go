@@ -48,6 +48,9 @@ type Plan struct {
 	// ConceptChange proposes a new concept document for the repository. The owner decides
 	// on it at the plan gate. Nil means the concept stays as it is.
 	ConceptChange *ConceptChange `json:"concept_change,omitempty"`
+	// ADRs proposes architecture decision records of the repository. The owner decides on
+	// each one at the plan gate, apart from the slices.
+	ADRs []ADRProposal `json:"adrs,omitempty"`
 }
 
 // Slice is one planned pull request.
@@ -115,6 +118,8 @@ type PlanInfo struct {
 	// ConceptStale is true while the proposal is open and the concept of the repository is
 	// no longer the one the plan session read.
 	ConceptStale bool `json:"concept_stale"`
+	// ADRStates holds one state per proposal of Plan.ADRs, in the same order.
+	ADRStates []ADRState `json:"adr_states"`
 }
 
 // PlanApproval is the body of POST /work-items/{id}/plan/approve.
@@ -129,6 +134,9 @@ type PlanApproval struct {
 	// ConceptText is the concept the owner edited before accepting. Empty means the text
 	// as proposed.
 	ConceptText string `json:"concept_text"`
+	// ADRs holds one choice per proposed ADR of the plan, in the same order. It is required
+	// when the plan proposes ADRs and refused otherwise.
+	ADRs []ADRChoice `json:"adrs"`
 }
 
 // PlanRejection is the body of POST /work-items/{id}/plan/reject. The plan goes back to the
@@ -196,7 +204,7 @@ func (p Plan) Validate(maxChangedLines int) error {
 			return err
 		}
 	}
-	return nil
+	return validateADRs(p.ADRs)
 }
 
 // Validate checks the reason and the text of a concept change.

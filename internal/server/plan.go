@@ -84,6 +84,7 @@ func (s *Server) planEnded(ctx context.Context, run store.RunInfo, e scheduler.E
 			e.Reason += " (A concept change was dropped: the concept is longer than a brief shows.)"
 		}
 	}
+	p.ADRs = s.freshADRs(ctx, before, p.ADRs)
 	d, err := s.store.DecidePlanned(ctx, before.ID, run.ID, e.SHA, e, p)
 	if err != nil {
 		s.log.Warn("plan not stored, step counts as failed", "work_item", before.ID, "error", err)
@@ -92,6 +93,35 @@ func (s *Server) planEnded(ctx context.Context, run store.RunInfo, e scheduler.E
 		return
 	}
 	s.after(ctx, before, e, d)
+}
+
+// freshADRs drops the proposals of a plan whose title is the title of a record the owner
+// rejected for the repository, or of an accepted one the brief showed. The brief asks the
+// session not to propose them again, and this keeps a session that ignores it from asking
+// the owner twice. A failed read keeps the proposals.
+func (s *Server) freshADRs(ctx context.Context, item core.WorkItem, in []api.ADRProposal) []api.ADRProposal {
+	if len(in) == 0 {
+		return in
+	}
+	accepted, rejected, _, err := s.store.BriefADRs(ctx, item.RepositoryID)
+	if err != nil {
+		s.log.Error("read the ADRs of the plan", "work_item", item.ID, "error", err)
+		return in
+	}
+	known := map[string]bool{}
+	for _, t := range rejected {
+		known[strings.ToLower(strings.TrimSpace(t))] = true
+	}
+	for _, a := range accepted {
+		known[strings.ToLower(strings.TrimSpace(a.Title))] = true
+	}
+	var out []api.ADRProposal
+	for _, p := range in {
+		if !known[strings.ToLower(strings.TrimSpace(p.Title))] {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // ---- owner routes -------------------------------------------------------------------
@@ -138,12 +168,13 @@ func (s *Server) approvePlan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	plan := row.Plan
-	edited := false
+	edited, rewrote := false, false
 	if req.Plan != nil {
 		// The concept change is decided apart from the slices: what the client sends for it
 		// is ignored and the stored proposal stays.
 		edit := *req.Plan
 		edit.ConceptChange = row.Plan.ConceptChange
+		edit.ADRs = row.Plan.ADRs
 		edited = !reflect.DeepEqual(normalisePlan(edit), normalisePlan(plan))
 		plan = edit
 	}
@@ -166,10 +197,47 @@ func (s *Server) approvePlan(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusBadRequest, err.Error())
 				return
 			}
+			// The text of the proposal is no edit. It stays out, so the decision stays routine.
+			if req.ConceptText == row.Plan.ConceptChange.Text {
+				req.ConceptText = ""
+			} else {
+				rewrote = true
+			}
 		}
 	} else if req.Concept != "" || req.ConceptText != "" {
 		writeErrorMsg(w, http.StatusBadRequest, "the plan proposes no concept change", core.NewMsg("err.noConceptChange"))
 		return
+	}
+	switch {
+	case len(row.Plan.ADRs) == 0 && len(req.ADRs) > 0:
+		writeErrorMsg(w, http.StatusBadRequest, "the plan proposes no ADR", core.NewMsg("err.noADRProposals"))
+		return
+	case len(row.Plan.ADRs) > 0 && len(req.ADRs) != len(row.Plan.ADRs):
+		writeErrorMsg(w, http.StatusBadRequest, "decide on every ADR proposal of the plan", core.NewMsg("err.adrNeedsDecision"))
+		return
+	}
+	for i, c := range req.ADRs {
+		switch c.Decision {
+		case api.ADRAccept:
+			if c.Proposal == nil {
+				continue
+			}
+			if err := c.Proposal.Validate(); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if *c.Proposal != row.Plan.ADRs[i] {
+				rewrote = true
+			}
+		case api.ADRReject:
+			if c.Proposal != nil {
+				writeError(w, http.StatusBadRequest, "an ADR proposal that is rejected takes no text")
+				return
+			}
+		default:
+			writeErrorMsg(w, http.StatusBadRequest, "decide on every ADR proposal of the plan", core.NewMsg("err.adrNeedsDecision"))
+			return
+		}
 	}
 
 	full, err := s.store.GetWorkItemInfo(ctx, item.ID)
@@ -179,9 +247,16 @@ func (s *Server) approvePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	d, err := s.store.ApprovePlan(ctx, item.ID, store.PlanDecision{
 		Round: row.Round, Plan: plan, Edited: edited, Bodies: renderSliceBodies(plan, full.Title, full.Body),
-		Concept: req.Concept, ConceptText: req.ConceptText,
+		Concept: req.Concept, ConceptText: req.ConceptText, ADRs: req.ADRs, Rewrote: rewrote,
 	})
+	var invalid *store.ADRInvalid
 	switch {
+	case errors.Is(err, store.ErrADRDecision):
+		writeErrorMsg(w, http.StatusBadRequest, "the ADR decisions do not fit the plan", core.NewMsg("err.adrNeedsDecision"))
+		return
+	case errors.As(err, &invalid):
+		writeError(w, http.StatusBadRequest, invalid.Error())
+		return
 	case errors.Is(err, store.ErrPlanStale):
 		writeErrorMsg(w, http.StatusConflict, "the plan was decided in the meantime, reload the page", core.NewMsg("err.planDecided"))
 		return
@@ -239,7 +314,7 @@ func (s *Server) rejectPlan(w http.ResponseWriter, r *http.Request) {
 // normalisePlan gives every empty list of a plan the same form, so two plans that say the
 // same compare equal after a round trip through JSON.
 func normalisePlan(p api.Plan) api.Plan {
-	out := api.Plan{Text: p.Text, ConceptChange: p.ConceptChange}
+	out := api.Plan{Text: p.Text, ConceptChange: p.ConceptChange, ADRs: p.ADRs}
 	for _, s := range p.Slices {
 		if s.Acceptance == nil {
 			s.Acceptance = []string{}

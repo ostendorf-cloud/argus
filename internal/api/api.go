@@ -31,7 +31,13 @@
 //	POST   /api/v1/work-items/{id}/plan/reject   PlanRejection -> WorkItem
 //	GET    /api/v1/cards?state=open|all        -> []Card       (default open, oldest first)
 //	POST   /api/v1/cards/{id}/answer           Answer -> Card
-//	GET    /api/v1/decisions?q=<text>          -> []Decision   (newest first, capped at 100)
+//	GET    /api/v1/decisions?kind=&q=&repo=    -> []Decision   (newest first, capped at 100; kind is decision (default, includes adr), routine or all)
+//	GET    /api/v1/adrs?scope=&repo=&status=&q= -> []ADR       (newest first, capped at 200; scope is repository or global)
+//	POST   /api/v1/adrs                        NewADR -> ADR   (also promotes a decision and replaces an accepted record)
+//	GET    /api/v1/adrs/{id}                   -> ADR          (with its events)
+//	PATCH  /api/v1/adrs/{id}                   ADRPatch -> ADR (title only unless the record is proposed)
+//	POST   /api/v1/adrs/{id}/accept            -> ADR          (a proposed record)
+//	POST   /api/v1/adrs/{id}/reject            -> ADR          (a proposed record)
 //	GET    /api/v1/devices                     -> []Device
 //	PATCH  /api/v1/devices/{id}                DevicePatch -> Device
 //	POST   /api/v1/devices/{id}/revoke         -> Device
@@ -447,16 +453,6 @@ type Card struct {
 // Answer is the body of POST /cards/{id}/answer.
 type Answer struct {
 	Answer string `json:"answer"`
-}
-
-// Decision is a recorded answer.
-type Decision struct {
-	ID             string    `json:"id"`
-	RepositoryName string    `json:"repository_name"`
-	WorkItemID     string    `json:"work_item_id"`
-	Question       string    `json:"question"`
-	Answer         string    `json:"answer"`
-	DecidedAt      time.Time `json:"decided_at"`
 }
 
 // AuditEntry is one scheduler decision.

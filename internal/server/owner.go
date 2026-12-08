@@ -100,6 +100,12 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/cards", s.listCards)
 	mux.HandleFunc("POST /api/v1/cards/{id}/answer", s.answerCard)
 	mux.HandleFunc("GET /api/v1/decisions", s.listDecisions)
+	mux.HandleFunc("GET /api/v1/adrs", s.listADRs)
+	mux.HandleFunc("POST /api/v1/adrs", s.createADR)
+	mux.HandleFunc("GET /api/v1/adrs/{id}", s.getADR)
+	mux.HandleFunc("PATCH /api/v1/adrs/{id}", s.patchADR)
+	mux.HandleFunc("POST /api/v1/adrs/{id}/accept", s.acceptADR)
+	mux.HandleFunc("POST /api/v1/adrs/{id}/reject", s.rejectADR)
 	mux.HandleFunc("GET /api/v1/devices", s.listDevices)
 	mux.HandleFunc("PATCH /api/v1/devices/{id}", s.patchDevice)
 	mux.HandleFunc("POST /api/v1/devices/{id}/revoke", s.revokeDevice)
@@ -607,7 +613,7 @@ func (s *Server) planDetail(ctx context.Context, item store.WorkItemInfo, d *api
 	case err == nil:
 		info := &api.PlanInfo{Round: row.Round, State: row.State, Summary: row.Summary, BaseSHA: row.BaseSHA,
 			Edited: row.Edited, Comment: row.Comment, CreatedAt: row.CreatedAt, DecidedAt: row.DecidedAt,
-			Plan: normalisePlan(row.Plan), ConceptState: row.ConceptState}
+			Plan: normalisePlan(row.Plan), ConceptState: row.ConceptState, ADRStates: row.ADRStates}
 		if row.ConceptState == api.ConceptProposed {
 			concept, err := s.store.GetConcept(ctx, item.RepositoryID)
 			if err != nil {
@@ -869,18 +875,6 @@ func (s *Server) answerCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toCard(card))
-}
-
-func (s *Server) listDecisions(w http.ResponseWriter, r *http.Request) {
-	decisions, err := s.store.ListDecisions(r.Context(), strings.TrimSpace(r.URL.Query().Get("q")))
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, mapSlice(decisions, func(d store.DecisionInfo) api.Decision {
-		return api.Decision{ID: d.ID, RepositoryName: d.RepositoryName, WorkItemID: d.WorkItemID,
-			Question: d.Question, Answer: d.Answer, DecidedAt: d.DecidedAt}
-	}))
 }
 
 // ---- devices ------------------------------------------------------------------------

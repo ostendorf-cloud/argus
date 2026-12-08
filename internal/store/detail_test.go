@@ -575,7 +575,7 @@ func TestCardsDecisionsAndAudit(t *testing.T) {
 	}
 
 	for query, want := range map[string]int{"": 1, "sqlite": 1, "postgresql sqlite": 1, "mysql": 0} {
-		ds, err := s.ListDecisions(ctx, query)
+		ds, err := s.ListDecisions(ctx, DecisionFilter{Query: query})
 		if err != nil || len(ds) != want {
 			t.Fatalf("decisions for %q = %+v, err = %v, want %d", query, ds, err, want)
 		}

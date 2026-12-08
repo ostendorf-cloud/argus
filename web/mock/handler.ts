@@ -4,6 +4,9 @@
 // Login: the mock starts logged in. After "Log out" the token "argus" logs in again.
 
 import type {
+  ADR,
+  ADREvent,
+  ADRState,
   AuditEntry,
   Card,
   CardOption,
@@ -465,6 +468,15 @@ function proposePlan(item: Stored): void {
     },
     concept_state: 'proposed',
     concept_stale: false,
+    adrs: [
+      {
+        title: 'The owner decides on a plan before work starts',
+        context: 'A session that plans and implements in one go builds what nobody agreed to.',
+        decision: 'Every idea goes through a plan step. The owner approves, edits or sends back the plan.',
+        consequences: 'One more gate per idea. Slices that are ready skip it.',
+      },
+    ],
+    adr_states: [{ state: 'proposed' }],
   }
 }
 
@@ -552,6 +564,8 @@ function proposePlan(item: Stored): void {
     parent.plan.state = 'approved'
     parent.plan.concept_change = undefined
     parent.plan.concept_state = 'none'
+    parent.plan.adrs = []
+    parent.plan.adr_states = []
     parent.plan.decided_at = ago(2 * DAY - 2 * HOUR)
   }
   const slice1 = items[11] as Stored
@@ -603,12 +617,117 @@ choices('card_2', [{ label: 'Example Org GmbH' }, { label: 'Example Org Services
 choices('card_3', continueOrCancel)
 choices('card_4', continueOrCancel)
 
+const repositoryIdOf = (name: string): string => repositories.find((r) => r.name === name)?.id ?? ''
+
+function decisionRow(row: Omit<Decision, 'repository_id' | 'card_reason'> & { card_reason?: string }): Decision {
+  return { repository_id: repositoryIdOf(row.repository_name), card_reason: 'question', ...row }
+}
+
 const decisions: Decision[] = [
-  { id: 'dec_1', repository_name: 'acme/argus', work_item_id: 'wi_done', question: 'Should the store keep soft deleted work items?', answer: 'No. Delete them, the audit log is enough.', decided_at: ago(4 * DAY - 2.5 * HOUR) },
-  { id: 'dec_2', repository_name: 'acme/argus', work_item_id: 'wi_cancelled', question: 'Is a terminal UI in scope for stage 1?', answer: 'No. The web app is installable as a PWA, that covers the phone.', decided_at: ago(6 * DAY) },
-  { id: 'dec_3', repository_name: 'acme/infrastructure', work_item_id: '', question: 'Which region hosts the database?', answer: 'eu-central. Backups stay in the same jurisdiction.', decided_at: ago(10 * DAY) },
-  { id: 'dec_4', repository_name: 'example-org/website', work_item_id: 'wi_question', question: 'May the site load fonts from a CDN?', answer: 'No. Everything is served from the own origin.', decided_at: ago(3 * DAY) },
+  decisionRow({ id: 'dec_1', repository_name: 'acme/argus', work_item_id: 'wi_done', kind: 'adr', adr_id: 'adr_1', question: 'Should the store keep soft deleted work items?', answer: 'No. Delete them, the audit log is enough.', decided_at: ago(4 * DAY - 2.5 * HOUR) }),
+  decisionRow({ id: 'dec_2', repository_name: 'acme/argus', work_item_id: 'wi_cancelled', kind: 'decision', question: 'Is a terminal UI in scope for stage 1?', answer: 'No. The web app is installable as a PWA, that covers the phone.', decided_at: ago(6 * DAY) }),
+  decisionRow({ id: 'dec_3', repository_name: 'acme/infrastructure', work_item_id: '', kind: 'decision', question: 'Which region hosts the database?', answer: 'eu-central. Backups stay in the same jurisdiction.', decided_at: ago(10 * DAY) }),
+  decisionRow({ id: 'dec_4', repository_name: 'example-org/website', work_item_id: 'wi_question', kind: 'decision', question: 'May the site load fonts from a CDN?', answer: 'No. Everything is served from the own origin.', decided_at: ago(3 * DAY) }),
+  decisionRow({ id: 'dec_5', repository_name: 'acme/argus', work_item_id: 'wi_done', kind: 'routine', card_reason: 'attempts', question: 'The step "rework" failed 2 times: git push failed.', answer: 'Continue', decided_at: ago(5.95 * HOUR) }),
+  decisionRow({ id: 'dec_6', repository_name: 'acme/argus', work_item_id: 'wi_done', kind: 'routine', card_reason: 'plan_gate', question: 'plan round 1 of 3, 1 slice: Show the plan.', answer: 'Approved', decided_at: ago(2 * DAY) }),
 ]
+
+// Architecture decision records. The numbers count per scope.
+function adrRow(row: Partial<ADR> & Pick<ADR, 'id' | 'number' | 'title' | 'status' | 'decision'>): ADR {
+  const repository = repositories.find((r) => r.id === row.repository_id)
+  return {
+    scope: row.repository_id ? 'repository' : 'global',
+    repository_id: '',
+    repository_name: repository?.name ?? '',
+    context: '',
+    consequences: '',
+    created_at: ago(DAY),
+    updated_at: ago(DAY),
+    ...row,
+  }
+}
+
+const adrs: ADR[] = [
+  adrRow({
+    id: 'adr_1', number: 1, repository_id: 'repo_argus', title: 'Delete work items, keep the audit log', status: 'accepted',
+    context: 'Soft deleted work items would stay in every list and every query.',
+    decision: 'A deleted work item is gone. The audit log keeps the history.',
+    consequences: 'The usage totals keep their numbers. Nothing can bring a deleted item back.',
+    work_item_id: 'wi_done', decision_id: 'dec_1', created_at: ago(4 * DAY),
+  }),
+  adrRow({
+    id: 'adr_2', number: 2, repository_id: 'repo_argus', title: 'One image per component', status: 'proposed',
+    context: 'The web app and the API could ship in one image.',
+    decision: 'The API and the web app get separate images.',
+    consequences: 'Two builds, but the API image stays small.',
+    created_at: ago(2 * DAY),
+  }),
+  adrRow({
+    id: 'adr_3', number: 1, title: 'Write texts for the owner in the language of the owner', status: 'accepted',
+    context: 'The owner reads questions, plans and summaries every day.',
+    decision: 'Sessions write texts for the owner in the owner language. Everything that reaches GitHub stays English.',
+    consequences: 'The generators of GitHub texts must never use owner text.',
+    created_at: ago(6 * DAY),
+  }),
+  adrRow({
+    id: 'adr_4', number: 3, repository_id: 'repo_argus', title: 'Embed the web app in the server image', status: 'rejected',
+    decision: 'Serve the web app from the server binary.', created_at: ago(3 * DAY),
+  }),
+]
+
+const adrEvents: Record<string, ADREvent[]> = {
+  adr_1: [{ at: ago(4 * DAY), status: 'accepted' }],
+  adr_2: [{ at: ago(2 * DAY), status: 'proposed' }],
+  adr_3: [{ at: ago(6 * DAY), status: 'accepted' }],
+  adr_4: [{ at: ago(3 * DAY), status: 'proposed' }, { at: ago(3 * DAY - HOUR), status: 'rejected' }],
+}
+
+function adrView(adr: ADR, withEvents: boolean): ADR {
+  const next = adrs.find((other) => other.supersedes_id === adr.id)
+  const view: ADR = { ...adr }
+  if (next) view.superseded_by_id = next.id
+  if (withEvents) view.events = adrEvents[adr.id] ?? []
+  return view
+}
+
+function addAdrEvent(id: string, status: string, note = ''): void {
+  adrEvents[id] = [...(adrEvents[id] ?? []), { at: new Date().toISOString(), status, ...(note ? { note } : {}) }]
+}
+
+function createAdr(body: Body, workItemId = ''): ADR | string {
+  const text = (key: string): string => String(body[key] ?? '')
+  const title = text('title').trim()
+  if (title === '' || title.length > 120) return 'the ADR title must have 1 to 120 characters'
+  if (text('decision').trim() === '') return 'the ADR decision must not be empty'
+  const repositoryId = text('repository_id')
+  if (repositoryId !== '' && !repositories.some((r) => r.id === repositoryId)) return 'repository_id is unknown'
+  const status = text('status') === 'proposed' ? 'proposed' : 'accepted'
+  const supersedes = text('supersedes_id')
+  if (supersedes !== '') {
+    const old = adrs.find((a) => a.id === supersedes)
+    if (!old || old.status !== 'accepted' || old.repository_id !== repositoryId) return 'the record to replace is not an accepted record of this scope'
+    old.status = 'superseded'
+    addAdrEvent(old.id, 'superseded')
+  }
+  const number = Math.max(0, ...adrs.filter((a) => a.repository_id === repositoryId).map((a) => a.number)) + 1
+  const decisionId = text('decision_id')
+  const row = adrRow({
+    id: nextId('adr'), number, repository_id: repositoryId, title, status, context: text('context'), decision: text('decision'),
+    consequences: text('consequences'), created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    ...(supersedes ? { supersedes_id: supersedes } : {}),
+    ...(workItemId ? { work_item_id: workItemId } : {}),
+    ...(decisionId ? { decision_id: decisionId } : {}),
+  })
+  adrs.unshift(row)
+  addAdrEvent(row.id, status)
+  const source = decisions.find((d) => d.id === decisionId)
+  if (source) {
+    source.kind = 'adr'
+    source.adr_id = row.id
+    row.work_item_id = source.work_item_id
+  }
+  return row
+}
 
 // ---- views of the state -------------------------------------------------------------
 
@@ -914,10 +1033,15 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       if (!info || item.card_reason !== 'plan_gate' || info.state !== 'proposed') return fail(409, 'the work item is not waiting at a plan gate')
       if (body.round !== info.round) return fail(409, `the plan is at round ${info.round}, not round ${String(body.round)}, reload the page`)
       const open = cards.filter((c) => c.work_item_id === item.id && !c.answered_at && !c.withdrawn_at)
-      const closeCards = (answer: string): void => {
+      // An approval without edits is routine. A comment and an approval with edits are decisions.
+      const closeCards = (answer: string, kind: 'routine' | 'decision'): void => {
         for (const c of open) {
           c.answer = answer
           c.answered_at = new Date().toISOString()
+          decisions.unshift(decisionRow({
+            id: nextId('dec'), repository_name: item.repository_name, work_item_id: item.id, kind, card_reason: 'plan_gate',
+            question: c.question, answer, decided_at: c.answered_at,
+          }))
         }
       }
       if (route.endsWith('/reject')) {
@@ -928,9 +1052,10 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
         info.comment = comment
         info.decided_at = new Date().toISOString()
         if (info.concept_state === 'proposed') info.concept_state = 'rejected'
+        info.adr_states = (info.adrs ?? []).map(() => ({ state: 'discarded' }))
         item.phase = 'ready'
         item.card_reason = ''
-        closeCards(comment)
+        closeCards(comment, 'decision')
         audit(item.id, 0, 'plan_rejected', `plan sent back, round ${item.plan_rounds + 1} follows: ${comment}`)
         return ok(listView(item))
       }
@@ -950,6 +1075,23 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       } else if (body.concept) {
         return fail(400, 'the plan proposes no concept change')
       }
+      const proposals = info.adrs ?? []
+      const choices = Array.isArray(body.adrs) ? (body.adrs as Array<{ decision?: string; proposal?: Record<string, string> }>) : []
+      if (choices.length !== proposals.length) return fail(400, 'decide on every ADR proposal of the plan')
+      let rewrote = typeof body.concept_text === 'string' && body.concept_text !== '' && body.concept_text !== info.concept_change?.text
+      const states: ADRState[] = []
+      for (const [index, proposal] of proposals.entries()) {
+        const choice = choices[index]
+        if (choice?.decision !== 'accept' && choice?.decision !== 'reject') return fail(400, 'decide on every ADR proposal of the plan')
+        const accepted = choice.decision === 'accept'
+        const text = accepted && choice.proposal ? { ...proposal, ...choice.proposal } : proposal
+        rewrote = rewrote || (accepted && choice.proposal !== undefined && JSON.stringify(text) !== JSON.stringify(proposal))
+        const created = createAdr({ ...text, repository_id: item.repository_id, status: accepted ? 'accepted' : 'rejected' }, item.id)
+        if (typeof created === 'string') return fail(400, created)
+        states.push({ state: accepted ? 'accepted' : 'rejected', id: created.id })
+        audit(item.id, 0, accepted ? 'adr_accepted' : 'adr_rejected', `the owner ${accepted ? 'accepted' : 'rejected'} the ADR proposal: ${proposal.title}`)
+      }
+      info.adr_states = states
       const edited = body.plan as { plan?: string; slices?: Slice[] } | undefined
       if (edited?.slices) {
         info.slices = edited.slices
@@ -958,7 +1100,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       }
       info.state = 'approved'
       info.decided_at = new Date().toISOString()
-      closeCards('Approved')
+      closeCards(info.edited || rewrote ? 'Approved with edits' : 'Approved', info.edited || rewrote ? 'decision' : 'routine')
       item.card_reason = ''
       if (info.slices.length === 1) {
         item.phase = 'ready'
@@ -991,14 +1133,72 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
         item.card_reason = ''
         audit(item.id, 0, 'answer', 'the owner answered the card, the step returns to the queue')
       }
-      decisions.unshift({ id: nextId('dec'), repository_name: found.repository_name, work_item_id: found.work_item_id, question: found.question, answer, decided_at: found.answered_at })
+      // A fixed option of the server is a routine answer, free text and a chosen option of a session are decisions.
+      const fixed = (found.options ?? []).some((option) => option.key !== undefined && option.key !== '' && option.label === answer)
+      decisions.unshift(decisionRow({
+        id: nextId('dec'), repository_name: found.repository_name, work_item_id: found.work_item_id, kind: fixed ? 'routine' : 'decision',
+        card_reason: found.reason, question: found.question, answer, decided_at: found.answered_at,
+      }))
       return ok(found)
     }
 
     case 'GET decisions': {
       const q = (query.get('q') ?? '').toLowerCase()
-      const list = decisions.filter((d) => q === '' || `${d.question} ${d.answer} ${d.repository_name}`.toLowerCase().includes(q))
+      const kind = query.get('kind') ?? 'decision'
+      if (!['decision', 'routine', 'all'].includes(kind)) return fail(400, 'kind must be decision, routine or all')
+      const repo = query.get('repo') ?? ''
+      const list = decisions.filter((d) => {
+        if (kind === 'decision' && d.kind === 'routine') return false
+        if (kind === 'routine' && d.kind !== 'routine') return false
+        if (repo !== '' && d.repository_id !== repo) return false
+        return q === '' || `${d.question} ${d.answer} ${d.repository_name}`.toLowerCase().includes(q)
+      })
       return ok([...list].sort((a, b) => b.decided_at.localeCompare(a.decided_at)).slice(0, 100))
+    }
+
+    case 'GET adrs': {
+      const q = (query.get('q') ?? '').toLowerCase()
+      const scope = query.get('scope') ?? ''
+      const repo = query.get('repo') ?? ''
+      const status = query.get('status') ?? ''
+      const list = adrs.filter((a) => {
+        if (scope !== '' && a.scope !== scope) return false
+        if (repo !== '' && a.repository_id !== repo) return false
+        if (status !== '' && a.status !== status) return false
+        return q === '' || `${a.title} ${a.context} ${a.decision} ${a.consequences}`.toLowerCase().includes(q)
+      })
+      return ok([...list].sort((a, b) => b.created_at.localeCompare(a.created_at)).map((a) => adrView(a, false)))
+    }
+    case 'POST adrs': {
+      const created = createAdr(body)
+      return typeof created === 'string' ? fail(created.includes('replace') ? 409 : 400, created) : { status: 201, body: adrView(created, true) }
+    }
+    case 'GET adrs/:id': {
+      const found = adrs.find((a) => a.id === id)
+      return found ? ok(adrView(found, true)) : fail(404, 'not found')
+    }
+    case 'PATCH adrs/:id': {
+      const found = adrs.find((a) => a.id === id)
+      if (!found) return fail(404, 'not found')
+      for (const key of ['context', 'decision', 'consequences'] as const) {
+        const value = body[key]
+        if (typeof value === 'string' && value !== found[key]) {
+          if (found.status !== 'proposed') return fail(409, 'only a proposed ADR can change its text, supersede it with a new one')
+          found[key] = value
+        }
+      }
+      if (typeof body.title === 'string' && body.title.trim() !== '') found.title = body.title.trim()
+      found.updated_at = new Date().toISOString()
+      return ok(adrView(found, true))
+    }
+    case 'POST adrs/:id/accept':
+    case 'POST adrs/:id/reject': {
+      const found = adrs.find((a) => a.id === id)
+      if (!found) return fail(404, 'not found')
+      if (found.status !== 'proposed') return fail(409, 'the status of the ADR does not allow this change')
+      found.status = route.endsWith('/accept') ? 'accepted' : 'rejected'
+      addAdrEvent(found.id, found.status)
+      return ok(adrView(found, true))
     }
 
     case 'GET devices':

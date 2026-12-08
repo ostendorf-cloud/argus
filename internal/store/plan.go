@@ -54,17 +54,20 @@ type PlanRow struct {
 	ConceptState string
 	// ConceptBase is the hash of the concept the plan session read.
 	ConceptBase string
+	// ADRStates holds one state per proposal of Plan.ADRs: proposed, accepted, rejected or
+	// discarded.
+	ADRStates []api.ADRState
 }
 
 const planColumns = `id, work_item_id, round, run_id, base_sha, summary, text, slices, state, edited, comment,
-	created_at, decided_at, concept_reason, concept_text, concept_base, concept_state`
+	created_at, decided_at, concept_reason, concept_text, concept_base, concept_state, adrs`
 
 func scanPlan(row pgx.Row) (PlanRow, error) {
 	var p PlanRow
-	var slices []byte
+	var slices, adrs []byte
 	var reason, text string
 	err := row.Scan(&p.ID, &p.WorkItemID, &p.Round, &p.RunID, &p.BaseSHA, &p.Summary, &p.Plan.Text, &slices,
-		&p.State, &p.Edited, &p.Comment, &p.CreatedAt, &p.DecidedAt, &reason, &text, &p.ConceptBase, &p.ConceptState)
+		&p.State, &p.Edited, &p.Comment, &p.CreatedAt, &p.DecidedAt, &reason, &text, &p.ConceptBase, &p.ConceptState, &adrs)
 	if err != nil {
 		return p, err
 	}
@@ -72,6 +75,15 @@ func scanPlan(row pgx.Row) (PlanRow, error) {
 	p.DecidedAt = utcPtr(p.DecidedAt)
 	if err := json.Unmarshal(slices, &p.Plan.Slices); err != nil {
 		return p, fmt.Errorf("decode the slices of plan %s: %w", p.ID, err)
+	}
+	var slots []adrSlot
+	if err := json.Unmarshal(adrs, &slots); err != nil {
+		return p, fmt.Errorf("decode the ADR proposals of plan %s: %w", p.ID, err)
+	}
+	p.ADRStates = []api.ADRState{}
+	for _, sl := range slots {
+		p.Plan.ADRs = append(p.Plan.ADRs, sl.ADRProposal)
+		p.ADRStates = append(p.ADRStates, api.ADRState{State: sl.State, ID: sl.ADRID})
 	}
 	if p.ConceptState != api.ConceptNone {
 		p.Plan.ConceptChange = &api.ConceptChange{Reason: reason, Text: text}
@@ -120,11 +132,19 @@ func (s *Store) DecidePlanned(ctx context.Context, itemID, runID, baseSHA string
 		if c := p.ConceptChange; c != nil {
 			state, reason, text = api.ConceptProposed, c.Reason, c.Text
 		}
+		slots := make([]adrSlot, 0, len(p.ADRs))
+		for _, a := range p.ADRs {
+			slots = append(slots, adrSlot{ADRProposal: a, State: adrSlotProposed})
+		}
+		adrs, err := json.Marshal(slots)
+		if err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `INSERT INTO plan (workspace_id, work_item_id, round, run_id, base_sha, summary, text, slices,
-				concept_reason, concept_text, concept_base, concept_state)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+				concept_reason, concept_text, concept_base, concept_state, adrs)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)`,
 			s.workspaceID, itemID, d.Item.PlanRounds, runID, baseSHA, e.Reason, p.Text, slices,
-			reason, text, base, state)
+			reason, text, base, state, string(adrs))
 		return err
 	})
 	return s.decideResult(d, err, e, itemID)
@@ -143,6 +163,11 @@ type PlanDecision struct {
 	Concept string
 	// ConceptText is the concept to write on accept. Empty means the proposed text.
 	ConceptText string
+	// ADRs holds one choice per ADR proposal of the plan, in order.
+	ADRs []api.ADRChoice
+	// Rewrote is true when the owner edited the concept change or an ADR proposal. It makes
+	// the decision a decision and not a routine approval. The slices have Edited.
+	Rewrote bool
 }
 
 // ApprovePlan applies EventPlanApproved in one transaction. One slice makes the work item
@@ -153,10 +178,11 @@ type PlanDecision struct {
 // session read (ErrConceptStale).
 func (s *Store) ApprovePlan(ctx context.Context, itemID string, a PlanDecision) (scheduler.Decision, error) {
 	reason := "Approved"
-	if a.Edited {
+	if a.Edited || a.Rewrote {
 		reason = "Approved with edits"
 	}
-	e := scheduler.Event{Kind: scheduler.EventPlanApproved, Slices: len(a.Plan.Slices), Reason: reason}
+	e := scheduler.Event{Kind: scheduler.EventPlanApproved, Slices: len(a.Plan.Slices), Reason: reason,
+		Edited: a.Edited || a.Rewrote}
 	if len(a.Bodies) != len(a.Plan.Slices) {
 		return scheduler.Decision{}, errors.New("approve plan: every slice needs a body")
 	}
@@ -173,6 +199,10 @@ func (s *Store) ApprovePlan(ctx context.Context, itemID string, a PlanDecision) 
 		if err != nil {
 			return err
 		}
+		slots, err := s.decideADRs(ctx, tx, d.Item, stored, a)
+		if err != nil {
+			return err
+		}
 		if err := s.createSlices(ctx, tx, d.Item, a); err != nil {
 			return err
 		}
@@ -180,9 +210,13 @@ func (s *Store) ApprovePlan(ctx context.Context, itemID string, a PlanDecision) 
 		if err != nil {
 			return err
 		}
+		adrs, err := json.Marshal(append([]adrSlot{}, slots...))
+		if err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `UPDATE plan SET state = 'approved', text = $2, slices = $3, edited = $4,
-				concept_state = $5, concept_text = $6, decided_at = now()
-			WHERE id = $1`, stored.ID, a.Plan.Text, slices, a.Edited, conceptState, conceptTextOf(stored, a, conceptState))
+				concept_state = $5, concept_text = $6, adrs = $7::jsonb, decided_at = now()
+			WHERE id = $1`, stored.ID, a.Plan.Text, slices, a.Edited, conceptState, conceptTextOf(stored, a, conceptState), string(adrs))
 		return err
 	})
 	return s.decideResult(d, err, e, itemID)
@@ -209,8 +243,19 @@ func (s *Store) RejectPlan(ctx context.Context, itemID string, round int, commen
 				return err
 			}
 		}
-		_, err = tx.Exec(ctx, `UPDATE plan SET state = 'rejected', comment = $2, concept_state = $3, decided_at = now()
-			WHERE id = $1`, stored.ID, comment, state)
+		// The ADR proposals of the round go away with it. They are no record: the next round
+		// may propose them again.
+		slots := make([]adrSlot, 0, len(stored.Plan.ADRs))
+		for _, p := range stored.Plan.ADRs {
+			slots = append(slots, adrSlot{ADRProposal: p, State: adrSlotDiscarded})
+		}
+		adrs, err := json.Marshal(slots)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE plan SET state = 'rejected', comment = $2, concept_state = $3, adrs = $4::jsonb,
+				decided_at = now()
+			WHERE id = $1`, stored.ID, comment, state, string(adrs))
 		return err
 	})
 	return s.decideResult(d, err, e, itemID)

@@ -1,4 +1,6 @@
 import type {
+  ADR,
+  ADRPatch,
   Answer,
   AuthConfig,
   Card,
@@ -10,6 +12,7 @@ import type {
   GitHubRepositories,
   Me,
   Msg,
+  NewADR,
   NewRepository,
   NewWorkItem,
   PauseRequest,
@@ -115,6 +118,28 @@ const id = (value: string): string => encodeURIComponent(value)
 
 export type ListState = 'open' | 'all'
 
+export interface DecisionQuery {
+  /** decision (the default, with the promoted ones), routine or all. */
+  kind?: 'decision' | 'routine' | 'all'
+  repo?: string
+  q?: string
+}
+
+export interface ADRQuery {
+  scope?: 'repository' | 'global'
+  repo?: string
+  status?: string
+  q?: string
+}
+
+/** The query string of the filters that are set. An empty value is left out. */
+function queryString(params: object): string {
+  const parts = Object.entries(params as Record<string, string | undefined>)
+    .filter(([, value]) => value !== undefined && value !== '')
+    .map(([key, value]) => `${key}=${encodeURIComponent(value as string)}`)
+  return parts.length === 0 ? '' : `?${parts.join('&')}`
+}
+
 export const api = {
   authConfig: () => request<AuthConfig>('GET', '/auth/config'),
   tokenLogin: (body: TokenLogin) =>
@@ -183,7 +208,15 @@ export const api = {
   answerCard: (cardId: string, body: Answer) =>
     request<Card>('POST', `${v1}/cards/${id(cardId)}/answer`, body),
 
-  decisions: (q = '') => list<Decision>(`${v1}/decisions?q=${encodeURIComponent(q)}`),
+  /** Kind decision, the default, includes the decisions promoted to a record. */
+  decisions: (filter: DecisionQuery = {}) => list<Decision>(`${v1}/decisions${queryString(filter)}`),
+
+  adrs: (filter: ADRQuery = {}) => list<ADR>(`${v1}/adrs${queryString(filter)}`),
+  adr: (adrId: string) => request<ADR>('GET', `${v1}/adrs/${id(adrId)}`),
+  addAdr: (body: NewADR) => request<ADR>('POST', `${v1}/adrs`, body),
+  patchAdr: (adrId: string, body: ADRPatch) => request<ADR>('PATCH', `${v1}/adrs/${id(adrId)}`, body),
+  acceptAdr: (adrId: string) => request<ADR>('POST', `${v1}/adrs/${id(adrId)}/accept`),
+  rejectAdr: (adrId: string) => request<ADR>('POST', `${v1}/adrs/${id(adrId)}/reject`),
 
   devices: () => list<Device>(`${v1}/devices`),
   limits: () => list<RateLimit>(`${v1}/limits`),

@@ -509,3 +509,98 @@ describe('PlanGate, concept change', () => {
     expect(rejected.text()).toContain('The concept change was rejected.')
   })
 })
+
+const ADR_ONE = { title: 'Use a queue', context: 'Load is bursty.', decision: 'Put a queue in front.', consequences: 'One more service.' }
+const ADR_TWO = { title: 'Keep the schema', context: '', decision: 'No schema change.', consequences: '' }
+
+function withAdrs(fields: Partial<PlanInfo> = {}): PlanInfo {
+  return planInfo({
+    adrs: [ADR_ONE, ADR_TWO],
+    adr_states: [{ state: 'proposed' }, { state: 'proposed' }],
+    ...fields,
+  })
+}
+
+describe('PlanGate, ADR proposals', () => {
+  it('shows each proposal apart from the slices', async () => {
+    server()
+    const gate = mountGate(item(withAdrs()))
+    await flushPromises()
+    const cards = gate.findAll('[data-test="plan-adr"]')
+    expect(cards).toHaveLength(2)
+    expect(cards[0]?.text()).toContain('Use a queue')
+    expect(cards[0]?.text()).toContain('Put a queue in front.')
+    expect(cards[1]?.text()).not.toContain('Context')
+  })
+
+  it('shows no section for a plan without proposals', async () => {
+    server()
+    const gate = mountGate(item(planInfo()))
+    await flushPromises()
+    expect(gate.find('[data-test="plan-adrs"]').exists()).toBe(false)
+  })
+
+  it('needs a decision on every proposal before the plan can be approved', async () => {
+    const { requests } = server()
+    const gate = mountGate(item(withAdrs()))
+    await flushPromises()
+    expect(gate.find('[data-test="plan-approve"]').attributes('disabled')).toBeDefined()
+
+    await gate.findAll('[data-test="adr-accept"]')[0]?.trigger('click')
+    expect(gate.find('[data-test="plan-approve"]').attributes('disabled')).toBeDefined()
+    await gate.findAll('[data-test="adr-reject"]')[1]?.trigger('click')
+    await gate.find('[data-test="plan-approve"]').trigger('click')
+    await flushPromises()
+
+    expect(posts(requests)[0]?.body).toEqual({
+      round: 1,
+      adrs: [{ decision: 'accept' }, { decision: 'reject' }],
+    })
+  })
+
+  it('sends the text the owner edited with an accepted proposal', async () => {
+    const { requests } = server()
+    const gate = mountGate(item(withAdrs()))
+    await flushPromises()
+    await gate.findAll('[data-test="adr-edit"]')[0]?.trigger('click')
+    await gate.find('#adr-0-decision').setValue('  Put a durable queue in front.  ')
+    await gate.findAll('[data-test="adr-reject"]')[1]?.trigger('click')
+    await gate.find('[data-test="plan-approve"]').trigger('click')
+    await flushPromises()
+
+    const body = posts(requests)[0]?.body as { adrs: { decision: string; proposal?: Record<string, string> }[] }
+    expect(body.adrs[0]).toEqual({
+      decision: 'accept',
+      proposal: { ...ADR_ONE, decision: 'Put a durable queue in front.' },
+    })
+    expect(body.adrs[1]).toEqual({ decision: 'reject' })
+  })
+
+  it('blocks an edited proposal without a decision text', async () => {
+    server()
+    const gate = mountGate(item(withAdrs({ adrs: [ADR_ONE], adr_states: [{ state: 'proposed' }] })))
+    await flushPromises()
+    await gate.find('[data-test="adr-edit"]').trigger('click')
+    await gate.find('#adr-0-decision').setValue('')
+    expect(gate.find('[data-test="plan-approve"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('tells the owner what became of each proposal and links an accepted one', async () => {
+    server()
+    const gate = mountGate(
+      item(
+        withAdrs({
+          state: 'approved',
+          adr_states: [{ state: 'accepted', id: 'adr-9' }, { state: 'rejected', id: 'adr-10' }],
+        }),
+        { card_reason: '' },
+      ),
+    )
+    await flushPromises()
+    const cards = gate.findAll('[data-test="plan-adr"]')
+    expect(cards[0]?.text()).toContain('Accepted')
+    expect(cards[1]?.text()).toContain('Rejected')
+    expect(cards[0]?.findComponent(RouterLinkStub).props('to')).toBe('/en-US/decisions/adrs/adr-9')
+    expect(cards[0]?.find('[data-test="adr-accept"]').exists()).toBe(false)
+  })
+})
