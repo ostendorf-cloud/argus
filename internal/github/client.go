@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -33,39 +32,33 @@ const (
 	maxMessage = 500
 )
 
-// Client talks to the GitHub API. It is safe for concurrent use.
+// staticTokenLifetime is the ExpiresAt offset RepoToken reports. A personal access token has
+// no short lifetime of its own, so the value only tells the runner when to ask again.
+const staticTokenLifetime = time.Hour
+
+// Client talks to the GitHub API in the name of one user, with the personal access token of
+// that user. It is safe for concurrent use.
 type Client struct {
 	cfg  Config
 	http *http.Client
 	base string
-	// app signs the App JWT. It is nil in token mode.
-	app *appSigner
 	// now is the clock. Tests replace it.
 	now func() time.Time
 	// diffLimit is the largest diff Diff returns. Tests lower it.
 	diffLimit int64
-
-	mu            sync.Mutex
-	installations map[string]*installation
 }
 
 // New checks the configuration and returns a client. hc nil means http.DefaultClient.
 func New(cfg Config, hc *http.Client) (*Client, error) {
-	appMode := cfg.AppID != "" || len(cfg.PrivateKeyPEM) > 0
-	tokenMode := cfg.Token != ""
-	switch {
-	case appMode && tokenMode:
-		return nil, errors.New("github: both App mode and token mode are configured")
-	case !appMode && !tokenMode:
-		return nil, errors.New("github: neither App mode nor token mode is configured")
+	if cfg.Token == "" {
+		return nil, errors.New("github: no token")
 	}
 	c := &Client{
-		cfg:           cfg,
-		http:          hc,
-		base:          strings.TrimRight(cfg.BaseURL, "/"),
-		now:           time.Now,
-		diffLimit:     defaultDiffLimit,
-		installations: map[string]*installation{},
+		cfg:       cfg,
+		http:      hc,
+		base:      strings.TrimRight(cfg.BaseURL, "/"),
+		now:       time.Now,
+		diffLimit: defaultDiffLimit,
 	}
 	if c.http == nil {
 		c.http = http.DefaultClient
@@ -77,17 +70,16 @@ func New(cfg Config, hc *http.Client) (*Client, error) {
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, errors.New("github: the base URL is not an http or https URL")
 	}
-	if appMode {
-		if cfg.AppID == "" || len(cfg.PrivateKeyPEM) == 0 {
-			return nil, errors.New("github: App mode needs both the App id and the private key")
-		}
-		signer, err := newAppSigner(cfg.AppID, cfg.PrivateKeyPEM)
-		if err != nil {
-			return nil, err
-		}
-		c.app = signer
-	}
 	return c, nil
+}
+
+// RepoToken returns the token for git on one repository. A personal access token cannot be
+// narrowed, so write changes nothing and the whole token goes to the runner.
+func (c *Client) RepoToken(_ context.Context, repo string, _ bool) (Token, error) {
+	if _, err := parseRepo(repo); err != nil {
+		return Token{}, err
+	}
+	return Token{Value: c.cfg.Token, ExpiresAt: c.now().Add(staticTokenLifetime)}, nil
 }
 
 // repoRef is a parsed "owner/repo".
@@ -127,10 +119,13 @@ func (e *apiError) Error() string {
 	return s
 }
 
-// Unwrap maps status 404 to ErrNotFound.
+// Unwrap maps status 404 to ErrNotFound and status 401 to ErrUnauthorized.
 func (e *apiError) Unwrap() error {
-	if e.status == http.StatusNotFound {
+	switch e.status {
+	case http.StatusNotFound:
 		return ErrNotFound
+	case http.StatusUnauthorized:
+		return ErrUnauthorized
 	}
 	return nil
 }
@@ -185,17 +180,23 @@ func errorMessage(body []byte) string {
 // send performs one request with the given credential and returns the body, read up to
 // limit bytes. A status of 400 or above is an *apiError. path may carry a query.
 func (c *Client) send(ctx context.Context, method, path, credential, accept string, body any, limit int64) ([]byte, error) {
+	raw, _, err := c.sendH(ctx, method, path, credential, accept, body, limit)
+	return raw, err
+}
+
+// sendH is send that also returns the response headers.
+func (c *Client) sendH(ctx context.Context, method, path, credential, accept string, body any, limit int64) ([]byte, http.Header, error) {
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return nil, fmt.Errorf("github: %s %s: encode body: %w", method, path, err)
+			return nil, nil, fmt.Errorf("github: %s %s: encode body: %w", method, path, err)
 		}
 		reader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
 	if err != nil {
-		return nil, fmt.Errorf("github: %s %s: %w", method, path, err)
+		return nil, nil, fmt.Errorf("github: %s %s: %w", method, path, err)
 	}
 	req.Header.Set("Accept", accept)
 	req.Header.Set("X-GitHub-Api-Version", apiVersion)
@@ -206,22 +207,22 @@ func (c *Client) send(ctx context.Context, method, path, credential, accept stri
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("github: %s %s: %w", method, path, err)
+		return nil, nil, fmt.Errorf("github: %s %s: %w", method, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return nil, &apiError{method: method, path: path, status: resp.StatusCode, message: errorMessage(raw)}
+		return nil, nil, &apiError{method: method, path: path, status: resp.StatusCode, message: errorMessage(raw)}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("github: %s %s: read body: %w", method, path, err)
+		return nil, nil, fmt.Errorf("github: %s %s: read body: %w", method, path, err)
 	}
 	if int64(len(raw)) > limit {
-		return nil, fmt.Errorf("github: %s %s: %w (limit %d bytes)", method, path, errTooLarge, limit)
+		return nil, nil, fmt.Errorf("github: %s %s: %w (limit %d bytes)", method, path, errTooLarge, limit)
 	}
-	return raw, nil
+	return raw, resp.Header, nil
 }
 
 // errTooLarge marks a response body above the read limit.
@@ -244,17 +245,8 @@ func (c *Client) call(ctx context.Context, r repoRef, method, path string, body,
 }
 
 // callRaw is call without decoding, with a chosen Accept header and read limit.
-func (c *Client) callRaw(ctx context.Context, r repoRef, method, path, accept string, body any, limit int64) ([]byte, error) {
-	credential, err := c.apiToken(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := c.send(ctx, method, path, credential, accept, body, limit)
-	if err != nil && statusOf(err) == http.StatusUnauthorized {
-		// GitHub no longer accepts the cached token. The next call fetches a new one.
-		c.dropToken(r, credential)
-	}
-	return raw, err
+func (c *Client) callRaw(ctx context.Context, _ repoRef, method, path, accept string, body any, limit int64) ([]byte, error) {
+	return c.send(ctx, method, path, c.cfg.Token, accept, body, limit)
 }
 
 // pathf builds the path of a repository endpoint with an optional query.

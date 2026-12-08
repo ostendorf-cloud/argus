@@ -2,15 +2,7 @@ package github
 
 import (
 	"context"
-	"crypto"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -18,7 +10,6 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -82,41 +73,15 @@ func tokenClient(t *testing.T, mux *http.ServeMux) *Client {
 	return c
 }
 
-// testKey returns an RSA key and its PEM in PKCS#1 and PKCS#8 form.
-func testKey(t *testing.T) (*rsa.PrivateKey, []byte, []byte) {
-	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	pkcs1 := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatalf("marshal PKCS#8: %v", err)
-	}
-	pkcs8 := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
-	return key, pkcs1, pkcs8
-}
-
 func TestNewValidation(t *testing.T) {
-	_, pkcs1, pkcs8 := testKey(t)
-	garbage := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("not a key")})
 	cases := []struct {
 		name string
 		cfg  Config
 		ok   bool
 	}{
-		{"neither", Config{}, false},
-		{"both", Config{AppID: "1", PrivateKeyPEM: pkcs1, Token: "t"}, false},
-		{"token and key", Config{PrivateKeyPEM: pkcs1, Token: "t"}, false},
-		{"app id without key", Config{AppID: "1"}, false},
-		{"key without app id", Config{PrivateKeyPEM: pkcs1}, false},
-		{"key not PEM", Config{AppID: "1", PrivateKeyPEM: []byte("plain text")}, false},
-		{"key does not parse", Config{AppID: "1", PrivateKeyPEM: garbage}, false},
+		{"no token", Config{}, false},
 		{"bad base URL", Config{Token: "t", BaseURL: "api.github.com"}, false},
 		{"token", Config{Token: "t"}, true},
-		{"app PKCS#1", Config{AppID: "1", PrivateKeyPEM: pkcs1}, true},
-		{"app PKCS#8", Config{AppID: "1", PrivateKeyPEM: pkcs8}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -124,25 +89,10 @@ func TestNewValidation(t *testing.T) {
 			if tc.ok != (err == nil) {
 				t.Fatalf("New error = %v, want ok %v", err, tc.ok)
 			}
-			if err != nil && strings.Contains(err.Error(), "not a key") {
-				t.Errorf("error echoes key material: %v", err)
-			}
 			if tc.ok && c.base != defaultBaseURL {
 				t.Errorf("base = %q, want the default", c.base)
 			}
 		})
-	}
-}
-
-func TestNewRejectsNonRSAKey(t *testing.T) {
-	// An Ed25519 key in PKCS#8 parses but cannot sign RS256.
-	der, err := x509.MarshalPKCS8PrivateKey(ed25519Key(t))
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
-	if _, err := New(Config{AppID: "1", PrivateKeyPEM: keyPEM}, nil); err == nil {
-		t.Fatal("New accepted a key that is not RSA")
 	}
 }
 
@@ -223,269 +173,18 @@ func TestErrorsMapAndHideTheToken(t *testing.T) {
 	}
 }
 
-// fakeApp is a fake GitHub that serves the App endpoints and verifies the JWT.
-type fakeApp struct {
-	t   *testing.T
-	key *rsa.PublicKey
-	mux *http.ServeMux
-
-	lookups   atomic.Int32
-	created   atomic.Int32
-	expiresIn time.Duration
-
-	mu     sync.Mutex
-	clock  time.Time
-	bodies []map[string]any
-}
-
-// now is the clock the fake and its client share.
-func (f *fakeApp) now() time.Time {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.clock
-}
-
-// advance moves the shared clock.
-func (f *fakeApp) advance(d time.Duration) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.clock = f.clock.Add(d)
-}
-
-// ed25519Key returns a private key that is not RSA.
-func ed25519Key(t *testing.T) ed25519.PrivateKey {
-	t.Helper()
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	return key
-}
-
-// verifyJWT checks the signature and the claims of the App JWT of a request.
-func (f *fakeApp) verifyJWT(r *http.Request) bool {
-	f.t.Helper()
-	bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	parts := strings.Split(bearer, ".")
-	if !ok || len(parts) != 3 {
-		f.t.Errorf("%s: no JWT in the Authorization header", r.URL.Path)
-		return false
-	}
-	enc := base64.RawURLEncoding
-	sig, err := enc.DecodeString(parts[2])
-	if err != nil {
-		f.t.Errorf("JWT signature encoding: %v", err)
-		return false
-	}
-	sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if err := rsa.VerifyPKCS1v15(f.key, crypto.SHA256, sum[:], sig); err != nil {
-		f.t.Errorf("JWT signature: %v", err)
-		return false
-	}
-	var header struct{ Alg, Typ string }
-	rawHeader, _ := enc.DecodeString(parts[0])
-	if err := json.Unmarshal(rawHeader, &header); err != nil || header.Alg != "RS256" || header.Typ != "JWT" {
-		f.t.Errorf("JWT header = %s", rawHeader)
-	}
-	var claims struct {
-		Iat int64  `json:"iat"`
-		Exp int64  `json:"exp"`
-		Iss string `json:"iss"`
-	}
-	rawClaims, _ := enc.DecodeString(parts[1])
-	if err := json.Unmarshal(rawClaims, &claims); err != nil {
-		f.t.Errorf("JWT claims %s: %v", rawClaims, err)
-	}
-	now := f.now().Unix()
-	if claims.Iss != "4711" {
-		f.t.Errorf("JWT iss = %q", claims.Iss)
-	}
-	if claims.Iat > now || claims.Exp <= now || claims.Exp-now >= 600 || claims.Exp-claims.Iat > 600 {
-		f.t.Errorf("JWT iat %d exp %d at %d: lifetime out of bounds", claims.Iat, claims.Exp, now)
-	}
-	return true
-}
-
-// newFakeApp returns the fake and an App mode client against it.
-func newFakeApp(t *testing.T, keyPEM []byte, key *rsa.PrivateKey) (*fakeApp, *Client) {
-	t.Helper()
-	f := &fakeApp{t: t, key: &key.PublicKey, mux: http.NewServeMux(), expiresIn: time.Hour,
-		clock: time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)}
-	f.mux.HandleFunc("GET /repos/octo/widget/installation", func(w http.ResponseWriter, r *http.Request) {
-		if !f.verifyJWT(r) {
-			w.WriteHeader(401)
-			return
-		}
-		f.lookups.Add(1)
-		writeJSON(t, w, 200, map[string]any{"id": 99})
+func TestUnauthorizedMapsToErrUnauthorized(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/octo/widget/pulls/1", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, 401, map[string]any{"message": "Bad credentials"})
 	})
-	f.mux.HandleFunc("POST /app/installations/99/access_tokens", func(w http.ResponseWriter, r *http.Request) {
-		if !f.verifyJWT(r) {
-			w.WriteHeader(401)
-			return
-		}
-		body := readJSON(t, r)
-		f.mu.Lock()
-		f.bodies = append(f.bodies, body)
-		f.mu.Unlock()
-		n := f.created.Add(1)
-		writeJSON(t, w, 201, map[string]any{
-			"token":      fmt.Sprintf("ghs_installation_%d", n),
-			"expires_at": f.now().Add(f.expiresIn).Format(time.RFC3339),
-		})
-	})
-	f.mux.HandleFunc("GET /repos/octo/widget/pulls/1", func(w http.ResponseWriter, r *http.Request) {
-		got := r.Header.Get("Authorization")
-		if !strings.HasPrefix(got, "Bearer ghs_installation_") {
-			t.Errorf("API call Authorization = %q, want an installation token", got)
-		}
-		writeJSON(t, w, 200, map[string]any{"number": 1, "node_id": strings.TrimPrefix(got, "Bearer ")})
-	})
-	srv := httptest.NewServer(f.mux)
-	t.Cleanup(srv.Close)
-	c, err := New(Config{AppID: "4711", PrivateKeyPEM: keyPEM, BaseURL: srv.URL}, srv.Client())
-	if err != nil {
-		t.Fatalf("New: %v", err)
+	c := tokenClient(t, mux)
+	_, err := c.GetPR(context.Background(), testRepo, 1)
+	if !errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetPR = %v, want ErrUnauthorized", err)
 	}
-	c.now = f.now
-	return f, c
-}
-
-func TestAppModeRepoToken(t *testing.T) {
-	key, pkcs1, pkcs8 := testKey(t)
-	for name, keyPEM := range map[string][]byte{"PKCS#1": pkcs1, "PKCS#8": pkcs8} {
-		t.Run(name, func(t *testing.T) {
-			f, c := newFakeApp(t, keyPEM, key)
-			tok, err := c.RepoToken(context.Background(), testRepo, true)
-			if err != nil {
-				t.Fatalf("RepoToken: %v", err)
-			}
-			if tok.Value != "ghs_installation_1" || !tok.ExpiresAt.Equal(f.now().Add(time.Hour)) {
-				t.Errorf("RepoToken = %+v", tok)
-			}
-			if len(f.bodies) != 1 {
-				t.Fatalf("token requests = %d, want 1", len(f.bodies))
-			}
-			repos, _ := f.bodies[0]["repositories"].([]any)
-			perms, _ := f.bodies[0]["permissions"].(map[string]any)
-			if len(repos) != 1 || repos[0] != "widget" {
-				t.Errorf("repositories = %v, want [widget]", f.bodies[0]["repositories"])
-			}
-			if len(perms) != 1 || perms["contents"] != "write" {
-				t.Errorf("permissions = %v, want contents write only", f.bodies[0]["permissions"])
-			}
-
-			// A second repository token is a new one, the installation lookup is cached.
-			// Without write it may only read, as a review needs.
-			tok2, err := c.RepoToken(context.Background(), testRepo, false)
-			if err != nil {
-				t.Fatalf("second RepoToken: %v", err)
-			}
-			perms, _ = f.bodies[1]["permissions"].(map[string]any)
-			if len(perms) != 1 || perms["contents"] != "read" {
-				t.Errorf("read permissions = %v, want contents read only", f.bodies[1]["permissions"])
-			}
-			if tok2.Value == tok.Value {
-				t.Errorf("second RepoToken reused %q", tok.Value)
-			}
-			if got := f.lookups.Load(); got != 1 {
-				t.Errorf("installation lookups = %d, want 1", got)
-			}
-		})
-	}
-}
-
-func TestAppModeTokenCaching(t *testing.T) {
-	key, pkcs1, _ := testKey(t)
-	f, c := newFakeApp(t, pkcs1, key)
-	ctx := context.Background()
-
-	first, err := c.GetPR(ctx, testRepo, 1)
-	if err != nil {
-		t.Fatalf("GetPR: %v", err)
-	}
-	// The fake echoes the token of the call in node_id.
-	if first.NodeID != "ghs_installation_1" {
-		t.Errorf("first call used %q", first.NodeID)
-	}
-	if len(f.bodies) != 1 || len(f.bodies[0]) != 0 {
-		t.Errorf("API token request bodies = %v, want one without restrictions", f.bodies)
-	}
-
-	f.advance(54 * time.Minute)
-	second, err := c.GetPR(ctx, testRepo, 1)
-	if err != nil {
-		t.Fatalf("GetPR: %v", err)
-	}
-	if second.NodeID != "ghs_installation_1" || f.created.Load() != 1 {
-		t.Errorf("after 54 minutes: token %q, %d created, want the cached one", second.NodeID, f.created.Load())
-	}
-
-	// Inside the last five minutes before the expiry the token is replaced.
-	f.advance(2 * time.Minute)
-	third, err := c.GetPR(ctx, testRepo, 1)
-	if err != nil {
-		t.Fatalf("GetPR: %v", err)
-	}
-	if third.NodeID != "ghs_installation_2" || f.created.Load() != 2 {
-		t.Errorf("after 56 minutes: token %q, %d created, want a new one", third.NodeID, f.created.Load())
-	}
-	if got := f.lookups.Load(); got != 1 {
-		t.Errorf("installation lookups = %d, want 1", got)
-	}
-}
-
-func TestAppModeConcurrentCallsShareOneToken(t *testing.T) {
-	key, pkcs1, _ := testKey(t)
-	f, c := newFakeApp(t, pkcs1, key)
-	var wg sync.WaitGroup
-	for range 24 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if _, err := c.GetPR(context.Background(), testRepo, 1); err != nil {
-				t.Errorf("GetPR: %v", err)
-			}
-		}()
-	}
-	wg.Wait()
-	if got := f.created.Load(); got != 1 {
-		t.Errorf("tokens created = %d, want 1", got)
-	}
-	if got := f.lookups.Load(); got != 1 {
-		t.Errorf("installation lookups = %d, want 1", got)
-	}
-}
-
-func TestAppModeRejectedTokenIsDropped(t *testing.T) {
-	key, pkcs1, _ := testKey(t)
-	f, c := newFakeApp(t, pkcs1, key)
-	f.mux.HandleFunc("GET /repos/octo/widget/pulls/2", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") == "Bearer ghs_installation_1" {
-			writeJSON(t, w, 401, map[string]any{"message": "Bad credentials"})
-			return
-		}
-		writeJSON(t, w, 200, map[string]any{"number": 2})
-	})
-	if _, err := c.GetPR(context.Background(), testRepo, 2); err == nil {
-		t.Fatal("GetPR with a revoked token succeeded")
-	} else if strings.Contains(err.Error(), "ghs_installation") {
+	if strings.Contains(err.Error(), testToken) {
 		t.Errorf("error holds the token: %v", err)
-	}
-	if _, err := c.GetPR(context.Background(), testRepo, 2); err != nil {
-		t.Fatalf("GetPR after the token was dropped: %v", err)
-	}
-	if got := f.created.Load(); got != 2 {
-		t.Errorf("tokens created = %d, want 2", got)
-	}
-}
-
-func TestAppModeNotInstalled(t *testing.T) {
-	key, pkcs1, _ := testKey(t)
-	_, c := newFakeApp(t, pkcs1, key)
-	_, err := c.RepoToken(context.Background(), "octo/other", true)
-	if !errors.Is(err, ErrNotFound) {
-		t.Errorf("RepoToken without installation: error = %v, want ErrNotFound", err)
 	}
 }
 

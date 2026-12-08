@@ -497,22 +497,17 @@ func TestSquashTitleOfAPullRequestRenamedToNonsenseIsBuiltFromTheItem(t *testing
 	}
 }
 
-func TestSettingsShowTheGitIdentityReadOnly(t *testing.T) {
+func TestSettingsCarryNoIdentity(t *testing.T) {
 	e := newEnv(t)
+	var raw map[string]any
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/settings", nil, &raw)
+	if _, ok := raw["git_identity"]; ok {
+		t.Fatalf("settings still carry the identity: %v", raw)
+	}
 	var got api.Settings
-	e.must(http.StatusOK, http.MethodGet, "/api/v1/settings", nil, &got)
-	if got.GitIdentity != testIdentity || got.GlobalPause {
-		t.Fatalf("settings = %+v", got)
-	}
-	// A PUT changes the pause and ignores the identity it carries.
-	e.must(http.StatusOK, http.MethodPut, "/api/v1/settings", api.Settings{GlobalPause: true,
-		GitIdentity: api.GitIdentity{Name: "Eve", Email: "eve@example.com"}}, &got)
-	if got.GitIdentity != testIdentity || !got.GlobalPause {
+	e.must(http.StatusOK, http.MethodPut, "/api/v1/settings", api.Settings{GlobalPause: true}, &got)
+	if !got.GlobalPause {
 		t.Fatalf("settings after the PUT = %+v", got)
-	}
-	e.must(http.StatusOK, http.MethodGet, "/api/v1/settings", nil, &got)
-	if got.GitIdentity != testIdentity || !got.GlobalPause {
-		t.Fatalf("settings read again = %+v", got)
 	}
 }
 

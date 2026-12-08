@@ -168,6 +168,13 @@ func indexOfMigration(t *testing.T, migs []migration, prefix string) int {
 	return -1
 }
 
+// beforeUsers returns the migrations up to 0013. Migration 0014 deletes all data, so a test of
+// an older migration with data stops in front of it.
+func beforeUsers(t *testing.T, migs []migration) []migration {
+	t.Helper()
+	return migs[:indexOfMigration(t, migs, "0014")]
+}
+
 func TestMigrationBackfillsTheKindOfOldDecisions(t *testing.T) {
 	d := newTestDB(t)
 	s := d.Workspace(DefaultWorkspaceID)
@@ -217,7 +224,7 @@ func TestMigrationBackfillsTheKindOfOldDecisions(t *testing.T) {
 			t.Fatalf("decision %s: %v", r.id, err)
 		}
 	}
-	if err := d.applyMigrations(ctx, migs); err != nil {
+	if err := d.applyMigrations(ctx, beforeUsers(t, migs)); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{

@@ -915,7 +915,7 @@ func TestFinishSurvivesARunnerThatHangsUp(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/runner/v1/runs/"+job.RunID+"/finish", nil).WithContext(ctx)
 	req.SetPathValue("id", job.RunID)
 	rec := httptest.NewRecorder()
-	w, err := e.srv.wsOf(context.Background(), store.DefaultWorkspaceID)
+	w, err := e.srv.wsOf(context.Background(), e.store.WorkspaceID())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -93,6 +93,11 @@ func (s *wsCtx) tick(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		// GitHub rejected the token during this pass. The workspace is in the state reauth
+		// now, and the rest of the pass would only repeat the same refusal.
+		if s.guard.rejected.Load() {
+			return
+		}
 		waiting[item.ID] = item.Phase == core.PhaseWaitingCI
 		if item.Paused || pauses.Repositories[item.RepositoryID] {
 			continue

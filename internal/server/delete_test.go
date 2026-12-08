@@ -486,8 +486,8 @@ func TestDeleteWithCancelCascadesToAnOpenDependant(t *testing.T) {
 	e := newEnv(t)
 	first := e.newItem("First")
 	second := e.newItem("Second")
-	if _, err := e.pool.Exec(context.Background(), `INSERT INTO work_item_dependency (workspace_id, work_item_id, depends_on_id) VALUES ('default', $1, $2)`,
-		second.ID, first.ID); err != nil {
+	if _, err := e.pool.Exec(context.Background(), `INSERT INTO work_item_dependency (workspace_id, work_item_id, depends_on_id) VALUES ($3, $1, $2)`,
+		second.ID, first.ID, e.store.WorkspaceID()); err != nil {
 		t.Fatal(err)
 	}
 	// The dependant is open, but the cancel of the first item takes it down, so it no longer blocks.
@@ -586,8 +586,8 @@ func TestDeleteIsRefusedWhileOpenItemsWait(t *testing.T) {
 	second := e.newItem("Second")
 	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items/"+first.ID+"/cancel", nil, nil)
 	e.tick()
-	if _, err := e.pool.Exec(context.Background(), `INSERT INTO work_item_dependency (workspace_id, work_item_id, depends_on_id) VALUES ('default', $1, $2)`,
-		second.ID, first.ID); err != nil {
+	if _, err := e.pool.Exec(context.Background(), `INSERT INTO work_item_dependency (workspace_id, work_item_id, depends_on_id) VALUES ($3, $1, $2)`,
+		second.ID, first.ID, e.store.WorkspaceID()); err != nil {
 		t.Fatal(err)
 	}
 	e.must(http.StatusConflict, http.MethodDelete, "/api/v1/work-items/"+first.ID, nil, nil)

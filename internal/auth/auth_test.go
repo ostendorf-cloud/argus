@@ -8,7 +8,9 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -210,10 +212,11 @@ func signRS256(t *testing.T, key *rsa.PrivateKey, header, claims map[string]any)
 
 // env is an Auth behind a mux, with a route that needs the owner.
 type env struct {
-	t    *testing.T
-	auth *Auth
-	mux  *http.ServeMux
-	p    *fakeProvider
+	t     *testing.T
+	auth  *Auth
+	mux   *http.ServeMux
+	p     *fakeProvider
+	users *memUsers
 }
 
 func oidcConfig(p *fakeProvider) Config {
@@ -222,7 +225,6 @@ func oidcConfig(p *fakeProvider) Config {
 		OIDCIssuer:       p.srv.URL,
 		OIDCClientID:     testClientID,
 		OIDCClientSecret: testSecret,
-		OwnerSubject:     ownerSub,
 		CookieKey:        testCookieKey,
 	}
 }
@@ -233,7 +235,8 @@ func newEnv(t *testing.T, cfg Config, p *fakeProvider) *env {
 	if p != nil {
 		hc = p.srv.Client()
 	}
-	a, err := New(cfg, hc)
+	users := newMemUsers()
+	a, err := New(cfg, users, hc)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -244,9 +247,10 @@ func newEnv(t *testing.T, cfg Config, p *fakeProvider) *env {
 		if !ok {
 			t.Error("Require stored no user")
 		}
-		_ = json.NewEncoder(w).Encode(api.Me{Subject: user.Subject, Name: user.Name, Email: user.Email})
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": user.ID, "kind": user.Kind, "subject": user.Subject,
+			"name": user.Name, "workspace": user.WorkspaceID})
 	})))
-	return &env{t: t, auth: a, mux: mux, p: p}
+	return &env{t: t, auth: a, mux: mux, p: p, users: users}
 }
 
 // do sends one request with the given cookies.
@@ -309,7 +313,6 @@ func TestNewValidates(t *testing.T) {
 		PublicURL:    testPublicURL,
 		OIDCIssuer:   "https://keycloak.example/realms/main",
 		OIDCClientID: testClientID,
-		OwnerSubject: ownerSub,
 		OwnerToken:   testToken,
 		CookieKey:    testCookieKey,
 	}
@@ -318,15 +321,18 @@ func TestNewValidates(t *testing.T) {
 		change func(*Config)
 		ok     bool
 	}{
-		{"both ways", func(*Config) {}, true},
+		{"oidc with an owner token next to it", func(*Config) {}, true},
 		{"token only", func(c *Config) { *c = Config{OwnerToken: testToken, CookieKey: testCookieKey} }, true},
 		{"oidc only", func(c *Config) { c.OwnerToken = "" }, true},
-		{"owner by email", func(c *Config) { c.OwnerSubject = ""; c.OwnerEmail = ownerEmail }, true},
+		{"oidc with a group", func(c *Config) { c.OIDCRequiredGroup = "argus"; c.OIDCGroupsClaim = "roles" }, true},
+		{"a group without oidc", func(c *Config) {
+			*c = Config{OwnerToken: testToken, CookieKey: testCookieKey, OIDCRequiredGroup: "argus"}
+		}, false},
 		{"no login way", func(c *Config) { c.OIDCIssuer = ""; c.OwnerToken = "" }, false},
-		{"short token", func(c *Config) { c.OwnerToken = strings.Repeat("a", 31) }, false},
+		// A short token is dead next to OIDC, so it is not checked there.
+		{"short token without oidc", func(c *Config) { c.OIDCIssuer = ""; c.OwnerToken = strings.Repeat("a", 31) }, false},
 		{"short cookie key", func(c *Config) { c.CookieKey = make([]byte, 31) }, false},
 		{"no cookie key", func(c *Config) { c.CookieKey = nil }, false},
-		{"oidc without owner", func(c *Config) { c.OwnerSubject = "" }, false},
 		{"oidc without client id", func(c *Config) { c.OIDCClientID = "" }, false},
 		{"oidc without public url", func(c *Config) { c.PublicURL = "" }, false},
 		{"public url without scheme", func(c *Config) { c.PublicURL = "argus.example" }, false},
@@ -335,13 +341,45 @@ func TestNewValidates(t *testing.T) {
 	for _, c := range cases {
 		cfg := good
 		c.change(&cfg)
-		a, err := New(cfg, nil)
+		a, err := New(cfg, newMemUsers(), nil)
 		if (err == nil) != c.ok {
 			t.Errorf("%s: error %v, want ok %t", c.name, err, c.ok)
 		}
 		if (a == nil) != (err != nil) {
 			t.Errorf("%s: Auth and error do not match", c.name)
 		}
+	}
+	if _, err := New(good, nil, nil); err == nil {
+		t.Error("New accepted a missing user store")
+	}
+}
+
+func TestOneLoginWayPerInstallation(t *testing.T) {
+	p := newFakeProvider(t)
+	both := oidcConfig(p)
+	both.OwnerToken = testToken
+	e := newEnv(t, both, p)
+	if e.auth.Way() != "oidc" || !e.auth.OwnerTokenIgnored() {
+		t.Fatalf("way %q, token ignored %v", e.auth.Way(), e.auth.OwnerTokenIgnored())
+	}
+	// The owner token is dead: the route does not exist and no session comes of it.
+	rec := e.do(http.MethodPost, "/auth/token", `{"token":"`+testToken+`"}`, nil)
+	if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("owner token with OIDC configured: status %d", rec.Code)
+	}
+	if cookieOf(rec, sessionCookie) != nil || e.users.count() != 0 {
+		t.Error("the owner token gave a session while OIDC is configured")
+	}
+	// Without OIDC the owner token is the way, and the OIDC routes are not there.
+	only := newEnv(t, Config{OwnerToken: testToken, CookieKey: testCookieKey}, nil)
+	if only.auth.Way() != "owner token" || only.auth.OwnerTokenIgnored() {
+		t.Fatalf("way %q, token ignored %v", only.auth.Way(), only.auth.OwnerTokenIgnored())
+	}
+	if rec := only.do(http.MethodGet, "/auth/login", "", nil); rec.Code != http.StatusNotFound {
+		t.Errorf("OIDC login route without OIDC: status %d", rec.Code)
+	}
+	if rec := only.do(http.MethodPost, "/auth/token", `{"token":"`+testToken+`"}`, nil); rec.Code != http.StatusNoContent {
+		t.Errorf("owner token login: status %d", rec.Code)
 	}
 }
 
@@ -353,7 +391,8 @@ func TestAuthConfig(t *testing.T) {
 		cfg  Config
 		want api.AuthConfig
 	}{
-		{both, api.AuthConfig{OIDC: true, Token: true}},
+		// One way only: with OIDC the owner token is ignored.
+		{both, api.AuthConfig{OIDC: true}},
 		{oidcConfig(p), api.AuthConfig{OIDC: true}},
 		{Config{OwnerToken: testToken, CookieKey: testCookieKey}, api.AuthConfig{Token: true}},
 	}
@@ -445,43 +484,41 @@ func TestOIDCLogin(t *testing.T) {
 		t.Errorf("session cookie attributes: %+v", sess)
 	}
 
-	// The documented format: base64url(JSON) + "." + base64url(HMAC-SHA256).
-	payload, sig, ok := strings.Cut(sess.Value, ".")
-	if !ok {
-		t.Fatalf("session value %q", sess.Value)
+	// The cookie holds only a random id. The database has its hash and nothing else.
+	if raw, err := b64.DecodeString(sess.Value); err != nil || len(raw) != 32 {
+		t.Errorf("session value %q is not 32 random bytes", sess.Value)
 	}
-	data, err := b64.DecodeString(payload)
-	if err != nil {
-		t.Fatal(err)
+	if strings.Contains(sess.Value, ownerSub) || strings.Contains(sess.Value, ".") {
+		t.Errorf("session value %q carries claims", sess.Value)
 	}
-	var fields map[string]any
-	if err := json.Unmarshal(data, &fields); err != nil {
-		t.Fatal(err)
-	}
-	if fields["sub"] != ownerSub || fields["name"] != "Olivia Owner" || fields["email"] != ownerEmail || len(fields) != 4 {
-		t.Errorf("session payload %v", fields)
-	}
-	exp, _ := fields["exp"].(float64)
-	if d := time.Until(time.Unix(int64(exp), 0)); d < 29*24*time.Hour || d > 30*24*time.Hour+time.Minute {
-		t.Errorf("the session expires in %s", d)
-	}
-	if raw, err := b64.DecodeString(sig); err != nil || len(raw) != sha256.Size {
-		t.Errorf("signature %q", sig)
+	e.users.mu.Lock()
+	rows := len(e.users.sessions)
+	_, hashStored := e.users.sessions[hex.EncodeToString(hashSession(sess.Value))]
+	_, storedClear := e.users.sessions[hex.EncodeToString([]byte(sess.Value))]
+	e.users.mu.Unlock()
+	if rows != 1 || !hashStored || storedClear {
+		t.Errorf("session rows %d, hash stored %v, clear id stored %v", rows, hashStored, storedClear)
 	}
 
-	// The session opens the owner API.
+	// The session opens the owner API. The user is found by issuer and subject.
 	rec = e.do(http.MethodGet, "/api/v1/me", "", nil, sess)
-	var me api.Me
+	var me map[string]string
 	if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil {
 		t.Fatal(err)
 	}
-	if rec.Code != http.StatusOK || me != (api.Me{Subject: ownerSub, Name: "Olivia Owner", Email: ownerEmail}) {
+	if rec.Code != http.StatusOK || me["kind"] != "oidc" || me["subject"] != ownerSub || me["name"] != "Olivia Owner" || me["workspace"] == "" {
 		t.Errorf("me: status %d, %+v", rec.Code, me)
 	}
+	if u := e.users.users["oidc|"+p.srv.URL+"|"+ownerSub]; u == nil {
+		t.Errorf("no user for issuer and subject: %+v", e.users.users)
+	}
 
-	// Discovery and key set are cached over logins.
+	// Discovery and key set are cached over logins. The same account is the same user.
 	if rec := e.login(); rec.Code != http.StatusSeeOther {
 		t.Fatalf("second login: status %d", rec.Code)
+	}
+	if e.users.count() != 1 {
+		t.Errorf("a second login made %d users", e.users.count())
 	}
 	if p.discoveryCalls != 1 || p.keyFetches != 1 {
 		t.Errorf("%d discovery calls and %d key fetches, want one each", p.discoveryCalls, p.keyFetches)
@@ -512,51 +549,124 @@ func TestOIDCClientAuthentication(t *testing.T) {
 	}
 }
 
-func TestOIDCOwnerByEmail(t *testing.T) {
+// The provider decides who may sign in. Two accounts are two users, and the email never
+// joins them: the same email under another subject is another user.
+func TestOIDCEveryAccountOfTheProviderIsAUser(t *testing.T) {
 	p := newFakeProvider(t)
-	cfg := oidcConfig(p)
-	cfg.OwnerSubject = ""
-	cfg.OwnerEmail = "Owner@Example.com"
-	e := newEnv(t, cfg, p)
-
-	p.mutate = func(c map[string]any) { c["sub"] = "any-sub" }
-	if rec := e.login(); rec.Code != http.StatusSeeOther || cookieOf(rec, sessionCookie) == nil {
-		t.Errorf("verified email: status %d", rec.Code)
-	}
-	for name, mutate := range map[string]func(map[string]any){
-		"not verified":       func(c map[string]any) { c["email_verified"] = false },
-		"verified as string": func(c map[string]any) { c["email_verified"] = "true" },
-		"no verified claim":  func(c map[string]any) { delete(c, "email_verified") },
-		"other email":        func(c map[string]any) { c["email"] = "owner@example.org" },
-	} {
-		p.mutate = mutate
-		rec := e.login()
-		if rec.Code != http.StatusForbidden || cookieOf(rec, sessionCookie) != nil {
-			t.Errorf("%s: status %d", name, rec.Code)
+	e := newEnv(t, oidcConfig(p), p)
+	for _, sub := range []string{"sub-1", "sub-2", "sub-3"} {
+		p.mutate = func(c map[string]any) { c["sub"] = sub } // the same email on every account
+		if rec := e.login(); rec.Code != http.StatusSeeOther || cookieOf(rec, sessionCookie) == nil {
+			t.Fatalf("%s: status %d", sub, rec.Code)
 		}
+	}
+	if e.users.count() != 3 {
+		t.Errorf("%d users, want 3", e.users.count())
+	}
+	workspaces := map[string]bool{}
+	for _, u := range e.users.users {
+		workspaces[u.WorkspaceID] = true
+	}
+	if len(workspaces) != 3 {
+		t.Errorf("the users share workspaces: %v", workspaces)
 	}
 }
 
-func TestOIDCStranger(t *testing.T) {
+func TestOIDCRequiredGroup(t *testing.T) {
+	p := newFakeProvider(t)
+	cfg := oidcConfig(p)
+	cfg.OIDCRequiredGroup = "argus-users"
+	e := newEnv(t, cfg, p)
+	for name, tc := range map[string]struct {
+		claim any
+		ok    bool
+	}{
+		"in the list":              {[]string{"other", "argus-users"}, true},
+		"as one string":            {"argus-users", true},
+		"as a Keycloak path":       {[]string{"/argus-users"}, true},
+		"not in the list":          {[]string{"other"}, false},
+		"a sub group is no member": {[]string{"/argus-users/sub"}, false},
+		"empty list":               {[]string{}, false},
+		"a number":                 {42, false},
+		"no claim":                 {nil, false},
+	} {
+		p.mutate = func(c map[string]any) {
+			if tc.claim != nil {
+				c["groups"] = tc.claim
+			}
+		}
+		rec := e.login()
+		if tc.ok {
+			if rec.Code != http.StatusSeeOther || cookieOf(rec, sessionCookie) == nil {
+				t.Errorf("%s: status %d", name, rec.Code)
+			}
+			continue
+		}
+		if rec.Code != http.StatusForbidden || cookieOf(rec, sessionCookie) != nil {
+			t.Errorf("%s: status %d, want 403 and no session", name, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") || !strings.Contains(rec.Body.String(), "argus-users") {
+			t.Errorf("%s: the refusal page is unclear: %q %q", name, ct, rec.Body)
+		}
+	}
+	// A refused account has no user row. The accounts that passed are one user.
+	if e.users.count() != 1 {
+		t.Errorf("%d users, want 1: a refusal made a user", e.users.count())
+	}
+}
+
+func TestOIDCGroupsClaimName(t *testing.T) {
+	p := newFakeProvider(t)
+	cfg := oidcConfig(p)
+	cfg.OIDCRequiredGroup = "argus"
+	cfg.OIDCGroupsClaim = "roles"
+	e := newEnv(t, cfg, p)
+	p.mutate = func(c map[string]any) { c["groups"] = []string{"argus"} }
+	if rec := e.login(); rec.Code != http.StatusForbidden {
+		t.Errorf("the default claim was read although another is configured: %d", rec.Code)
+	}
+	p.mutate = func(c map[string]any) { c["roles"] = []string{"argus"} }
+	if rec := e.login(); rec.Code != http.StatusSeeOther {
+		t.Errorf("the configured claim was not read: %d", rec.Code)
+	}
+}
+
+func TestOIDCWithoutAGroupRequirementNeedsNoClaim(t *testing.T) {
 	p := newFakeProvider(t)
 	e := newEnv(t, oidcConfig(p), p)
-	p.mutate = func(c map[string]any) {
-		c["sub"] = "stranger-sub-42"
-		c["email"] = "stranger@example.net"
+	if rec := e.login(); rec.Code != http.StatusSeeOther {
+		t.Errorf("status %d", rec.Code)
 	}
+}
+
+func TestARemovedUserCannotSignIn(t *testing.T) {
+	p := newFakeProvider(t)
+	e := newEnv(t, oidcConfig(p), p)
 	rec := e.login()
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status %d", rec.Code)
+	sess := cookieOf(rec, sessionCookie)
+	if sess == nil {
+		t.Fatal("no session")
 	}
-	if cookieOf(rec, sessionCookie) != nil {
-		t.Error("a stranger got a session")
+	e.users.remove("user-1")
+	if rec := e.do(http.MethodGet, "/api/v1/me", "", nil, sess); rec.Code != http.StatusUnauthorized {
+		t.Errorf("the session of a removed user: status %d", rec.Code)
 	}
-	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
-		t.Errorf("content type %q", ct)
+	rec = e.login()
+	if rec.Code != http.StatusForbidden || cookieOf(rec, sessionCookie) != nil {
+		t.Errorf("login of a removed user: status %d", rec.Code)
 	}
-	body := rec.Body.String()
-	if !strings.Contains(body, "stranger-sub-42") || !strings.Contains(body, "stranger@example.net") {
-		t.Errorf("the page does not name the claims: %s", body)
+}
+
+func TestALoginThatFailsInTheDatabaseGivesNoSession(t *testing.T) {
+	p := newFakeProvider(t)
+	e := newEnv(t, oidcConfig(p), p)
+	e.users.failLogin = errors.New("database is down")
+	rec := e.login()
+	if rec.Code != http.StatusInternalServerError || cookieOf(rec, sessionCookie) != nil {
+		t.Errorf("status %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "database is down") {
+		t.Error("the page shows the database error")
 	}
 }
 
@@ -670,10 +780,10 @@ func TestOIDCCallbackChecksTheFlow(t *testing.T) {
 	if rec := callback(good, tampered); rec.Code != http.StatusBadRequest {
 		t.Errorf("tampered login cookie: status %d", rec.Code)
 	}
-	// A session cookie value does not pass as a login cookie, and the other way round.
-	swapped := &http.Cookie{Name: flowCookie, Value: seal(e.auth.sessionKey, loginFlow{State: state, Exp: time.Now().Add(time.Minute).Unix()})}
+	// A login cookie signed with another key does not pass.
+	swapped := &http.Cookie{Name: flowCookie, Value: seal(deriveKey(testCookieKey, "other purpose"), loginFlow{State: state, Exp: time.Now().Add(time.Minute).Unix()})}
 	if rec := callback(good, swapped); rec.Code != http.StatusBadRequest {
-		t.Errorf("login cookie signed with the session key: status %d", rec.Code)
+		t.Errorf("login cookie signed with another key: status %d", rec.Code)
 	}
 	if rec := e.do(http.MethodGet, "/api/v1/me", "", nil, &http.Cookie{Name: sessionCookie, Value: c.Value}); rec.Code != http.StatusUnauthorized {
 		t.Errorf("login cookie as session: status %d", rec.Code)
@@ -782,27 +892,18 @@ func TestRequire(t *testing.T) {
 		}
 	}
 
-	// Tampered cookies.
-	payload, sig, _ := strings.Cut(sess.Value, ".")
-	forged := b64.EncodeToString([]byte(`{"sub":"owner","name":"Owner","email":"","exp":99999999999}`))
-	otherKey, err := New(Config{OwnerToken: testToken, CookieKey: bytes.Repeat([]byte{8}, 32)}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Cookies that name no session row.
 	last := "A"
-	if strings.HasSuffix(sig, "A") {
+	if strings.HasSuffix(sess.Value, "A") {
 		last = "B"
 	}
 	for name, value := range map[string]string{
-		"changed payload":    forged + "." + sig,
-		"changed signature":  payload + "." + sig[:len(sig)-1] + last,
-		"no signature":       payload,
-		"empty signature":    payload + ".",
-		"signature of empty": "." + b64.EncodeToString(sign(e.auth.sessionKey, "")),
-		"other key":          seal(otherKey.sessionKey, session{Sub: "owner", Exp: time.Now().Add(time.Hour).Unix()}),
-		"raw cookie key":     payload + "." + b64.EncodeToString(sign(testCookieKey, payload)),
-		"empty":              "",
-		"garbage":            "!!!.???",
+		"changed id":    sess.Value[:len(sess.Value)-1] + last,
+		"hash as id":    hex.EncodeToString(hashSession(sess.Value)),
+		"old signed":    b64.EncodeToString([]byte(`{"sub":"owner","exp":99999999999}`)) + ".c2ln",
+		"empty":         "",
+		"garbage":       "!!!.???",
+		"another start": sess.Value + "x",
 	} {
 		rec := e.do(http.MethodGet, "/api/v1/me", "", nil, &http.Cookie{Name: sessionCookie, Value: value})
 		if rec.Code != http.StatusUnauthorized {
@@ -835,10 +936,28 @@ func TestRequire(t *testing.T) {
 		}
 	}
 
+	// A removed user loses access at once.
+	e.users.remove("user-1")
+	if rec := e.do(http.MethodGet, "/api/v1/me", "", nil, sess); rec.Code != http.StatusUnauthorized {
+		t.Errorf("removed user: status %d", rec.Code)
+	}
+	e.users.mu.Lock()
+	delete(e.users.removed, "user-1")
+	e.users.mu.Unlock()
+
 	// The session ends after 30 days.
 	e.auth.now = func() time.Time { return time.Now().Add(30*24*time.Hour + time.Minute) }
 	if rec := e.do(http.MethodGet, "/api/v1/me", "", nil, sess); rec.Code != http.StatusUnauthorized {
 		t.Errorf("expired session: status %d", rec.Code)
+	}
+	e.auth.now = time.Now
+
+	// A failing database is no logout: the answer is a 500.
+	e.users.mu.Lock()
+	e.users.sessionErr = errors.New("database is down")
+	e.users.mu.Unlock()
+	if rec := e.do(http.MethodGet, "/api/v1/me", "", nil, sess); rec.Code != http.StatusInternalServerError {
+		t.Errorf("database error: status %d", rec.Code)
 	}
 
 	if _, ok := UserFrom(t.Context()); ok {
@@ -847,7 +966,7 @@ func TestRequire(t *testing.T) {
 }
 
 func TestTokenLogin(t *testing.T) {
-	e := newEnv(t, Config{OwnerToken: testToken, OwnerEmail: ownerEmail, CookieKey: testCookieKey}, nil)
+	e := newEnv(t, Config{OwnerToken: testToken, CookieKey: testCookieKey}, nil)
 
 	rec := e.do(http.MethodPost, "/auth/token", `{"token":"`+testToken+`"}`, nil)
 	sess := cookieOf(rec, sessionCookie)
@@ -859,12 +978,17 @@ func TestTokenLogin(t *testing.T) {
 		t.Errorf("session cookie attributes: %+v", sess)
 	}
 	rec = e.do(http.MethodGet, "/api/v1/me", "", nil, sess)
-	var me api.Me
+	var me map[string]string
 	if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil {
 		t.Fatal(err)
 	}
-	if rec.Code != http.StatusOK || me.Subject == "" || me.Email != ownerEmail {
+	if rec.Code != http.StatusOK || me["kind"] != "owner" || me["subject"] != "owner" || me["workspace"] == "" {
 		t.Errorf("me: status %d, %+v", rec.Code, me)
+	}
+	// The owner is one fixed user: a second login is the same user with the same workspace.
+	rec = e.do(http.MethodPost, "/auth/token", `{"token":"`+testToken+`"}`, nil)
+	if e.users.count() != 1 || rec.Code != http.StatusNoContent {
+		t.Errorf("second login: status %d, %d users", rec.Code, e.users.count())
 	}
 
 	for name, body := range map[string]string{
@@ -889,11 +1013,11 @@ func TestTokenLogin(t *testing.T) {
 		t.Errorf("GET: status %d", rec.Code)
 	}
 
-	// Token login is absent when no token is configured.
+	// Token login is absent with OIDC.
 	p := newFakeProvider(t)
 	oidcOnly := newEnv(t, oidcConfig(p), p)
 	rec = oidcOnly.do(http.MethodPost, "/auth/token", `{"token":""}`, nil)
-	if rec.Code != http.StatusNotFound || cookieOf(rec, sessionCookie) != nil {
+	if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed || cookieOf(rec, sessionCookie) != nil {
 		t.Errorf("not configured: status %d", rec.Code)
 	}
 }
@@ -933,13 +1057,29 @@ func TestTokenLoginRateLimit(t *testing.T) {
 
 func TestLogout(t *testing.T) {
 	e := newEnv(t, Config{PublicURL: testPublicURL, OwnerToken: testToken, CookieKey: testCookieKey}, nil)
-	rec := e.do(http.MethodPost, "/auth/logout", "", nil)
+	login := e.do(http.MethodPost, "/auth/token", `{"token":"`+testToken+`"}`, nil)
+	sess := cookieOf(login, sessionCookie)
+	if sess == nil || e.users.sessionCount() != 1 {
+		t.Fatalf("login: status %d, %d sessions", login.Code, e.users.sessionCount())
+	}
+	rec := e.do(http.MethodPost, "/auth/logout", "", nil, sess)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status %d", rec.Code)
 	}
 	c := cookieOf(rec, sessionCookie)
 	if c == nil || c.Value != "" || c.MaxAge >= 0 || c.Path != "/" || !c.HttpOnly || !c.Secure {
 		t.Errorf("logout cookie: %+v", c)
+	}
+	// The row is gone: the old cookie is worthless even when a client keeps it.
+	if e.users.sessionCount() != 0 {
+		t.Errorf("%d sessions after the logout", e.users.sessionCount())
+	}
+	if rec := e.do(http.MethodGet, "/api/v1/me", "", nil, sess); rec.Code != http.StatusUnauthorized {
+		t.Errorf("the session after the logout: status %d", rec.Code)
+	}
+	// A logout without a session is fine.
+	if rec := e.do(http.MethodPost, "/auth/logout", "", nil); rec.Code != http.StatusNoContent {
+		t.Errorf("logout without a session: status %d", rec.Code)
 	}
 	if rec := e.do(http.MethodGet, "/auth/logout", "", nil); rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("GET: status %d", rec.Code)

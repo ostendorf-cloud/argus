@@ -27,6 +27,9 @@ type isoWS struct {
 	tag    string
 	locale string
 
+	// email, login and pat are the profile email, the GitHub login and the token of the user.
+	email, login, pat string
+
 	repo, device string
 	token        []byte
 	endpoint     string
@@ -128,6 +131,21 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 	}
 	w.card = cards[0]
 
+	// The user of the workspace, with a profile and a token in the vault.
+	for _, q := range []string{
+		`INSERT INTO app_user (id, kind, issuer, subject) VALUES ('user-` + tag + `', 'oidc', 'https://issuer.example', 'sub-` + tag + `')`,
+		`INSERT INTO user_workspace (user_id, workspace_id) VALUES ('user-` + tag + `', '` + id + `')`,
+		`INSERT INTO profile (user_id) VALUES ('user-` + tag + `')`,
+	} {
+		_, err := d.pool.Exec(ctx, q)
+		must(err)
+	}
+	w.email = "mail-" + tag + "@example.com"
+	w.login = "login-" + tag
+	w.pat = "ghp_fake_" + tag
+	must(s.SetProfile(ctx, "Name "+tag, w.email))
+	must(s.SaveToken(ctx, w.pat, TokenRecord{Kind: "classic", GitHubLogin: w.login, GitHubID: 42, Scopes: []string{"repo"}, Repositories: 3}))
+
 	w.parent = newItem("parent", core.PhaseRunning, core.StepPlan)
 	parentRun := startRun(w.parent, core.StepPlan)
 	two := planOf(slice("a"), slice("b", "a"))
@@ -186,7 +204,7 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 
 // markers are the strings that tell a row of this workspace in the text of a result.
 func (w *isoWS) markers() []string {
-	out := []string{w.repo, w.device, w.endpoint, w.plan.ID, w.branch,
+	out := []string{w.email, w.login, w.pat, w.repo, w.device, w.endpoint, w.plan.ID, w.branch,
 		w.item.ID, w.run.ID, w.planItem.ID, w.planRun.ID, w.card.ID, w.parent.ID, w.child1.ID, w.child2.ID,
 		w.decision.ID, w.adr.ID, w.proposedADR.ID, w.cancelled.ID, w.done.ID, w.doneRun.ID,
 		w.expiredItem.ID, w.expiredRun.ID, w.strandedItem.ID}
@@ -242,6 +260,10 @@ func (w *isoWS) snapshot(t *testing.T) string {
 	add(s.UsageSince(ctx, time.Time{}))
 	add(s.RecentRuns(ctx, 100))
 	add(s.ListOpenWorkItems(ctx))
+	add(s.Profile(ctx))
+	add(s.TokenRecord(ctx))
+	add(s.Token(ctx))
+	add(s.SetupComplete(ctx))
 	for _, id := range []string{w.item.ID, w.planItem.ID, w.parent.ID, w.child1.ID, w.child2.ID, w.cancelled.ID, w.done.ID} {
 		add(s.ListRuns(ctx, id))
 		add(s.ListAudit(ctx, id))
@@ -561,7 +583,20 @@ func isolationCases() map[string][]isoCase {
 			_, err := b.PatchADR(ctx, a.proposedADR.ID, api.ADRPatch{Title: ptr("changed")})
 			return err
 		}),
-		"Pauses": {{plain((*Store).Pauses), wantOwn}},
+		"Pauses":  {{plain((*Store).Pauses), wantOwn}},
+		"Profile": {{plain((*Store).Profile), wantOwn}},
+		"DeleteToken": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.DeleteToken(ctx)
+		}), wantOwn}},
+		"SaveToken": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SaveToken(ctx, "ghp_fake_replaced", TokenRecord{Kind: "fine_grained", GitHubLogin: "replaced", GitHubID: 7})
+		}), wantOwn}},
+		"SetProfile": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetProfile(ctx, "Changed", "changed@example.com")
+		}), wantOwn}},
+		"SetupComplete": {{plain((*Store).SetupComplete), wantOwn}},
+		"Token":         {{plain((*Store).Token), wantOwn}},
+		"TokenRecord":   {{plain((*Store).TokenRecord), wantOwn}},
 		"RecentRuns": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]RunInfo, error) {
 			return b.RecentRuns(ctx, 100)
 		}), wantOwn}},

@@ -8,10 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-)
 
-// DefaultWorkspaceID is the workspace that migration 0001 creates.
-const DefaultWorkspaceID = "default"
+	"github.com/ostendorf-cloud/argus/internal/secretbox"
+)
 
 // DefaultOnlineWindow is how long a device counts as online after its last contact.
 const DefaultOnlineWindow = 90 * time.Second
@@ -50,6 +49,8 @@ type Store struct {
 	// OnlineWindow decides when a device counts as online. Zero means DefaultOnlineWindow.
 	OnlineWindow time.Duration
 	now          func() time.Time
+	// box seals and opens the token of the vault. Nil means the vault is off.
+	box *secretbox.Box
 }
 
 // newStore binds a pool to one workspace. An empty workspaceID is a bug of the caller and

@@ -127,7 +127,7 @@ func TestTheLoopMemoryIsPrunedPerWorkspace(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	_, st := e.otherWorkspace()
-	def := e.srv.memoryOf(store.DefaultWorkspaceID)
+	def := e.srv.memoryOf(e.store.WorkspaceID())
 	other := e.srv.memoryOf("other")
 	def.greenSeen["gone-default"] = "sha"
 	other.greenSeen["gone-other"] = "sha"
@@ -157,7 +157,7 @@ func TestTheLoopMemoryIsPrunedPerWorkspace(t *testing.T) {
 
 func TestLocksArePerWorkspace(t *testing.T) {
 	e := newEnv(t)
-	def, other := e.srv.memoryOf(store.DefaultWorkspaceID), e.srv.memoryOf("other")
+	def, other := e.srv.memoryOf(e.store.WorkspaceID()), e.srv.memoryOf("other")
 	if def == other || e.srv.memoryOf("other") != other {
 		t.Fatal("every workspace has one memory of its own")
 	}
@@ -177,7 +177,7 @@ func TestAUserWithoutAWorkspaceGetsNone(t *testing.T) {
 	reached := false
 	h := e.srv.inWorkspace(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reached = true
-		if got := ws(r).id; got != store.DefaultWorkspaceID {
+		if got := ws(r).id; got != e.store.WorkspaceID() {
 			t.Errorf("workspace of the request = %q", got)
 		}
 	}))
@@ -188,7 +188,7 @@ func TestAUserWithoutAWorkspaceGetsNone(t *testing.T) {
 	}{
 		{"no workspace id", auth.User{Subject: "u"}, http.StatusForbidden},
 		{"unknown workspace", auth.User{Subject: "u", WorkspaceID: "ghost"}, http.StatusForbidden},
-		{"default workspace", auth.User{Subject: "u", WorkspaceID: store.DefaultWorkspaceID}, http.StatusOK},
+		{"own workspace", auth.User{Subject: "u", WorkspaceID: e.store.WorkspaceID()}, http.StatusOK},
 	} {
 		reached = false
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)

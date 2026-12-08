@@ -77,6 +77,10 @@ func validBranch(name string) bool {
 // ownerRoutes registers the owner API. Every handler runs in the workspace of the user.
 func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	route(mux, "GET /api/v1/me", (*wsCtx).me)
+	route(mux, "GET /api/v1/profile", (*wsCtx).getProfile)
+	route(mux, "PUT /api/v1/profile", (*wsCtx).putProfile)
+	route(mux, "PUT /api/v1/profile/token", (*wsCtx).putToken)
+	route(mux, "DELETE /api/v1/profile/token", (*wsCtx).deleteToken)
 	route(mux, "GET /api/v1/settings", (*wsCtx).getSettings)
 	route(mux, "PUT /api/v1/settings", (*wsCtx).putSettings)
 	route(mux, "PUT /api/v1/settings/owner-locale", (*wsCtx).putOwnerLocale)
@@ -193,13 +197,18 @@ func openOrAll(w http.ResponseWriter, r *http.Request) (all, ok bool) {
 
 // ---- owner and settings -------------------------------------------------------------
 
-func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) me(w http.ResponseWriter, r *http.Request) {
 	u, ok := auth.UserFrom(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "not logged in")
 		return
 	}
-	writeJSON(w, http.StatusOK, api.Me{Subject: u.Subject, Name: u.Name, Email: u.Email})
+	complete, err := s.store.SetupComplete(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.Me{Subject: u.Subject, Name: u.Name, Kind: u.Kind, AccountState: s.state, SetupComplete: complete})
 }
 
 func (s *wsCtx) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -211,14 +220,14 @@ func (s *wsCtx) getSettings(w http.ResponseWriter, r *http.Request) {
 	s.writeSettings(w, r, p.Global)
 }
 
-// writeSettings answers with the settings. The identity is configuration of the server.
+// writeSettings answers with the settings.
 func (s *wsCtx) writeSettings(w http.ResponseWriter, r *http.Request, pause bool) {
 	tag, err := s.store.OwnerLocale(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	out := api.Settings{GlobalPause: pause, GitIdentity: s.identity, OwnerLocale: tag, OwnerLocaleSet: tag != ""}
+	out := api.Settings{GlobalPause: pause, OwnerLocale: tag, OwnerLocaleSet: tag != ""}
 	if tag == "" {
 		out.OwnerLocale = s.cfg.DefaultLocale
 	}
@@ -234,8 +243,7 @@ func (s *wsCtx) putSettings(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	// The identity is configuration of the server and the language has its own route.
-	// What the request says about them is ignored.
+	// The language has its own route. What the request says about it is ignored.
 	s.writeSettings(w, r, req.GlobalPause)
 }
 
@@ -352,6 +360,9 @@ func (s *wsCtx) writeRepository(w http.ResponseWriter, r *http.Request, id strin
 }
 
 func (s *wsCtx) createRepository(w http.ResponseWriter, r *http.Request) {
+	if !s.requireSetup(w, r) {
+		return
+	}
 	var req api.NewRepository
 	if !decode(w, r, &req) {
 		return
@@ -506,6 +517,9 @@ func cleanPaths(in []string) []string {
 }
 
 func (s *wsCtx) createWorkItem(w http.ResponseWriter, r *http.Request) {
+	if !s.requireSetup(w, r) {
+		return
+	}
 	var req api.NewWorkItem
 	if !decode(w, r, &req) {
 		return

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/secretbox"
 )
 
 // Workspace states. Only an active workspace is served by the loop and the runner routes.
@@ -40,7 +41,16 @@ type DB struct {
 	pool *pgxpool.Pool
 	// OnlineWindow is handed to every Store. Zero means DefaultOnlineWindow.
 	OnlineWindow time.Duration
+	// StepSeed holds the initial step settings of a workspace that LoginUser creates. A step
+	// missing in it gets the built in default.
+	StepSeed map[core.StepType]core.StepSetting
+	// box seals the tokens of the vault. It is nil until SetVault.
+	box *secretbox.Box
 }
+
+// SetVault gives the database the box that seals and opens the tokens of the users. Call it
+// before the first Workspace.
+func (d *DB) SetVault(b *secretbox.Box) { d.box = b }
 
 // Open connects to PostgreSQL and applies the migrations.
 func Open(ctx context.Context, url string) (*DB, error) {
@@ -68,6 +78,7 @@ func (d *DB) Close() { d.pool.Close() }
 func (d *DB) Workspace(id string) *Store {
 	s := newStore(d.pool, id)
 	s.OnlineWindow = d.OnlineWindow
+	s.box = d.box
 	return s
 }
 
@@ -139,6 +150,17 @@ func (d *DB) SetWorkspaceState(ctx context.Context, id, state, reason string) er
 	return nil
 }
 
+// SetWorkspaceStateIf sets the state and the reason only while the workspace is in state from.
+// It reports whether it changed the row. A suspended workspace so never comes back by accident.
+func (d *DB) SetWorkspaceStateIf(ctx context.Context, id, from, to, reason string) (bool, error) {
+	tag, err := d.pool.Exec(ctx, `UPDATE workspace SET state = $3, state_reason = $4 WHERE id = $1 AND state = $2`,
+		id, from, to, reason)
+	if err != nil {
+		return false, fmt.Errorf("set state of workspace %s: %w", id, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // DeviceByID finds a device in any workspace and returns it with the workspace it belongs to.
 // The runner routes start here: a device names its workspace by existing in it.
 func (d *DB) DeviceByID(ctx context.Context, id string) (DeviceInfo, string, error) {
@@ -166,7 +188,8 @@ func (d *DB) Enrol(ctx context.Context, tokenHash []byte, nd NewDevice, inventor
 		inventory = []byte("{}")
 	}
 	var id string
-	s := newStore(d.pool, DefaultWorkspaceID)
+	// The store only lends its transaction helper: the token names the workspace.
+	s := newStore(d.pool, "enrol")
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		var tokenID, workspaceID string
 		if err := tx.QueryRow(ctx, `SELECT id, workspace_id FROM enrolment_token
@@ -193,14 +216,13 @@ func (d *DB) Enrol(ctx context.Context, tokenHash []byte, nd NewDevice, inventor
 	return id, nil
 }
 
-// Secret returns the named server secret. The secrets belong to the server and not to a
-// workspace owner, so they hang on the default workspace. On first use it stores what create
-// returns. Two servers that start at once end up with the same value.
+// Secret returns the named server secret. The secrets belong to the server and to no
+// workspace. On first use it stores what create returns. Two servers that start at once end
+// up with the same value.
 func (d *DB) Secret(ctx context.Context, name string, create func() ([]byte, error)) ([]byte, error) {
 	read := func() ([]byte, error) {
 		var value []byte
-		err := d.pool.QueryRow(ctx, `SELECT value FROM server_secret WHERE workspace_id = $1 AND name = $2`,
-			DefaultWorkspaceID, name).Scan(&value)
+		err := d.pool.QueryRow(ctx, `SELECT value FROM server_secret WHERE name = $1`, name).Scan(&value)
 		return value, err
 	}
 	value, err := read()
@@ -213,8 +235,8 @@ func (d *DB) Secret(ctx context.Context, name string, create func() ([]byte, err
 	if value, err = create(); err != nil {
 		return nil, fmt.Errorf("create secret %s: %w", name, err)
 	}
-	if _, err := d.pool.Exec(ctx, `INSERT INTO server_secret (workspace_id, name, value) VALUES ($1, $2, $3)
-		ON CONFLICT DO NOTHING`, DefaultWorkspaceID, name, value); err != nil {
+	if _, err := d.pool.Exec(ctx, `INSERT INTO server_secret (name, value) VALUES ($1, $2)
+		ON CONFLICT DO NOTHING`, name, value); err != nil {
 		return nil, fmt.Errorf("store secret %s: %w", name, err)
 	}
 	if value, err = read(); err != nil {

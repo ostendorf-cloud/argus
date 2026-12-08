@@ -116,7 +116,7 @@ func TestWorkspaceMigrationOnADatabaseFilledAtTheLastMigration(t *testing.T) {
 		}
 	}
 
-	if err := d.applyMigrations(ctx, migs); err != nil {
+	if err := d.applyMigrations(ctx, beforeUsers(t, migs)); err != nil {
 		t.Fatalf("migration 0013 on a filled database: %v", err)
 	}
 
@@ -220,7 +220,7 @@ func TestWorkspaceMigrationFailsOnARowThatPointsIntoAnotherWorkspace(t *testing.
 			if _, err := d.pool.Exec(ctx, tc.stmt); err != nil {
 				t.Fatal(err)
 			}
-			err := d.applyMigrations(ctx, migs)
+			err := d.applyMigrations(ctx, beforeUsers(t, migs))
 			if err == nil || !strings.Contains(err.Error(), tc.constraint) {
 				t.Fatalf("want the migration to fail on %s, got %v", tc.constraint, err)
 			}

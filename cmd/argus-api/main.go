@@ -15,11 +15,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/auth"
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/logging"
+	"github.com/ostendorf-cloud/argus/internal/secretbox"
 	"github.com/ostendorf-cloud/argus/internal/server"
 	"github.com/ostendorf-cloud/argus/internal/store"
 	"github.com/ostendorf-cloud/argus/internal/webpush"
@@ -37,8 +37,9 @@ type config struct {
 	listen      string
 	pushSubject string
 	auth        auth.Config
-	github      github.Config
-	server      server.Config
+	// vault seals the GitHub tokens of the users in the database.
+	vault  *secretbox.Box
+	server server.Config
 	// stepSeed holds the initial model of each step from ARGUS_MODEL_*. It only fills a step
 	// that has no setting in the database yet.
 	stepSeed map[core.StepType]core.StepSetting
@@ -71,17 +72,34 @@ func seedFromEnv(getenv func(string) string) (map[core.StepType]core.StepSetting
 	return seed, errs
 }
 
-// loadConfig reads the configuration. getenv is os.Getenv, readFile is os.ReadFile.
+// removedVariables are settings of older versions. A variable that is set stops the start and
+// says what replaces it: a stale setting must not look as if it still worked, least of all a
+// token in the environment.
+var removedVariables = map[string]string{
+	"ARGUS_GITHUB_TOKEN":                "a personal access token is stored in the profile of each user, not in the environment",
+	"ARGUS_GITHUB_APP_ID":               "the GitHub App mode is gone, each user stores a personal access token in the profile",
+	"ARGUS_GITHUB_APP_PRIVATE_KEY":      "the GitHub App mode is gone, each user stores a personal access token in the profile",
+	"ARGUS_GITHUB_APP_PRIVATE_KEY_FILE": "the GitHub App mode is gone, each user stores a personal access token in the profile",
+	"ARGUS_GIT_AUTHOR_NAME":             "the author name is entered in the profile of each user",
+	"ARGUS_GIT_AUTHOR_EMAIL":            "the author email is entered in the profile of each user",
+	"ARGUS_OWNER_SUBJECT":               "the OIDC provider decides who may sign in, use ARGUS_OIDC_REQUIRED_GROUP to limit it",
+	"ARGUS_OWNER_EMAIL":                 "the OIDC provider decides who may sign in, use ARGUS_OIDC_REQUIRED_GROUP to limit it",
+}
+
+// tokenKeyHelp tells how to make the key of the token vault.
+const tokenKeyHelp = "create one with: openssl rand -base64 32"
+
+// loadConfig reads the configuration. getenv is os.Getenv.
 //
 //	ARGUS_DATABASE_URL                 PostgreSQL URL, required
 //	ARGUS_LISTEN                       listen address, default ":8080"
 //	ARGUS_PUBLIC_URL                   external root of the server, required
-//	ARGUS_OIDC_ISSUER, ARGUS_OIDC_CLIENT_ID, ARGUS_OIDC_CLIENT_SECRET
-//	ARGUS_OWNER_SUBJECT, ARGUS_OWNER_EMAIL, ARGUS_OWNER_TOKEN
-//	ARGUS_GITHUB_TOKEN                 a token, or the GitHub App below
-//	ARGUS_GITHUB_APP_ID                the id of the GitHub App
-//	ARGUS_GITHUB_APP_PRIVATE_KEY       its private key as PEM text, or
-//	ARGUS_GITHUB_APP_PRIVATE_KEY_FILE  the path of a file that holds it. Both set is an error.
+//	ARGUS_TOKEN_KEY                    32 bytes in base64, required: seals the GitHub tokens of the users
+//	ARGUS_TOKEN_KEY_OLD                the previous key while the key is rotated, optional
+//	ARGUS_OIDC_ISSUER, ARGUS_OIDC_CLIENT_ID, ARGUS_OIDC_CLIENT_SECRET   sign in with OIDC
+//	ARGUS_OIDC_REQUIRED_GROUP          only accounts in this group may sign in, optional
+//	ARGUS_OIDC_GROUPS_CLAIM            claim that lists the groups, default "groups"
+//	ARGUS_OWNER_TOKEN                  owner token login, active only while OIDC is not configured
 //	ARGUS_MODEL_IMPLEMENT, ARGUS_MODEL_REVIEW, ARGUS_MODEL_PLAN   initial model of the step, used once
 //	                                   when the app has no setting yet. Default: see core.DefaultStepSettings.
 //	                                   ARGUS_MODEL_IMPLEMENT also seeds rework. The app changes them later.
@@ -90,10 +108,13 @@ func seedFromEnv(getenv func(string) string) (map[core.StepType]core.StepSetting
 //	ARGUS_DEFAULT_LOCALE               fallback locale of the web app, language and region, default "en-US"
 //	ARGUS_LOG_FORMAT                   json (default) or text, read by main with ARGUS_LOG_LEVEL
 //	ARGUS_LOG_LEVEL                    debug, info (default), warn or error
-//	ARGUS_GIT_AUTHOR_NAME           name of the author and committer of every commit, required
-//	ARGUS_GIT_AUTHOR_EMAIL             their email, required. Both also sign the commits off.
-func loadConfig(getenv func(string) string, readFile func(string) ([]byte, error)) (config, error) {
+func loadConfig(getenv func(string) string) (config, error) {
 	var errs []error
+	for name, hint := range removedVariables {
+		if getenv(name) != "" {
+			errs = append(errs, fmt.Errorf("%s is not used any more: %s", name, hint))
+		}
+	}
 	required := func(name string) string {
 		v := getenv(name)
 		if v == "" {
@@ -124,11 +145,11 @@ func loadConfig(getenv func(string) string, readFile func(string) ([]byte, error
 			OIDCIssuer:       getenv("ARGUS_OIDC_ISSUER"),
 			OIDCClientID:     getenv("ARGUS_OIDC_CLIENT_ID"),
 			OIDCClientSecret: getenv("ARGUS_OIDC_CLIENT_SECRET"),
-			OwnerSubject:     getenv("ARGUS_OWNER_SUBJECT"),
-			OwnerEmail:       getenv("ARGUS_OWNER_EMAIL"),
-			OwnerToken:       getenv("ARGUS_OWNER_TOKEN"),
+			// The group settings only make sense with OIDC, auth.New refuses them otherwise.
+			OIDCRequiredGroup: getenv("ARGUS_OIDC_REQUIRED_GROUP"),
+			OIDCGroupsClaim:   getenv("ARGUS_OIDC_GROUPS_CLAIM"),
+			OwnerToken:        getenv("ARGUS_OWNER_TOKEN"),
 		},
-		github: github.Config{AppID: getenv("ARGUS_GITHUB_APP_ID"), Token: getenv("ARGUS_GITHUB_TOKEN")},
 		server: server.Config{
 			Version:     version,
 			PublicURL:   publicURL,
@@ -136,9 +157,20 @@ func loadConfig(getenv func(string) string, readFile func(string) ([]byte, error
 			Lease:       duration("ARGUS_LEASE", 90*time.Second),
 			MaxWallTime: duration("ARGUS_MAX_WALL_TIME", 45*time.Minute),
 			CIGrace:     duration("ARGUS_CI_GRACE", 10*time.Minute),
-			// No default: nobody else's name may end up in the commits of a deployment.
-			GitIdentity: api.GitIdentity{Name: required("ARGUS_GIT_AUTHOR_NAME"), Email: required("ARGUS_GIT_AUTHOR_EMAIL")},
 		},
+	}
+	c.vault = vaultFromEnv(getenv, &errs)
+	if c.auth.OIDCIssuer == "" && c.auth.OwnerToken == "" {
+		errs = append(errs, errors.New("no way to sign in: set ARGUS_OIDC_ISSUER with ARGUS_OIDC_CLIENT_ID, or ARGUS_OWNER_TOKEN"))
+	}
+	if c.auth.OIDCIssuer == "" && (c.auth.OIDCRequiredGroup != "" || c.auth.OIDCGroupsClaim != "") {
+		errs = append(errs, errors.New("ARGUS_OIDC_REQUIRED_GROUP and ARGUS_OIDC_GROUPS_CLAIM need ARGUS_OIDC_ISSUER"))
+	}
+	if c.auth.OIDCIssuer == "" && c.auth.OwnerToken != "" && len(c.auth.OwnerToken) < 32 {
+		errs = append(errs, errors.New("ARGUS_OWNER_TOKEN needs at least 32 characters"))
+	}
+	if c.auth.OIDCIssuer != "" && c.auth.OIDCClientID == "" {
+		errs = append(errs, errors.New("ARGUS_OIDC_CLIENT_ID is not set, OIDC needs it"))
 	}
 	var seedErrs []error
 	c.stepSeed, seedErrs = seedFromEnv(getenv)
@@ -149,32 +181,43 @@ func loadConfig(getenv func(string) string, readFile func(string) ([]byte, error
 	if err := server.ValidLocale(c.server.DefaultLocale); err != nil {
 		errs = append(errs, fmt.Errorf("ARGUS_DEFAULT_LOCALE: %w", err))
 	}
-	if id := c.server.GitIdentity; id.Name != "" && id.Email != "" {
-		if err := server.ValidGitIdentity(id); err != nil {
-			errs = append(errs, fmt.Errorf("ARGUS_GIT_AUTHOR_NAME and ARGUS_GIT_AUTHOR_EMAIL: %w", err))
-		}
-	}
 	if c.listen == "" {
 		c.listen = ":8080"
 	}
 	if c.pushSubject == "" {
 		c.pushSubject = publicURL
 	}
-	// The key comes as text or as a file. An error names the variable, never the key.
-	text, file := getenv("ARGUS_GITHUB_APP_PRIVATE_KEY"), getenv("ARGUS_GITHUB_APP_PRIVATE_KEY_FILE")
-	switch {
-	case text != "" && file != "":
-		errs = append(errs, errors.New("ARGUS_GITHUB_APP_PRIVATE_KEY and ARGUS_GITHUB_APP_PRIVATE_KEY_FILE are both set, set one"))
-	case text != "":
-		c.github.PrivateKeyPEM = []byte(text)
-	case file != "":
-		key, err := readFile(file)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("ARGUS_GITHUB_APP_PRIVATE_KEY_FILE: %w", err))
-		}
-		c.github.PrivateKeyPEM = key
-	}
 	return c, errors.Join(errs...)
+}
+
+// vaultFromEnv builds the box of the token vault from ARGUS_TOKEN_KEY and the optional
+// ARGUS_TOKEN_KEY_OLD. An error names the variable and never holds a key.
+func vaultFromEnv(getenv func(string) string, errs *[]error) *secretbox.Box {
+	text := getenv("ARGUS_TOKEN_KEY")
+	if text == "" {
+		*errs = append(*errs, fmt.Errorf("ARGUS_TOKEN_KEY is not set, %s", tokenKeyHelp))
+		return nil
+	}
+	current, err := secretbox.ParseKey(text)
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("ARGUS_TOKEN_KEY: %w, %s", err, tokenKeyHelp))
+		return nil
+	}
+	var old [][]byte
+	if oldText := getenv("ARGUS_TOKEN_KEY_OLD"); oldText != "" {
+		k, err := secretbox.ParseKey(oldText)
+		if err != nil {
+			*errs = append(*errs, fmt.Errorf("ARGUS_TOKEN_KEY_OLD: %w", err))
+			return nil
+		}
+		old = append(old, k)
+	}
+	box, err := secretbox.New(current, old...)
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("ARGUS_TOKEN_KEY and ARGUS_TOKEN_KEY_OLD: %w", err))
+		return nil
+	}
+	return box
 }
 
 // githubHTTPClient bounds every call to GitHub. It follows a redirect only to the host and
@@ -236,7 +279,7 @@ func vapidKeys(ctx context.Context, st *store.DB) (webpush.Keys, error) {
 }
 
 func run(ctx context.Context, log *slog.Logger) error {
-	cfg, err := loadConfig(os.Getenv, os.ReadFile)
+	cfg, err := loadConfig(os.Getenv)
 	if err != nil {
 		return err
 	}
@@ -245,9 +288,17 @@ func run(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer st.Close()
-	// The configured seed is for the default workspace, the only one that exists for now.
-	if err := st.Workspace(store.DefaultWorkspaceID).SeedStepSettings(ctx, cfg.stepSeed); err != nil {
-		return err
+	st.SetVault(cfg.vault)
+	// The configured seed is for the workspace of every new user.
+	st.StepSeed = cfg.stepSeed
+	// Tokens sealed under the old key are sealed again under the current one. A token no key
+	// opens stays as it is: its user stores a new one.
+	rotated, unreadable, err := st.RotateTokens(ctx)
+	if err != nil {
+		return fmt.Errorf("rotate the stored tokens: %w", err)
+	}
+	if rotated > 0 || unreadable > 0 {
+		log.Info("token vault checked", "sealed_again", rotated, "unreadable", unreadable)
 	}
 
 	cfg.auth.CookieKey, err = st.Secret(ctx, "cookie_key", func() ([]byte, error) {
@@ -264,16 +315,31 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 	cfg.server.PushPublicKey = keys.PublicKeyBase64()
 
-	login, err := auth.New(cfg.auth, nil)
+	login, err := auth.New(cfg.auth, st, nil)
 	if err != nil {
 		return err
 	}
-	gh, err := github.New(cfg.github, githubHTTPClient())
-	if err != nil {
-		return err
+	log.Info("login way", "way", login.Way())
+	if login.OwnerTokenIgnored() {
+		log.Warn("ARGUS_OWNER_TOKEN is ignored because OIDC is configured, an installation has one way to sign in")
 	}
 	srv := server.New(cfg.server, server.Deps{
-		DB: st, GitHub: gh, Auth: login, Log: log,
+		DB: st, Auth: login, Log: log,
+		// Every call to GitHub runs in the name of a user, with the token of that user.
+		NewGitHub: func(token string) (server.GitHub, error) {
+			c, err := github.New(github.Config{Token: token}, githubHTTPClient())
+			if err != nil {
+				return nil, err
+			}
+			return c, nil
+		},
+		InspectToken: func(ctx context.Context, token string) (github.TokenInfo, error) {
+			c, err := github.New(github.Config{Token: token}, githubHTTPClient())
+			if err != nil {
+				return github.TokenInfo{}, err
+			}
+			return c.Inspect(ctx)
+		},
 		Push: pusher{http: pushHTTPClient(), keys: keys, subject: cfg.pushSubject},
 	})
 

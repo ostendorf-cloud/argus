@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,20 +14,34 @@ func env(values map[string]string) func(string) string {
 	return func(name string) string { return values[name] }
 }
 
-func noFile(string) ([]byte, error) { return nil, errors.New("no such file") }
+// A fake key: 32 bytes of 'a' in base64. Never a real one.
+const (
+	fakeKey    = "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE="
+	fakeKeyOld = "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI="
+	ownerToken = "owner-token-with-at-least-32-characters"
+)
 
-func TestLoadConfigDefaults(t *testing.T) {
-	c, err := loadConfig(env(map[string]string{
-		"ARGUS_GIT_AUTHOR_NAME": "Ada Owner", "ARGUS_GIT_AUTHOR_EMAIL": "ada@example.com",
+// base is the smallest good environment: the owner token login and a vault key.
+func base(extra map[string]string) map[string]string {
+	m := map[string]string{
 		"ARGUS_DATABASE_URL": "postgres://localhost/argus",
 		"ARGUS_PUBLIC_URL":   "https://argus.example/",
-		"ARGUS_GITHUB_TOKEN": "token",
-	}), noFile)
+		"ARGUS_TOKEN_KEY":    fakeKey,
+		"ARGUS_OWNER_TOKEN":  ownerToken,
+	}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return m
+}
+
+func TestLoadConfigDefaults(t *testing.T) {
+	c, err := loadConfig(env(base(nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.listen != ":8080" || c.pushSubject != "https://argus.example" || c.auth.PublicURL != "https://argus.example" ||
-		c.server.PublicURL != "https://argus.example" || c.github.Token != "token" || c.github.PrivateKeyPEM != nil {
+		c.server.PublicURL != "https://argus.example" || c.vault == nil || c.auth.OwnerToken != ownerToken {
 		t.Fatalf("config = %+v", c)
 	}
 	s := c.server
@@ -43,29 +56,21 @@ func TestLoadConfigDefaults(t *testing.T) {
 }
 
 func TestLoadConfigReadsEverything(t *testing.T) {
-	c, err := loadConfig(env(map[string]string{
-		"ARGUS_GIT_AUTHOR_NAME": "Ada Owner", "ARGUS_GIT_AUTHOR_EMAIL": "ada@example.com",
-		"ARGUS_DATABASE_URL": "postgres://localhost/argus", "ARGUS_PUBLIC_URL": "https://argus.example",
+	c, err := loadConfig(env(base(map[string]string{
 		"ARGUS_LISTEN": "127.0.0.1:9000", "ARGUS_PUSH_SUBJECT": "mailto:owner@example.com",
-		"ARGUS_OIDC_ISSUER": "https://id.example/realms/main", "ARGUS_OIDC_CLIENT_ID": "argus", "ARGUS_OIDC_CLIENT_SECRET": "s",
-		"ARGUS_OWNER_SUBJECT": "sub", "ARGUS_OWNER_EMAIL": "owner@example.com", "ARGUS_OWNER_TOKEN": "t",
-		"ARGUS_GITHUB_APP_ID": "42", "ARGUS_GITHUB_APP_PRIVATE_KEY_FILE": "/keys/app.pem",
+		"ARGUS_TOKEN_KEY_OLD": fakeKeyOld,
+		"ARGUS_OIDC_ISSUER":   "https://id.example/realms/main", "ARGUS_OIDC_CLIENT_ID": "argus", "ARGUS_OIDC_CLIENT_SECRET": "s",
+		"ARGUS_OIDC_REQUIRED_GROUP": "argus-users", "ARGUS_OIDC_GROUPS_CLAIM": "roles",
 		"ARGUS_MODEL_IMPLEMENT": "a", "ARGUS_MODEL_REVIEW": "b",
 		"ARGUS_TICK": "5s", "ARGUS_LEASE": "2m", "ARGUS_MAX_WALL_TIME": "1h", "ARGUS_CI_GRACE": "30s",
-	}), func(name string) ([]byte, error) {
-		if name != "/keys/app.pem" {
-			return nil, errors.New("wrong file")
-		}
-		return []byte("pem"), nil
-	})
+	})))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.listen != "127.0.0.1:9000" || c.pushSubject != "mailto:owner@example.com" || c.github.AppID != "42" ||
-		string(c.github.PrivateKeyPEM) != "pem" || c.auth.OIDCIssuer != "https://id.example/realms/main" ||
-		c.auth.OIDCClientID != "argus" || c.auth.OIDCClientSecret != "s" || c.auth.OwnerSubject != "sub" ||
-		c.auth.OwnerEmail != "owner@example.com" || c.auth.OwnerToken != "t" {
-		t.Fatalf("config = %+v", c.github.AppID)
+	a := c.auth
+	if c.listen != "127.0.0.1:9000" || c.pushSubject != "mailto:owner@example.com" || a.OIDCIssuer != "https://id.example/realms/main" ||
+		a.OIDCClientID != "argus" || a.OIDCClientSecret != "s" || a.OIDCRequiredGroup != "argus-users" || a.OIDCGroupsClaim != "roles" {
+		t.Fatalf("config = %+v", a)
 	}
 	s := c.server
 	if s.Tick != 5*time.Second || s.Lease != 2*time.Minute || s.MaxWallTime != time.Hour || s.CIGrace != 30*time.Second {
@@ -80,11 +85,7 @@ func TestLoadConfigReadsEverything(t *testing.T) {
 }
 
 func TestLoadConfigRejectsABadSeedModel(t *testing.T) {
-	_, err := loadConfig(env(map[string]string{
-		"ARGUS_GIT_AUTHOR_NAME": "Ada Owner", "ARGUS_GIT_AUTHOR_EMAIL": "ada@example.com",
-		"ARGUS_DATABASE_URL": "postgres://localhost/argus", "ARGUS_PUBLIC_URL": "https://argus.example",
-		"ARGUS_GITHUB_TOKEN": "t", "ARGUS_MODEL_PLAN": "opus --dangerous",
-	}), noFile)
+	_, err := loadConfig(env(base(map[string]string{"ARGUS_MODEL_PLAN": "opus --dangerous"})))
 	if err == nil || !strings.Contains(err.Error(), "ARGUS_MODEL_PLAN") {
 		t.Fatalf("err = %v, want one that names ARGUS_MODEL_PLAN", err)
 	}
@@ -137,14 +138,11 @@ func TestHTTPClientsBoundRedirectsAndTime(t *testing.T) {
 }
 
 func TestLoadConfigNamesEveryProblem(t *testing.T) {
-	_, err := loadConfig(env(map[string]string{
-		"ARGUS_TICK": "soon", "ARGUS_LEASE": "-1s", "ARGUS_GITHUB_APP_PRIVATE_KEY_FILE": "/missing.pem",
-	}), noFile)
+	_, err := loadConfig(env(map[string]string{"ARGUS_TICK": "soon", "ARGUS_LEASE": "-1s"}))
 	if err == nil {
 		t.Fatal("want an error")
 	}
-	for _, name := range []string{"ARGUS_DATABASE_URL", "ARGUS_PUBLIC_URL", "ARGUS_TICK", "ARGUS_LEASE", "ARGUS_GITHUB_APP_PRIVATE_KEY_FILE",
-		"ARGUS_GIT_AUTHOR_NAME is not set", "ARGUS_GIT_AUTHOR_EMAIL is not set"} {
+	for _, name := range []string{"ARGUS_DATABASE_URL", "ARGUS_PUBLIC_URL", "ARGUS_TICK", "ARGUS_LEASE", "ARGUS_TOKEN_KEY is not set", "no way to sign in"} {
 		if !strings.Contains(err.Error(), name) {
 			t.Errorf("error %q does not name %s", err, name)
 		}
@@ -153,11 +151,7 @@ func TestLoadConfigNamesEveryProblem(t *testing.T) {
 
 func TestLoadConfigDefaultLocale(t *testing.T) {
 	load := func(locale string) (config, error) {
-		return loadConfig(env(map[string]string{
-			"ARGUS_DATABASE_URL": "postgres://localhost/argus", "ARGUS_PUBLIC_URL": "https://argus.example",
-			"ARGUS_GITHUB_TOKEN": "token", "ARGUS_GIT_AUTHOR_NAME": "Ada Owner", "ARGUS_GIT_AUTHOR_EMAIL": "ada@example.com",
-			"ARGUS_DEFAULT_LOCALE": locale,
-		}), noFile)
+		return loadConfig(env(base(map[string]string{"ARGUS_DEFAULT_LOCALE": locale})))
 	}
 	for locale, want := range map[string]string{"": "en-US", "de-DE": "de-DE", "pt-BR": "pt-BR"} {
 		if c, err := load(locale); err != nil || c.server.DefaultLocale != want {
@@ -175,65 +169,89 @@ func TestLoadConfigDefaultLocale(t *testing.T) {
 	}
 }
 
-func TestLoadConfigGitIdentity(t *testing.T) {
-	load := func(name, email string) (config, error) {
-		return loadConfig(env(map[string]string{
-			"ARGUS_DATABASE_URL": "postgres://localhost/argus", "ARGUS_PUBLIC_URL": "https://argus.example",
-			"ARGUS_GITHUB_TOKEN": "token", "ARGUS_GIT_AUTHOR_NAME": name, "ARGUS_GIT_AUTHOR_EMAIL": email,
-		}), noFile)
+func TestLoadConfigTokenKey(t *testing.T) {
+	without := base(nil)
+	delete(without, "ARGUS_TOKEN_KEY")
+	_, err := loadConfig(env(without))
+	if err == nil || !strings.Contains(err.Error(), "ARGUS_TOKEN_KEY is not set") || !strings.Contains(err.Error(), "openssl rand -base64 32") {
+		t.Fatalf("a missing key: %v, want the name and how to create one", err)
 	}
-	c, err := load("Ada Owner", "ada@example.com")
-	if err != nil || c.server.GitIdentity.Name != "Ada Owner" || c.server.GitIdentity.Email != "ada@example.com" {
-		t.Fatalf("identity = %+v, err = %v", c.server.GitIdentity, err)
-	}
-	// There is no default: a missing or broken identity stops the start and names the variables.
-	for name, id := range map[string][2]string{
-		"no name": {"", "ada@example.com"}, "no email": {"Ada", ""}, "a bracket in the name": {"Ada <x>", "ada@example.com"},
-		"a line break in the name": {"Ada\nOwner", "ada@example.com"}, "no @": {"Ada", "ada.example.com"},
-		"two @": {"Ada", "ada@a@example.com"}, "a space in the email": {"Ada", "ada @example.com"},
-		"brackets around the email": {"Ada", "<ada@example.com>"},
-	} {
-		if _, err := load(id[0], id[1]); err == nil || !strings.Contains(err.Error(), "ARGUS_GIT_AUTHOR_") {
-			t.Errorf("%s: error = %v, want one that names the variables", name, err)
+	for name, key := range map[string]string{"short": "YWJj", "not base64": "!!!not base64!!!", "text": "a password of some sort"} {
+		_, err := loadConfig(env(base(map[string]string{"ARGUS_TOKEN_KEY": key})))
+		if err == nil || !strings.Contains(err.Error(), "ARGUS_TOKEN_KEY") {
+			t.Errorf("%s: %v", name, err)
 		}
+		if err != nil && strings.Contains(err.Error(), key) {
+			t.Errorf("%s: the error holds the key: %v", name, err)
+		}
+	}
+	// The old key is optional, must be a key and must differ from the current one.
+	if _, err := loadConfig(env(base(map[string]string{"ARGUS_TOKEN_KEY_OLD": fakeKeyOld}))); err != nil {
+		t.Errorf("old key: %v", err)
+	}
+	if _, err := loadConfig(env(base(map[string]string{"ARGUS_TOKEN_KEY_OLD": "short"}))); err == nil || !strings.Contains(err.Error(), "ARGUS_TOKEN_KEY_OLD") {
+		t.Errorf("a bad old key: %v", err)
+	}
+	if _, err := loadConfig(env(base(map[string]string{"ARGUS_TOKEN_KEY_OLD": fakeKey}))); err == nil {
+		t.Error("the old key equal to the current key passed")
 	}
 }
 
-func TestLoadConfigPrivateKeyFromEnvironment(t *testing.T) {
-	c, err := loadConfig(env(map[string]string{
-		"ARGUS_GIT_AUTHOR_NAME": "Ada Owner", "ARGUS_GIT_AUTHOR_EMAIL": "ada@example.com",
-		"ARGUS_DATABASE_URL": "postgres://localhost/argus", "ARGUS_PUBLIC_URL": "https://argus.example",
-		"ARGUS_GITHUB_APP_ID": "42", "ARGUS_GITHUB_APP_PRIVATE_KEY": "pem-text",
-	}), func(name string) ([]byte, error) {
-		t.Errorf("read file %q, want no file read", name)
-		return nil, errors.New("no file")
-	})
-	if err != nil {
-		t.Fatal(err)
+func TestLoadConfigLoginWay(t *testing.T) {
+	oidc := map[string]string{"ARGUS_OIDC_ISSUER": "https://id.example", "ARGUS_OIDC_CLIENT_ID": "argus"}
+	without := func(m map[string]string, names ...string) map[string]string {
+		for _, n := range names {
+			delete(m, n)
+		}
+		return m
 	}
-	if c.github.AppID != "42" || string(c.github.PrivateKeyPEM) != "pem-text" {
-		t.Fatalf("app id = %q, key of %d bytes", c.github.AppID, len(c.github.PrivateKeyPEM))
+	cases := map[string]struct {
+		env  map[string]string
+		want string // empty means good
+	}{
+		"owner token only":    {base(nil), ""},
+		"oidc only":           {without(base(oidc), "ARGUS_OWNER_TOKEN"), ""},
+		"oidc and token":      {base(oidc), ""},
+		"oidc with group":     {without(base(map[string]string{"ARGUS_OIDC_ISSUER": "https://id.example", "ARGUS_OIDC_CLIENT_ID": "a", "ARGUS_OIDC_REQUIRED_GROUP": "g"}), "ARGUS_OWNER_TOKEN"), ""},
+		"no way":              {without(base(nil), "ARGUS_OWNER_TOKEN"), "no way to sign in"},
+		"short owner token":   {base(map[string]string{"ARGUS_OWNER_TOKEN": "short"}), "ARGUS_OWNER_TOKEN"},
+		"oidc without client": {without(base(map[string]string{"ARGUS_OIDC_ISSUER": "https://id.example"}), "ARGUS_OWNER_TOKEN"), "ARGUS_OIDC_CLIENT_ID"},
+		"group without oidc":  {base(map[string]string{"ARGUS_OIDC_REQUIRED_GROUP": "g"}), "ARGUS_OIDC_REQUIRED_GROUP"},
+		"claim without oidc":  {base(map[string]string{"ARGUS_OIDC_GROUPS_CLAIM": "roles"}), "ARGUS_OIDC_GROUPS_CLAIM"},
+	}
+	for name, tc := range cases {
+		_, err := loadConfig(env(tc.env))
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: %v", name, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Errorf("%s: error = %v, want one that names %q", name, err, tc.want)
+		}
+	}
+	// A token next to OIDC is no error here: the start logs that it is ignored.
+	c, err := loadConfig(env(base(oidc)))
+	if err != nil || c.auth.OwnerToken == "" || c.auth.OIDCIssuer == "" {
+		t.Fatalf("config = %+v, err = %v", c.auth, err)
 	}
 }
 
-func TestLoadConfigRefusesPrivateKeyTwice(t *testing.T) {
-	c, err := loadConfig(env(map[string]string{
-		"ARGUS_GIT_AUTHOR_NAME": "Ada Owner", "ARGUS_GIT_AUTHOR_EMAIL": "ada@example.com",
-		"ARGUS_DATABASE_URL": "postgres://localhost/argus", "ARGUS_PUBLIC_URL": "https://argus.example",
-		"ARGUS_GITHUB_APP_ID": "42", "ARGUS_GITHUB_APP_PRIVATE_KEY": "pem-text", "ARGUS_GITHUB_APP_PRIVATE_KEY_FILE": "/keys/app.pem",
-	}), func(string) ([]byte, error) { return []byte("pem-file"), nil })
-	if err == nil {
-		t.Fatal("want an error")
-	}
-	for _, name := range []string{"ARGUS_GITHUB_APP_PRIVATE_KEY ", "ARGUS_GITHUB_APP_PRIVATE_KEY_FILE"} {
-		if !strings.Contains(err.Error(), name) {
-			t.Errorf("error %q does not name %s", err, name)
+// A setting of an older version stops the start and says what replaces it. A token in the
+// environment must not look as if it still worked.
+func TestLoadConfigRefusesRemovedVariables(t *testing.T) {
+	for name := range removedVariables {
+		_, err := loadConfig(env(base(map[string]string{name: "x"})))
+		if err == nil || !strings.Contains(err.Error(), name+" is not used any more") {
+			t.Errorf("%s: error = %v", name, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "ghp_") {
+			t.Errorf("%s: the error holds a value", name)
 		}
 	}
-	if strings.Contains(err.Error(), "pem-") {
-		t.Errorf("error %q holds the key", err)
+	// Set but empty, as a compose file passes it, is fine.
+	if _, err := loadConfig(env(base(map[string]string{"ARGUS_GITHUB_TOKEN": "", "ARGUS_GIT_AUTHOR_NAME": ""}))); err != nil {
+		t.Errorf("empty removed variables: %v", err)
 	}
-	if c.github.PrivateKeyPEM != nil {
-		t.Errorf("key of %d bytes was taken, want none", len(c.github.PrivateKeyPEM))
+	if len(removedVariables) != 8 {
+		t.Errorf("%d removed variables listed, want the 8 of the App mode, the token, the author and the owner account", len(removedVariables))
 	}
 }
