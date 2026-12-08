@@ -78,6 +78,14 @@ That GitHub shows the signed commits of the runner as verified is not verified y
 Issues are welcome.
 There is no contribution guide yet.
 
+The workflows run on GitHub's `ubuntu-latest` runners.
+The optional repository variable `CI_RUNNER` replaces that label, for example with the label of a self-hosted runner.
+Without the variable nothing changes.
+A self-hosted Linux runner needs `sudo`, `git`, `curl` and Docker.
+The jobs install a C compiler when it is missing.
+The macOS job of the runner tests is commented out in `.github/workflows/checks.yaml`.
+The comment there says how to turn it on.
+
 ## 📄 License
 
 [Elastic License 2.0](LICENSE)
