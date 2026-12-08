@@ -77,6 +77,10 @@ Environment:
   ARGUS_DOWNLOAD_BASE  URL of a directory with the release files, instead of GitHub.
                        Must be https. Plain http is accepted for localhost only.
   ARGUS_HOME           State directory of the runner, if not the default.
+  ARGUS_CLAUDE_CONFIG_DIR
+                       Absolute path of the Claude Code configuration directory of the
+                       sessions, instead of "claude" in the state directory. The script
+                       signs in to it when a terminal is there. The service gets it.
   ARGUS_SIGNING_KEY_FILE
                        Absolute path of an unencrypted OpenSSH private key the runner
                        signs commits with, instead of a key it creates.
@@ -227,7 +231,6 @@ install_claude() {
     say "would download $CLAUDE_INSTALLER and run it with bash"
   else
     run_installer claude "$CLAUDE_INSTALLER" bash
-    say "Log in once with: claude auth login"
   fi
 }
 
@@ -324,6 +327,31 @@ runner() {
   PATH="$BIN_DIR:$HOME/.local/bin:$PATH" "$RUNNER" "$@"
 }
 
+# sign_in signs the sessions in to Claude Code. They use a configuration directory of their
+# own, which needs its own login, and the login is interactive. With the script on a pipe
+# (curl | sh) standard input is not a terminal, so the terminal of the user is used when
+# there is one. Without any terminal the script only prints the command.
+sign_in() {
+  if [ "$DRY_RUN" = 1 ]; then
+    say "would run: $RUNNER login, when the sessions have no login and a terminal is there"
+    return
+  fi
+  [ -x "$RUNNER" ] || return 0
+  runner login --check >/dev/null 2>&1 && return 0
+  if [ -t 0 ]; then
+    runner login || signin_failed
+  elif [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
+    runner login </dev/tty || signin_failed
+  else
+    say "Sessions need a login of their own. Sign in with: argus-runner login"
+  fi
+}
+
+signin_failed() {
+  warn "the sign in did not finish. Run it again with: argus-runner login"
+  PROBLEM=1
+}
+
 enrol() {
   if [ -z "$SERVER" ] && [ -z "$TOKEN" ]; then
     say "No --server and token given: the device is not enrolled. Get both from the web app under Devices and run this script again, or run: ARGUS_ENROL_TOKEN=<token> argus-runner enrol --server <url>"
@@ -348,6 +376,8 @@ enrol() {
   fi
   ENROLLED=1
   TOKEN=""
+  # The login comes before the service: the service refuses to start without it.
+  sign_in
   if [ "$SKIP_SERVICE" = 1 ]; then
     say "service: skipped. Start the runner with: argus-runner run"
   elif [ "$DRY_RUN" = 1 ]; then

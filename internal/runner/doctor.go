@@ -51,7 +51,8 @@ func gitVersionOK(line string) bool {
 }
 
 // Doctor checks what a device needs to run sessions. The order is the display order.
-// stateDir is where the signing key of the device lies.
+// stateDir is where the signing key of the device lies, and the default place of the
+// configuration directory of the sessions.
 func Doctor(ctx context.Context, claudePath, stateDir string) []api.Check {
 	return doctor(ctx, runtime.GOOS, claudePath, stateDir)
 }
@@ -83,7 +84,7 @@ func doctor(ctx context.Context, goos, claudePath, stateDir string) []api.Check 
 		mise.Detail = "Install mise so that sessions get the tools a repository pins: " + miseInstall
 	}
 
-	return []api.Check{git, claude, loginCheck(ctx, claudePath, claude.OK), sandboxCheck(goos), signingCheck(stateDir), mise, containerCheck(ctx)}
+	return []api.Check{git, claude, loginCheck(ctx, claudePath, claude.OK, stateDir), sandboxCheck(goos), signingCheck(stateDir), mise, containerCheck(ctx)}
 }
 
 // signingCheck checks that the device can sign commits: git signs with ssh-keygen, and
@@ -118,19 +119,26 @@ func signingCheck(stateDir string) api.Check {
 	return c
 }
 
-// loginCheck asks the CLI whether it is logged in. `claude auth status` starts no session
-// and exits 0 when logged in, 1 when not (CLI reference, checked against 2.1.332). It runs
-// with the environment of a session, because that is the login a session will find.
-func loginCheck(ctx context.Context, claudePath string, installed bool) api.Check {
+// loginCheck asks the CLI whether the configuration directory of the sessions holds a
+// login. `claude auth status` starts no session and exits 0 when logged in, 1 when not (run
+// against 2.1.332 with an empty CLAUDE_CONFIG_DIR). It runs with the environment of a
+// session, because that is the login a session will find. The login of ~/.claude does not
+// count.
+func loginCheck(ctx context.Context, claudePath string, installed bool, stateDir string) api.Check {
 	c := api.Check{ID: "claude_login", Required: true}
 	if !installed {
-		c.Detail = "Install Claude Code, then run `claude auth login` as the user that runs the runner."
+		c.Detail = "Install Claude Code, then run `argus-runner login`."
+		return c
+	}
+	dir, err := EnsureClaudeConfigDir(stateDir)
+	if err != nil {
+		c.Detail = err.Error()
 		return c
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, claudePath, "auth", "status", "--json")
-	cmd.Env = sessionEnv(nil)
+	cmd.Env = sessionEnv(dir, nil)
 	cmd.WaitDelay = time.Second
 	out, _ := cmd.Output() // a logged out CLI exits 1 and still prints the status
 	var status struct {
@@ -144,7 +152,7 @@ func loginCheck(ctx context.Context, claudePath string, installed bool) api.Chec
 	case *status.LoggedIn:
 		c.OK = true
 	default:
-		c.Detail = "Run `claude auth login` as the user that runs the runner."
+		c.Detail = "Sign in with `argus-runner login`. Sessions use a configuration directory of their own, " + dir + "."
 	}
 	return c
 }

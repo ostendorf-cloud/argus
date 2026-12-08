@@ -33,6 +33,7 @@ const fakeRunner = `#!/bin/sh
 printf '%s | token: %s\n' "$*" "${ARGUS_ENROL_TOKEN:-none}" >> "$FAKE_LOG"
 case "$1" in
   enrol) mkdir -p "$ARGUS_HOME" && : > "$ARGUS_HOME/config.json" ;;
+  login) if [ "$2" = --check ] && [ ! -f "$ARGUS_HOME/logged-in" ]; then exit 1; fi ;;
   service)
     printf 'PATH=%s\n' "$PATH" >> "$FAKE_LOG"
     if [ -n "${FAKE_SERVICE_FAILS:-}" ]; then echo "The service is NOT installed."; exit 1; fi ;;
@@ -159,14 +160,17 @@ func TestInstallScript(t *testing.T) {
 	// Only enrol gets the token. The service is installed with the directories on the PATH
 	// where the runner, mise and claude were just installed: a fresh shell has none of them.
 	servicePath := "PATH=" + e.binDir + ":" + filepath.Join(e.home, ".local", "bin") + ":" + systemPath
+	// The login comes before the service. No terminal is there, so the script only says so.
 	want := "enrol --server https://argus.example --name laptop --slots 2 | token: enrol-secret\n" +
+		"login --check | token: none\n" +
 		"service install | token: none\n" + servicePath + "\n" +
 		"doctor | token: none\n" +
 		"signing-key | token: none\n"
 	if got := e.calls(); got != want {
 		t.Fatalf("runner calls = %q, want %q", got, want)
 	}
-	for _, text := range []string{"Checksum verified", "is not on your PATH", "mise: missing, skipped", "claude: missing, skipped"} {
+	for _, text := range []string{"Checksum verified", "is not on your PATH", "mise: missing, skipped", "claude: missing, skipped",
+		"Sessions need a login of their own. Sign in with: argus-runner login"} {
 		if !strings.Contains(out, text) {
 			t.Errorf("output lacks %q:\n%s", text, out)
 		}
@@ -182,11 +186,15 @@ func TestInstallScript(t *testing.T) {
 	if err := os.Remove(e.log); err != nil {
 		t.Fatal(err)
 	}
+	// The sessions have a login by now, so the script says nothing about it.
+	if err := os.WriteFile(filepath.Join(e.home, "state", "logged-in"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	out, err = e.run(nil, "--skip-mise", "--skip-claude", "--server", "https://argus.example", "--token", "other")
-	if err != nil || !strings.Contains(out, "already enrolled") {
+	if err != nil || !strings.Contains(out, "already enrolled") || strings.Contains(out, "argus-runner login") {
 		t.Fatalf("second install: %v\n%s", err, out)
 	}
-	if got := e.calls(); got != "service install | token: none\n"+servicePath+"\ndoctor | token: none\nsigning-key | token: none\n" {
+	if got := e.calls(); got != "login --check | token: none\nservice install | token: none\n"+servicePath+"\ndoctor | token: none\nsigning-key | token: none\n" {
 		t.Fatalf("runner calls of the second run = %q", got)
 	}
 }
@@ -470,7 +478,7 @@ func TestDevRunnerScript(t *testing.T) {
 
 	out := run()
 	calls, _ := os.ReadFile(log)
-	want := "run ./cmd/argus-runner enrol --server " + server.URL + " --name dev\ntoken in environment: enrol-secret\nrun ./cmd/argus-runner run\n"
+	want := "run ./cmd/argus-runner enrol --server " + server.URL + " --name dev\ntoken in environment: enrol-secret\nrun ./cmd/argus-runner login --check\nrun ./cmd/argus-runner run\n"
 	if string(calls) != want {
 		t.Fatalf("go calls = %q, want %q", calls, want)
 	}
@@ -498,7 +506,7 @@ func TestDevRunnerScript(t *testing.T) {
 		t.Fatalf("second start:\n%s", out)
 	}
 	calls, _ = os.ReadFile(log)
-	if count() != before || !strings.HasSuffix(string(calls), "run ./cmd/argus-runner run\nrun ./cmd/argus-runner run\n") {
+	if count() != before || !strings.HasSuffix(string(calls), "run ./cmd/argus-runner login --check\nrun ./cmd/argus-runner run\n") {
 		t.Fatalf("second start: %d new requests, go calls %q", count()-before, calls)
 	}
 }
