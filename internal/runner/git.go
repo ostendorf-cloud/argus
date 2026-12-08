@@ -59,6 +59,12 @@ var gitHardening = []string{
 	"-c", "core.attributesFile=",
 	"-c", "credential.helper=",
 	"-c", "protocol.ext.allow=never",
+	// Automatic maintenance after a fetch, commit or merge must finish inside the call. A
+	// detached process would outlive it and race with the removal of a clone or the next
+	// job. gc.autoDetach is the older key and the fallback of maintenance.autoDetach, which
+	// git knows since 2.47. An older git ignores an unknown key.
+	"-c", "gc.autoDetach=false",
+	"-c", "maintenance.autoDetach=false",
 }
 
 // gitCall says which repository a git command works on.
