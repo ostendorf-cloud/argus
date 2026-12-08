@@ -94,7 +94,8 @@ func (s *Store) GetADR(ctx context.Context, id string) (api.ADR, error) {
 	if err != nil {
 		return api.ADR{}, fmt.Errorf("get ADR %s: %w", id, notFound(err))
 	}
-	rows, err := s.pool.Query(ctx, `SELECT at, status, note FROM adr_event WHERE adr_id = $1 ORDER BY id`, id)
+	rows, err := s.pool.Query(ctx, `SELECT at, status, note FROM adr_event
+		WHERE adr_id = $1 AND workspace_id = $2 ORDER BY id`, id, s.workspaceID)
 	a.Events, err = collect(rows, err, func(row pgx.Row) (api.ADREvent, error) {
 		var e api.ADREvent
 		err := row.Scan(&e.At, &e.Status, &e.Note)
@@ -191,7 +192,7 @@ func (s *Store) createADR(ctx context.Context, tx pgx.Tx, n NewADR) (string, err
 	if err != nil {
 		return "", err
 	}
-	if err := addADREvent(ctx, tx, id, status, ""); err != nil {
+	if err := s.addADREvent(ctx, tx, id, status, ""); err != nil {
 		return "", err
 	}
 	if n.SupersedesID != "" {
@@ -199,7 +200,7 @@ func (s *Store) createADR(ctx context.Context, tx pgx.Tx, n NewADR) (string, err
 			WHERE id = $1 AND workspace_id = $2`, n.SupersedesID, s.workspaceID); err != nil {
 			return "", err
 		}
-		if err := addADREvent(ctx, tx, n.SupersedesID, api.ADRSuperseded, id); err != nil {
+		if err := s.addADREvent(ctx, tx, n.SupersedesID, api.ADRSuperseded, id); err != nil {
 			return "", err
 		}
 	}
@@ -219,8 +220,9 @@ func nilIfEmpty(s string) any {
 	return s
 }
 
-func addADREvent(ctx context.Context, tx pgx.Tx, id, status, note string) error {
-	_, err := tx.Exec(ctx, `INSERT INTO adr_event (adr_id, status, note) VALUES ($1, $2, $3)`, id, status, note)
+func (s *Store) addADREvent(ctx context.Context, tx pgx.Tx, id, status, note string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO adr_event (workspace_id, adr_id, status, note) VALUES ($1, $2, $3, $4)`,
+		s.workspaceID, id, status, note)
 	return err
 }
 
@@ -301,7 +303,7 @@ func (s *Store) SetADRStatus(ctx context.Context, id, status string) (api.ADR, e
 				return err
 			}
 		}
-		return addADREvent(ctx, tx, id, status, "")
+		return s.addADREvent(ctx, tx, id, status, "")
 	})
 	if err != nil {
 		return api.ADR{}, err

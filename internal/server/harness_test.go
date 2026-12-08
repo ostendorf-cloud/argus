@@ -401,7 +401,7 @@ func newEnv(t *testing.T) *env {
 	if err := dbh.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	st := dbh.Workspace("")
+	st := dbh.Workspace(store.DefaultWorkspaceID)
 	if err := st.SeedStepSettings(ctx, map[core.StepType]core.StepSetting{
 		core.StepPlan:      {Model: "model-plan", Effort: "max"},
 		core.StepImplement: {Model: "model-implement", Effort: "low"},

@@ -170,7 +170,7 @@ func indexOfMigration(t *testing.T, migs []migration, prefix string) int {
 
 func TestMigrationBackfillsTheKindOfOldDecisions(t *testing.T) {
 	d := newTestDB(t)
-	s := d.Workspace("")
+	s := d.Workspace(DefaultWorkspaceID)
 	ctx := context.Background()
 	if _, err := s.pool.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public`); err != nil {
 		t.Fatal(err)

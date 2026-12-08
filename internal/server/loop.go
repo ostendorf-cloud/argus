@@ -41,8 +41,6 @@ func (s *Server) Tick(ctx context.Context) {
 		s.log.Error("tick: list workspaces", "error", err)
 		return
 	}
-	waiting := map[string]bool{}
-	complete := true
 	for _, w := range workspaces {
 		if ctx.Err() != nil {
 			return
@@ -53,33 +51,18 @@ func (s *Server) Tick(ctx context.Context) {
 		ws, err := s.bind(ctx, w)
 		if err != nil {
 			s.log.Error("tick: workspace skipped", "workspace", w.ID, "error", err)
-			complete = false
 			continue
 		}
-		if !ws.tick(ctx, waiting) {
-			complete = false
-		}
-	}
-	if !complete {
-		return
-	}
-	// What the loop remembers about an item ends with its wait for CI.
-	for id := range s.greenSeen {
-		if !waiting[id] {
-			delete(s.greenSeen, id)
-		}
-	}
-	for id := range s.failingSince {
-		if !waiting[id] {
-			delete(s.failingSince, id)
-		}
+		ws.tick(ctx)
 	}
 }
 
 // tick is the pass of one workspace. It reads the state and does what the state asks for, so
-// a crash between a decision and its action heals on the next pass. It records in waiting
-// which items wait for CI. It returns false when the pass ended early.
-func (s *wsCtx) tick(ctx context.Context, waiting map[string]bool) bool {
+// a crash between a decision and its action heals on the next pass. What the loop remembers
+// about the items of the workspace ends with their wait for CI, and only a pass that ran to
+// the end prunes it.
+func (s *wsCtx) tick(ctx context.Context) {
+	waiting := map[string]bool{}
 	// A dead device frees its slot also during a pause.
 	s.expireRuns(ctx)
 	s.cleanup(ctx)
@@ -87,15 +70,15 @@ func (s *wsCtx) tick(ctx context.Context, waiting map[string]bool) bool {
 	pauses, err := s.store.Pauses(ctx)
 	if err != nil {
 		s.log.Error("tick: read pauses", "workspace", s.id, "error", err)
-		return false
+		return
 	}
 	if pauses.Global {
-		return false
+		return
 	}
 	repos, err := s.store.ListRepositories(ctx)
 	if err != nil {
 		s.log.Error("tick: list repositories", "workspace", s.id, "error", err)
-		return false
+		return
 	}
 	byID := make(map[string]store.Repository, len(repos))
 	for _, r := range repos {
@@ -104,11 +87,11 @@ func (s *wsCtx) tick(ctx context.Context, waiting map[string]bool) bool {
 	items, err := s.store.ListWorkItemInfos(ctx, false)
 	if err != nil {
 		s.log.Error("tick: list work items", "workspace", s.id, "error", err)
-		return false
+		return
 	}
 	for _, item := range items {
 		if ctx.Err() != nil {
-			return false
+			return
 		}
 		waiting[item.ID] = item.Phase == core.PhaseWaitingCI
 		if item.Paused || pauses.Repositories[item.RepositoryID] {
@@ -121,7 +104,18 @@ func (s *wsCtx) tick(ctx context.Context, waiting map[string]bool) bool {
 			s.log.Warn("tick: work item skipped", "work_item", item.ID, "phase", item.Phase, "step", item.Next, "error", err)
 		}
 	}
-	return true
+	// What the loop remembers about an item of this workspace ends with its wait for CI. The
+	// memory of another workspace is not touched, whatever became of its pass.
+	for id := range s.greenSeen {
+		if !waiting[id] {
+			delete(s.greenSeen, id)
+		}
+	}
+	for id := range s.failingSince {
+		if !waiting[id] {
+			delete(s.failingSince, id)
+		}
+	}
 }
 
 // expireRuns marks every run with an expired lease as lost and returns its step to the

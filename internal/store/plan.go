@@ -375,8 +375,8 @@ func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkIte
 	}
 	for _, sl := range plan.Slices {
 		for _, dep := range sl.DependsOn {
-			if _, err := tx.Exec(ctx, `INSERT INTO work_item_dependency (work_item_id, depends_on_id) VALUES ($1, $2)`,
-				ids[sl.Key], ids[dep]); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO work_item_dependency (workspace_id, work_item_id, depends_on_id)
+				VALUES ($1, $2, $3)`, s.workspaceID, ids[sl.Key], ids[dep]); err != nil {
 				return err
 			}
 		}
@@ -413,7 +413,7 @@ type WorkItemRef struct {
 func (s *Store) ListDependencies(ctx context.Context, id string) ([]WorkItemRef, error) {
 	rows, err := s.pool.Query(ctx, `SELECT w.id, w.title, w.phase FROM work_item_dependency d
 		JOIN work_item w ON w.id = d.depends_on_id
-		WHERE d.work_item_id = $1 AND w.workspace_id = $2 AND w.deleted_at IS NULL ORDER BY w.created_at, w.id`, id, s.workspaceID)
+		WHERE d.work_item_id = $1 AND d.workspace_id = $2 AND w.workspace_id = $2 AND w.deleted_at IS NULL ORDER BY w.created_at, w.id`, id, s.workspaceID)
 	out, err := collect(rows, err, func(row pgx.Row) (WorkItemRef, error) {
 		var r WorkItemRef
 		var phase string
@@ -444,9 +444,10 @@ func (s *Store) GetWorkItemRef(ctx context.Context, id string) (WorkItemRef, err
 // other work items.
 func (s *Store) ListDependants(ctx context.Context, id string) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `WITH RECURSIVE dependants AS (
-			SELECT work_item_id FROM work_item_dependency WHERE depends_on_id = $1
+			SELECT work_item_id FROM work_item_dependency WHERE depends_on_id = $1 AND workspace_id = $2
 			UNION
 			SELECT x.work_item_id FROM work_item_dependency x JOIN dependants ON x.depends_on_id = dependants.work_item_id
+				WHERE x.workspace_id = $2
 		)
 		SELECT w.id FROM work_item w JOIN dependants ON dependants.work_item_id = w.id
 		WHERE w.workspace_id = $2 AND w.phase NOT IN ('done', 'cancelled') ORDER BY w.created_at, w.id`, id, s.workspaceID)

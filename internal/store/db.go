@@ -62,8 +62,9 @@ func NewDB(pool *pgxpool.Pool) *DB { return &DB{pool: pool} }
 // Close releases the connection pool.
 func (d *DB) Close() { d.pool.Close() }
 
-// Workspace returns the store of one workspace. An empty id selects the default workspace. It
-// does not check that the workspace exists: a store of a missing workspace finds no rows.
+// Workspace returns the store of one workspace. An empty id panics, so a caller that lost the
+// workspace fails closed and never works in another one. It does not check that the workspace
+// exists: a store of a missing workspace finds no rows.
 func (d *DB) Workspace(id string) *Store {
 	s := newStore(d.pool, id)
 	s.OnlineWindow = d.OnlineWindow

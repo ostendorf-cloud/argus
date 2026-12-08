@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/scheduler"
@@ -41,6 +43,12 @@ type isoWS struct {
 	// cancelled has a pending cleanup, done a finished run.
 	cancelled, done core.WorkItem
 	doneRun         Run
+	// branch is held by item. expiredRun has an expired lease. strandedItem runs a step without
+	// a run. done has a delete request.
+	branch       string
+	expiredItem  core.WorkItem
+	expiredRun   Run
+	strandedItem core.WorkItem
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -76,7 +84,11 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 	must(s.CreateEnrolmentToken(ctx, w.token, now.Add(time.Hour)))
 	w.endpoint = "https://push.example/" + tag
 	must(s.SavePushSubscription(ctx, PushSubscription{Endpoint: w.endpoint, P256dh: "k", Auth: "a"}))
-	must(s.SetOwnerLocale(ctx, locale))
+	// A workspace without a locale lets the check of SetOwnerLocaleIfUnset see a write that
+	// leaves its own workspace.
+	if locale != "" {
+		must(s.SetOwnerLocale(ctx, locale))
+	}
 	must(s.RecordRateLimitsAt(ctx, w.device, []RateLimit{{Type: "seven_day", Status: "allowed", Utilization: ptr(0.4)}}, now))
 
 	newItem := func(title string, phase core.Phase, next core.StepType) core.WorkItem {
@@ -157,14 +169,30 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 	w.done = newItem("done item", core.PhaseDone, core.StepImplement)
 	w.doneRun = startRun(w.done, core.StepImplement)
 	must(s.FinishRunWith(ctx, w.doneRun.ID, RunSucceeded, RunOutcome{Usage: Usage{InputTokens: 10}}))
+
+	// What the checks of the other workspace must not find. An open item holds a branch, the
+	// done item has a delete request, one run has an expired lease and one item is stranded.
+	w.branch = "feature/" + tag
+	must(s.SetBranch(ctx, w.item.ID, w.branch))
+	must(s.RequestDelete(ctx, w.done.ID))
+	w.expiredItem = newItem("expired item", core.PhaseRunning, core.StepImplement)
+	run, err := s.CreateRun(ctx, w.expiredItem.ID, core.StepImplement, w.device, "", time.Millisecond)
+	must(err)
+	w.expiredRun = run
+	w.strandedItem = newItem("stranded item", core.PhaseRunning, core.StepImplement)
+	time.Sleep(20 * time.Millisecond)
 	return w
 }
 
 // markers are the strings that tell a row of this workspace in the text of a result.
 func (w *isoWS) markers() []string {
-	out := []string{w.locale, w.repo, w.device, w.endpoint, w.plan.ID,
+	out := []string{w.repo, w.device, w.endpoint, w.plan.ID, w.branch,
 		w.item.ID, w.run.ID, w.planItem.ID, w.planRun.ID, w.card.ID, w.parent.ID, w.child1.ID, w.child2.ID,
-		w.decision.ID, w.adr.ID, w.proposedADR.ID, w.cancelled.ID, w.done.ID, w.doneRun.ID}
+		w.decision.ID, w.adr.ID, w.proposedADR.ID, w.cancelled.ID, w.done.ID, w.doneRun.ID,
+		w.expiredItem.ID, w.expiredRun.ID, w.strandedItem.ID}
+	if w.locale != "" {
+		out = append(out, w.locale)
+	}
 	for _, m := range out {
 		if m == "" {
 			panic("isolation fixture: an empty marker")
@@ -223,6 +251,17 @@ func (w *isoWS) snapshot(t *testing.T) string {
 		add(s.GetADR(ctx, a.ID))
 	}
 	add(s.GetRunInfo(ctx, w.run.ID))
+	add(s.ExpiredRuns(ctx))
+	add(s.StrandedWorkItems(ctx, 0))
+	// Columns no read method returns.
+	rows, err := s.pool.Query(ctx, `SELECT id, concept_base, model, effort, model_used, cancel_requested, session_id
+		FROM run WHERE workspace_id = $1 ORDER BY id`, w.id)
+	add(collect(rows, err, func(row pgx.Row) ([]any, error) {
+		var id, base, model, effort, used, session string
+		var cancel bool
+		err := row.Scan(&id, &base, &model, &effort, &used, &cancel, &session)
+		return []any{id, base, model, effort, used, cancel, session}, err
+	}))
 	return render(parts)
 }
 
@@ -346,10 +385,12 @@ func isolationCases() map[string][]isoCase {
 			return err
 		}),
 		"BranchHeldByOther": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
-			return b.BranchHeldByOther(ctx, a.repo, "branch", "x")
+			// The branch is held by an open item of A.
+			return b.BranchHeldByOther(ctx, a.repo, a.branch, "x")
 		}), wantEmpty}},
 		"BranchInUse": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
-			return b.BranchInUse(ctx, a.repo, "branch")
+			// The branch is in use by an open item of A.
+			return b.BranchInUse(ctx, a.repo, a.branch)
 		}), wantEmpty}},
 		"BriefADRs": {{func(ctx context.Context, b *Store, a *isoWS) (any, error) {
 			accepted, rejected, more, err := b.BriefADRs(ctx, a.repo)
@@ -462,14 +503,10 @@ func isolationCases() map[string][]isoCase {
 		"GetWorkItemRef": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
 			return b.GetWorkItemRef(ctx, a.item.ID)
 		}),
-		"Heartbeat": {
-			{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
-				return b.Heartbeat(ctx, a.run.ID, a.device, "", time.Minute)
-			}), wantMissing},
-			{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
-				return b.Heartbeat(ctx, a.run.ID, "", "", time.Minute)
-			}), wantMissing},
-		},
+		// The run and the device are right, so only the workspace says no.
+		"Heartbeat": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.Heartbeat(ctx, a.run.ID, a.device, "", time.Minute)
+		}),
 		"LatestPlan": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
 			return b.LatestPlan(ctx, a.planItem.ID)
 		}),
@@ -596,9 +633,10 @@ func isolationCases() map[string][]isoCase {
 			return b.SetOwnerLocale(ctx, "fr-FR")
 		}), wantOwn}},
 		"SetOwnerLocaleIfUnset": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
-			// B has a locale, so nothing is written, whatever A has.
+			// Workspace A has no locale. A write that leaves the own workspace sets it, and the
+			// snapshot of A shows it.
 			return b.SetOwnerLocaleIfUnset(ctx, "it-IT")
-		}), wantEmpty}},
+		}), wantOwn}},
 		"SetPRNumber": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetPRNumber(ctx, a.item.ID, 7)
 		}),
@@ -665,7 +703,7 @@ func TestIsolationTableCoversEveryStoreMethod(t *testing.T) {
 
 func TestOtherWorkspaceSeesNothingOfThisOne(t *testing.T) {
 	d := newTestDB(t)
-	a := newIsoWS(t, d, DefaultWorkspaceID, "isoa", "de-DE")
+	a := newIsoWS(t, d, DefaultWorkspaceID, "isoa", "")
 	b := newIsoWS(t, d, "other", "isob", "en-GB")
 	ctx := context.Background()
 	beforeA := a.snapshot(t)
@@ -709,9 +747,19 @@ func TestOtherWorkspaceSeesNothingOfThisOne(t *testing.T) {
 	}
 }
 
+func TestAStoreWithoutAWorkspaceIdPanics(t *testing.T) {
+	d := NewDB(nil)
+	defer func() {
+		if recover() == nil {
+			t.Fatal("DB.Workspace with an empty id must panic, not fall back to the default workspace")
+		}
+	}()
+	d.Workspace("")
+}
+
 func TestAStoreOfAMissingWorkspaceFindsNothing(t *testing.T) {
 	d := newTestDB(t)
-	a := newIsoWS(t, d, DefaultWorkspaceID, "isoa", "de-DE")
+	a := newIsoWS(t, d, DefaultWorkspaceID, "isoa", "")
 	ghost := d.Workspace("ghost")
 	ctx := context.Background()
 	if _, err := ghost.GetWorkItem(ctx, a.item.ID); !errors.Is(err, ErrNotFound) {
@@ -728,7 +776,7 @@ func TestAStoreOfAMissingWorkspaceFindsNothing(t *testing.T) {
 
 func TestPushSubscriptionMovesWithTheWorkspace(t *testing.T) {
 	d := newTestDB(t)
-	a := newIsoWS(t, d, DefaultWorkspaceID, "isoa", "de-DE")
+	a := newIsoWS(t, d, DefaultWorkspaceID, "isoa", "")
 	b := newIsoWS(t, d, "other", "isob", "en-GB")
 	ctx := context.Background()
 	// The browser of A signs in to B: the endpoint stays, the keys change.
@@ -809,7 +857,7 @@ func TestDeviceByIDAndEnrolmentFollowTheTokenWorkspace(t *testing.T) {
 	if err := d.Workspace("other").CreateEnrolmentToken(ctx, []byte("hash-other"), now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Workspace("").CreateEnrolmentToken(ctx, []byte("hash-default"), now.Add(time.Hour)); err != nil {
+	if err := d.Workspace(DefaultWorkspaceID).CreateEnrolmentToken(ctx, []byte("hash-default"), now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	idOther, err := d.Enrol(ctx, []byte("hash-other"), NewDevice{Name: "mac", PublicKey: bytes.Repeat([]byte{1}, 32)}, nil, now)

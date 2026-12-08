@@ -17,6 +17,7 @@ import (
 // gives the shared parts: the configuration, the clock, the log and the loop memory.
 type wsCtx struct {
 	*Server
+	*wsMemory
 	id       string
 	store    *store.Store
 	gh       GitHub
@@ -38,7 +39,7 @@ func (s *Server) bind(ctx context.Context, w store.Workspace) (*wsCtx, error) {
 	if err != nil {
 		return nil, fmt.Errorf("git identity of workspace %s: %w", w.ID, err)
 	}
-	return &wsCtx{Server: s, id: w.ID, store: s.db.Workspace(w.ID), gh: gh, identity: identity, state: w.State}, nil
+	return &wsCtx{Server: s, wsMemory: s.memoryOf(w.ID), id: w.ID, store: s.db.Workspace(w.ID), gh: gh, identity: identity, state: w.State}, nil
 }
 
 // wsOf loads the workspace and makes its context. An unknown workspace gets store.ErrNotFound.
@@ -59,11 +60,12 @@ func (s *Server) inWorkspace(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "not logged in")
 			return
 		}
-		workspaceID := u.WorkspaceID
-		if workspaceID == "" {
-			workspaceID = auth.DefaultWorkspaceID
+		// A user without a workspace gets none. There is no fallback to the default workspace.
+		if u.WorkspaceID == "" {
+			writeError(w, http.StatusForbidden, "the user has no workspace")
+			return
 		}
-		ws, err := s.wsOf(r.Context(), workspaceID)
+		ws, err := s.wsOf(r.Context(), u.WorkspaceID)
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusForbidden, "the workspace of the user does not exist")
 			return

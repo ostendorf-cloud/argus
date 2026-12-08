@@ -5,10 +5,12 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/auth"
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
@@ -118,6 +120,90 @@ func TestWorkspaceThatIsNotActiveGetsNoJobAndNoPass(t *testing.T) {
 	e.tick()
 	if got, err := st.GetRun(ctx, run.ID); err != nil || got.Status != store.RunLost {
 		t.Fatalf("the active workspace got no pass of the loop: %+v, err = %v", got, err)
+	}
+}
+
+func TestTheLoopMemoryIsPrunedPerWorkspace(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	_, st := e.otherWorkspace()
+	def := e.srv.memoryOf(store.DefaultWorkspaceID)
+	other := e.srv.memoryOf("other")
+	def.greenSeen["gone-default"] = "sha"
+	other.greenSeen["gone-other"] = "sha"
+	other.failingSince["gone-other"] = time.Now()
+
+	// The pass of "other" ends early, because of its global pause. The pass of the default
+	// workspace runs to the end and prunes only its own memory.
+	if err := st.SetGlobalPause(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	if _, ok := def.greenSeen["gone-default"]; ok {
+		t.Error("the memory of the default workspace was not pruned")
+	}
+	if _, ok := other.greenSeen["gone-other"]; !ok || len(other.failingSince) != 1 {
+		t.Errorf("the early pass of one workspace changed the memory of another pass: %v %v", other.greenSeen, other.failingSince)
+	}
+
+	if err := st.SetGlobalPause(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	if len(other.greenSeen) != 0 || len(other.failingSince) != 0 {
+		t.Errorf("the finished pass left memory behind: %v %v", other.greenSeen, other.failingSince)
+	}
+}
+
+func TestLocksArePerWorkspace(t *testing.T) {
+	e := newEnv(t)
+	def, other := e.srv.memoryOf(store.DefaultWorkspaceID), e.srv.memoryOf("other")
+	if def == other || e.srv.memoryOf("other") != other {
+		t.Fatal("every workspace has one memory of its own")
+	}
+	def.assignMu.Lock()
+	def.reachable.mu.Lock()
+	defer def.assignMu.Unlock()
+	defer def.reachable.mu.Unlock()
+	if !other.assignMu.TryLock() || !other.reachable.mu.TryLock() {
+		t.Fatal("a lock of one workspace holds up another workspace")
+	}
+	other.assignMu.Unlock()
+	other.reachable.mu.Unlock()
+}
+
+func TestAUserWithoutAWorkspaceGetsNone(t *testing.T) {
+	e := newEnv(t)
+	reached := false
+	h := e.srv.inWorkspace(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached = true
+		if got := ws(r).id; got != store.DefaultWorkspaceID {
+			t.Errorf("workspace of the request = %q", got)
+		}
+	}))
+	for _, tc := range []struct {
+		name string
+		user auth.User
+		want int
+	}{
+		{"no workspace id", auth.User{Subject: "u"}, http.StatusForbidden},
+		{"unknown workspace", auth.User{Subject: "u", WorkspaceID: "ghost"}, http.StatusForbidden},
+		{"default workspace", auth.User{Subject: "u", WorkspaceID: store.DefaultWorkspaceID}, http.StatusOK},
+	} {
+		reached = false
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+		req = req.WithContext(auth.WithUser(req.Context(), tc.user))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != tc.want || reached != (tc.want == http.StatusOK) {
+			t.Errorf("%s: status %d, handler reached %v, want %d", tc.name, rec.Code, reached, tc.want)
+		}
+	}
+	// A request without any user is not logged in.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/me", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("no user: status %d", rec.Code)
 	}
 }
 

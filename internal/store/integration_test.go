@@ -26,7 +26,7 @@ func missingURLIsFailure(ci string) bool { return ci != "" }
 // newTestStore returns the store of the default workspace of a fresh test database.
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
-	return newTestDB(t).Workspace("")
+	return newTestDB(t).Workspace(DefaultWorkspaceID)
 }
 
 // testPool connects to the test database and wipes all data. It does not migrate.
@@ -94,7 +94,7 @@ func fixture(t *testing.T, s *Store) (repo, device string, w core.WorkItem) {
 
 func TestMigrateIsIdempotent(t *testing.T) {
 	d := newTestDB(t)
-	s := d.Workspace("")
+	s := d.Workspace(DefaultWorkspaceID)
 	ctx := context.Background()
 	if err := d.Migrate(ctx); err != nil {
 		t.Fatalf("second migrate: %v", err)

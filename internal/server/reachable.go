@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
@@ -13,8 +14,11 @@ import (
 // form twice then costs one GitHub call.
 const reachableTTL = time.Minute
 
-// reachableCache holds the last list GitHub gave.
+// reachableCache holds the last list GitHub gave to one workspace. Its lock is held during the
+// call to GitHub, so concurrent requests of the workspace make one call. A slow GitHub of one
+// workspace does not hold up another workspace.
 type reachableCache struct {
+	mu   sync.Mutex
 	list github.RepoList
 	at   time.Time
 	ok   bool
@@ -23,16 +27,17 @@ type reachableCache struct {
 // reachableRepositories returns the cached list, or asks GitHub when the cache is empty,
 // too old, or refresh is set. A failed call is not cached.
 func (s *wsCtx) reachableRepositories(r *http.Request, refresh bool) (github.RepoList, error) {
-	s.reachableMu.Lock()
-	defer s.reachableMu.Unlock()
-	if c := s.reachable[s.id]; !refresh && c.ok && s.now().Sub(c.at) < reachableTTL {
+	c := &s.reachable
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !refresh && c.ok && s.now().Sub(c.at) < reachableTTL {
 		return c.list, nil
 	}
 	list, err := s.gh.ListRepositories(r.Context())
 	if err != nil {
 		return github.RepoList{}, err
 	}
-	s.reachable[s.id] = reachableCache{list: list, at: s.now(), ok: true}
+	c.list, c.at, c.ok = list, s.now(), true
 	return list, nil
 }
 

@@ -52,10 +52,11 @@ type Store struct {
 	now          func() time.Time
 }
 
-// newStore binds a pool to one workspace. An empty workspaceID selects the default workspace.
+// newStore binds a pool to one workspace. An empty workspaceID is a bug of the caller and
+// panics: a store never falls back to another workspace.
 func newStore(pool *pgxpool.Pool, workspaceID string) *Store {
 	if workspaceID == "" {
-		workspaceID = DefaultWorkspaceID
+		panic("store: a store needs a workspace id")
 	}
 	return &Store{pool: pool, workspaceID: workspaceID, now: time.Now}
 }

@@ -612,7 +612,7 @@ func TestCardsDecisionsAndAudit(t *testing.T) {
 
 func TestDeviceInfoAndEnrolment(t *testing.T) {
 	dbh := newTestDB(t)
-	s := dbh.Workspace("")
+	s := dbh.Workspace(DefaultWorkspaceID)
 	ctx := context.Background()
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	hash := []byte("hash-1")
@@ -682,7 +682,7 @@ func TestDeviceInfoAndEnrolment(t *testing.T) {
 
 func TestPushSubscriptionsAndSecrets(t *testing.T) {
 	dbh := newTestDB(t)
-	s := dbh.Workspace("")
+	s := dbh.Workspace(DefaultWorkspaceID)
 	ctx := context.Background()
 
 	for _, p := range []PushSubscription{

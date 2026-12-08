@@ -115,23 +115,41 @@ type Server struct {
 	auth        Auth
 	now         func() time.Time
 	log         *slog.Logger
-	// assignMu serialises the assignment of work items to devices.
-	assignMu sync.Mutex
 	// replays remembers the signatures of the runner requests the server accepted.
 	replays replayGuard
 	// background tracks the web push deliveries, which outlive their request.
 	background sync.WaitGroup
 
-	// reachable caches the list of the repositories GitHub offers for a short time, per workspace.
-	reachableMu sync.Mutex
-	reachable   map[string]reachableCache
+	// memories holds what the server keeps in memory for each workspace.
+	memoriesMu sync.Mutex
+	memories   map[string]*wsMemory
+}
 
-	// The rest is the memory of the reconcile loop. Only Tick touches it, and a restart
-	// that empties it costs one more pass.
+// wsMemory is what the server keeps in memory for one workspace. A restart that empties it
+// costs one more pass of the loop and one more call to GitHub. The locks are per workspace,
+// as the devices, the work items and the GitHub client of two workspaces never meet.
+type wsMemory struct {
+	// assignMu serialises the assignment of work items to the devices of the workspace.
+	assignMu sync.Mutex
+	// reachable caches the list of the repositories GitHub offers for a short time.
+	reachable reachableCache
+	// The rest is the memory of the reconcile loop. Only the pass of the workspace touches it.
 	// greenSeen maps a work item to the head commit CI was green for in the pass before.
 	greenSeen map[string]string
 	// failingSince maps a work item to the time its GitHub calls started to fail.
 	failingSince map[string]time.Time
+}
+
+// memoryOf returns the memory of a workspace and makes it on first use.
+func (s *Server) memoryOf(workspaceID string) *wsMemory {
+	s.memoriesMu.Lock()
+	defer s.memoriesMu.Unlock()
+	m, ok := s.memories[workspaceID]
+	if !ok {
+		m = &wsMemory{greenSeen: map[string]string{}, failingSince: map[string]time.Time{}}
+		s.memories[workspaceID] = m
+	}
+	return m
 }
 
 // Wait blocks until every background delivery has ended. Call it after the HTTP server
@@ -159,8 +177,7 @@ func New(cfg Config, d Deps) *Server {
 		d.IdentityFor = func(context.Context, string) (api.GitIdentity, error) { return identity, nil }
 	}
 	return &Server{cfg: cfg, db: d.DB, githubFor: d.GitHubFor, identityFor: d.IdentityFor, push: d.Push,
-		auth: d.Auth, now: d.Now, log: d.Log, reachable: map[string]reachableCache{},
-		greenSeen: map[string]string{}, failingSince: map[string]time.Time{}}
+		auth: d.Auth, now: d.Now, log: d.Log, memories: map[string]*wsMemory{}}
 }
 
 // Handler returns the routes of the server.

@@ -182,6 +182,12 @@ func (a *Auth) Require(next http.Handler) http.Handler {
 // userKey is the context key of the user.
 type userKey struct{}
 
+// WithUser returns a context that holds the user, as Require does. Tests of handlers behind the
+// login use it.
+func WithUser(ctx context.Context, user User) context.Context {
+	return context.WithValue(ctx, userKey{}, user)
+}
+
 // UserFrom returns the user Require stored.
 func UserFrom(ctx context.Context) (User, bool) {
 	user, ok := ctx.Value(userKey{}).(User)

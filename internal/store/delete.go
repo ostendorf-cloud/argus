@@ -248,7 +248,7 @@ func (s *Store) DeleteWorkItem(ctx context.Context, id string, force bool) error
 		var waiting bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM work_item_dependency d
 				JOIN work_item x ON x.id = d.work_item_id
-				WHERE d.depends_on_id = ANY($1) AND NOT (x.id = ANY($1)) AND x.workspace_id = $2
+				WHERE d.depends_on_id = ANY($1) AND NOT (x.id = ANY($1)) AND d.workspace_id = $2 AND x.workspace_id = $2
 					AND x.deleted_at IS NULL AND x.phase NOT IN ('done', 'cancelled'))`,
 			family, s.workspaceID).Scan(&waiting); err != nil {
 			return err

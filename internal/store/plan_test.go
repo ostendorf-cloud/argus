@@ -120,7 +120,7 @@ func (f *planFix) conceptNow(t *testing.T) string {
 
 func TestMigrationAppliesOnAStage1Database(t *testing.T) {
 	d := newTestDB(t)
-	s := d.Workspace("")
+	s := d.Workspace(DefaultWorkspaceID)
 	ctx := context.Background()
 	if _, err := s.pool.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public`); err != nil {
 		t.Fatal(err)

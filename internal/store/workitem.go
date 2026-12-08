@@ -20,7 +20,7 @@ const workItemColumns = `id, workspace_id, repository_id, title, priority, phase
 	COALESCE(parent_id, ''), plan_rounds, max_plan_rounds,
 	(SELECT COALESCE(array_agg(d.depends_on_id ORDER BY d.depends_on_id), '{}') FROM work_item_dependency d
 		JOIN work_item x ON x.id = d.depends_on_id
-		WHERE d.work_item_id = work_item.id AND x.phase <> 'done')`
+		WHERE d.work_item_id = work_item.id AND d.workspace_id = work_item.workspace_id AND x.phase <> 'done')`
 
 // workItemScan holds the scan targets of workItemColumns that need a conversion.
 type workItemScan struct {
