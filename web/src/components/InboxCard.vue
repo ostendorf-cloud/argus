@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { api } from '../api/client'
-import type { Card } from '../api/types'
-import { lp, t } from '../i18n'
+import type { Card, CardOption } from '../api/types'
+import { lp, t, type MessageKey } from '../i18n'
 import { formatDateTime, formatRelative } from '../lib/format'
 import { isContinueReason, reasonLabel, reasonTone } from '../lib/status'
 import { reportError } from '../state'
@@ -22,6 +22,50 @@ const fieldId = computed(() => `answer-${props.card.id}`)
 
 // The quick answer is the word the server knows. It is data, so it is not translated.
 const CONTINUE = 'Continue'
+
+const options = computed<CardOption[]>(() => props.card.options ?? [])
+// The free text field of a card with options stays closed until the owner asks for it.
+const other = ref(false)
+const otherField = ref<HTMLTextAreaElement | null>(null)
+
+const optionKeys: Record<string, MessageKey> = {
+  continue: 'inbox.option.continue',
+  cancel: 'inbox.option.cancel',
+  recheck: 'inbox.option.recheck',
+}
+
+/** The options of the server are translated by their key. The options of a session are text. */
+function optionText(option: CardOption): string {
+  const key = option.key && Object.hasOwn(optionKeys, option.key) ? optionKeys[option.key] : undefined
+  return key ? t(key) : option.label
+}
+
+const isRecommended = (index: number): boolean => props.card.recommend === index + 1
+
+async function choose(option: CardOption): Promise<void> {
+  if (busy.value) return
+  if (option.key !== 'cancel') {
+    await send(option.label)
+    return
+  }
+  if (!window.confirm(t('workItem.cancelConfirm', { title: props.card.work_item_title }))) return
+  busy.value = true
+  try {
+    await api.cancelWorkItem(props.card.work_item_id)
+    // The cancel withdraws the card.
+    emit('answered', { ...props.card, withdrawn_at: new Date().toISOString() })
+  } catch (cause) {
+    reportError(cause)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function openOther(): Promise<void> {
+  other.value = true
+  await nextTick()
+  otherField.value?.focus()
+}
 
 async function send(answer: string): Promise<void> {
   const trimmed = answer.trim()
@@ -67,6 +111,51 @@ async function send(answer: string): Promise<void> {
         {{ t('inbox.reviewPlan') }}
       </RouterLink>
       <p v-else class="muted small">{{ t('inbox.planGateHere') }}</p>
+    </div>
+
+    <div v-else-if="open && options.length > 0" class="stack">
+      <ul class="choices" role="group" :aria-label="t('inbox.choices')">
+        <li v-for="(option, index) in options" :key="option.label">
+          <button
+            type="button"
+            class="btn choice"
+            :class="{ primary: isRecommended(index) }"
+            data-test="option"
+            :disabled="busy"
+            @click="choose(option)"
+          >
+            <span>{{ optionText(option) }}</span
+            >{{ ' ' }}<span v-if="isRecommended(index)" class="badge good" data-test="recommended">{{
+              t('inbox.recommended')
+            }}</span>
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            class="btn choice"
+            data-test="other"
+            :aria-expanded="other"
+            :aria-controls="fieldId"
+            :disabled="busy"
+            @click="openOther"
+          >
+            {{ t('inbox.otherAnswer') }}
+          </button>
+        </li>
+      </ul>
+      <form v-show="other" class="stack" @submit.prevent="send(text)">
+        <div class="field">
+          <label :for="fieldId">{{ t('inbox.yourAnswer') }}</label>
+          <textarea :id="fieldId" ref="otherField" v-model="text" rows="3" :disabled="busy"></textarea>
+          <DictateButton v-model="text" :disabled="busy" quiet />
+        </div>
+        <div class="row">
+          <button type="submit" class="btn primary" :disabled="busy || text.trim() === ''">
+            {{ t('inbox.answer') }}
+          </button>
+        </div>
+      </form>
     </div>
 
     <form v-else-if="open" class="stack" @submit.prevent="send(text)">
@@ -118,6 +207,22 @@ h2 {
   padding: var(--s4);
   background: var(--surface-2);
   border-radius: var(--radius-sm);
+}
+
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.choice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  text-align: left;
 }
 
 .closed {

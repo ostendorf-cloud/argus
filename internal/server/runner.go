@@ -439,7 +439,12 @@ func outcome(step core.StepType, req api.FinishRequest, maxChangedLines int) (st
 		if strings.TrimSpace(req.Result.Question) == "" {
 			return failed("agent asked without a question")
 		}
-		return store.RunSucceeded, scheduler.Event{Kind: scheduler.EventAsked, Reason: req.Result.Question}, req.Error, true
+		options, recommend, err := api.CleanOptions(req.Result.Options, req.Result.Recommend)
+		if err != nil {
+			return failed("agent asked with invalid options: " + err.Error())
+		}
+		return store.RunSucceeded, scheduler.Event{Kind: scheduler.EventAsked, Reason: req.Result.Question,
+			Options: options, Recommend: recommend}, req.Error, true
 	case api.OutcomeOverBudget:
 		return store.RunOverBudget, scheduler.Event{Kind: scheduler.EventOverBudget, Reason: req.Error}, req.Error, true
 	case api.OutcomeFailed:
@@ -477,6 +482,8 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, dev store.Device
 		writeError(w, http.StatusBadRequest, "unknown outcome")
 		return
 	}
+	// The run keeps the options the server accepted and cleaned, never the raw ones.
+	req.Result.Options, req.Result.Recommend = e.Options, e.Recommend
 	result, err := json.Marshal(req.Result)
 	if err == nil {
 		err = s.store.FinishRunWith(ctx, run.ID, status, store.RunOutcome{Usage: store.Usage(req.Usage),

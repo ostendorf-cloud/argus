@@ -321,9 +321,11 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	log.Info("session ended", "stop", string(res.Stop), "session", res.SessionID, "context_tokens", res.ContextTokens)
 
 	// From here on the clone is what a session left behind: hostile input.
-	if b, ok := readOut(out, questionFile); ok && strings.TrimSpace(string(b)) != "" {
+	if q, ok, err := readQuestion(out); err != nil {
+		return fail("the question of the session is invalid: %v", err)
+	} else if ok {
 		fin.Outcome = api.OutcomeAsked
-		fin.Result.Question = strings.TrimSpace(string(b))
+		fin.Result.Question, fin.Result.Options, fin.Result.Recommend = q.Question, q.Options, q.Recommend
 		return fin
 	}
 	switch res.Stop {
@@ -432,6 +434,28 @@ func (r *Runner) finishReadOnly(ctx context.Context, job api.Job, start, head st
 	}
 	fin.Result = api.RunResult{Summary: report.Summary, Verdict: report.Verdict, Findings: report.Findings}
 	return fin
+}
+
+// readQuestion reads the question `argus ask` stored. ok is false without a question. A
+// question with options is checked again here: the file is what a session left behind.
+func readQuestion(out string) (q questionAsked, ok bool, err error) {
+	if b, found := readOut(out, questionJSONFile); found {
+		if err := json.Unmarshal(b, &q); err != nil {
+			return questionAsked{}, false, errors.New("question.json does not parse")
+		}
+		q.Question = strings.TrimSpace(q.Question)
+		if q.Question == "" {
+			return questionAsked{}, false, errors.New("question.json has no question")
+		}
+		if q.Options, q.Recommend, err = api.CleanOptions(q.Options, q.Recommend); err != nil {
+			return questionAsked{}, false, err
+		}
+		return q, true, nil
+	}
+	if b, found := readOut(out, questionFile); found && strings.TrimSpace(string(b)) != "" {
+		return questionAsked{Question: strings.TrimSpace(string(b))}, true, nil
+	}
+	return questionAsked{}, false, nil
 }
 
 // readReport reads what `argus report` stored. ok is false without a readable report.

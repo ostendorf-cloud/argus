@@ -265,6 +265,13 @@ export type CardReason =
   | 'rework_cap'
   | 'unavailable'
   | 'plan_gate'
+  | 'commit_signature'
+
+/** One answer a card offers. The key is set on options of the server, empty on options of a session. */
+export interface CardOption {
+  key?: string
+  label: string
+}
 
 export interface Card {
   id: string
@@ -273,6 +280,10 @@ export interface Card {
   repository_name: string
   reason: CardReason | string
   question: string
+  /** The answers the card offers, empty for a free text card. */
+  options?: CardOption[] | null
+  /** 1-based index of the recommended option, 0 for none. */
+  recommend?: number
   answer: string | null
   opened_at: string
   answered_at: string | null

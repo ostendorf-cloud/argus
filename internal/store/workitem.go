@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -249,8 +250,13 @@ func (s *Store) saveDecision(ctx context.Context, tx pgx.Tx, e scheduler.Event, 
 			}
 			continue
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO card (workspace_id, work_item_id, reason, question)
-				VALUES ($1, $2, $3, $4)`, s.workspaceID, w.ID, string(w.CardReason), a.Reason); err != nil {
+		options, err := json.Marshal(cardOptions(a.Options))
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO card (workspace_id, work_item_id, reason, question, options, recommend)
+				VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
+			s.workspaceID, w.ID, string(w.CardReason), a.Reason, string(options), a.Recommend); err != nil {
 			if isConstraint(err, "card_one_open_per_work_item") {
 				return ErrCardOpen
 			}
@@ -258,6 +264,15 @@ func (s *Store) saveDecision(ctx context.Context, tx pgx.Tx, e scheduler.Event, 
 		}
 	}
 	return nil
+}
+
+// cardOptions is the stored form of the options of a card. A card without options stores [].
+func cardOptions(in []core.CardOption) []CardOption {
+	out := make([]CardOption, 0, len(in))
+	for _, o := range in {
+		out = append(out, CardOption{Key: o.Key, Label: o.Label})
+	}
+	return out
 }
 
 // answersCard reports whether an event is a decision of the owner on the open card. A plan
