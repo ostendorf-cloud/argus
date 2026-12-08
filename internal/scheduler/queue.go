@@ -60,7 +60,7 @@ func Assign(items []core.WorkItem, devices []core.Device, pauses Pauses) []Assig
 	// Work items in flight hold their paths. An item that starts in this pass joins them.
 	var holders []core.WorkItem
 	for _, w := range items {
-		if w.Started() {
+		if holds(w) {
 			holders = append(holders, w)
 		}
 	}
@@ -73,7 +73,12 @@ func Assign(items []core.WorkItem, devices []core.Device, pauses Pauses) []Assig
 		if pauses.Repositories[w.RepositoryID] {
 			continue
 		}
-		if blocked(w, holders) {
+		// A slice waits until the slices it depends on are merged.
+		if len(w.WaitsFor) > 0 {
+			continue
+		}
+		// A plan session changes no file, so no other item can collide with it.
+		if w.Next != core.StepPlan && blocked(w, holders) {
 			continue
 		}
 		device := pick(w, devices, free)
@@ -81,12 +86,18 @@ func Assign(items []core.WorkItem, devices []core.Device, pauses Pauses) []Assig
 			continue
 		}
 		free[device]--
-		if !w.Started() {
+		if !w.Started() && w.Next != core.StepPlan {
 			holders = append(holders, w)
 		}
 		out = append(out, Assignment{WorkItemID: w.ID, DeviceID: device, Step: w.Next})
 	}
 	return out
+}
+
+// holds reports whether a work item holds its planned paths. A plan step changes no file,
+// and a parent that waits for its slices has handed its work to them. Neither blocks anyone.
+func holds(w core.WorkItem) bool {
+	return w.Started() && w.Next != core.StepPlan && w.Phase != core.PhaseWaitingChildren
 }
 
 // blocked reports whether another work item in the same repository holds overlapping paths.

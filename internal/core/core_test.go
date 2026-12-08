@@ -34,9 +34,19 @@ func TestDeviceFree(t *testing.T) {
 
 func TestNeedsSession(t *testing.T) {
 	for step, want := range map[StepType]bool{
-		StepImplement: true, StepRework: true, StepReview: true, StepPrecheck: false, StepMerge: false,
+		StepPlan: true, StepImplement: true, StepRework: true, StepReview: true, StepPrecheck: false, StepMerge: false,
 	} {
 		if got := step.NeedsSession(); got != want {
+			t.Fatalf("%s: got %v, want %v", step, got, want)
+		}
+	}
+}
+
+func TestPushes(t *testing.T) {
+	for step, want := range map[StepType]bool{
+		StepImplement: true, StepRework: true, StepPlan: false, StepReview: false, StepPrecheck: false, StepMerge: false,
+	} {
+		if got := step.Pushes(); got != want {
 			t.Fatalf("%s: got %v, want %v", step, got, want)
 		}
 	}

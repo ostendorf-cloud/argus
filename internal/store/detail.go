@@ -36,13 +36,20 @@ type WorkItemInfo struct {
 	CIWaitSince *time.Time
 	// Usage is the sum over all runs of the item.
 	Usage Usage
+	// ChildrenTotal and ChildrenDone count the slices of a parent.
+	ChildrenTotal int
+	ChildrenDone  int
 }
 
 // The lateral joins expose only columns with new names, so workItemColumns stays unambiguous.
 const workItemInfoSelect = `SELECT ` + workItemColumns + `,
 		body, generated_paths, branch, pr_number, feedback, review_notes, ci_wait_since,
-		rn.repository_name, u.in_tokens, u.out_tokens, u.read_tokens, u.creation_tokens, u.cost, u.wall
+		rn.repository_name, u.in_tokens, u.out_tokens, u.read_tokens, u.creation_tokens, u.cost, u.wall,
+		ch.children_total, ch.children_done
 	FROM work_item
+	JOIN LATERAL (SELECT count(*)::int AS children_total,
+			(count(*) FILTER (WHERE c.phase = 'done'))::int AS children_done
+		FROM work_item c WHERE c.parent_id = work_item.id) ch ON true
 	JOIN LATERAL (SELECT r.name AS repository_name FROM repository r
 		WHERE r.id = work_item.repository_id) rn ON true
 	JOIN LATERAL (SELECT COALESCE(sum(x.input_tokens), 0)::bigint AS in_tokens,
@@ -59,7 +66,8 @@ func scanWorkItemInfo(row pgx.Row) (WorkItemInfo, error) {
 	err := row.Scan(append(x.dest(),
 		&i.Body, &i.GeneratedPaths, &i.Branch, &i.PRNumber, &i.Feedback, &i.ReviewNotes, &i.CIWaitSince,
 		&i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
-		&i.Usage.CacheCreationTokens, &i.Usage.EstimatedCostUSD, &i.Usage.WallSeconds)...)
+		&i.Usage.CacheCreationTokens, &i.Usage.EstimatedCostUSD, &i.Usage.WallSeconds,
+		&i.ChildrenTotal, &i.ChildrenDone)...)
 	i.WorkItem = x.item()
 	i.CIWaitSince = utcPtr(i.CIWaitSince)
 	return i, err
@@ -153,7 +161,7 @@ func (s *Store) SetCIWaitSince(ctx context.Context, id string, since time.Time) 
 // the way.
 func (s *Store) StrandedWorkItems(ctx context.Context, grace time.Duration) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `SELECT w.id FROM work_item w
-		WHERE w.workspace_id = $1 AND w.phase = 'running' AND w.next_step IN ('implement', 'rework', 'review')
+		WHERE w.workspace_id = $1 AND w.phase = 'running' AND w.next_step IN ('plan', 'implement', 'rework', 'review')
 			AND NOT EXISTS (SELECT 1 FROM run r WHERE r.work_item_id = w.id AND (r.status = 'running'
 				OR r.finished_at > clock_timestamp() - make_interval(secs => $2::float8)))
 		ORDER BY w.created_at, w.id`, s.workspaceID, grace.Seconds())

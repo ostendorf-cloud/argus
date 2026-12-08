@@ -59,9 +59,11 @@ type Config struct {
 	// PublicURL is the external root of the server, without a trailing slash.
 	PublicURL string
 	// ModelImplement is the model of implement and rework sessions, ModelReview the one of
-	// review sessions. Empty means the default of the CLI.
+	// review sessions and ModelPlan the one of plan sessions. Empty means the default of
+	// the CLI.
 	ModelImplement string
 	ModelReview    string
+	ModelPlan      string
 	// Tick is the pause between two passes of the reconcile loop.
 	Tick time.Duration
 	// Lease is how long a run lives without a heartbeat.
