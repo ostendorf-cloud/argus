@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { api } from '../api/client'
-import type { CostKind, Device, Usage, UsageBucket, UsageReport } from '../api/types'
+import type { CostKind, RateLimit, Usage, UsageBucket, UsageReport } from '../api/types'
 import BarChart, { type BarItem, type BarSeries } from '../components/charts/BarChart.vue'
 import HBarList, { type HBarItem } from '../components/charts/HBarList.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -32,24 +32,19 @@ const ranges = [7, 14, 30, 90]
 const days = ref(14)
 const metric = ref<'cost' | 'tokens'>('cost')
 const report = ref<UsageReport | null>(null)
-const devices = ref<Device[]>([])
+const limits = ref<RateLimit[]>([])
 
 async function load(): Promise<void> {
   const wanted = days.value
   try {
-    const [result, list] = await Promise.all([api.usage(wanted), api.devices()])
+    const [result, list] = await Promise.all([api.usage(wanted), api.limits()])
     if (wanted !== days.value) return
     report.value = result
-    devices.value = list
+    limits.value = list
   } catch (cause) {
     reportError(cause)
   }
 }
-
-// The limits of the subscription, per device that saw one. A revoked device is out.
-const limitDevices = computed(() =>
-  devices.value.filter((device) => !device.revoked && device.rate_limits.length > 0),
-)
 
 usePolling(load)
 watch(days, () => void load())
@@ -216,14 +211,8 @@ const byWorkItem = computed(() =>
   <div class="page wide usage">
     <section v-if="report !== null" class="card stack limits" aria-labelledby="limits-heading" data-test="limits">
       <h2 id="limits-heading">{{ t('limit.heading') }}</h2>
-      <p v-if="limitDevices.length === 0" class="muted small" data-test="limits-none">{{ t('limit.none') }}</p>
-      <template v-else>
-        <div v-for="device in limitDevices" :key="device.id" class="stack" :data-device="device.id">
-          <h3>{{ device.name }}</h3>
-          <RateLimitList :limits="device.rate_limits" />
-        </div>
-        <p class="muted small">{{ t('limit.note') }}</p>
-      </template>
+      <p v-if="limits.length === 0" class="muted small" data-test="limits-none">{{ t('limit.none') }}</p>
+      <RateLimitList v-else :limits="limits" />
     </section>
 
     <SkeletonList v-if="report === null" :rows="4" tall :label="t('usage.loading')" />

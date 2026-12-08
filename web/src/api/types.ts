@@ -149,7 +149,26 @@ export interface RateLimit {
   resets_at: string | null
   /** When the server stored the state. */
   seen_at: string
+  /** The model of a model specific window, such as opus. Empty for any other window. */
+  model: string
+  /** The length of the window, 0 when the window is not known. */
+  window_seconds: number
+  /** The forecast result. A value the app does not know is handled like unknown. */
+  verdict: LimitVerdict
+  /** Earliest and latest time the window is full at the current pace. Null without a forecast. */
+  runs_out_from: string | null
+  runs_out_to: string | null
+  /** True when even the faster estimate reaches the limit after the reset. Null without a forecast. */
+  lasts_until_reset: boolean | null
+  /** On a warning: only the earlier end is certain. runs_out_to is then the reset time. */
+  may_run_out: boolean
+  /** The name of the device that saw the state last. */
+  seen_on: string
+  /** The names of all devices that saw this window. */
+  devices: string[]
 }
+
+export type LimitVerdict = 'ok' | 'warning' | 'reached' | 'unknown'
 
 export interface WorkItem {
   id: string

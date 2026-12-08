@@ -11,6 +11,7 @@ import type {
   Decision,
   Device,
   Limits,
+  RateLimit,
   Repository,
   Run,
   Slice,
@@ -181,6 +182,39 @@ const concepts: Record<string, Concept> = {
   repo_site: { text: '', updated_at: null },
 }
 
+// One window per verdict, for the usage view and the device card.
+function mockLimit(type: string, fields: Partial<RateLimit>): RateLimit {
+  return {
+    type, status: 'allowed', utilization: 0.24, resets_at: new Date(now + 4 * DAY).toISOString(), seen_at: ago(5 * MINUTE),
+    model: '', window_seconds: type === 'five_hour' ? 5 * 3600 : 7 * 86_400, verdict: 'unknown',
+    runs_out_from: null, runs_out_to: null, lasts_until_reset: null, may_run_out: false, seen_on: 'studio-mac', devices: ['studio-mac'],
+    ...fields,
+  }
+}
+
+const mockLimits: RateLimit[] = [
+  mockLimit('five_hour', {
+    utilization: 0.62, resets_at: new Date(now + 2 * HOUR).toISOString(), status: 'allowed_warning', verdict: 'warning',
+    runs_out_from: new Date(now + 50 * MINUTE).toISOString(), runs_out_to: new Date(now + 90 * MINUTE).toISOString(), lasts_until_reset: false,
+  }),
+  mockLimit('seven_day', {
+    utilization: 0.24, verdict: 'ok', lasts_until_reset: true,
+    runs_out_from: new Date(now + 9 * DAY).toISOString(), runs_out_to: new Date(now + 14 * DAY).toISOString(),
+    devices: ['studio-mac', 'mini-office'],
+  }),
+  mockLimit('seven_day_opus', {
+    utilization: 0.82, status: 'allowed_warning', model: 'opus', verdict: 'warning',
+    runs_out_from: new Date(now + 2 * DAY + 14 * HOUR).toISOString(), runs_out_to: new Date(now + 3 * DAY + 13 * HOUR).toISOString(), lasts_until_reset: false,
+  }),
+  // Only the faster estimate is before the reset: the later end is the reset itself.
+  mockLimit('seven_day_haiku', {
+    utilization: 0.55, status: 'allowed_warning', model: 'haiku', verdict: 'warning', may_run_out: true,
+    runs_out_from: new Date(now + 3 * DAY).toISOString(), runs_out_to: new Date(now + 4 * DAY).toISOString(), lasts_until_reset: false,
+  }),
+  mockLimit('seven_day_sonnet', { utilization: 1, status: 'rejected', model: 'sonnet', verdict: 'reached' }),
+  mockLimit('seven_day_new', { utilization: 0.05, status: 'something_new', model: 'new', verdict: 'unknown', seen_at: ago(3 * HOUR) }),
+]
+
 const devices: Device[] = [
   {
     id: 'dev_studio', name: 'studio', slots: 4, busy: 2, online: true, revoked: false, last_seen_at: ago(20_000), created_at: ago(19 * DAY),
@@ -199,9 +233,7 @@ const devices: Device[] = [
       // A made up key in the OpenSSH one line form. It belongs to nothing.
       signing_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockMockMockMockMockMockMockMockMockMockMock1 argus-runner@studio',
     },
-    rate_limits: [
-      { type: 'seven_day', status: 'allowed_warning', utilization: 0.82, resets_at: new Date(now + 3 * DAY).toISOString(), seen_at: ago(5 * MINUTE) },
-    ],
+    rate_limits: mockLimits.map((l) => ({ ...l, devices: ['studio-mac'] })),
   },
   {
     // A required check failed, an optional one is absent, and one id is newer than the app.
@@ -965,6 +997,8 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
 
     case 'GET devices':
       return ok(devices)
+    case 'GET limits':
+      return ok(mockLimits)
     case 'PATCH devices/:id': {
       const device = devices.find((d) => d.id === id)
       if (!device) return fail(404, 'device not found')

@@ -105,6 +105,7 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/devices/{id}/revoke", s.revokeDevice)
 	mux.HandleFunc("POST /api/v1/enrolment-tokens", s.createEnrolmentToken)
 	mux.HandleFunc("GET /api/v1/usage", s.usage)
+	mux.HandleFunc("GET /api/v1/limits", s.listLimits)
 	mux.HandleFunc("GET /api/v1/push/key", s.pushKey)
 	mux.HandleFunc("POST /api/v1/push/subscriptions", s.subscribePush)
 	mux.HandleFunc("DELETE /api/v1/push/subscriptions", s.unsubscribePush)
@@ -162,15 +163,11 @@ func toCard(c store.CardInfo) api.Card {
 		OpenedAt: c.OpenedAt, AnsweredAt: c.AnsweredAt, WithdrawnAt: c.WithdrawnAt}
 }
 
-func toDevice(d store.DeviceInfo) api.Device {
+func toDevice(d store.DeviceInfo, samples limitSamples, now time.Time) api.Device {
 	out := api.Device{ID: d.ID, Name: d.Name, Slots: d.Slots, Busy: d.Busy, Online: d.Online,
 		Revoked: d.Revoked, LastSeenAt: d.LastSeenAt, CreatedAt: d.CreatedAt}
 	_ = json.Unmarshal(d.Inventory, &out.Inventory)
-	out.RateLimits = make([]api.RateLimit, 0, len(d.RateLimits))
-	for _, l := range d.RateLimits {
-		out.RateLimits = append(out.RateLimits, api.RateLimit{Type: l.Type, Status: l.Status,
-			Utilization: l.Utilization, ResetsAt: l.ResetsAt, SeenAt: l.SeenAt})
-	}
+	out.RateLimits = deviceLimits(d, samples, now)
 	return out
 }
 
@@ -893,7 +890,13 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, mapSlice(devices, toDevice))
+	samples, err := s.loadSamples(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	now := s.now().UTC()
+	writeJSON(w, http.StatusOK, mapSlice(devices, func(d store.DeviceInfo) api.Device { return toDevice(d, samples, now) }))
 }
 
 func (s *Server) writeDevice(w http.ResponseWriter, r *http.Request, id string) {
@@ -902,7 +905,12 @@ func (s *Server) writeDevice(w http.ResponseWriter, r *http.Request, id string) 
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toDevice(d))
+	samples, err := s.loadSamples(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toDevice(d, samples, s.now().UTC()))
 }
 
 func (s *Server) patchDevice(w http.ResponseWriter, r *http.Request) {

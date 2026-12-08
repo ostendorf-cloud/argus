@@ -220,7 +220,7 @@ async function revoke(): Promise<void> {
     >
       <h3 :id="`device-limits-${device.id}`">{{ t('limit.heading') }}</h3>
       <div>
-        <RateLimitList :limits="device.rate_limits" />
+        <RateLimitList :limits="device.rate_limits" hide-device />
       </div>
     </section>
 
@@ -380,7 +380,8 @@ async function revoke(): Promise<void> {
   font-weight: 600;
 }
 
-.checks ul {
+/* The limit list brings its own look. */
+.checks ul:not(.limits) {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -388,14 +389,14 @@ async function revoke(): Promise<void> {
   border-radius: var(--radius-sm);
 }
 
-.checks li {
+.checks ul:not(.limits) > li {
   display: flex;
   align-items: flex-start;
   gap: var(--s3);
   padding: var(--s3) var(--s4);
 }
 
-.checks li + li {
+.checks ul:not(.limits) > li + li {
   border-top: 1px solid var(--border);
 }
 
