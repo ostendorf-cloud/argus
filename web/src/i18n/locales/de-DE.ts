@@ -510,7 +510,19 @@ export default {
     'device.add': 'Gerät hinzufügen',
     'device.loading': 'Geräte werden geladen',
     'device.emptyTitle': 'Kein Gerät angemeldet',
-    'device.emptyHint': 'Die Arbeit läuft auf deinen eigenen Geräten. Füge eines hinzu und du bekommst den Befehl, der es anmeldet.',
+    'device.emptyHint':
+      'Die Arbeit läuft auf deinen eigenen Geräten. Wähle „Gerät hinzufügen“. Du bekommst einen Befehl für den Rechner. Er installiert den Runner und meldet den Rechner an.',
+    'device.noneActiveTitle': 'Kein aktives Gerät',
+    'device.noneActiveHint':
+      'Alle Geräte sind widerrufen. Wähle „Gerät hinzufügen“, um einen Rechner neu anzumelden. Der Befehl ersetzt die alte Anmeldung auf dem Rechner.',
+    'device.showRevoked': 'Widerrufene Geräte anzeigen ({count})',
+    'device.revokedOn': 'Widerrufen am {date}',
+    'device.revokedOnUnknown': 'Widerrufen',
+    'device.remove': 'Entfernen',
+    'device.removeLabel': '{name} entfernen',
+    'device.removeConfirm': '„{name}“ aus der Liste entfernen? Frühere Läufe behalten den Namen des Geräts.',
+    'device.forceNote':
+      'Der Befehl enthält --force, weil ein Gerät widerrufen wurde. Er ersetzt die Anmeldung, die der Rechner noch hat.',
     'device.state.online': 'Online',
     'device.state.offline': 'Offline',
     'device.state.revoked': 'Widerrufen',

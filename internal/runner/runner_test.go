@@ -237,6 +237,8 @@ type fakeServer struct {
 	finishStatus    []int // one status per finish call, then 204
 	// refusal makes every poll answer 426 with this body.
 	refusal *api.ProtocolRefusal
+	// revoked makes every poll answer 403 as the server does for a revoked device.
+	revoked bool
 	// version is the answer to GET /runner/v1/version. Nil answers 404.
 	version *api.ServerVersion
 
@@ -289,6 +291,10 @@ func (f *fakeServer) handle(w http.ResponseWriter, req *http.Request) {
 		f.polls = append(f.polls, p)
 		if f.refusal != nil {
 			reply(http.StatusUpgradeRequired, f.refusal)
+			return
+		}
+		if f.revoked {
+			reply(http.StatusForbidden, map[string]string{"error": "device is revoked"})
 			return
 		}
 		resp := api.PollResponse{WaitSeconds: 1}
@@ -600,6 +606,41 @@ func TestEnrolWritesState(t *testing.T) {
 	}
 	if _, key2, _ := LoadState(dir); key2.Equal(key) {
 		t.Fatal("forced enrol kept the old key")
+	}
+}
+
+func TestEnrolAgainErrorNamesTheCommand(t *testing.T) {
+	dir := t.TempDir()
+	if err := CheckNotEnrolled(dir, ""); err != nil {
+		t.Fatalf("empty directory: %v", err)
+	}
+	if err := saveState(dir, Config{ServerURL: "https://argus.example", DeviceID: "dev-1", Slots: 1}, ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, ed25519.SeedSize))); err != nil {
+		t.Fatal(err)
+	}
+	// No server given: the server of the enrolment fills the command.
+	err := CheckNotEnrolled(dir, "")
+	if err == nil {
+		t.Fatal("an enrolment must be refused")
+	}
+	for _, want := range []string{
+		"This device is already enrolled at https://argus.example",
+		"\n  argus-runner enrol --server https://argus.example --force\n",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error lacks %q:\n%s", want, err)
+		}
+	}
+	// A server the person gave wins in the command.
+	if err := CheckNotEnrolled(dir, "https://other.example"); err == nil ||
+		!strings.Contains(err.Error(), "\n  argus-runner enrol --server https://other.example --force\n") {
+		t.Fatalf("given server: %v", err)
+	}
+	// An unreadable file still counts, with a placeholder.
+	if err := os.WriteFile(filepath.Join(dir, configFile), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckNotEnrolled(dir, ""); err == nil || !strings.Contains(err.Error(), "--server <server> --force") {
+		t.Fatalf("broken file: %v", err)
 	}
 }
 

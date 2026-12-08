@@ -82,6 +82,9 @@ type DeviceInfo struct {
 	Busy      int
 	Online    bool
 	Revoked   bool
+	// RevokedAt is nil for a device that is not revoked, and for one revoked before the store
+	// kept the date.
+	RevokedAt *time.Time
 	// LastSeenAt is nil for a device that never polled.
 	LastSeenAt *time.Time
 	// Inventory is the JSON the runner reported.
@@ -107,14 +110,15 @@ type RateLimit struct {
 const deviceInfoSelect = `SELECT d.id, d.name, d.public_key, d.slots,
 		(SELECT count(*) FROM run r WHERE r.device_id = d.id AND r.status = 'running'),
 		COALESCE(d.last_seen_at >= clock_timestamp() - make_interval(secs => $2::float8), false),
-		d.revoked, d.last_seen_at, d.inventory, d.created_at, d.rate_limits
+		d.revoked, d.revoked_at, d.last_seen_at, d.inventory, d.created_at, d.rate_limits
 	FROM device d WHERE d.workspace_id = $1`
 
 func scanDeviceInfo(row pgx.Row) (DeviceInfo, error) {
 	var d DeviceInfo
 	var limits []byte
 	err := row.Scan(&d.ID, &d.Name, &d.PublicKey, &d.Slots, &d.Busy, &d.Online, &d.Revoked,
-		&d.LastSeenAt, &d.Inventory, &d.CreatedAt, &limits)
+		&d.RevokedAt, &d.LastSeenAt, &d.Inventory, &d.CreatedAt, &limits)
+	d.RevokedAt = utcPtr(d.RevokedAt)
 	d.LastSeenAt = utcPtr(d.LastSeenAt)
 	d.CreatedAt = d.CreatedAt.UTC()
 	d.RateLimits = decodeRateLimits(limits)
@@ -260,9 +264,9 @@ func (s *Store) GetDeviceInfo(ctx context.Context, id string) (DeviceInfo, error
 	return d, nil
 }
 
-// ListDeviceInfos returns all devices by name.
+// ListDeviceInfos returns all devices that are not removed, by name.
 func (s *Store) ListDeviceInfos(ctx context.Context) ([]DeviceInfo, error) {
-	rows, err := s.pool.Query(ctx, deviceInfoSelect+` ORDER BY d.name, d.id`, s.workspaceID, s.onlineWindow().Seconds())
+	rows, err := s.pool.Query(ctx, deviceInfoSelect+` AND d.removed_at IS NULL ORDER BY d.name, d.id`, s.workspaceID, s.onlineWindow().Seconds())
 	out, err := collect(rows, err, scanDeviceInfo)
 	if err != nil {
 		return nil, fmt.Errorf("list devices: %w", err)

@@ -4,7 +4,7 @@ import { computed, nextTick, ref } from 'vue'
 import { api, ApiError } from '../api/client'
 import type { Device } from '../api/types'
 import { t, tn } from '../i18n'
-import { formatDateTime, formatRelative } from '../lib/format'
+import { formatDate, formatDateTime, formatRelative } from '../lib/format'
 import { deviceChecks, deviceState, requirementsMissing, signingFailed } from '../lib/status'
 import { reportError } from '../state'
 import AppIcon from './AppIcon.vue'
@@ -141,6 +141,22 @@ async function revoke(): Promise<void> {
     reportError(cause)
   }
 }
+
+const revokedText = computed(() =>
+  props.device.revoked_at
+    ? t('device.revokedOn', { date: formatDate(props.device.revoked_at) })
+    : t('device.revokedOnUnknown'),
+)
+
+async function remove(): Promise<void> {
+  if (!window.confirm(t('device.removeConfirm', { name: props.device.name }))) return
+  try {
+    await api.removeDevice(props.device.id)
+    emit('changed')
+  } catch (cause) {
+    reportError(cause)
+  }
+}
 </script>
 
 <template>
@@ -225,6 +241,8 @@ async function revoke(): Promise<void> {
       <span>{{ t('device.requirementsNotice') }}</span>
     </p>
 
+    <p v-if="device.revoked" class="muted revoked-note" data-test="revoked-on">{{ revokedText }}</p>
+
     <dl class="facts">
       <div>
         <dt>{{ t('device.busy') }}</dt>
@@ -303,7 +321,18 @@ async function revoke(): Promise<void> {
       </div>
     </details>
 
-    <footer v-if="!device.revoked" class="foot">
+    <footer v-if="device.revoked" class="foot">
+      <button
+        type="button"
+        class="btn small danger"
+        :aria-label="t('device.removeLabel', { name: device.name })"
+        data-test="remove"
+        @click="remove"
+      >
+        {{ t('device.remove') }}
+      </button>
+    </footer>
+    <footer v-else class="foot">
       <div class="slots">
         <label :for="`slots-${device.id}`">{{ t('device.slots') }}</label>
         <input
@@ -357,6 +386,16 @@ async function revoke(): Promise<void> {
 .title h2 {
   font-size: 1.12rem;
   overflow-wrap: anywhere;
+}
+
+/* A revoked device is history: the card stays but recedes. */
+.revoked {
+  opacity: 0.7;
+}
+
+.revoked-note {
+  margin: 0;
+  font-size: 0.9rem;
 }
 
 .revoked .title h2 {

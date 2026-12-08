@@ -29,6 +29,15 @@ describe('enrolCommands', () => {
     )
   })
 
+  it('adds --force to both commands when asked, after the name', () => {
+    const commands = enrolCommands('https://argus.example.org', 'tok123', 'studio', true)
+    expect(commands.install.endsWith('--server https://argus.example.org --name studio --force')).toBe(true)
+    expect(commands.manual).toBe(
+      'ARGUS_ENROL_TOKEN=tok123 argus-runner enrol --server https://argus.example.org --name studio --force',
+    )
+    expect(enrolCommands('https://argus.example.org', 'tok123').manual).not.toContain('--force')
+  })
+
   it('takes the release repository from the one constant', () => {
     expect(INSTALL_SCRIPT_URL).toBe(
       `https://github.com/${RELEASE_REPOSITORY}/releases/latest/download/install.sh`,

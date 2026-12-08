@@ -572,6 +572,8 @@ export interface Device {
   busy: number
   online: boolean
   revoked: boolean
+  /** When the device was revoked. Null for a device revoked before the server kept the date. */
+  revoked_at?: string | null
   last_seen_at: string | null
   inventory: Inventory
   protocol: DeviceProtocol

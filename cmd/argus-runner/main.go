@@ -86,12 +86,18 @@ func enrol(ctx context.Context, o runner.EnrolOptions, stdout io.Writer) error {
 	if o.Token == "" {
 		o.Token = os.Getenv(tokenEnv)
 	}
-	if o.Server == "" || o.Token == "" {
-		return errors.New("enrol needs --server and a token, as --token or in $" + tokenEnv + ". The web app shows both under Devices")
-	}
 	dir, err := runner.StateDir()
 	if err != nil {
 		return err
+	}
+	// An enrolment that exists is the first thing to say, with the command to replace it.
+	if !o.Force {
+		if err := runner.CheckNotEnrolled(dir, o.Server); err != nil {
+			return err
+		}
+	}
+	if o.Server == "" || o.Token == "" {
+		return errors.New("enrol needs --server and a token, as --token or in $" + tokenEnv + ". The web app shows both under Devices")
 	}
 	o.Dir, o.Version = dir, version
 	cfg, err := runner.Enrol(ctx, o)

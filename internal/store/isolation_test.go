@@ -615,6 +615,9 @@ func isolationCases() map[string][]isoCase {
 			_, err := b.RejectPlan(ctx, a.planItem.ID, 1, "no")
 			return err
 		}),
+		"RemoveDevice": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.RemoveDevice(ctx, a.device)
+		}),
 		"RemoveRepository": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.RemoveRepository(ctx, a.repo)
 		}),

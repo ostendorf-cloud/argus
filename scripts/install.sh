@@ -30,6 +30,7 @@ SERVER=""
 NAME=""
 SLOTS=""
 BINARY=""
+FORCE=0
 DRY_RUN=0
 SKIP_MISE=0
 SKIP_CLAUDE=0
@@ -61,6 +62,8 @@ Options:
   --slots <n>        Parallel sessions. Default is half the CPU cores.
   --bin-dir <dir>    Where argus-runner is installed. Default: $BIN_DIR
   --binary <file>    Install this argus-runner binary instead of downloading a release.
+  --force            Enrol again although this device already holds an enrolment. Use it
+                     after the owner revoked the device.
   --skip-mise        Do not install mise when it is missing.
   --skip-claude      Do not install Claude Code when it is missing.
   --skip-download    Do not install argus-runner. Use the one in the bin directory.
@@ -118,6 +121,7 @@ parse_args() {
       --slots) need_value "$@"; SLOTS="$2"; shift 2 ;;
       --bin-dir) need_value "$@"; BIN_DIR="$2"; shift 2 ;;
       --binary) need_value "$@"; BINARY="$2"; shift 2 ;;
+      --force) FORCE=1; shift ;;
       --skip-mise) SKIP_MISE=1; shift ;;
       --skip-claude) SKIP_CLAUDE=1; shift ;;
       --skip-download) SKIP_DOWNLOAD=1; shift ;;
@@ -363,12 +367,15 @@ enrol() {
   fi
   [ -n "$SERVER" ] || die "a token needs --server <url>"
   [ -n "$TOKEN" ] || die "--server needs a token: set ARGUS_ENROL_TOKEN or pass --token"
-  if [ -f "$(state_dir)/config.json" ]; then
-    say "enrol: this device is already enrolled in $(state_dir), kept. To enrol again run: ARGUS_ENROL_TOKEN=<token> argus-runner enrol --force --server <url>"
+  FORCE_TEXT=""
+  [ "$FORCE" != 1 ] || FORCE_TEXT=" --force"
+  if [ -f "$(state_dir)/config.json" ] && [ "$FORCE" != 1 ]; then
+    say "enrol: this device is already enrolled in $(state_dir), kept. To enrol again run this script with --force, or: ARGUS_ENROL_TOKEN=<token> argus-runner enrol --server $SERVER --force"
   elif [ "$DRY_RUN" = 1 ]; then
-    say "would run: ARGUS_ENROL_TOKEN=<hidden> $RUNNER enrol --server $SERVER${NAME:+ --name $NAME}${SLOTS:+ --slots $SLOTS}"
+    say "would run: ARGUS_ENROL_TOKEN=<hidden> $RUNNER enrol --server $SERVER${NAME:+ --name $NAME}${SLOTS:+ --slots $SLOTS}${FORCE_TEXT}"
   else
     set -- enrol --server "$SERVER"
+    [ "$FORCE" != 1 ] || set -- "$@" --force
     [ -z "$NAME" ] || set -- "$@" --name "$NAME"
     [ -z "$SLOTS" ] || set -- "$@" --slots "$SLOTS"
     # The token goes through the environment of this one command only.

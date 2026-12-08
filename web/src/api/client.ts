@@ -231,6 +231,8 @@ export const api = {
     request<Device>('PATCH', `${v1}/devices/${id(deviceId)}`, body),
   revokeDevice: (deviceId: string) =>
     request<Device>('POST', `${v1}/devices/${id(deviceId)}/revoke`),
+  /** Hides a revoked device. The server answers 409 for one that is not revoked. */
+  removeDevice: (deviceId: string) => request<void>('DELETE', `${v1}/devices/${id(deviceId)}`),
   enrolmentToken: () => request<EnrolmentToken>('POST', `${v1}/enrolment-tokens`),
 
   usage: (days: number) => request<UsageReport>('GET', `${v1}/usage?days=${days}`),

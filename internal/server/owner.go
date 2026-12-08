@@ -114,6 +114,7 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	route(mux, "GET /api/v1/devices", (*wsCtx).listDevices)
 	route(mux, "PATCH /api/v1/devices/{id}", (*wsCtx).patchDevice)
 	route(mux, "POST /api/v1/devices/{id}/revoke", (*wsCtx).revokeDevice)
+	route(mux, "DELETE /api/v1/devices/{id}", (*wsCtx).removeDevice)
 	route(mux, "POST /api/v1/enrolment-tokens", (*wsCtx).createEnrolmentToken)
 	route(mux, "GET /api/v1/usage", (*wsCtx).usage)
 	route(mux, "GET /api/v1/limits", (*wsCtx).listLimits)
@@ -176,7 +177,7 @@ func toCard(c store.CardInfo) api.Card {
 
 func (s *Server) toDevice(d store.DeviceInfo, samples limitSamples, now time.Time) api.Device {
 	out := api.Device{ID: d.ID, Name: d.Name, Slots: d.Slots, Busy: d.Busy, Online: d.Online,
-		Revoked: d.Revoked, LastSeenAt: d.LastSeenAt, CreatedAt: d.CreatedAt}
+		Revoked: d.Revoked, RevokedAt: d.RevokedAt, LastSeenAt: d.LastSeenAt, CreatedAt: d.CreatedAt}
 	_ = json.Unmarshal(d.Inventory, &out.Inventory)
 	out.Protocol = s.protocolOf(out.Inventory)
 	out.RateLimits = deviceLimits(d, samples, now)
@@ -1016,6 +1017,20 @@ func (s *wsCtx) revokeDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeDevice(w, r, id)
+}
+
+// removeDevice hides a revoked device. A device that is not revoked answers 409.
+func (s *wsCtx) removeDevice(w http.ResponseWriter, r *http.Request) {
+	err := s.store.RemoveDevice(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrDeviceActive) {
+		writeError(w, http.StatusConflict, "revoke the device before you remove it")
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // hashToken is what the server stores of an enrolment token.

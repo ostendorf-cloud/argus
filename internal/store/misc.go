@@ -45,11 +45,35 @@ func (s *Store) TouchDevice(ctx context.Context, id string) error {
 
 // RevokeDevice marks the device as revoked. The row stays for the audit trail.
 func (s *Store) RevokeDevice(ctx context.Context, id string) error {
-	return s.deviceUpdate(ctx, id, `revoked = $3`, true)
+	return s.deviceUpdate(ctx, id, `revoked = $3, revoked_at = COALESCE(revoked_at, clock_timestamp())`, true)
+}
+
+// RemoveDevice hides a revoked device from the device list. The row stays, because runs
+// reference it and the run history keeps the name. A device that is not revoked gets
+// ErrDeviceActive, an unknown or already removed device ErrNotFound.
+func (s *Store) RemoveDevice(ctx context.Context, id string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE device SET removed_at = clock_timestamp()
+		WHERE id = $1 AND workspace_id = $2 AND revoked AND removed_at IS NULL`, id, s.workspaceID)
+	if err != nil {
+		return fmt.Errorf("remove device %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 1 {
+		return nil
+	}
+	var exists bool
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM device
+		WHERE id = $1 AND workspace_id = $2 AND removed_at IS NULL)`, id, s.workspaceID).Scan(&exists)
+	if err != nil {
+		return fmt.Errorf("remove device %s: %w", id, err)
+	}
+	if exists {
+		return fmt.Errorf("remove device %s: %w", id, ErrDeviceActive)
+	}
+	return fmt.Errorf("remove device %s: %w", id, ErrNotFound)
 }
 
 func (s *Store) deviceUpdate(ctx context.Context, id, set string, args ...any) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE device SET `+set+` WHERE id = $1 AND workspace_id = $2`,
+	tag, err := s.pool.Exec(ctx, `UPDATE device SET `+set+` WHERE id = $1 AND workspace_id = $2 AND removed_at IS NULL`,
 		append([]any{id, s.workspaceID}, args...)...)
 	if err != nil {
 		return fmt.Errorf("update device %s: %w", id, err)
@@ -68,7 +92,7 @@ func (s *Store) ListDevices(ctx context.Context) ([]core.Device, error) {
 			COALESCE(d.last_seen_at >= clock_timestamp() - make_interval(secs => $2::float8), false),
 			d.repositories,
 			(SELECT count(*) FROM run r WHERE r.device_id = d.id AND r.status = 'running')
-		FROM device d WHERE d.workspace_id = $1 ORDER BY d.name, d.id`,
+		FROM device d WHERE d.workspace_id = $1 AND d.removed_at IS NULL ORDER BY d.name, d.id`,
 		s.workspaceID, s.onlineWindow().Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("list devices: %w", err)

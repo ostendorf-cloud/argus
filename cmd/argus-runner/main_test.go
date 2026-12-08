@@ -257,6 +257,10 @@ func TestEnrolCommand(t *testing.T) {
 	if code, _, stderr := invoke("argus-runner", "enrol", "--server", srv.URL, "--token", "tok"); code != 1 || !strings.Contains(stderr, "--force") {
 		t.Fatalf("second enrol: code %d, stderr %q", code, stderr)
 	}
+	// Without flags the message still names the command, with the server of the enrolment.
+	if code, _, stderr := invoke("argus-runner", "enrol"); code != 1 || !strings.Contains(stderr, "\n  argus-runner enrol --server "+srv.URL+" --force\n") {
+		t.Fatalf("enrol without flags: code %d, stderr %q", code, stderr)
+	}
 
 	// The token may come from the environment, so it stays out of the process list.
 	if code, _, stderr := invoke("argus-runner", "enrol", "--server", srv.URL, "--force"); code != 1 || !strings.Contains(stderr, "ARGUS_ENROL_TOKEN") {

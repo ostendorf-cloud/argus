@@ -32,6 +32,52 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
+func TestRevokedDeviceLogsHowToEnrolAndBacksOff(t *testing.T) {
+	e := newEnv(t, "commit")
+	e.server.revoked = true
+	logs := &lockedBuffer{}
+	e.runner.log = slog.New(slog.NewTextHandler(logs, nil))
+	e.runner.revokedWait = 150 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- e.runner.Run(ctx) }()
+	var first time.Time
+	deadline := time.Now().Add(60 * time.Second)
+	for len(e.server.snapshot().polls) < 4 {
+		if first.IsZero() && len(e.server.snapshot().polls) >= 1 {
+			first = time.Now()
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the runner did not poll again")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	elapsed := time.Since(first)
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if elapsed < 3*150*time.Millisecond*8/10 {
+		t.Fatalf("4 polls came within %s, the runner did not back off", elapsed)
+	}
+	var line string
+	for _, l := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(l, "revoked this device") {
+			line = l
+			break
+		}
+	}
+	for _, want := range []string{"enrol --server " + e.server.srv.URL + " --force", "restart the runner", "retry_in=150ms"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("log line lacks %q: %q\nlog:\n%s", want, line, logs.String())
+		}
+	}
+	if strings.Contains(logs.String(), "poll failed") {
+		t.Fatalf("a revoked device is no plain poll failure:\n%s", logs.String())
+	}
+}
+
 func TestInventoryCarriesTheProtocol(t *testing.T) {
 	e := newEnv(t, "commit")
 	if inv := CollectInventory(context.Background(), "test", "", e.state); inv.Protocol != api.ProtocolVersion {

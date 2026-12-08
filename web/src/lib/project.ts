@@ -22,12 +22,15 @@ export interface EnrolCommands {
 
 /**
  * The two commands that enrol a device. A name adds --name to both. The token travels in
- * the environment of the one command, so it never shows in the process list.
+ * the environment of the one command, so it never shows in the process list. With force
+ * both commands replace an enrolment that the machine already holds.
  */
-export function enrolCommands(server: string, token: string, name = ''): EnrolCommands {
+export function enrolCommands(server: string, token: string, name = '', force = false): EnrolCommands {
   const trimmed = name.trim()
   const env = `ARGUS_ENROL_TOKEN=${shellQuote(token)}`
-  const flags = `--server ${shellQuote(server)}${trimmed === '' ? '' : ` --name ${shellQuote(trimmed)}`}`
+  const flags =
+    `--server ${shellQuote(server)}${trimmed === '' ? '' : ` --name ${shellQuote(trimmed)}`}` +
+    (force ? ' --force' : '')
   return {
     install: `curl -fsSL ${INSTALL_SCRIPT_URL} | ${env} sh -s -- ${flags}`,
     manual: `${env} argus-runner enrol ${flags}`,

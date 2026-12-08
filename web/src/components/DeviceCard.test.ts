@@ -452,6 +452,46 @@ describe('DeviceCard rename', () => {
   })
 })
 
+describe('DeviceCard of a revoked device', () => {
+  it('shows the revoke date and falls back to a plain word without one', () => {
+    const dated = mountCard(device({ revoked: true, revoked_at: '2026-12-07T10:00:00Z' }, healthy))
+    expect(dated.find('[data-test="revoked-on"]').text()).toMatch(/^Revoked on .*2026/)
+    expect(dated.classes()).toContain('revoked')
+    wrapper?.unmount()
+
+    const undated = mountCard(device({ revoked: true, revoked_at: null }, healthy))
+    expect(undated.find('[data-test="revoked-on"]').text()).toBe('Revoked')
+    wrapper?.unmount()
+
+    setLocale('de')
+    const german = mountCard(device({ revoked: true, revoked_at: '2026-12-07T10:00:00Z' }, healthy))
+    expect(german.find('[data-test="revoked-on"]').text()).toMatch(/^Widerrufen am /)
+    expect(german.find('[data-test="remove"]').text()).toBe('Entfernen')
+  })
+
+  it('offers no remove on an active device', () => {
+    expect(mountCard(device({}, healthy)).find('[data-test="remove"]').exists()).toBe(false)
+  })
+
+  it('removes only after a confirm and tells the list to reload', async () => {
+    const { requests } = stubFetch(() => ({ status: 204 }))
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const card = mountCard(device({ revoked: true }, healthy))
+
+    await card.find('[data-test="remove"]').trigger('click')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(requests).toHaveLength(0)
+
+    confirm.mockReturnValue(true)
+    await card.find('[data-test="remove"]').trigger('click')
+    await flushPromises()
+    expect(requests[0]?.url).toBe('/api/v1/devices/d1')
+    expect(requests[0]?.method).toBe('DELETE')
+    expect(card.emitted('changed')).toHaveLength(1)
+  })
+})
+
 describe('DeviceCard slots and revoke', () => {
   it('saves a changed slot number', async () => {
     const { requests } = stubFetch(() => ({ body: device({ slots: 6 }, healthy) }))

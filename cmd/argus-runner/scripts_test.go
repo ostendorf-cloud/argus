@@ -197,6 +197,18 @@ func TestInstallScript(t *testing.T) {
 	if got := e.calls(); got != "login --check | token: none\nservice install | token: none\n"+servicePath+"\ndoctor | token: none\nsigning-key | token: none\n" {
 		t.Fatalf("runner calls of the second run = %q", got)
 	}
+
+	// --force enrols again, as the app asks after a device was revoked.
+	if err := os.Remove(e.log); err != nil {
+		t.Fatal(err)
+	}
+	out, err = e.run([]string{"ARGUS_ENROL_TOKEN=again-secret"}, "--skip-mise", "--skip-claude", "--server", "https://argus.example", "--force")
+	if err != nil || strings.Contains(out, "kept") {
+		t.Fatalf("forced install: %v\n%s", err, out)
+	}
+	if got := e.calls(); !strings.HasPrefix(got, "enrol --server https://argus.example --force | token: again-secret\n") {
+		t.Fatalf("runner calls of the forced run = %q", got)
+	}
 }
 
 // A service that cannot start is said plainly, and the script does not end as a success.

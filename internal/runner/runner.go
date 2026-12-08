@@ -168,6 +168,8 @@ type Runner struct {
 	killGrace time.Duration
 	// protocolWait is the pause after the server refused the protocol of the runner.
 	protocolWait time.Duration
+	// revokedWait is the pause after the server answered that the device is revoked.
+	revokedWait time.Duration
 	// passEnv names more variables a session inherits. Only tests set it.
 	passEnv []string
 }
@@ -213,6 +215,7 @@ func New(o Options) (*Runner, error) {
 		retryBase: 2 * time.Second,
 
 		protocolWait: protocolRefusedWait,
+		revokedWait:  protocolRefusedWait,
 	}, nil
 }
 
@@ -265,6 +268,13 @@ func (r *Runner) Run(ctx context.Context) error {
 				r.log.Error(protocolAdvice(ref), "retry_in", r.protocolWait.String())
 			}
 			wait = r.protocolWait
+		case isRevoked(err):
+			// Polling faster changes nothing. The person must enrol the device again.
+			<-slots
+			if ctx.Err() == nil {
+				r.log.Error(revokedAdvice(r.client.base), "retry_in", r.revokedWait.String())
+			}
+			wait = r.revokedWait
 		case err != nil:
 			<-slots
 			if ctx.Err() == nil {
