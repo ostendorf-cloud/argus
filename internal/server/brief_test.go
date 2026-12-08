@@ -176,7 +176,8 @@ func TestPlanBriefSplitsOwnerTextFromTextForGitHub(t *testing.T) {
 	in := briefInputFor(core.StepPlan)
 	in.MaxContextTokens, in.MaxPlanRounds, in.PlanRound, in.OwnerLocale = 150000, 3, 1, "de-DE"
 	requireAll(t, buildBrief(in), []string{
-		"The owner reads `plan`, the summary and each question in `de-DE`.",
+		"The owner reads `plan`, the summary, each slice `summary` (1 or 2 sentences) and each question in `de-DE`.",
+		`"summary": "<for the owner>"`,
 		"Write `title`, `description`, `acceptance` and `branch` in English. They become the commits and the pull request.",
 		"at most 8 lines and 600 characters", "The server cuts the rest.", "at most 5 acceptance criteria",
 		"a tour of the repository, a file list", "at most 20 words",

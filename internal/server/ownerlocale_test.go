@@ -67,7 +67,7 @@ func TestEveryBriefNamesTheLanguageTheOwnerChose(t *testing.T) {
 
 	e.must(http.StatusOK, http.MethodPut, "/api/v1/settings/owner-locale", api.OwnerLocale{OwnerLocale: "de-DE"}, nil)
 	second := e.job(dev)
-	for _, want := range []string{"The owner reads `plan`, the summary and each question in `de-DE`.",
+	for _, want := range []string{"The owner reads `plan`, the summary, each slice `summary` (1 or 2 sentences) and each question in `de-DE`.",
 		"Write `title`, `description`, `acceptance` and `branch` in English."} {
 		if !strings.Contains(second.Prompt, want) {
 			t.Fatalf("plan brief lacks %q:\n%s", want, second.Prompt)
