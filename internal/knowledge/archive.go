@@ -82,6 +82,8 @@ func ReadTarball(r io.Reader) (Tree, []Problem, error) {
 		tree:   Tree{Files: map[string][]byte{}, Exec: map[string]bool{}},
 		folded: map[string]string{},
 		seen:   map[string]bool{},
+		files:  map[string]bool{},
+		dirs:   map[string]bool{},
 		skills: map[string]*dirStat{},
 	}
 	entries := 0
@@ -118,6 +120,9 @@ type tarReader struct {
 	problems []Problem
 	folded   map[string]string
 	seen     map[string]bool
+	files    map[string]bool
+	dirs     map[string]bool
+	wrapper  string
 	skills   map[string]*dirStat
 	other    int
 	hooks    int
@@ -172,8 +177,19 @@ func (t *tarReader) entry(tr *tar.Reader, hdr *tar.Header, n int) error {
 		t.add("", false, "entry %d of the archive has an unsafe path: %s", n, unsafePathReason[bad])
 		return nil
 	}
+	if hdr.Typeflag == tar.TypeReg && strings.HasSuffix(hdr.Name, "/") {
+		t.add("", false, "entry %d of the archive is a regular file with a name that ends in a slash", n)
+		return nil
+	}
+	// Every entry lies in the one directory that wraps the commit.
+	if t.wrapper == "" {
+		t.wrapper = segs[0]
+	} else if segs[0] != t.wrapper {
+		t.add("", false, "entry %d of the archive is outside the directory that wraps the commit", n)
+		return nil
+	}
 	if len(segs) < 2 {
-		// The directory that wraps the commit, or a file outside of it.
+		// The wrapper directory itself.
 		return nil
 	}
 	rel := strings.Join(segs[1:], "/")
@@ -186,6 +202,28 @@ func (t *tarReader) entry(tr *tar.Reader, hdr *tar.Header, n int) error {
 			return nil
 		}
 		t.folded[strings.ToLower(anc)] = anc
+	}
+	// A path must not be a file and the directory of another entry at once.
+	for i := 2; i < len(segs); i++ {
+		anc := strings.Join(segs[1:i], "/")
+		if t.files[anc] {
+			t.add(rel, false, "the path lies below a file of the same name")
+			return nil
+		}
+		t.dirs[anc] = true
+	}
+	if hdr.Typeflag == tar.TypeDir {
+		if t.files[rel] {
+			t.add(rel, false, "the path is both a file and a directory")
+			return nil
+		}
+		t.dirs[rel] = true
+	} else {
+		if t.dirs[rel] {
+			t.add(rel, false, "the path is both a file and a directory")
+			return nil
+		}
+		t.files[rel] = true
 	}
 	key := strings.ToLower(rel)
 	if prev, ok := t.folded[key]; ok && prev != rel {
@@ -201,6 +239,13 @@ func (t *tarReader) entry(tr *tar.Reader, hdr *tar.Header, n int) error {
 
 	top := segs[1]
 	if !relevantTop(top) {
+		return nil
+	}
+	// Names inside the indexed folders are ASCII only. This keeps two names from meeting
+	// on a file system that folds case or normalises Unicode, and keeps control and shell
+	// characters out of the names that a runner writes. The name is not repeated here.
+	if !safePath(rel) {
+		t.add("", false, "a name below %s uses characters other than ASCII letters, digits, . _ and -", top)
 		return nil
 	}
 	// The reader turns the old regular file flag into TypeReg or TypeDir.

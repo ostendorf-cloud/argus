@@ -60,8 +60,15 @@ func Build(tree Tree) (api.KnowledgeBundle, []byte, string, error) {
 			return api.KnowledgeBundle{}, nil, "", fmt.Errorf("the state is not valid: %s", p)
 		}
 	}
+	// Only what goes into the bundle counts: the instructions, the settings, the skill files
+	// and the hook files. Decision records and other tool files do not.
 	total := len(st.Instructions) + len(st.SettingsJSON)
-	for _, b := range tree.Files {
+	for _, sk := range st.Skills {
+		for _, b := range sk.Files {
+			total += len(b)
+		}
+	}
+	for _, b := range st.Hooks {
 		total += len(b)
 	}
 	// Base64 adds a third, so a tree of more than three quarters of the cap cannot fit.

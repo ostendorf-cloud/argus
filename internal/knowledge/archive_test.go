@@ -78,7 +78,6 @@ func TestReadTarball(t *testing.T) {
 		file(wrap+"tools/codex/config.toml", "x = 1"),
 		file(wrap+"decisions/0001-first.md", "record"),
 		file(wrap+"web/src/app.vue", "outside"),
-		file("loose-file-outside-wrapper", "x"),
 	)
 	if err != nil || len(ps) != 0 {
 		t.Fatalf("err %v problems %v", err, ps)

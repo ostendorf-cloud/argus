@@ -269,7 +269,7 @@ func TestQuoteRoundTrip(t *testing.T) {
 			t.Fatalf("round trip of %q gave %q", s, got)
 		}
 	}
-	for _, s := range []string{"a\tb", "a\x00b", "a\rb", "a\u2028b", "\xff"} {
+	for _, s := range []string{"a\tb", "a\x00b", "a\rb", "a\u2028b", "\xff", "a\u202eb", "a\u200bb", "a\u2066b", "a\u2060b", "a\x1bb"} {
 		if ValidText(s) {
 			t.Fatalf("%q must not be valid text", s)
 		}
@@ -308,7 +308,8 @@ func FuzzParse(f *testing.F) {
 		if len(doc.Keys()) > MaxKeys {
 			t.Fatal("more keys than the cap")
 		}
-		// Every accepted scalar must survive Quote and Parse unchanged.
+		// Write every key, scalar and map entry back with Quote. The re-parse must give
+		// exactly the same keys, in the same order, with the same values.
 		var b strings.Builder
 		for _, k := range doc.Keys() {
 			if s, ok := doc.String(k); ok {
@@ -316,17 +317,38 @@ func FuzzParse(f *testing.F) {
 					t.Fatalf("accepted text of %s is not valid text", k)
 				}
 				b.WriteString(k + ": " + Quote(s) + "\n")
+				continue
+			}
+			m, ok := doc.Map(k)
+			if !ok || len(m) == 0 {
+				t.Fatalf("key %s is neither a scalar nor a map with entries", k)
+			}
+			b.WriteString(k + ":\n")
+			for _, mk := range doc.MapKeys(k) {
+				if !ValidText(m[mk]) {
+					t.Fatalf("accepted text of %s.%s is not valid text", k, mk)
+				}
+				b.WriteString("  " + mk + ": " + Quote(m[mk]) + "\n")
 			}
 		}
 		again, err := Parse([]byte(b.String()))
 		if err != nil {
 			t.Fatalf("re-parse failed: %v", err)
 		}
+		if !reflect.DeepEqual(again.Keys(), doc.Keys()) {
+			t.Fatalf("the key set changed: %v and %v", doc.Keys(), again.Keys())
+		}
 		for _, k := range doc.Keys() {
 			if s, ok := doc.String(k); ok {
-				if got, _ := again.String(k); got != s {
+				if got, ok := again.String(k); !ok || got != s {
 					t.Fatalf("round trip of key %s changed the value", k)
 				}
+				continue
+			}
+			m, _ := doc.Map(k)
+			got, ok := again.Map(k)
+			if !ok || !reflect.DeepEqual(got, m) || !reflect.DeepEqual(again.MapKeys(k), doc.MapKeys(k)) {
+				t.Fatalf("round trip of map %s changed it", k)
 			}
 		}
 	})

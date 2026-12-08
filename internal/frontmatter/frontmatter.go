@@ -190,7 +190,18 @@ func ValidText(s string) bool {
 }
 
 func badRune(r rune) bool {
-	return unicode.IsControl(r) || r == 0x2028 || r == 0x2029 || r == 0xFEFF || r == utf8.RuneError
+	return unicode.IsControl(r) || HiddenRune(r) || r == utf8.RuneError
+}
+
+// HiddenRune reports whether r can hide or reorder text: the Unicode line and paragraph
+// separators, the zero-width characters, the byte order mark, the word joiner and every
+// bidirectional control character.
+func HiddenRune(r rune) bool {
+	switch {
+	case r >= 0x200B && r <= 0x200F, r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069:
+		return true
+	}
+	return r == 0x2028 || r == 0x2029 || r == 0xFEFF || r == 0x2060 || r == 0x061C
 }
 
 // ValidKey reports whether s is a key that Parse accepts.

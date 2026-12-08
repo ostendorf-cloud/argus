@@ -80,7 +80,7 @@ func TestParseSkillProblems(t *testing.T) {
 		{name: "too many files", dir: "x", files: manyFiles(MaxSkillDirFiles), msg: "has 21 files"},
 		{name: "files too large", dir: "x", files: skillFiles("---\nname: x\ndescription: d\n---\n", map[string]string{"big.bin": long(MaxSkillDirBytes)}), msg: "larger than 512 KiB"},
 		{name: "too deep", dir: "x", files: skillFiles("---\nname: x\ndescription: d\n---\n", map[string]string{"a/b/c/d.md": "x"}), msg: "deeper than 3"},
-		{name: "traversal in file name", dir: "x", files: skillFiles("---\nname: x\ndescription: d\n---\n", map[string]string{"../x": "x"}), msg: "path is not valid"},
+		{name: "traversal in file name", dir: "x", files: skillFiles("---\nname: x\ndescription: d\n---\n", map[string]string{"../x": "x"}), msg: "name with characters other than"},
 		{name: "invalid directory", dir: "a b", files: skillFiles("---\nname: x\ndescription: d\n---\n", nil), msg: "directory name"},
 	}
 	for _, tc := range tests {

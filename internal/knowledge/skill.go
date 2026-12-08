@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"regexp"
@@ -97,6 +98,12 @@ func ParseSkill(dir string, files map[string][]byte, strict bool) (Skill, []Prob
 		return finish()
 	}
 	sk.Body = body
+	if line, msg := checkText(body); msg != "" {
+		if line > 0 {
+			line += bytes.Count(src[:len(src)-len(body)], []byte("\n"))
+		}
+		add(SkillFile, line, "%s", msg)
+	}
 	doc, err := frontmatter.Parse(head)
 	if err != nil {
 		// The head starts on line 2 of the file.
@@ -195,18 +202,20 @@ func checkSkillFiles(files map[string][]byte, add func(file string, line int, fo
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		segs := strings.Split(name, "/")
-		bad := name == "" || strings.HasPrefix(name, "/")
-		for _, s := range segs {
-			if s == "" || s == "." || s == ".." {
-				bad = true
-			}
+		if !safePath(name) {
+			// The name is not repeated, it may hold control characters.
+			add(SkillFile, 0, "a file in the skill has a name with characters other than letters, digits, . _ - and /")
+			continue
 		}
-		switch {
-		case bad:
-			add(name, 0, "the path is not valid")
-		case len(segs) > MaxSkillDepth:
+		if n := strings.Count(name, "/") + 1; n > MaxSkillDepth {
 			add(name, 0, "the file is nested deeper than %d levels", MaxSkillDepth)
+		}
+		// A binary file is stored under the size cap and never rendered. Every other file
+		// is text that a session may read.
+		if name != SkillFile && !isBinary(files[name]) {
+			if line, msg := checkText(files[name]); msg != "" {
+				add(name, line, "%s", msg)
+			}
 		}
 	}
 }

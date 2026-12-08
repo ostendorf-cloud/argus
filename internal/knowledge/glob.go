@@ -51,13 +51,22 @@ func CheckGlob(glob string) error {
 	return nil
 }
 
-func splitPath(p string) []string {
+// splitPath cuts a path into segments. One leading "./" and one trailing "/" are
+// tolerated. ok is false for a path with an empty, "." or ".." segment, or an absolute
+// path, so such a path never matches anything.
+func splitPath(p string) (segs []string, ok bool) {
 	p = strings.TrimPrefix(p, "./")
-	p = strings.Trim(p, "/")
+	p = strings.TrimSuffix(p, "/")
 	if p == "" {
-		return nil
+		return nil, true
 	}
-	return strings.Split(p, "/")
+	segs = strings.Split(p, "/")
+	for _, s := range segs {
+		if s == "" || s == "." || s == ".." {
+			return nil, false
+		}
+	}
+	return segs, true
 }
 
 // MatchGlob reports whether path matches glob. A glob that fails CheckGlob matches nothing.
@@ -65,7 +74,11 @@ func MatchGlob(glob, path string) bool {
 	if CheckGlob(glob) != nil {
 		return false
 	}
-	return matchSegments(collapse(strings.Split(glob, "/")), splitPath(path))
+	segs, ok := splitPath(path)
+	if !ok {
+		return false
+	}
+	return matchSegments(collapse(strings.Split(glob, "/")), segs)
 }
 
 // collapse merges runs of "**" into one, so a hostile pattern costs no more than a short one.
@@ -149,8 +162,8 @@ func Overlaps(glob, planned string) bool {
 	if CheckGlob(glob) != nil {
 		return false
 	}
-	pp := splitPath(planned)
-	if len(pp) == 0 {
+	pp, ok := splitPath(planned)
+	if !ok || len(pp) == 0 {
 		return false
 	}
 	var prefix []string

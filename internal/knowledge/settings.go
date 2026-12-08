@@ -11,7 +11,10 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
+
+	"github.com/ostendorf-cloud/argus/internal/frontmatter"
 )
 
 // Paths of the tool settings inside the configuration repository.
@@ -36,11 +39,36 @@ const (
 var HookEvents = []string{"PreToolUse", "PostToolUse", "Stop", "SessionStart"}
 
 var (
-	hookCommandPattern = regexp.MustCompile(`^\$\{ARGUS_HOOKS\}/([A-Za-z0-9._-]+)( [A-Za-z0-9 ._=/-]*)?$`)
-	hostLabelPattern   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
-	bashRulePattern    = regexp.MustCompile(`^Bash\((.+)\)$`)
-	fetchRulePattern   = regexp.MustCompile(`^WebFetch\(domain:(.+)\)$`)
+	hookFilePattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	hookArgPattern   = regexp.MustCompile(`^[A-Za-z0-9._=:-]{1,64}$`)
+	hostLabelPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+	bashRulePattern  = regexp.MustCompile(`^Bash\((.*)\)$`)
+	fetchRulePattern = regexp.MustCompile(`^WebFetch\(domain:(.+)\)$`)
 )
+
+// MaxHookArgs is the largest number of arguments of a hook command.
+const MaxHookArgs = 8
+
+// parseHookCommand splits "${ARGUS_HOOKS}/<file> [args]". The file is one path segment of
+// letters, digits, . _ and -, starts with a letter or digit and so is never "." or "..".
+// Each argument is 1 to 64 characters of letters, digits and . _ = : -, never holds "..",
+// and at most MaxHookArgs follow. Arguments are separated by single spaces.
+func parseHookCommand(cmd string) (file string, args []string, ok bool) {
+	rest, found := strings.CutPrefix(cmd, HooksVariable+"/")
+	if !found {
+		return "", nil, false
+	}
+	parts := strings.Split(rest, " ")
+	if !hookFilePattern.MatchString(parts[0]) || len(parts)-1 > MaxHookArgs {
+		return "", nil, false
+	}
+	for _, a := range parts[1:] {
+		if !hookArgPattern.MatchString(a) || strings.Contains(a, "..") {
+			return "", nil, false
+		}
+	}
+	return parts[0], parts[1:], true
+}
 
 // ToolSettings is tools/claude/settings.json as Argus accepts it. The file is decoded with
 // unknown keys refused, so only the fields below can ever reach a session. ParseToolSettings
@@ -96,6 +124,14 @@ func ParseToolSettings(src []byte) (ToolSettings, error) {
 	if len(src) > MaxSettingsFile {
 		return ToolSettings{}, fmt.Errorf("the file is larger than %d KiB", MaxSettingsFile>>10)
 	}
+	if !utf8.Valid(src) {
+		return ToolSettings{}, errors.New("the file is not valid UTF-8")
+	}
+	// Go matches field names without regard to case and keeps the last of two equal keys.
+	// The walk below insists on the exact spelling and on every key once.
+	if err := checkExactKeys(src); err != nil {
+		return ToolSettings{}, err
+	}
 	var s ToolSettings
 	dec := json.NewDecoder(bytes.NewReader(src))
 	dec.DisallowUnknownFields()
@@ -109,6 +145,106 @@ func ParseToolSettings(src []byte) (ToolSettings, error) {
 		return ToolSettings{}, err
 	}
 	return s, nil
+}
+
+// keyNode describes the keys that an object may hold. children lists the fixed keys, any
+// describes the value of every key of a map such as the hook events, elem describes the
+// items of a list.
+type keyNode struct {
+	children map[string]*keyNode
+	any      *keyNode
+	elem     *keyNode
+}
+
+var leaf = &keyNode{}
+
+var settingsKeys = &keyNode{children: map[string]*keyNode{
+	"permissions": {children: map[string]*keyNode{"allow": {elem: leaf}, "deny": {elem: leaf}}},
+	"sandbox": {children: map[string]*keyNode{
+		"network":    {children: map[string]*keyNode{"allowedDomains": {elem: leaf}, "deniedDomains": {elem: leaf}}},
+		"filesystem": {children: map[string]*keyNode{"allowWrite": {elem: leaf}, "denyWrite": {elem: leaf}, "denyRead": {elem: leaf}}},
+	}},
+	"hooks": {any: &keyNode{elem: &keyNode{children: map[string]*keyNode{
+		"matcher": leaf,
+		"hooks":   {elem: &keyNode{children: map[string]*keyNode{"type": leaf, "command": leaf}}},
+	}}}},
+}}
+
+// checkExactKeys walks the JSON tokens and refuses a key with another case than the schema
+// names and a key that appears twice in one object.
+func checkExactKeys(src []byte) error {
+	if !json.Valid(src) {
+		// The decoder below reports a syntax error with its position.
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(src))
+	if err := walkKeys(dec, settingsKeys, 0); err != nil {
+		if _, ok := err.(*json.SyntaxError); ok || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			// The decoder below reports syntax errors with a position.
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func walkKeys(dec *json.Decoder, n *keyNode, depth int) error {
+	if depth > 8 {
+		return errors.New("the JSON is nested too deeply")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch d {
+	case '{':
+		seen := map[string]bool{}
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := kt.(string)
+			if seen[key] {
+				return fmt.Errorf("the key %s appears twice", shortName(key))
+			}
+			seen[key] = true
+			child := n.children[key]
+			if child == nil {
+				child = n.any
+			}
+			if child == nil {
+				for k := range n.children {
+					if strings.EqualFold(k, key) {
+						return fmt.Errorf("the key %s must be written exactly as %s", shortName(key), k)
+					}
+				}
+				return fmt.Errorf("the key %s is not accepted in the tool settings", shortName(key))
+			}
+			if err := walkKeys(dec, child, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		return err
+	case '[':
+		elem := n.elem
+		if elem == nil {
+			elem = leaf
+		}
+		for dec.More() {
+			if err := walkKeys(dec, elem, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		return err
+	}
+	return nil
 }
 
 // jsonError turns a decoder error into a message without file content. The standard
@@ -158,27 +294,27 @@ func jsonKind(goType string) string {
 
 func (s *ToolSettings) normalise() error {
 	var err error
-	if s.Permissions.Allow, err = cleanList("permissions.allow", s.Permissions.Allow, checkAllowRule); err != nil {
+	if s.Permissions.Allow, err = cleanList("permissions.allow", s.Permissions.Allow, nil, checkAllowRule); err != nil {
 		return err
 	}
-	if s.Permissions.Deny, err = cleanList("permissions.deny", s.Permissions.Deny, checkAnyRule); err != nil {
+	if s.Permissions.Deny, err = cleanList("permissions.deny", s.Permissions.Deny, nil, checkAnyRule); err != nil {
 		return err
 	}
 	n := &s.Sandbox.Network
-	if n.AllowedDomains, err = cleanList("sandbox.network.allowedDomains", n.AllowedDomains, checkDomain); err != nil {
+	if n.AllowedDomains, err = cleanList("sandbox.network.allowedDomains", n.AllowedDomains, strings.ToLower, checkDomain); err != nil {
 		return err
 	}
-	if n.DeniedDomains, err = cleanList("sandbox.network.deniedDomains", n.DeniedDomains, checkDomain); err != nil {
+	if n.DeniedDomains, err = cleanList("sandbox.network.deniedDomains", n.DeniedDomains, strings.ToLower, checkDomain); err != nil {
 		return err
 	}
 	f := &s.Sandbox.Filesystem
-	if f.AllowWrite, err = cleanList("sandbox.filesystem.allowWrite", f.AllowWrite, checkFSPath); err != nil {
+	if f.AllowWrite, err = cleanList("sandbox.filesystem.allowWrite", f.AllowWrite, nil, checkFSPath); err != nil {
 		return err
 	}
-	if f.DenyWrite, err = cleanList("sandbox.filesystem.denyWrite", f.DenyWrite, checkFSPath); err != nil {
+	if f.DenyWrite, err = cleanList("sandbox.filesystem.denyWrite", f.DenyWrite, nil, checkFSPath); err != nil {
 		return err
 	}
-	if f.DenyRead, err = cleanList("sandbox.filesystem.denyRead", f.DenyRead, checkFSPath); err != nil {
+	if f.DenyRead, err = cleanList("sandbox.filesystem.denyRead", f.DenyRead, nil, checkFSPath); err != nil {
 		return err
 	}
 	return s.normaliseHooks()
@@ -213,8 +349,8 @@ func (s *ToolSettings) normaliseHooks() error {
 				if h.Type != "command" {
 					return fmt.Errorf("hooks.%s: the type of a hook must be command", ev)
 				}
-				if !hookCommandPattern.MatchString(h.Command) {
-					return fmt.Errorf("hooks.%s: a command must be %s/<file> with optional arguments of letters, digits and . _ = / - and space", ev, HooksVariable)
+				if _, _, ok := parseHookCommand(h.Command); !ok {
+					return fmt.Errorf("hooks.%s: a command must be %s/<file> with at most %d arguments of letters, digits and . _ = : -, separated by single spaces", ev, HooksVariable, MaxHookArgs)
 				}
 			}
 		}
@@ -239,8 +375,8 @@ func (s ToolSettings) HookFiles() []string {
 	for _, groups := range s.Hooks {
 		for _, g := range groups {
 			for _, h := range g.Hooks {
-				if m := hookCommandPattern.FindStringSubmatch(h.Command); m != nil {
-					set[m[1]] = true
+				if f, _, ok := parseHookCommand(h.Command); ok {
+					set[f] = true
 				}
 			}
 		}
@@ -306,13 +442,18 @@ func (s ToolSettings) MarshalCanonical() []byte {
 	return b
 }
 
-func cleanList(field string, in []string, check func(string) error) ([]string, error) {
+// cleanList trims every entry, applies norm when it is not nil, checks it and returns the
+// entries de-duplicated and sorted.
+func cleanList(field string, in []string, norm func(string) string, check func(string) error) ([]string, error) {
 	if len(in) > MaxListLen {
 		return nil, fmt.Errorf("%s: more than %d entries", field, MaxListLen)
 	}
 	set := map[string]bool{}
 	for _, e := range in {
 		e = strings.TrimSpace(e)
+		if norm != nil {
+			e = norm(e)
+		}
 		if err := check(e); err != nil {
 			return nil, fmt.Errorf("%s: %w", field, err)
 		}
@@ -338,7 +479,8 @@ func plainText(s string) bool {
 		return false
 	}
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
+		// U+FFFD is what the JSON decoder writes for a broken escape or byte.
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) || r == utf8.RuneError || frontmatter.HiddenRune(r) {
 			return false
 		}
 	}
@@ -356,53 +498,107 @@ func checkAllowRule(e string) error {
 	if err := checkAnyRule(e); err != nil {
 		return err
 	}
-	if strings.HasPrefix(e, "Bash(git push") {
-		return errors.New("a rule for git push is not allowed, Argus pushes the branch itself")
-	}
+	// The library cannot keep a command out of a Bash rule by its text: spellings such as
+	// "git  push", "git -C x push", "env git push" or "sh -c ..." all reach git. A push is
+	// prevented elsewhere. The session holds no credential, and the runner always adds its
+	// own deny rules, which win over any allow rule. What this check does is narrower:
+	// the body must be one plain line and must name something, and a rule that is only
+	// wildcards is refused as too broad. Every added allow entry is also a loosening item,
+	// so the owner confirms it apart.
 	switch {
 	case e == "WebSearch":
 		return nil
 	case bashRulePattern.MatchString(e):
+		body := bashRulePattern.FindStringSubmatch(e)[1]
+		if strings.Trim(body, " :*") == "" {
+			return errors.New("a Bash rule must name a command, a rule of only wildcards is too broad")
+		}
 		return nil
 	}
 	if m := fetchRulePattern.FindStringSubmatch(e); m != nil {
-		if strings.HasPrefix(m[1], "*") {
-			return errors.New("WebFetch takes a host name without wildcard")
-		}
 		return checkHost(m[1])
 	}
 	return errors.New("an allow rule must be Bash(<command>), WebFetch(domain:<host>) or WebSearch")
 }
 
-// checkHost checks a host name without wildcard.
+// sharedSuffixes are well-known domains below which anybody can register a name. A
+// wildcard directly below one of them would name every tenant. The standard library has no
+// public suffix list, so this is a guard and not a complete list. Every added domain is
+// confirmed by the owner anyway.
+var sharedSuffixes = map[string]bool{
+	"github.io": true, "githubusercontent.com": true, "amazonaws.com": true, "cloudfront.net": true,
+	"azurewebsites.net": true, "web.app": true, "pages.dev": true, "vercel.app": true,
+	"netlify.app": true, "herokuapp.com": true,
+}
+
+var (
+	countrySuffixPattern = regexp.MustCompile(`^(co|com|org|net|ac|gov)\.[a-z]{2}$`)
+	numericLabelPattern  = regexp.MustCompile(`^(0x[0-9a-f]*|[0-9]+)$`)
+)
+
+// checkHost checks an exact host name. It must be lower case, have at least two labels, end
+// in a name with a letter, and be no IP address in any spelling (dotted decimal, octal,
+// hex, integer, IPv6 or bracketed), no port, no path and no trailing dot. localhost and
+// the names ending in .localhost, .local and .internal are refused.
 func checkHost(h string) error {
 	if h == "" || len(h) > MaxHostLen {
 		return errors.New("the host name is empty or too long")
 	}
-	for _, label := range strings.Split(h, ".") {
+	labels := strings.Split(h, ".")
+	for _, label := range labels {
 		if len(label) > 63 || !hostLabelPattern.MatchString(label) {
-			return errors.New("a host name must be lower case letters, digits, - and dots")
+			return errors.New("a host name must be lower case letters, digits, - and dots, with no port, path, trailing dot or IP address")
 		}
+	}
+	if len(labels) < 2 {
+		return errors.New("a host name needs at least two labels")
+	}
+	last := labels[len(labels)-1]
+	if numericLabelPattern.MatchString(last) || strings.Trim(last, "0123456789-") == "" {
+		return errors.New("an IP address is not allowed, name the host")
+	}
+	switch last {
+	case "localhost", "local", "internal":
+		return errors.New("local and internal host names are not allowed")
 	}
 	return nil
 }
 
+// checkDomain checks an entry of the network lists, already lower case. A wildcard is
+// "*." plus a domain, needs at least three labels in total and must not sit directly
+// below a shared suffix.
 func checkDomain(e string) error {
 	if e == "*" {
 		return errors.New("a bare * is not allowed")
 	}
-	if rest, ok := strings.CutPrefix(e, "*."); ok {
-		if strings.Count(rest, ".") < 1 {
-			return errors.New("a wildcard needs a domain with at least two labels, for example *.example.com")
-		}
-		return checkHost(rest)
+	rest, ok := strings.CutPrefix(e, "*.")
+	if !ok {
+		return checkHost(e)
 	}
-	return checkHost(e)
+	if strings.Count(rest, ".") < 1 {
+		return errors.New("a wildcard needs a domain with at least two labels, for example *.example.com")
+	}
+	if err := checkHost(rest); err != nil {
+		return err
+	}
+	if sharedSuffixes[rest] || countrySuffixPattern.MatchString(rest) {
+		return errors.New("a wildcard below a shared or public suffix names too many sites")
+	}
+	return nil
 }
 
+// checkFSPath checks a file system entry of the sandbox. It is a syntax check. The list of
+// protected paths, such as ~/.ssh or /etc, belongs to the runner floor (F4), which checks
+// every entry again on the device. Until then the loosening list is the guard.
 func checkFSPath(e string) error {
 	if len(e) > MaxPathLen || !plainText(e) {
 		return fmt.Errorf("a path must be at most %d characters without control characters", MaxPathLen)
+	}
+	if e == "/" || e == "~" || e == "~/" {
+		return errors.New("the whole file system or the whole home directory is not allowed")
+	}
+	if strings.ContainsAny(e, "$*?`\\") {
+		return errors.New("a path must not hold $, *, ?, a backtick or a backslash")
 	}
 	if !strings.HasPrefix(e, "./") && !strings.HasPrefix(e, "~/") && !strings.HasPrefix(e, "/") {
 		return errors.New("a path must start with ./, ~/ or /")
@@ -419,7 +615,9 @@ func checkFSPath(e string) error {
 type LooseItem struct {
 	// Kind is one of the Loose* constants.
 	Kind string `json:"kind"`
-	// Value is the entry, or for a hook "<event> <matcher> <command>", or for a hook file its name.
+	// Value is the entry. For a hook it is "<event> <matcher> <command> sha256:<digest of
+	// the script>". For a hook file it is "<name> sha256:<digest>", and for a changed file
+	// "<name> sha256:<old> -> sha256:<new>". The digests make the token depend on the bytes.
 	Value string `json:"value"`
 }
 
@@ -472,7 +670,9 @@ func Loosening(active, next ToolSettings, activeHooks, nextHooks map[string]stri
 	removed(LooseWriteDenyRemoved, active.Sandbox.Filesystem.DenyWrite, next.Sandbox.Filesystem.DenyWrite)
 	removed(LooseReadDenyRemoved, active.Sandbox.Filesystem.DenyRead, next.Sandbox.Filesystem.DenyRead)
 
-	was, now := hookEntries(active), hookEntries(next)
+	// The items of hooks carry the SHA-256 of the script they run. Two different scripts
+	// under one name give two different lists and so two different tokens.
+	was, now := hookEntries(active, activeHooks), hookEntries(next, nextHooks)
 	added(LooseHookAdded, was, now)
 	removed(LooseHookRemoved, was, now)
 
@@ -488,11 +688,11 @@ func Loosening(active, next ToolSettings, activeHooks, nextHooks map[string]stri
 		b, inB := nextHooks[n]
 		switch {
 		case !inA:
-			out = append(out, LooseItem{LooseHookFileAdded, n})
+			out = append(out, LooseItem{LooseHookFileAdded, n + " sha256:" + digest(b)})
 		case !inB:
-			out = append(out, LooseItem{LooseHookFileRemoved, n})
+			out = append(out, LooseItem{LooseHookFileRemoved, n + " sha256:" + digest(a)})
 		case a != b:
-			out = append(out, LooseItem{LooseHookFileChanged, n})
+			out = append(out, LooseItem{LooseHookFileChanged, n + " sha256:" + digest(a) + " -> sha256:" + digest(b)})
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -505,16 +705,27 @@ func Loosening(active, next ToolSettings, activeHooks, nextHooks map[string]stri
 }
 
 // hookEntries flattens the hooks to one string per command.
-func hookEntries(s ToolSettings) []string {
+func hookEntries(s ToolSettings, files map[string]string) []string {
 	set := map[string]bool{}
 	for ev, groups := range s.Hooks {
 		for _, g := range groups {
 			for _, h := range g.Hooks {
-				set[ev+" "+g.Matcher+" "+h.Command] = true
+				sum := "missing"
+				if f, _, ok := parseHookCommand(h.Command); ok {
+					if body, found := files[f]; found {
+						sum = digest(body)
+					}
+				}
+				set[ev+" "+g.Matcher+" "+h.Command+" sha256:"+sum] = true
 			}
 		}
 	}
 	return sortedKeys(set)
+}
+
+func digest(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }
 
 // diff returns the entries of a that b lacks, de-duplicated and sorted.

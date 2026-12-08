@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"unicode/utf8"
 )
 
 // State is a checked configuration repository at one commit.
@@ -43,9 +42,10 @@ func Validate(tree Tree) (State, []Problem) {
 	}
 
 	if src, ok := tree.Files["AGENTS.md"]; ok {
-		switch {
-		case !utf8.Valid(src) || strings.ContainsRune(string(src), 0):
-			fail("AGENTS.md", "the file is not valid text")
+		switch line, msg := checkText(src); {
+		case msg != "":
+			ps = append(ps, Problem{Path: "AGENTS.md", Line: line, Message: msg})
+			st.Instructions = ""
 		default:
 			st.Instructions = string(src)
 			if n := strings.Count(st.Instructions, "\n") + 1; n > WarnInstructionLines {
@@ -58,6 +58,10 @@ func Validate(tree Tree) (State, []Problem) {
 
 	for p, b := range tree.Files {
 		if dir, name, ok := cutLast(p); ok && dir == HooksDir {
+			if !hookFilePattern.MatchString(name) {
+				fail("", "a hook file name must start with a letter or digit and hold only letters, digits, . _ - and at most 64 characters")
+				continue
+			}
 			st.Hooks[name] = b
 		}
 	}

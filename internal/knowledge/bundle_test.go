@@ -223,7 +223,7 @@ func TestBuildRejectsInvalidStates(t *testing.T) {
 		{name: "skill without SKILL.md", mod: func(t *Tree) { t.Files["skills/empty/notes.md"] = []byte("x") }, msg: "file is missing"},
 		{name: "bad settings", mod: func(t *Tree) { t.Files["tools/claude/settings.json"] = []byte(`{"env": {}}`) }, msg: "tools/claude/settings.json: the key env"},
 		{name: "hook without file", mod: func(t *Tree) { delete(t.Files, "tools/claude/hooks/report.sh") }, msg: "report.sh"},
-		{name: "AGENTS.md not text", mod: func(t *Tree) { t.Files["AGENTS.md"] = []byte("a\xffb") }, msg: "not valid text"},
+		{name: "AGENTS.md not text", mod: func(t *Tree) { t.Files["AGENTS.md"] = []byte("a\xffb") }, msg: "not valid UTF-8"},
 		{name: "too many skills", mod: func(t *Tree) {
 			for i := 0; i <= MaxSkillsPerState; i++ {
 				n := "s" + itoa(i)
