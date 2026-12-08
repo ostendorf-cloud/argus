@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -21,6 +22,15 @@ const (
 
 // MaxClockSkew is how far the time of a signed request may differ from the server clock.
 const MaxClockSkew = 5 * time.Minute
+
+// clockSkewMarker ends the error text of a request whose time is off. The runner finds the
+// text with IsClockSkew and adds a hint.
+const clockSkewMarker = "the server clock"
+
+// IsClockSkew reports whether an error text of the server says the signature time is off.
+func IsClockSkew(text string) bool {
+	return strings.HasPrefix(text, "signature time is ") && strings.HasSuffix(text, clockSkewMarker)
+}
 
 // signingString is what the device key signs: method, path, unix time and body hash.
 func signingString(method, path, unixTime string, body []byte) []byte {
@@ -51,7 +61,10 @@ func Verify(r *http.Request, key ed25519.PublicKey, body []byte, now time.Time) 
 		return errors.New("signature time is missing or malformed")
 	}
 	if d := now.Sub(time.Unix(sec, 0)); d > MaxClockSkew || d < -MaxClockSkew {
-		return fmt.Errorf("signature time is %s away from the server clock", d.Round(time.Second))
+		if d < 0 {
+			return fmt.Errorf("signature time is %s ahead of "+clockSkewMarker, (-d).Round(time.Second))
+		}
+		return fmt.Errorf("signature time is %s behind "+clockSkewMarker, d.Round(time.Second))
 	}
 	// Strict: one signature has exactly one text form, so a replay guard can key on the text.
 	sig, err := base64.StdEncoding.Strict().DecodeString(r.Header.Get(HeaderSignature))

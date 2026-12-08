@@ -151,7 +151,43 @@ const (
 	CardUnavailable CardReason = "unavailable"
 	// CardPlanGate asks the owner to approve, edit or send back a plan.
 	CardPlanGate CardReason = "plan_gate"
+	// CardSignature means a commit of the pull request fails a check that only the owner can
+	// fix, such as a signing key that is not registered at GitHub.
+	CardSignature CardReason = "commit_signature"
 )
+
+// Keys of the options the server puts on its own cards. The web app translates them. An
+// option of a session has no key.
+const (
+	OptionContinue = "continue"
+	OptionCancel   = "cancel"
+	OptionRecheck  = "recheck"
+)
+
+// CardOption is one answer an owner card offers.
+type CardOption struct {
+	// Key is set on the options of a card the server opens itself, empty on the options of a
+	// question of a session.
+	Key string
+	// Label is the text of the option. Choosing it answers the card with this text.
+	Label string
+}
+
+// FixedOptions returns the options of a card the server opens itself, or nil where the
+// answer set is open. Each option has an effect the code implements: continue answers the
+// card and the work item goes on, cancel stops the work item, recheck answers a signature
+// card so the pull request is checked again.
+func FixedOptions(reason CardReason) []CardOption {
+	cont := CardOption{Key: OptionContinue, Label: "Continue"}
+	cancel := CardOption{Key: OptionCancel, Label: "Cancel the work item"}
+	switch reason {
+	case CardBudget, CardAttempts, CardUnavailable, CardReworkCap:
+		return []CardOption{cont, cancel}
+	case CardSignature:
+		return []CardOption{{Key: OptionRecheck, Label: "I registered the key, check again"}, cancel}
+	}
+	return nil
+}
 
 // Started reports whether any step of the work item has run.
 func (w WorkItem) Started() bool { return w.StartedAt != nil }

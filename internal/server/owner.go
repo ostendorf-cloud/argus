@@ -147,8 +147,13 @@ func toRun(r store.RunInfo) api.Run {
 }
 
 func toCard(c store.CardInfo) api.Card {
+	options := make([]api.CardOption, 0, len(c.Options))
+	for _, o := range c.Options {
+		options = append(options, api.CardOption{Key: o.Key, Label: o.Label})
+	}
 	return api.Card{ID: c.ID, WorkItemID: c.WorkItemID, WorkItemTitle: c.WorkItemTitle,
-		RepositoryName: c.RepositoryName, Reason: c.Reason, Question: c.Question, Answer: c.Answer,
+		RepositoryName: c.RepositoryName, Reason: c.Reason, Question: c.Question, Options: options,
+		Recommend: c.Recommend, Answer: c.Answer,
 		OpenedAt: c.OpenedAt, AnsweredAt: c.AnsweredAt, WithdrawnAt: c.WithdrawnAt}
 }
 

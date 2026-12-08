@@ -1,0 +1,103 @@
+import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Card } from '../api/types'
+import { clearErrors } from '../state'
+import { stubFetch } from '../test/fetch'
+import InboxCard from './InboxCard.vue'
+
+function card(fields: Partial<Card> = {}): Card {
+  return {
+    id: 'c1',
+    work_item_id: 'wi-1',
+    work_item_title: 'Make it faster',
+    repository_name: 'acme/app',
+    reason: 'question',
+    question: 'Which database?',
+    options: [],
+    recommend: 0,
+    answer: null,
+    opened_at: '2026-12-08T08:00:00Z',
+    answered_at: null,
+    withdrawn_at: null,
+    ...fields,
+  }
+}
+
+let wrapper: VueWrapper | null = null
+
+function mountCard(c: Card): VueWrapper {
+  wrapper = mount(InboxCard, {
+    props: { card: c },
+    attachTo: document.body,
+    global: { components: { RouterLink: RouterLinkStub } },
+  })
+  return wrapper
+}
+
+beforeEach(() => clearErrors())
+
+afterEach(() => {
+  wrapper?.unmount()
+  wrapper = null
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+describe('InboxCard choices', () => {
+  const options = [{ label: 'PostgreSQL' }, { label: 'SQLite' }]
+
+  it('shows one button per option and names the recommended one in text', () => {
+    const w = mountCard(card({ options, recommend: 2 }))
+    const buttons = w.findAll('[data-test="option"]')
+    expect(buttons.map((b) => b.text())).toEqual(['PostgreSQL', 'SQLite Recommended'])
+    expect(w.findAll('[data-test="recommended"]')).toHaveLength(1)
+    expect(buttons[1]?.text()).toContain('Recommended')
+  })
+
+  it('answers with the label of the chosen option', async () => {
+    const { requests } = stubFetch(() => ({ body: card({ answer: 'SQLite', answered_at: '2026-12-08T09:00:00Z' }) }))
+    const w = mountCard(card({ options }))
+    await w.findAll('[data-test="option"]')[1]?.trigger('click')
+    await flushPromises()
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.url).toBe('/api/v1/cards/c1/answer')
+    expect(requests[0]?.body).toEqual({ answer: 'SQLite' })
+    expect(w.emitted('answered')).toHaveLength(1)
+  })
+
+  it('hides the free text field until Other answer is chosen', async () => {
+    const w = mountCard(card({ options }))
+    expect(w.find('textarea').isVisible()).toBe(false)
+    await w.find('[data-test="other"]').trigger('click')
+    await flushPromises()
+    expect(w.find('textarea').isVisible()).toBe(true)
+    expect(document.activeElement).toBe(w.find('textarea').element)
+  })
+
+  it('translates the options of the server by their key and cancels the work item', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const { requests } = stubFetch(() => ({ body: { id: 'wi-1' } }))
+    const w = mountCard(
+      card({
+        reason: 'budget',
+        options: [
+          { key: 'continue', label: 'Continue' },
+          { key: 'cancel', label: 'Cancel the work item' },
+        ],
+      }),
+    )
+    const buttons = w.findAll('[data-test="option"]')
+    expect(buttons.map((b) => b.text())).toEqual(['Continue', 'Cancel the work item'])
+    await buttons[1]?.trigger('click')
+    await flushPromises()
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual(['POST /api/v1/work-items/wi-1/cancel'])
+    const emitted = w.emitted('answered')?.[0]?.[0] as Card
+    expect(emitted.withdrawn_at).not.toBeNull()
+  })
+
+  it('keeps the plain form for a card without options', () => {
+    const w = mountCard(card())
+    expect(w.findAll('[data-test="option"]')).toHaveLength(0)
+    expect(w.find('textarea').isVisible()).toBe(true)
+  })
+})
