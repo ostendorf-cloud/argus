@@ -87,7 +87,9 @@ export async function saveOwnerLocale(code: string): Promise<boolean> {
   savingOwnerLocale.value = true
   try {
     const saved = await api.putOwnerLocale(code)
-    if (settings.value) settings.value = { ...settings.value, owner_locale: saved.owner_locale }
+    if (settings.value) {
+      settings.value = { ...settings.value, owner_locale: saved.owner_locale, owner_locale_set: true }
+    }
     return true
   } catch (cause) {
     reportError(cause)
@@ -97,8 +99,22 @@ export async function saveOwnerLocale(code: string): Promise<boolean> {
   }
 }
 
+let ownerLocaleTried = false
+
+/**
+ * Sets the language of the texts written to the owner from the active locale, once, when the
+ * owner never chose one. The server says so with owner_locale_set false. A stored value is
+ * never overwritten here. A failed try is not repeated until the next login.
+ */
+export async function ensureOwnerLocale(code: string): Promise<void> {
+  if (ownerLocaleTried || me.value === null || settings.value?.owner_locale_set !== false) return
+  ownerLocaleTried = true
+  await saveOwnerLocale(code)
+}
+
 /** Forgets everything that belongs to the session. */
 export function resetSession(): void {
+  ownerLocaleTried = false
   me.value = null
   settings.value = null
   openCardCount.value = null

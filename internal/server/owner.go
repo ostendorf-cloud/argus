@@ -203,12 +203,21 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	locale, err := s.ownerLocale(r.Context())
+	s.writeSettings(w, r, p.Global)
+}
+
+// writeSettings answers with the settings. The identity is configuration of the server.
+func (s *Server) writeSettings(w http.ResponseWriter, r *http.Request, pause bool) {
+	tag, err := s.store.OwnerLocale(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, api.Settings{GlobalPause: p.Global, GitIdentity: s.cfg.GitIdentity, OwnerLocale: locale})
+	out := api.Settings{GlobalPause: pause, GitIdentity: s.cfg.GitIdentity, OwnerLocale: tag, OwnerLocaleSet: tag != ""}
+	if tag == "" {
+		out.OwnerLocale = s.cfg.DefaultLocale
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -220,14 +229,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	locale, err := s.ownerLocale(r.Context())
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
 	// The identity is configuration of the server and the language has its own route.
 	// What the request says about them is ignored.
-	writeJSON(w, http.StatusOK, api.Settings{GlobalPause: req.GlobalPause, GitIdentity: s.cfg.GitIdentity, OwnerLocale: locale})
+	s.writeSettings(w, r, req.GlobalPause)
 }
 
 // ownerLocale is the language of the texts sessions write to the owner: the stored choice,
@@ -570,7 +574,7 @@ func (s *Server) getWorkItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := api.WorkItemDetail{
-		WorkItem: toWorkItem(item), Body: item.Body, PlannedPaths: cleanPaths(item.PlannedPaths),
+		WorkItem: toWorkItem(item), Body: item.Body, Summary: item.Summary, PlannedPaths: cleanPaths(item.PlannedPaths),
 		GeneratedPaths: cleanPaths(item.GeneratedPaths), Feedback: item.Feedback, Limits: toLimits(item.Limits),
 		Runs: mapSlice(runs, toRun), Cards: mapSlice(cards, toCard),
 		Audit: mapSlice(audit, func(a store.AuditEntry) api.AuditEntry {

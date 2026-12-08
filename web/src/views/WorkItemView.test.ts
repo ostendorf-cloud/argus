@@ -358,6 +358,24 @@ describe('WorkItemView timeline texts of the server', () => {
   })
 })
 
+describe('WorkItemView summary of a slice', () => {
+  it('shows the summary on the overview, above the text that goes to GitHub', async () => {
+    server(item({ summary: 'Eine Ansicht bekommt einen roten Modus.' }))
+    const view = mountView()
+    await flushPromises()
+    expect(view.get('[data-test="item-summary"]').text()).toBe('Eine Ansicht bekommt einen roten Modus.')
+    expect(view.text()).toContain('Goes to GitHub, in English')
+  })
+
+  it('shows nothing extra for an item without a summary', async () => {
+    server(item({}))
+    const view = mountView()
+    await flushPromises()
+    expect(view.find('[data-test="item-summary"]').exists()).toBe(false)
+    expect(view.text()).not.toContain('Goes to GitHub')
+  })
+})
+
 describe('WorkItemView tabs', () => {
   it('offers only the tabs that have content', async () => {
     server(item({ phase: 'ready', next_step: 'implement', plan: null, runs: [] }))

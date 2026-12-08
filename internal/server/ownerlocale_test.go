@@ -15,8 +15,8 @@ func TestOwnerLocaleDefaultsToTheConfiguredLocaleAndIsChosenByTheOwner(t *testin
 	e := newEnv(t)
 	var got api.Settings
 	e.must(http.StatusOK, http.MethodGet, "/api/v1/settings", nil, &got)
-	if got.OwnerLocale != "en-US" {
-		t.Fatalf("default owner locale = %q, want the default locale of the configuration", got.OwnerLocale)
+	if got.OwnerLocale != "en-US" || got.OwnerLocaleSet {
+		t.Fatalf("default owner locale = %q, set = %v, want the default locale of the configuration and unset", got.OwnerLocale, got.OwnerLocaleSet)
 	}
 
 	var set api.OwnerLocale
@@ -25,8 +25,8 @@ func TestOwnerLocaleDefaultsToTheConfiguredLocaleAndIsChosenByTheOwner(t *testin
 		t.Fatalf("answer = %+v", set)
 	}
 	e.must(http.StatusOK, http.MethodGet, "/api/v1/settings", nil, &got)
-	if got.OwnerLocale != "de-DE" {
-		t.Fatalf("stored owner locale = %q", got.OwnerLocale)
+	if got.OwnerLocale != "de-DE" || !got.OwnerLocaleSet {
+		t.Fatalf("stored owner locale = %q, set = %v", got.OwnerLocale, got.OwnerLocaleSet)
 	}
 
 	// The pause switch does not touch the language, and the language does not touch the pause.

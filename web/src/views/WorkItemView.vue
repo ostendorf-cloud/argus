@@ -448,6 +448,11 @@ async function retryCleanup(): Promise<void> {
 
       <section class="card stack" aria-labelledby="plan-heading">
         <h2 id="plan-heading">{{ bodyHeading }}</h2>
+        <!-- The summary of the slice is for the owner. The text below goes to GitHub. -->
+        <template v-if="item.summary">
+          <p class="prewrap" data-test="item-summary">{{ item.summary }}</p>
+          <p class="muted small">{{ t('plan.githubNote') }}</p>
+        </template>
         <MarkdownText v-if="item.body.trim() !== ''" :source="item.body" />
         <p v-else class="muted">{{ t('workItem.noIdeaText') }}</p>
         <details v-if="(item.planned_paths?.length ?? 0) + (item.generated_paths?.length ?? 0) > 0">

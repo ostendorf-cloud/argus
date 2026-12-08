@@ -159,6 +159,36 @@ describe('PlanGate', () => {
     expect(gate.find('[data-test="plan-concept"]').exists()).toBe(false)
   })
 
+  it('shows the summary of a slice first and marks the rest as going to GitHub', async () => {
+    server()
+    const gate = mountGate(
+      item(planInfo({ slices: [slice('a', { summary: 'Eine Ansicht bekommt einen roten Modus.' }), slice('b')] })),
+    )
+    await flushPromises()
+    const articles = gate.findAll('article.slice')
+    expect(articles[0]?.find('[data-test="slice-summary"]').text()).toBe('Eine Ansicht bekommt einen roten Modus.')
+    expect(articles[0]?.find('[data-test="slice-github-note"]').text()).toContain('Goes to GitHub, in English')
+    // The summary comes before the description in the page.
+    const html = articles[0]?.html() ?? ''
+    expect(html.indexOf('slice-summary')).toBeLessThan(html.indexOf('Build a.'))
+    // An old plan without a summary renders as before.
+    expect(articles[1]?.find('[data-test="slice-summary"]').exists()).toBe(false)
+    expect(articles[1]?.find('[data-test="slice-github-note"]').exists()).toBe(false)
+  })
+
+  it('edits the summary, and leaves an empty one out of the plan', async () => {
+    const { requests } = server()
+    const gate = mountGate(item(planInfo({ slices: [slice('a', { summary: 'Alt.' }), slice('b')] })))
+    await flushPromises()
+    await gate.find('[data-test="plan-edit"]').trigger('click')
+    await gate.find('#plan-summary-0').setValue('  Neu.  ')
+    await gate.find('[data-test="plan-approve"]').trigger('click')
+    await flushPromises()
+    const body = posts(requests)[0]?.body as { plan: { slices: Slice[] } }
+    expect(body.plan.slices[0]?.summary).toBe('Neu.')
+    expect('summary' in (body.plan.slices[1] ?? {})).toBe(false)
+  })
+
   it('says when one slice is implemented by the work item itself', async () => {
     server()
     const gate = mountGate(item(planInfo({ slices: [slice('only')] })))

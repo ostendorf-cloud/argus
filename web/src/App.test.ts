@@ -36,6 +36,7 @@ let router: Router
 let requests: Recorded[] = []
 let globalPause = false
 let ownerLocale = 'en-US'
+let ownerLocaleSet = true
 let identity = { name: 'Ada Lovelace', email: 'ada@example.org' }
 let concepts: Record<string, Concept> = {}
 
@@ -43,6 +44,7 @@ let concepts: Record<string, Concept> = {}
 function server(): void {
   globalPause = false
   ownerLocale = 'en-US'
+  ownerLocaleSet = true
   identity = { name: 'Ada Lovelace', email: 'ada@example.org' }
   concepts = {
     r1: { text: conceptText, updated_at: '2026-12-05T10:00:00Z' },
@@ -64,9 +66,10 @@ function server(): void {
       case 'GET /api/v1/cards':
         return { body: [card('c1'), card('c2')] }
       case 'GET /api/v1/settings':
-        return { body: { global_pause: globalPause, git_identity: identity, owner_locale: ownerLocale } }
+        return { body: { global_pause: globalPause, git_identity: identity, owner_locale: ownerLocale, owner_locale_set: ownerLocaleSet } }
       case 'PUT /api/v1/settings/owner-locale':
         ownerLocale = (request.body as { owner_locale: string }).owner_locale
+        ownerLocaleSet = true
         return { body: { owner_locale: ownerLocale } }
       case 'GET /api/v1/settings/steps':
         return {
@@ -342,6 +345,25 @@ describe('language in the path', () => {
     const app = await start('/en-US/settings')
     await app.find('[data-test="settings-language"] [data-locale-option="en-US"]').trigger('click')
     await flushPromises()
+    expect(ownerLocale).toBe('en-US')
+  })
+
+  it('sets the language of the texts once from the active locale when the owner never chose one', async () => {
+    ownerLocaleSet = false
+    await start('/de-DE/inbox')
+    const puts = requests.filter((r) => r.method === 'PUT' && r.url === '/api/v1/settings/owner-locale')
+    expect(puts.map((r) => r.body)).toEqual([{ owner_locale: 'de-DE' }])
+    expect(ownerLocale).toBe('de-DE')
+    // Later passes of the polling do not ask again.
+    await go('/de-DE/work')
+    expect(requests.filter((r) => r.method === 'PUT' && r.url.endsWith('owner-locale'))).toHaveLength(1)
+  })
+
+  it('never overwrites a stored language on load', async () => {
+    ownerLocale = 'en-US'
+    ownerLocaleSet = true
+    await start('/de-DE/inbox')
+    expect(requests.some((r) => r.method === 'PUT' && r.url.endsWith('owner-locale'))).toBe(false)
     expect(ownerLocale).toBe('en-US')
   })
 

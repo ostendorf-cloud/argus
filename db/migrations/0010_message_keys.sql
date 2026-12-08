@@ -5,6 +5,10 @@
 ALTER TABLE audit_log ADD COLUMN msg jsonb;
 ALTER TABLE card ADD COLUMN msg jsonb;
 
+-- The summary of a slice, written for the owner in the language of the owner. A slice keeps
+-- it on its work item. It never goes to GitHub.
+ALTER TABLE work_item ADD COLUMN summary text NOT NULL DEFAULT '';
+
 -- The language of the texts that sessions write to the owner, such as the summary of a plan
 -- or a question. Empty means the default locale of the server configuration.
 ALTER TABLE settings

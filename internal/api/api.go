@@ -125,6 +125,9 @@ type Settings struct {
 	// default locale of the server when the owner chose none. A PUT without it keeps the
 	// stored value.
 	OwnerLocale string `json:"owner_locale"`
+	// OwnerLocaleSet is false while the owner never chose a language. OwnerLocale then holds
+	// the default. The web app sets it once from its active locale after login.
+	OwnerLocaleSet bool `json:"owner_locale_set"`
 }
 
 // OwnerLocale is the body of PUT /settings/owner-locale and its answer.
@@ -286,7 +289,9 @@ type NewWorkItem struct {
 // WorkItemDetail is one work item with its history.
 type WorkItemDetail struct {
 	WorkItem
-	Body           string       `json:"body"`
+	Body string `json:"body"`
+	// Summary is the summary of the slice for the owner, empty for an item without one.
+	Summary        string       `json:"summary,omitempty"`
 	PlannedPaths   []string     `json:"planned_paths"`
 	GeneratedPaths []string     `json:"generated_paths"`
 	Feedback       string       `json:"feedback"`

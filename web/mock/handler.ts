@@ -98,6 +98,7 @@ const settings = {
   global_pause: false,
   git_identity: { name: 'Mock Owner', email: 'owner@example.org' },
   owner_locale: 'en-US',
+  owner_locale_set: false,
 }
 // The step settings, in pipeline order. A PUT validates like the server and stores all or none.
 const stepSettings = [
@@ -718,6 +719,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
         const tag = String(body.owner_locale ?? '')
         if (!/^[a-z]{2,3}-[A-Z]{2}$/.test(tag)) return fail(400, 'owner_locale: not a language and a region like "en-US"')
         settings.owner_locale = tag
+        settings.owner_locale_set = true
         return ok({ owner_locale: tag })
       }
       if (id !== 'steps') return fail(404, 'not found')

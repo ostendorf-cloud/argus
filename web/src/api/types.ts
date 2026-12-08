@@ -35,6 +35,8 @@ export interface Settings {
   global_pause: boolean
   /** The language of the texts sessions write to the owner, a tag like "de-DE". */
   owner_locale?: string
+  /** False while the owner never chose a language. owner_locale then holds the server default. */
+  owner_locale_set?: boolean
   /** Read only: it comes from the configuration of the server, and a PUT ignores it. */
   git_identity: GitIdentity
 }
@@ -214,6 +216,8 @@ export interface Slice {
   /** The slug of the branch name. The branch is `type/branch`. */
   branch: string
   title: string
+  /** One or two sentences for the owner, in the language of the owner. Never sent to GitHub. */
+  summary?: string
   description: string
   acceptance: string[]
   depends_on: string[]
@@ -365,6 +369,8 @@ export interface AuditEntry {
 // Go encodes a nil slice as null, so the list fields may be null.
 export interface WorkItemDetail extends WorkItem {
   body: string
+  /** The summary of the slice for the owner. Absent for an item without one. */
+  summary?: string
   planned_paths: string[] | null
   generated_paths: string[] | null
   feedback: string

@@ -310,8 +310,8 @@ func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkIte
 		}
 		ids[sl.Key] = child.ID
 		if _, err := tx.Exec(ctx, `UPDATE work_item SET body = $2, generated_paths = $3, slice_key = $4,
-				paused_by_parent = $5, commit_type = $6, branch_slug = $7 WHERE id = $1`,
-			child.ID, a.Bodies[i], nonNil(sl.GeneratedPaths), sl.Key, parent.Paused, sl.Type, sl.Branch); err != nil {
+				paused_by_parent = $5, commit_type = $6, branch_slug = $7, summary = $8 WHERE id = $1`,
+			child.ID, a.Bodies[i], nonNil(sl.GeneratedPaths), sl.Key, parent.Paused, sl.Type, sl.Branch, sl.Summary); err != nil {
 			return err
 		}
 		if err := appendAudit(ctx, tx, s.workspaceID, child.ID, "sliced", "",

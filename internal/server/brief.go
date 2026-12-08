@@ -211,7 +211,7 @@ func buildPlanBrief(in briefInput) string {
 - Give each slice a Conventional Commits `+"`type`"+` (`+commitrules.TypeList()+`) and a `+"`branch`"+` slug.
   The branch becomes `+"`<type>/<branch>`"+`: 3 to 50 characters of a-z, 0-9 and "-", no leading or trailing "-", unique among the slices.
 - The `+"`title`"+` is the subject of the commit without the type: one line, imperative, no final period.
-- The owner reads `+"`plan`"+`, the summary and each question in `+"`"+ownerLocale(in)+"`"+`.
+- The owner reads `+"`plan`"+`, the summary, each slice `+"`summary`"+` (1 or 2 sentences) and each question in `+"`"+ownerLocale(in)+"`"+`.
 - Write `+"`title`, `description`, `acceptance` and `branch`"+` in English. They become the commits and the pull request.
 - The `+"`description`"+` becomes the pull request description. Say what changes and why, in at most 8 lines and 600 characters.
   The server cuts the rest. Leave out a tour of the repository, a file list, the idea restated and notes on the process or the tool.
@@ -230,7 +230,7 @@ func buildPlanBrief(in briefInput) string {
 
     {"plan": "<what changes and why, Markdown>",
      "slices": [{"key": "short-name", "type": "feat", "branch": "short-branch-slug",
-                 "title": "<one line>", "description": "<what to build>",
+                 "title": "<one line>", "summary": "<for the owner>", "description": "<what to build>",
                  "acceptance": ["<one testable criterion>"], "depends_on": [],
                  "estimated_lines": 300, "planned_paths": ["internal/x"], "generated_paths": []}]}
 

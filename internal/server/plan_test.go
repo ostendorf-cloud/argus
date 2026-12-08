@@ -112,6 +112,27 @@ func TestIdeaGoesThroughThePlanStepToTheGate(t *testing.T) {
 	e.noJob(dev)
 }
 
+func TestSliceSummaryReachesTheChildAndNeverGitHub(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	a, b := testSlice("a"), testSlice("b", "a")
+	a.Summary = "Eine Ansicht bekommt einen roten Modus."
+	item, gate := e.toGate(dev, testPlan(a, b))
+	if gate.Plan.Slices[0].Summary != a.Summary || gate.Plan.Slices[1].Summary != "" {
+		t.Fatalf("slices at the gate = %+v", gate.Plan.Slices)
+	}
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items/"+item.ID+"/plan/approve", api.PlanApproval{Round: 1}, nil)
+	parent := e.state(item.ID, "waiting_children", "plan")
+	first, second := e.detail(parent.Children[0].ID), e.detail(parent.Children[1].ID)
+	if first.Summary != a.Summary || second.Summary != "" {
+		t.Fatalf("summaries of the children = %q, %q", first.Summary, second.Summary)
+	}
+	// The summary is not part of the body, which feeds the pull request.
+	if strings.Contains(first.Body, "roten Modus") || strings.Contains(prBody(first.Body, first.Title), "roten Modus") {
+		t.Errorf("the summary reached the body: %q", first.Body)
+	}
+}
+
 func TestApproveWithSeveralSlicesRunsThemInOrder(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("mac")

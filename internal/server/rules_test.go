@@ -213,6 +213,22 @@ func TestNothingTheServerWritesNamesTheTool(t *testing.T) {
 			t.Errorf("generated text names the tool: %q", text)
 		}
 	}
+	// Text for the owner, such as the summary of a slice, reaches no text for GitHub.
+	const ownerText = "Nur fuer den Besitzer."
+	slice := api.Slice{Key: "a", Type: "feat", Title: "Add the named sum", Summary: ownerText,
+		Description: "Make Add return a named sum.", Acceptance: []string{"It works."}}
+	other := slice
+	other.Key, other.Summary = "b", ownerText
+	plan := api.Plan{Text: ownerText, Slices: []api.Slice{slice, other}}
+	for i := range plan.Slices {
+		body := renderSliceBody(plan, i, "Parent", "The request.")
+		title, message := squashCommit("", "feat", slice.Title, body, 9, testIdentity)
+		for _, text := range []string{body, prBody(body, slice.Title), prTitle("feat", slice.Title), title, message} {
+			if strings.Contains(text, ownerText) {
+				t.Errorf("text for the owner reached a text for GitHub: %q", text)
+			}
+		}
+	}
 	// The generators never add the id of a work item.
 	const id = "0d3f6c2a-9a2b-4c1e-8f40-5b7c1a2e9d10"
 	_, message := squashCommit("", "feat", "Add the named sum", "Make Add return a named sum.", 42, testIdentity)
