@@ -131,6 +131,10 @@ export interface WorkItem {
   children_total: number
   children_done: number
   usage: Usage
+  /** True while Argus still closes the pull request and deletes the branch of a cancelled item. */
+  cleanup_pending: boolean
+  /** True while the item waits for that cleanup, then to be deleted. */
+  delete_requested: boolean
 }
 
 export interface NewWorkItem {

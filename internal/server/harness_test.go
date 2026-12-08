@@ -103,6 +103,12 @@ type fakeGitHub struct {
 	titles map[int]string
 	squash [2]string
 
+	// closeErr and branchErr fail ClosePR and DeleteBranch. comments holds what each pull
+	// request was commented with, deleted the branches that were deleted, in order.
+	closeErr, branchErr error
+	comments            map[int][]string
+	deleted             []string
+
 	// reachable is what ListRepositories answers, listErr makes it fail, listCalls counts the calls.
 	reachable github.RepoList
 	listErr   error
@@ -140,7 +146,39 @@ func (f *fakeGitHub) Commits(_ context.Context, _ string, number int) ([]github.
 
 func newFakeGitHub() *fakeGitHub {
 	return &fakeGitHub{prs: map[int]*github.PR{}, heads: map[string]string{}, ci: map[string]github.CIResult{}, diff: greenDiff,
-		titles: map[int]string{}}
+		titles: map[int]string{}, comments: map[int][]string{}}
+}
+
+func (f *fakeGitHub) ClosePR(_ context.Context, _ string, number int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closeErr != nil {
+		return f.closeErr
+	}
+	pr, ok := f.prs[number]
+	if !ok {
+		return github.ErrNotFound
+	}
+	pr.State = "closed"
+	return nil
+}
+
+func (f *fakeGitHub) CommentPR(_ context.Context, _ string, number int, body string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.comments[number] = append(f.comments[number], body)
+	return nil
+}
+
+func (f *fakeGitHub) DeleteBranch(_ context.Context, _, branch string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.branchErr != nil {
+		return f.branchErr
+	}
+	f.deleted = append(f.deleted, branch)
+	delete(f.heads, branch)
+	return nil
 }
 
 // pushed records what the runner pushed after a session.

@@ -210,6 +210,11 @@ type WorkItem struct {
 	ChildrenDone  int `json:"children_done"`
 	// Usage is the sum over all runs of the item.
 	Usage Usage `json:"usage"`
+	// CleanupPending is true while Argus still stops runs, closes the pull request and
+	// deletes the branch of a cancelled item.
+	CleanupPending bool `json:"cleanup_pending"`
+	// DeleteRequested is true while the item waits for that cleanup, then to be deleted.
+	DeleteRequested bool `json:"delete_requested"`
 }
 
 // NewWorkItem is the body of POST /work-items. Body is the idea, or with ReadySlice the

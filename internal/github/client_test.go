@@ -557,6 +557,77 @@ func TestCreateDraftPR(t *testing.T) {
 	}
 }
 
+func TestClosePRAndComment(t *testing.T) {
+	var closed, commented bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("PATCH /repos/octo/widget/pulls/7", func(w http.ResponseWriter, r *http.Request) {
+		body := readJSON(t, r)
+		if body["state"] != "closed" || len(body) != 1 {
+			t.Errorf("close body = %v", body)
+		}
+		closed = true
+		writeJSON(t, w, 200, map[string]any{"number": 7, "state": "closed"})
+	})
+	mux.HandleFunc("POST /repos/octo/widget/issues/7/comments", func(w http.ResponseWriter, r *http.Request) {
+		if body := readJSON(t, r); body["body"] != "Cancelled in Argus." || len(body) != 1 {
+			t.Errorf("comment body = %v", body)
+		}
+		commented = true
+		writeJSON(t, w, 201, map[string]any{"id": 1})
+	})
+	mux.HandleFunc("PATCH /repos/octo/widget/pulls/8", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, 404, map[string]any{"message": "Not Found"})
+	})
+	c := tokenClient(t, mux)
+	if err := c.ClosePR(context.Background(), testRepo, 7); err != nil || !closed {
+		t.Errorf("ClosePR = %v, closed %v", err, closed)
+	}
+	if err := c.CommentPR(context.Background(), testRepo, 7, "Cancelled in Argus."); err != nil || !commented {
+		t.Errorf("CommentPR = %v, commented %v", err, commented)
+	}
+	if err := c.ClosePR(context.Background(), testRepo, 8); !errors.Is(err, ErrNotFound) {
+		t.Errorf("ClosePR of a missing pull request = %v, want not found", err)
+	}
+}
+
+func TestDeleteBranch(t *testing.T) {
+	var deleted []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("DELETE /repos/octo/widget/git/refs/", func(w http.ResponseWriter, r *http.Request) {
+		ref := strings.TrimPrefix(r.URL.EscapedPath(), "/repos/octo/widget/git/refs/")
+		deleted = append(deleted, ref)
+		switch ref {
+		case "heads/argus/gone":
+			writeJSON(t, w, 422, map[string]any{"message": "Reference does not exist"})
+		case "heads/argus/missing":
+			writeJSON(t, w, 404, map[string]any{"message": "Not Found"})
+		case "heads/main":
+			writeJSON(t, w, 422, map[string]any{"message": "Cannot delete the default branch"})
+		default:
+			w.WriteHeader(204)
+		}
+	})
+	c := tokenClient(t, mux)
+	ctx := context.Background()
+	for _, branch := range []string{"argus/wi-1", "argus/gone", "argus/missing"} {
+		if err := c.DeleteBranch(ctx, testRepo, branch); err != nil {
+			t.Errorf("DeleteBranch(%q) = %v", branch, err)
+		}
+	}
+	if err := c.DeleteBranch(ctx, testRepo, "main"); err == nil || !strings.Contains(err.Error(), "default branch") {
+		t.Errorf("DeleteBranch(main) = %v, want GitHub's refusal", err)
+	}
+	for _, bad := range []string{"", "/x", "x/", "a/../b"} {
+		if err := c.DeleteBranch(ctx, testRepo, bad); err == nil {
+			t.Errorf("DeleteBranch(%q) succeeded", bad)
+		}
+	}
+	want := "heads/argus/wi-1 heads/argus/gone heads/argus/missing heads/main"
+	if got := strings.Join(deleted, " "); got != want {
+		t.Errorf("deleted refs = %q, want %q", got, want)
+	}
+}
+
 func TestDiff(t *testing.T) {
 	const diff = "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-a\n+b\n"
 	mux := http.NewServeMux()

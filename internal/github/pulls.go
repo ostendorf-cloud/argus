@@ -259,3 +259,56 @@ func (c *Client) Merge(ctx context.Context, repo string, number int, sha, title,
 	}
 	return nil
 }
+
+// ClosePR closes the pull request without merging it. A pull request that is closed
+// already is no error.
+func (c *Client) ClosePR(ctx context.Context, repo string, number int) error {
+	r, err := parseRepo(repo)
+	if err != nil {
+		return err
+	}
+	in := map[string]string{"state": "closed"}
+	if err := c.call(ctx, r, http.MethodPatch, r.path(fmt.Sprintf("/pulls/%d", number)), in, nil); err != nil {
+		return fmt.Errorf("close pull request %s#%d: %w", repo, number, err)
+	}
+	return nil
+}
+
+// CommentPR adds a comment to the pull request. Pull requests share the comments of issues.
+func (c *Client) CommentPR(ctx context.Context, repo string, number int, body string) error {
+	r, err := parseRepo(repo)
+	if err != nil {
+		return err
+	}
+	in := map[string]string{"body": body}
+	if err := c.call(ctx, r, http.MethodPost, r.path(fmt.Sprintf("/issues/%d/comments", number)), in, nil); err != nil {
+		return fmt.Errorf("comment on %s#%d: %w", repo, number, err)
+	}
+	return nil
+}
+
+// DeleteBranch deletes a branch of the repository. GitHub answers 422 for a branch that
+// does not exist and for the default branch, so the message tells them apart. A branch that
+// is gone already is no error.
+func (c *Client) DeleteBranch(ctx context.Context, repo, branch string) error {
+	r, err := parseRepo(repo)
+	if err != nil {
+		return err
+	}
+	if branch == "" || strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") || strings.Contains(branch, "..") {
+		return fmt.Errorf("delete branch of %s: %q is not a branch name", repo, branch)
+	}
+	// Each segment is escaped, the slashes of the ref stay.
+	parts := strings.Split(branch, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	err = c.call(ctx, r, http.MethodDelete, r.path("/git/refs/heads/"+strings.Join(parts, "/")), nil, nil)
+	switch {
+	case err == nil, errors.Is(err, ErrNotFound):
+		return nil
+	case statusOf(err) == http.StatusUnprocessableEntity && strings.Contains(strings.ToLower(messageOf(err)), "does not exist"):
+		return nil
+	}
+	return fmt.Errorf("delete branch %s of %s: %w", branch, repo, err)
+}

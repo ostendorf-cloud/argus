@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { api, ApiError } from '../api/client'
 import type { Card, WorkItemDetail } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
@@ -33,6 +34,7 @@ import { mergeTimeline } from '../lib/timeline'
 import { reportError } from '../state'
 
 const props = defineProps<{ id: string }>()
+const router = useRouter()
 
 const item = ref<WorkItemDetail | null>(null)
 const missing = ref(false)
@@ -67,12 +69,36 @@ const children = computed(() => item.value?.children ?? [])
 const dependencies = computed(() => item.value?.depends_on ?? [])
 // An item that waits for its plan, or that was split, still holds the idea as its text.
 const bodyHeading = computed(() => (item.value?.next_step === 'plan' ? t('workForm.idea') : t('workForm.plan')))
+const openSlices = computed(() => children.value.filter((child) => !isFinished(child.phase)).length)
+
+/** What a cancel does, one sentence per effect. Only the effects that apply to the item. */
+function cancelEffects(current: WorkItemDetail): string[] {
+  const effects = [t('workItem.cancelSession')]
+  if (current.pr_number > 0) effects.push(t('workItem.cancelPullRequest', { number: current.pr_number }))
+  if (current.branch !== '') effects.push(t('workItem.cancelBranch', { branch: current.branch }))
+  if (current.card_reason !== '') effects.push(t('workItem.cancelCards'))
+  if (openSlices.value > 0) effects.push(t('workItem.cancelSlices', { count: openSlices.value }))
+  if (current.children_total > 0 || current.parent_id !== '') effects.push(t('workItem.cancelWaiting'))
+  return effects
+}
+
 const cancelQuestion = computed(() => {
   const current = item.value
   if (!current) return ''
-  const cascades = current.children_total > 0 || current.parent_id !== ''
-  return t(cascades ? 'workItem.cancelCascade' : 'workItem.cancelConfirm', { title: current.title })
+  return [t('workItem.cancelConfirm', { title: current.title }), ...cancelEffects(current)].join('\n')
 })
+const cancelDeleteQuestion = computed(() => {
+  const current = item.value
+  if (!current) return ''
+  return [
+    t('workItem.cancelDeleteConfirm', { title: current.title }),
+    ...cancelEffects(current),
+    t('workItem.deleteEffects'),
+  ].join('\n')
+})
+const deleteQuestion = computed(() =>
+  item.value ? [t('workItem.deleteConfirm', { title: item.value.title }), t('workItem.deleteEffects')].join('\n') : '',
+)
 const finished = computed(() => (item.value ? isFinished(item.value.phase) : true))
 const title = computed(() => item.value?.title ?? (missing.value ? t('workItem.missingTitle') : t('nav.workItem')))
 
@@ -107,6 +133,21 @@ async function cancel(): Promise<void> {
     busy.value = false
   }
 }
+
+/** Deletes a finished item, or with cancelFirst an open one once its cleanup is done. */
+async function remove(cancelFirst: boolean): Promise<void> {
+  if (!item.value) return
+  if (!window.confirm(cancelFirst ? cancelDeleteQuestion.value : deleteQuestion.value)) return
+  busy.value = true
+  try {
+    await api.deleteWorkItem(props.id, cancelFirst)
+    await router.push(lp('/work'))
+  } catch (cause) {
+    reportError(cause)
+  } finally {
+    busy.value = false
+  }
+}
 </script>
 
 <template>
@@ -121,13 +162,21 @@ async function cancel(): Promise<void> {
         </template>
       </p>
     </template>
-    <template v-if="item && !finished" #actions>
-      <button type="button" class="btn" :disabled="busy" @click="setPaused(!item.paused)">
-        <AppIcon :name="item.paused ? 'play' : 'pause'" :size="18" />
-        {{ item.paused ? t('action.resume') : t('action.pause') }}
-      </button>
-      <button type="button" class="btn danger" :disabled="busy" @click="cancel">
-        {{ t('workItem.cancel') }}
+    <template v-if="item && !item.delete_requested" #actions>
+      <template v-if="!finished">
+        <button type="button" class="btn" :disabled="busy" @click="setPaused(!item.paused)">
+          <AppIcon :name="item.paused ? 'play' : 'pause'" :size="18" />
+          {{ item.paused ? t('action.resume') : t('action.pause') }}
+        </button>
+        <button type="button" class="btn danger" :disabled="busy" data-test="cancel" @click="cancel">
+          {{ t('workItem.cancel') }}
+        </button>
+        <button type="button" class="btn danger" :disabled="busy" data-test="cancel-delete" @click="remove(true)">
+          {{ t('workItem.cancelAndDelete') }}
+        </button>
+      </template>
+      <button v-else type="button" class="btn danger" :disabled="busy" data-test="delete" @click="remove(false)">
+        {{ t('workItem.delete') }}
       </button>
     </template>
   </PageHeader>
@@ -143,6 +192,8 @@ async function cancel(): Promise<void> {
         <div class="row">
           <span class="badge" :class="phaseTone(item.phase)">{{ statusText(item) }}</span>
           <span v-if="item.paused" class="badge warn">{{ t('state.paused') }}</span>
+          <span v-if="item.delete_requested" class="badge warn" data-test="deleting">{{ t('workItem.deleting') }}</span>
+          <span v-else-if="item.cleanup_pending" class="badge warn" data-test="cleaning-up">{{ t('workItem.cleaningUp') }}</span>
         </div>
         <dl class="facts">
           <div>

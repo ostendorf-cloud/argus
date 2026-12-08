@@ -268,6 +268,8 @@ function makeItem(fields: Partial<Stored> & Pick<Stored, 'id' | 'repository_id' 
     waits_for: [],
     children_total: 0,
     children_done: 0,
+    cleanup_pending: false,
+    delete_requested: false,
     usage: zeroUsage(),
     body: '## Goal\n\nDescribe the change.\n',
     planned_paths: [],
@@ -528,6 +530,17 @@ function itemRuns(id: string): Run[] {
   return runs.filter((run) => run.work_item_id === id).sort((a, b) => a.started_at.localeCompare(b.started_at))
 }
 
+/** Cancels an open item and its open slices, and closes their cards. */
+function cancelItem(item: Stored): void {
+  for (const target of [item, ...items.filter((child) => child.parent_id === item.id)]) {
+    if (target.phase === 'done' || target.phase === 'cancelled') continue
+    target.phase = 'cancelled'
+    target.card_reason = ''
+    for (const c of cards) if (c.work_item_id === target.id && !c.answered_at && !c.withdrawn_at) c.withdrawn_at = new Date().toISOString()
+    audit(target.id, 0, 'stop', 'the owner cancelled the work item')
+  }
+}
+
 function listView(item: Stored): WorkItem {
   const total = itemRuns(item.id).reduce((sum, run) => addUsage(sum, run.usage), zeroUsage())
   const {
@@ -747,12 +760,25 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
     case 'POST work-items/:id/cancel': {
       const item = items.find((i) => i.id === id)
       if (!item) return fail(404, 'work item not found')
-      if (item.phase === 'done') return fail(409, 'the work item is already done')
-      item.phase = 'cancelled'
-      item.card_reason = ''
-      for (const c of cards) if (c.work_item_id === item.id && !c.answered_at && !c.withdrawn_at) c.withdrawn_at = new Date().toISOString()
-      audit(item.id, 0, 'stop', 'the owner cancelled the work item')
+      if (item.phase === 'done' || item.phase === 'cancelled') return fail(409, `work item is already ${item.phase}`)
+      cancelItem(item)
       return ok(listView(item))
+    }
+    case 'DELETE work-items/:id': {
+      const item = items.find((i) => i.id === id)
+      if (!item) return fail(404, 'not found')
+      const final = item.phase === 'done' || item.phase === 'cancelled'
+      if (!final && query.get('cancel') !== '1') return fail(409, 'cancel the work item first')
+      const parent = items.find((other) => other.id === item.parent_id)
+      if (parent && parent.phase !== 'done' && parent.phase !== 'cancelled') {
+        return fail(409, 'the work item is a slice of an open work item, cancel or delete that one')
+      }
+      if (!final) cancelItem(item)
+      // The mock has no GitHub: the cleanup is done at once, so the item is gone at once.
+      for (const other of [item, ...items.filter((child) => child.parent_id === item.id)]) {
+        items.splice(items.indexOf(other), 1)
+      }
+      return ok()
     }
 
     case 'POST work-items/:id/plan/approve':

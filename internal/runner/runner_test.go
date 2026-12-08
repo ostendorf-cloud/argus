@@ -15,8 +15,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -169,6 +171,11 @@ Generated with Claude Code" || exit 8 ;;
     i=0
     while [ $i -lt 40 ]; do plant; i=$((i+1)); sleep 0.1; done ;;
   sleep) sleep 30 ;;
+  sleep-child)
+    # A helper process that ignores SIGTERM, in the process group of the session.
+    (trap '' TERM; exec sleep 30) &
+    echo $! > "$FAKE_DIR/child.tmp" && mv "$FAKE_DIR/child.tmp" "$FAKE_DIR/child.pid"
+    wait ;;
   fail) echo "boom on stderr" >&2; exit 3 ;;
 esac
 echo '{"type":"result","subtype":"success","session_id":"sess-1","result":"done","total_cost_usd":0.5,"usage":{"input_tokens":300,"output_tokens":40,"cache_read_input_tokens":2000,"cache_creation_input_tokens":60}}'
@@ -1022,6 +1029,53 @@ func TestCancelThroughHeartbeat(t *testing.T) {
 	}
 	if s := e.server.snapshot(); len(s.heartbeats) == 0 {
 		t.Fatal("no heartbeat")
+	}
+	e.checkClean()
+}
+
+// A cancel answer stops the session and every helper it started, removes the clone and is
+// reported as a cancelled run.
+func TestCancelKillsTheHelpersAndRemovesTheClone(t *testing.T) {
+	e := newEnv(t, "sleep-child")
+	pidFile := filepath.Join(e.fakeDir, "child.pid")
+	done := make(chan api.FinishRequest, 1)
+	go func() { done <- e.runJob(e.job(stepImplement)) }()
+
+	deadline := time.Now().Add(60 * time.Second)
+	var pid int
+	for pid == 0 {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the session did not start its helper")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatalf("the helper does not run: %v", err)
+	}
+	// The owner cancels: the next heartbeat carries the flag.
+	e.server.mu.Lock()
+	e.server.heartbeatCancel = true
+	e.server.mu.Unlock()
+
+	var fin api.FinishRequest
+	select {
+	case fin = <-done:
+	case <-time.After(30 * time.Second):
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		t.Fatal("the cancel did not end the run")
+	}
+	if fin.Outcome != api.OutcomeCancelled {
+		t.Fatalf("finish = %+v", fin)
+	}
+	for syscall.Kill(pid, 0) == nil {
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			t.Fatalf("helper %d survived the cancel", pid)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	e.checkClean()
 }
