@@ -137,7 +137,7 @@ Built in stage 2. A new work item starts with the plan step. A work item created
 - A slice has a key, a Conventional Commits type, a branch slug, a title, a description, acceptance criteria, dependencies on other slices, an estimated size and planned paths. Generated paths are optional. The branch is `<type>/<slug>`, see the owner rules.
 - One check in code decides what a valid plan is. The agent CLI, the runner, the server and the owner's edit all use it. It checks every length, the character set, the size limit of the work item, the paths and cycles in the dependencies.
 - The plan step uses the context limit of the work item. A budget per step type comes with the step definitions.
-- The brief holds the idea, the concept document of the repository, the decisions of the owner and, after a send back, the last plan with the comment. The concept document is cut at 30,000 characters. All of it is data, not instructions.
+- The brief holds the idea, the concept document of the repository, the decisions of the owner, the accepted ADRs and, after a send back, the last plan with the comment. The concept document is cut at 30,000 characters. All of it is data, not instructions.
 - A slice that is built as one pull request is the work item itself. Several slices turn the work item into a parent. Each slice becomes a child work item with its own planned paths and a body that stands alone.
 - A child starts only when the slices it depends on are merged. Children with overlapping paths run one after the other, as all work items of a repository do.
 - The parent is done when every child is finished and at least one merged. It is cancelled when none merged. Cancelling a parent cancels its open children. Cancelling a child cancels the open slices that wait for it.
@@ -154,7 +154,7 @@ The owner decides on every plan.
 - Approve, edit and approve, or send back with a comment. An edit passes the same checks as the session's plan.
 - A send back starts the next round of the plan step with the plan and the comment in the brief. A work item allows three rounds. At the limit the owner can still approve, edit or cancel.
 - The gate is an inbox card of the reason `plan_gate`. It is decided on the work item page, never with free text.
-- Every approval and every send back is stored as a decision.
+- Every approval and every send back is stored as a decision, with a kind, see Decisions and ADRs.
 
 #### Concept change at the gate
 
@@ -168,6 +168,16 @@ The plan may propose a change to the concept document of the repository.
 - The plan stores a hash of the concept the session read. When the concept differs at the time of the decision, the approval answers 409. The owner can then reject the change or send the plan back.
 - Sending the plan back discards the proposed change of that round.
 - A proposal that equals the current concept is dropped. A concept longer than the brief shows takes no proposals.
+
+#### ADR proposals at the gate
+
+The plan may also propose architecture decision records of the repository, see Decisions and ADRs.
+
+- The plan JSON has an optional `adrs` list of at most five proposals, each with a title, a context, a decision and consequences. They are Markdown in the language of the owner. The same check in code bounds the count and every length. A proposal is data like the rest of the plan.
+- The brief asks for a proposal only when the change settles a lasting choice. Most plans propose none.
+- The owner decides on each proposal apart from the slices and the concept change: accept, edit and accept, or reject. A decision is required for every proposal.
+- Accept creates an accepted record. Reject stores a rejected record, so the brief can name the title and the session does not propose it again. The server also drops a proposal whose title matches a record of the repository.
+- Sending the plan back discards the proposals of that round. No record is stored for them.
 
 ### Pre-checks in code
 
@@ -228,7 +238,8 @@ A release pull request always needs the owner's confirmation.
 | Step | One pipeline step of a work item with type, state and budget |
 | Run | One session execution of a step on a device, with usage |
 | Card | A question or notice for the owner, with the answer |
-| Decision | A recorded answer or ADR, searchable |
+| Decision | A recorded answer of the owner with a kind (routine, decision or adr), searchable |
+| ADR | An architecture decision record: number per scope, title, status, scope, context, decision, consequences |
 | Device | A registered runner |
 | Step definition | Brief template, model, allowed tools, token budget per step type |
 
@@ -250,9 +261,36 @@ Throttling, stage 3:
 
 ## Knowledge and conventions
 
-- ADRs, decisions and conventions live in Argus, not in repository files.
-- Every inbox answer is stored as a decision from stage 1 on.
+- ADRs, decisions and conventions live in Argus, not in repository files. Writing accepted ADRs into a repository is a backlog item.
+- Every inbox answer is stored as a decision from stage 1 on, see Decisions and ADRs.
 - Each repository has one concept document in Argus, stored and shown from stage 1 on. Search follows in stage 4.
+
+### Decisions and ADRs
+
+Asked for by the owner on 2026-12-08: the list of decisions was everything he ever clicked.
+
+Every decision has a kind. The server sets it when it writes the row, because it knows the reason of the card and whether the answer was a fixed option or free text.
+
+| Kind | Meaning | Examples |
+|---|---|---|
+| `routine` | A fixed option with no content of its own | Continue or check again on a card of the server, a plan approved without edits, a concept change or an ADR proposal accepted or rejected as proposed |
+| `decision` | The owner wrote or changed something | A free text answer, a chosen option of a question of a session, a plan sent back with a comment, a plan approved with edits |
+| `adr` | A decision the owner promoted to an ADR | The decision stays and links to its record |
+
+- The migration sorts the rows that exist by the same rules as far as the stored data allows. A plan gate answered "Approved" is routine. An answer that equals the label of a fixed option of its card is routine. A card from before the stored options counts "Continue" on a budget, attempts, unavailable or rework cap card as routine. What the data cannot tell stays a decision. The one known case is a plan approved with an edited concept change and no slice edit: the row says "Approved" and was sorted as routine.
+- The decisions page has three tabs: ADRs, Decisions and Approvals. Decisions is the default. Routine rows show only on the Approvals tab. The tab, the repository, the status of a record and the search text live in the URL.
+- A decision row shows the question in the language of the owner when the card has a message key, the answer, the repository, a link to the work item and the date. A decision that is no ADR yet offers to promote it.
+- The brief gets the `decision` and `adr` rows of its work item. A routine answer stays out. Nothing in the flow reads it: what a "Continue" changes is state of the work item (attempts, rework rounds, the next step), not text of the brief.
+
+An ADR is a record of one architecture decision.
+
+- Fields: a number per scope (ADR-0001 and on, one sequence per repository and one for the workspace), a title, a status, a scope, a context, a decision, consequences, an optional record it replaces, an optional source (the work item and the decision) and dates. The text fields are Markdown, at most 8,000 characters each, the title 120.
+- Scope is one repository or global for the workspace.
+- Status is proposed, accepted, superseded or rejected. Every status is stored with its time. A proposed record may change its text and is accepted or rejected. An accepted record keeps its decision text. A new record that names it replaces it, and the old one becomes superseded. Only the title may be fixed afterwards. A rejected or superseded record stays.
+- Three ways create a record: the owner promotes a decision to one with a form that holds the question and the answer, the owner writes one, or the plan step proposes one, see the plan gate.
+- The text may be in the language of the owner. It never reaches GitHub, no generator reads it, and the briefs mark it as data.
+- The plan brief holds the accepted records of the repository and the global ones: title and decision text, newest first, 8,000 characters at most, each decision cut at 1,000, with a note when older records are left out. It also names the titles of the rejected records of the repository (20 at most), so the session does not propose them again.
+- The brief of the implement, rework and review steps holds one line per accepted record, the title and the first line of the decision, 3,000 characters at most with the same note. It is one query per brief. Nothing checks the change against the records yet.
 - Conventions have one source and three consumers:
   - CI and linters enforce what can be checked.
   - The planner gets the entries that match the repository.
@@ -420,6 +458,14 @@ The plan step may propose a change to the concept document of a repository, and 
 - The owner decides on every proposal, apart from the result of the step. It becomes a card or a part of an existing gate.
 - No session writes the concept. The write happens in the same transaction as the owner's decision, with an audit entry.
 - Open: where a proposal of a step without a gate shows, and how several open proposals for one concept are merged or ordered.
+
+### ADRs as files in the repository
+
+Asked for by the owner on 2026-12-08. Out of scope of the first ADR change.
+
+- Accepted ADRs live in Argus. Later a work item exports them as Markdown files to `docs/adr` of the repository, one file per record, so they travel with the code.
+- The export goes through a pull request like any other change. No session writes the records.
+- Open: whether the files or Argus win when both change, and how superseded and rejected records show up in the files.
 
 ### Managed session configuration
 

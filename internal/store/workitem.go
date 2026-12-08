@@ -290,17 +290,20 @@ func answersCard(k scheduler.EventKind) bool {
 // as the answer and writes the decision, every other event withdraws the card. A nil at
 // means the database time.
 func closeCards(ctx context.Context, tx pgx.Tx, workspaceID string, w core.WorkItem, e scheduler.Event, at any) error {
-	rows, err := tx.Query(ctx, `SELECT id, question FROM card
+	rows, err := tx.Query(ctx, `SELECT id, question, options FROM card
 		WHERE work_item_id = $1 AND answered_at IS NULL AND withdrawn_at IS NULL
 		ORDER BY opened_at, id FOR UPDATE`, w.ID)
 	if err != nil {
 		return err
 	}
-	type openCard struct{ id, question string }
+	type openCard struct {
+		id, question string
+		options      []CardOption
+	}
 	var open []openCard
 	for rows.Next() {
 		var c openCard
-		if err := rows.Scan(&c.id, &c.question); err != nil {
+		if err := rows.Scan(&c.id, &c.question, &c.options); err != nil {
 			rows.Close()
 			return err
 		}
@@ -322,9 +325,9 @@ func closeCards(ctx context.Context, tx pgx.Tx, workspaceID string, w core.WorkI
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO decision (workspace_id, repository_id, work_item_id, card_id,
-				question, answer, decided_at)
-			VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, now()))`,
-			workspaceID, w.RepositoryID, w.ID, c.id, c.question, e.Reason, at); err != nil {
+				question, answer, kind, decided_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, now()))`,
+			workspaceID, w.RepositoryID, w.ID, c.id, c.question, e.Reason, decisionKind(e, c.options), at); err != nil {
 			return err
 		}
 	}

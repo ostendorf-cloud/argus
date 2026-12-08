@@ -488,6 +488,9 @@ type CardInfo struct {
 	OpenedAt    time.Time
 	AnsweredAt  *time.Time
 	WithdrawnAt *time.Time
+	// DecisionKind is the kind of the decision an answered card became: routine, decision or
+	// adr. It is empty for a card that is open or withdrawn.
+	DecisionKind string
 }
 
 // CardOption is one answer a card offers, as stored in the options column.
@@ -497,14 +500,15 @@ type CardOption struct {
 }
 
 const cardSelect = `SELECT c.id, c.work_item_id, w.title, p.name, c.reason, c.question, c.options, c.recommend,
-		c.answer, c.opened_at, c.answered_at, c.withdrawn_at, c.msg
-	FROM card c JOIN work_item w ON w.id = c.work_item_id JOIN repository p ON p.id = w.repository_id`
+		c.answer, c.opened_at, c.answered_at, c.withdrawn_at, c.msg, COALESCE(dc.kind, '')
+	FROM card c JOIN work_item w ON w.id = c.work_item_id JOIN repository p ON p.id = w.repository_id
+	LEFT JOIN decision dc ON dc.card_id = c.id`
 
 func scanCard(row pgx.Row) (CardInfo, error) {
 	var c CardInfo
 	var raw []byte
 	err := row.Scan(&c.ID, &c.WorkItemID, &c.WorkItemTitle, &c.RepositoryName, &c.Reason, &c.Question,
-		&c.Options, &c.Recommend, &c.Answer, &c.OpenedAt, &c.AnsweredAt, &c.WithdrawnAt, &raw)
+		&c.Options, &c.Recommend, &c.Answer, &c.OpenedAt, &c.AnsweredAt, &c.WithdrawnAt, &raw, &c.DecisionKind)
 	c.Msg = decodeMsg(raw)
 	c.OpenedAt = c.OpenedAt.UTC()
 	c.AnsweredAt = utcPtr(c.AnsweredAt)
@@ -544,36 +548,6 @@ func (s *Store) ListCardsOf(ctx context.Context, workItemID string) ([]CardInfo,
 	out, err := collect(rows, err, scanCard)
 	if err != nil {
 		return nil, fmt.Errorf("list cards of %s: %w", workItemID, err)
-	}
-	return out, nil
-}
-
-// DecisionInfo is a recorded answer of the owner.
-type DecisionInfo struct {
-	ID             string
-	RepositoryName string
-	WorkItemID     string
-	Question       string
-	Answer         string
-	DecidedAt      time.Time
-}
-
-// ListDecisions returns the newest 100 decisions, newest first. A query narrows them to the
-// decisions whose question or answer contains every word of it.
-func (s *Store) ListDecisions(ctx context.Context, query string) ([]DecisionInfo, error) {
-	rows, err := s.pool.Query(ctx, `SELECT d.id, p.name, d.work_item_id, d.question, d.answer, d.decided_at
-		FROM decision d JOIN repository p ON p.id = d.repository_id
-		JOIN work_item w ON w.id = d.work_item_id
-		WHERE d.workspace_id = $1 AND w.deleted_at IS NULL AND ($2 = '' OR d.search @@ plainto_tsquery('simple', $2))
-		ORDER BY d.decided_at DESC, d.id LIMIT 100`, s.workspaceID, query)
-	out, err := collect(rows, err, func(row pgx.Row) (DecisionInfo, error) {
-		var d DecisionInfo
-		err := row.Scan(&d.ID, &d.RepositoryName, &d.WorkItemID, &d.Question, &d.Answer, &d.DecidedAt)
-		d.DecidedAt = d.DecidedAt.UTC()
-		return d, err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list decisions: %w", err)
 	}
 	return out, nil
 }

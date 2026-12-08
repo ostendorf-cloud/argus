@@ -294,6 +294,14 @@ func (s *Server) buildJob(ctx context.Context, run store.Run, item store.WorkIte
 	if in.OwnerLocale, err = s.ownerLocale(ctx); err != nil {
 		return nil, err
 	}
+	accepted, rejected, more, err := s.store.BriefADRs(ctx, item.RepositoryID)
+	if err != nil {
+		return nil, err
+	}
+	in.ADRs, in.ADRsMore = briefADRsOf(accepted), more
+	if run.Step == core.StepPlan {
+		in.RejectedADRs = rejected
+	}
 	if item.Attempts > 0 {
 		runs, err := s.store.ListRuns(ctx, item.ID)
 		if err != nil {
