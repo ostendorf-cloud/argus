@@ -20,7 +20,9 @@ const (
 	defaultPollWait   = 10 * time.Second
 	maxPollBackoff    = 60 * time.Second
 	inventoryInterval = 10 * time.Minute
-	finishAttempts    = 5
+	// protocolRefusedWait is how long the runner waits after the server refused its protocol.
+	protocolRefusedWait = 5 * time.Minute
+	finishAttempts      = 5
 )
 
 // sessionSettings is passed to every session with --settings. The sandbox decides about
@@ -164,6 +166,8 @@ type Runner struct {
 	// Tests shorten these.
 	retryBase time.Duration
 	killGrace time.Duration
+	// protocolWait is the pause after the server refused the protocol of the runner.
+	protocolWait time.Duration
 	// passEnv names more variables a session inherits. Only tests set it.
 	passEnv []string
 }
@@ -207,6 +211,8 @@ func New(o Options) (*Runner, error) {
 		configDir: configDir,
 		locks:     map[string]*sync.Mutex{},
 		retryBase: 2 * time.Second,
+
+		protocolWait: protocolRefusedWait,
 	}, nil
 }
 
@@ -251,7 +257,14 @@ func (r *Runner) Run(ctx context.Context) error {
 		var resp api.PollResponse
 		err := r.client.post(ctx, "/runner/v1/poll", api.PollRequest{Inventory: r.currentInventory(ctx)}, &resp)
 		wait := time.Duration(resp.WaitSeconds) * time.Second
-		switch {
+		switch ref, refused := protocolRefusal(err); {
+		case refused:
+			// Polling faster changes nothing. The person must update one side first.
+			<-slots
+			if ctx.Err() == nil {
+				r.log.Error(protocolAdvice(ref), "retry_in", r.protocolWait.String())
+			}
+			wait = r.protocolWait
 		case err != nil:
 			<-slots
 			if ctx.Err() == nil {

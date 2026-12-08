@@ -24,6 +24,9 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/webpush"
 )
 
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
 // pushTTL is how long a push service keeps a message for a browser that is offline.
 const pushTTL = 12 * time.Hour
 
@@ -124,6 +127,7 @@ func loadConfig(getenv func(string) string, readFile func(string) ([]byte, error
 		},
 		github: github.Config{AppID: getenv("ARGUS_GITHUB_APP_ID"), Token: getenv("ARGUS_GITHUB_TOKEN")},
 		server: server.Config{
+			Version:     version,
 			PublicURL:   publicURL,
 			Tick:        duration("ARGUS_TICK", 15*time.Second),
 			Lease:       duration("ARGUS_LEASE", 90*time.Second),

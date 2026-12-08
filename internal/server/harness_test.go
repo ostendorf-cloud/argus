@@ -418,7 +418,7 @@ func newEnv(t *testing.T) *env {
 	e.srv = New(Config{
 		PublicURL: "https://argus.example/",
 		Tick:      time.Hour, Lease: 90 * time.Second, MaxWallTime: 45 * time.Minute, CIGrace: 10 * time.Minute,
-		PushPublicKey: "vapid-public", GitIdentity: testIdentity,
+		PushPublicKey: "vapid-public", GitIdentity: testIdentity, Version: "1.2.3",
 	}, Deps{Store: st, GitHub: e.gh, Push: e.push, Auth: login, Now: e.clock.Now,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	ts := httptest.NewServer(e.srv.Handler())
@@ -521,7 +521,7 @@ func (e *env) enrol(name string) device {
 	}
 	var resp api.EnrolResponse
 	if status := e.call(e.anon, http.MethodPost, "/runner/v1/enrol",
-		api.EnrolRequest{Token: token.Token, Name: name, PublicKey: pub, Inventory: api.Inventory{OS: "darwin"}}, &resp, nil); status != http.StatusOK {
+		api.EnrolRequest{Token: token.Token, Name: name, PublicKey: pub, Inventory: api.Inventory{Protocol: api.ProtocolVersion, OS: "darwin"}}, &resp, nil); status != http.StatusOK {
 		e.t.Fatalf("enrol = %d", status)
 	}
 	return device{id: resp.DeviceID, key: key}
@@ -562,7 +562,7 @@ func (e *env) newIdea(title, idea string) api.WorkItem {
 func (e *env) job(d device) api.Job {
 	e.t.Helper()
 	var resp api.PollResponse
-	if status := e.runner(d, "/runner/v1/poll", api.PollRequest{Inventory: api.Inventory{OS: "darwin", CPUCores: 8}}, &resp); status != http.StatusOK {
+	if status := e.runner(d, "/runner/v1/poll", api.PollRequest{Inventory: api.Inventory{Protocol: api.ProtocolVersion, OS: "darwin", CPUCores: 8}}, &resp); status != http.StatusOK {
 		e.t.Fatalf("poll = %d", status)
 	}
 	if resp.Job == nil {
@@ -571,11 +571,14 @@ func (e *env) job(d device) api.Job {
 	return *resp.Job
 }
 
+// currentPoll is a poll of a runner that speaks the protocol of this build.
+var currentPoll = api.PollRequest{Inventory: api.Inventory{Protocol: api.ProtocolVersion}}
+
 // noJob polls and fails the test when a job comes back.
 func (e *env) noJob(d device) {
 	e.t.Helper()
 	var resp api.PollResponse
-	if status := e.runner(d, "/runner/v1/poll", api.PollRequest{}, &resp); status != http.StatusOK {
+	if status := e.runner(d, "/runner/v1/poll", currentPoll, &resp); status != http.StatusOK {
 		e.t.Fatalf("poll = %d", status)
 	}
 	if resp.Job != nil || resp.WaitSeconds != pollWaitSeconds {

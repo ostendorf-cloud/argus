@@ -6,7 +6,8 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/argus-api ./cmd/argus-api
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/argus-api ./cmd/argus-api
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/argus-api /argus-api

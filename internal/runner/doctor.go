@@ -87,6 +87,40 @@ func doctor(ctx context.Context, goos, claudePath, stateDir string) []api.Check 
 	return []api.Check{git, claude, loginCheck(ctx, claudePath, claude.OK, stateDir), sandboxCheck(goos), signingCheck(stateDir), mise, containerCheck(ctx)}
 }
 
+// ServerProtocolCheck asks the server of an enrolled device which protocols it serves and
+// compares them with this runner. It returns false when the device is not enrolled. It is
+// not part of Doctor: it needs the network, and the inventory is built without it.
+func ServerProtocolCheck(ctx context.Context, stateDir string) (api.Check, bool) {
+	cfg, _, err := LoadState(stateDir)
+	if err != nil {
+		return api.Check{}, false
+	}
+	return serverProtocolCheck(ctx, newClient(cfg.ServerURL, cfg.DeviceID, nil)), true
+}
+
+func serverProtocolCheck(ctx context.Context, c *client) api.Check {
+	check := api.Check{ID: "server_protocol", Required: true}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	v, err := c.serverVersion(ctx)
+	if err != nil {
+		// The check cannot tell. OK with a detail shows as unknown, as the login check does.
+		check.OK = true
+		check.Detail = "The server could not be asked: " + err.Error()
+		return check
+	}
+	check.Version = fmt.Sprintf("server %s, protocol %d to %d, runner %d", orUnknown(v.Version), v.MinRunnerProtocol, v.Protocol, api.ProtocolVersion)
+	switch api.ProtocolFit(api.ProtocolVersion, v.MinRunnerProtocol, v.Protocol) {
+	case api.ProtocolRunnerTooOld:
+		check.Detail = "This runner is too old for the server. Update the runner to the release of the server."
+	case api.ProtocolServerTooOld:
+		check.Detail = "This runner is newer than the server. Update the server, or install the runner release that matches it."
+	default:
+		check.OK = true
+	}
+	return check
+}
+
 // signingCheck checks that the device can sign commits: git signs with ssh-keygen, and
 // the device needs its key. Whether the key is registered at GitHub cannot be seen here.
 func signingCheck(stateDir string) api.Check {

@@ -303,6 +303,43 @@ func TestEnrolCommand(t *testing.T) {
 	}
 }
 
+func TestDoctorChecksTheServerProtocol(t *testing.T) {
+	version := api.ServerVersion{Version: "9.0.0", Protocol: api.ProtocolVersion + 2, MinRunnerProtocol: api.ProtocolVersion + 1}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/runner/v1/enrol":
+			_ = json.NewEncoder(w).Encode(api.EnrolResponse{DeviceID: "dev-7"})
+		case "/runner/v1/version":
+			_ = json.NewEncoder(w).Encode(version)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("ARGUS_HOME", filepath.Join(t.TempDir(), "argus"))
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ARGUS_ENROL_TOKEN", "")
+
+	// A device that is not enrolled has no server to ask.
+	if _, stdout, _ := invoke("argus-runner", "doctor"); strings.Contains(stdout, "server_protocol") {
+		t.Fatalf("doctor without enrolment asks the server:\n%s", stdout)
+	}
+	if code, _, stderr := invoke("argus-runner", "enrol", "--server", srv.URL, "--token", "tok"); code != 0 {
+		t.Fatalf("enrol: code %d, stderr %q", code, stderr)
+	}
+	_, stdout, _ := invoke("argus-runner", "doctor")
+	line := ""
+	for _, l := range strings.Split(stdout, "\n") {
+		if strings.HasPrefix(l, "server_protocol") {
+			line = l
+		}
+	}
+	if !strings.Contains(line, "FAILED") || !strings.Contains(line, "Update the runner") || !strings.Contains(line, "9.0.0") {
+		t.Fatalf("server_protocol line %q in\n%s", line, stdout)
+	}
+}
+
 // The sessions use a configuration directory of their own and need a login there.
 func TestLoginCommandAndHints(t *testing.T) {
 	if runtime.GOOS == "windows" {

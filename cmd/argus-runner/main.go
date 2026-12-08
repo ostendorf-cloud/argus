@@ -193,6 +193,9 @@ func doctor(ctx context.Context, stdout io.Writer) error {
 		return err
 	}
 	inv := runner.CollectInventory(ctx, version, "", dir)
+	if c, enrolled := runner.ServerProtocolCheck(ctx, dir); enrolled {
+		inv.Checks = append(inv.Checks, c)
+	}
 	_, _ = fmt.Fprintf(stdout, "argus-runner %s on %s/%s, %d CPU cores\n\n", inv.RunnerVersion, inv.OS, inv.Arch, inv.CPUCores)
 	printChecks(stdout, inv.Checks)
 	if failed := runner.RequiredFailures(inv.Checks); len(failed) > 0 {

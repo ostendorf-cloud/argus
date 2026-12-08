@@ -163,10 +163,11 @@ func toCard(c store.CardInfo) api.Card {
 		OpenedAt: c.OpenedAt, AnsweredAt: c.AnsweredAt, WithdrawnAt: c.WithdrawnAt}
 }
 
-func toDevice(d store.DeviceInfo, samples limitSamples, now time.Time) api.Device {
+func (s *Server) toDevice(d store.DeviceInfo, samples limitSamples, now time.Time) api.Device {
 	out := api.Device{ID: d.ID, Name: d.Name, Slots: d.Slots, Busy: d.Busy, Online: d.Online,
 		Revoked: d.Revoked, LastSeenAt: d.LastSeenAt, CreatedAt: d.CreatedAt}
 	_ = json.Unmarshal(d.Inventory, &out.Inventory)
+	out.Protocol = s.protocolOf(out.Inventory)
 	out.RateLimits = deviceLimits(d, samples, now)
 	return out
 }
@@ -896,7 +897,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.now().UTC()
-	writeJSON(w, http.StatusOK, mapSlice(devices, func(d store.DeviceInfo) api.Device { return toDevice(d, samples, now) }))
+	writeJSON(w, http.StatusOK, mapSlice(devices, func(d store.DeviceInfo) api.Device { return s.toDevice(d, samples, now) }))
 }
 
 func (s *Server) writeDevice(w http.ResponseWriter, r *http.Request, id string) {
@@ -910,7 +911,7 @@ func (s *Server) writeDevice(w http.ResponseWriter, r *http.Request, id string) 
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toDevice(d, samples, s.now().UTC()))
+	writeJSON(w, http.StatusOK, s.toDevice(d, samples, s.now().UTC()))
 }
 
 func (s *Server) patchDevice(w http.ResponseWriter, r *http.Request) {
@@ -979,6 +980,7 @@ func boundInventory(in api.Inventory) api.Inventory {
 	out.OS = truncate(in.OS, maxInventoryField)
 	out.Arch = truncate(in.Arch, maxInventoryField)
 	out.CPUCores = max(in.CPUCores, 0)
+	out.Protocol = max(in.Protocol, 0)
 	out.RunnerVersion = truncate(in.RunnerVersion, maxInventoryField)
 	out.ClaudeVersion = truncate(in.ClaudeVersion, maxInventoryField)
 	out.GitVersion = truncate(in.GitVersion, maxInventoryField)

@@ -166,6 +166,11 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request, dev store.DeviceIn
 		s.fail(w, r, err)
 		return
 	}
+	// The inventory is stored, so the device shows up with its versions. It gets no job.
+	if p := s.protocolOf(req.Inventory); p.State != api.ProtocolOK {
+		s.refuseProtocol(w, p)
+		return
+	}
 	job, err := s.nextJob(ctx, dev.ID)
 	if err != nil {
 		// The runner polls again. A step that could not start is still in the queue.
@@ -176,6 +181,37 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request, dev store.DeviceIn
 		resp.WaitSeconds = pollWaitSeconds
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// protocolOf relates the protocol an inventory reports to the range of this server.
+func (s *Server) protocolOf(inv api.Inventory) api.DeviceProtocol {
+	runner := max(inv.Protocol, 0)
+	return api.DeviceProtocol{
+		State:             api.ProtocolFit(runner, api.MinRunnerProtocol, api.ProtocolVersion),
+		Runner:            runner,
+		MinRunnerProtocol: api.MinRunnerProtocol,
+		Server:            api.ProtocolVersion,
+		ServerVersion:     s.cfg.Version,
+	}
+}
+
+// refuseProtocol answers 426 with the range of the server and what to update.
+func (s *Server) refuseProtocol(w http.ResponseWriter, p api.DeviceProtocol) {
+	text := fmt.Sprintf("the runner speaks protocol %d, the server serves %d to %d: update the runner",
+		p.Runner, p.MinRunnerProtocol, p.Server)
+	if p.State == api.ProtocolServerTooOld {
+		text = fmt.Sprintf("the runner speaks protocol %d, the server serves %d to %d: update the server",
+			p.Runner, p.MinRunnerProtocol, p.Server)
+	}
+	writeJSON(w, http.StatusUpgradeRequired, api.ProtocolRefusal{Error: text, Reason: p.State,
+		RunnerProtocol: p.Runner, MinRunnerProtocol: p.MinRunnerProtocol, ServerProtocol: p.Server, ServerVersion: p.ServerVersion})
+}
+
+// serverVersion tells a runner what the server speaks. It is unsigned and holds version
+// numbers only, so `argus-runner doctor` can ask without a job and without a signature.
+func (s *Server) serverVersion(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, api.ServerVersion{Version: s.cfg.Version, Protocol: api.ProtocolVersion, MinRunnerProtocol: api.MinRunnerProtocol})
 }
 
 // nextJob starts the first step the scheduler gives to the device and builds its job.
@@ -256,8 +292,21 @@ func (s *Server) assignment(ctx context.Context, deviceID string) (*scheduler.As
 	for _, r := range repos {
 		all[r.ID] = true
 	}
+	infos, err := s.store.ListDeviceInfos(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// A device of another protocol takes no work, or the scheduler would give it items
+	// that no runner could fetch.
+	incompatible := make(map[string]bool, len(infos))
+	for _, d := range infos {
+		var inv api.Inventory
+		_ = json.Unmarshal(d.Inventory, &inv)
+		incompatible[d.ID] = s.protocolOf(inv).State != api.ProtocolOK
+	}
 	for i := range devices {
 		devices[i].Repositories = all
+		devices[i].Incompatible = incompatible[devices[i].ID]
 	}
 	for _, a := range scheduler.Assign(items, devices, pauses) {
 		if a.DeviceID == deviceID {

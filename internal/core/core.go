@@ -209,6 +209,9 @@ type Device struct {
 	Repositories map[string]bool
 	Online       bool
 	Revoked      bool
+	// Incompatible is true when the runner protocol of the device does not fit the server.
+	// Such a device gets no work.
+	Incompatible bool
 }
 
 // DefaultSlots is the default number of parallel sessions: half the CPU cores, at least one.
@@ -221,7 +224,7 @@ func DefaultSlots(cpuCores int) int {
 
 // Free is the number of sessions the device can still take.
 func (d Device) Free() int {
-	if !d.Online || d.Revoked || d.Busy >= d.Slots {
+	if !d.Online || d.Revoked || d.Incompatible || d.Busy >= d.Slots {
 		return 0
 	}
 	return d.Slots - d.Busy

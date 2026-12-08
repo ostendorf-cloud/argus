@@ -27,6 +27,8 @@ const (
 type statusError struct {
 	Code int
 	Text string
+	// Body is the raw answer, for an error that carries more than a text.
+	Body []byte
 }
 
 func (e *statusError) Error() string {
@@ -97,7 +99,7 @@ func (c *client) post(ctx context.Context, path string, in, out any) error {
 		if json.Unmarshal(data, &e) != nil || e.Error == "" {
 			e.Error = shorten(strings.TrimSpace(string(data)), 200)
 		}
-		return &statusError{Code: resp.StatusCode, Text: e.Error}
+		return &statusError{Code: resp.StatusCode, Text: e.Error, Body: data}
 	}
 	if out == nil || len(bytes.TrimSpace(data)) == 0 {
 		return nil
@@ -105,9 +107,59 @@ func (c *client) post(ctx context.Context, path string, in, out any) error {
 	return json.Unmarshal(data, out)
 }
 
+// protocolRefusal returns the structured refusal of a poll, or false for any other error.
+func protocolRefusal(err error) (api.ProtocolRefusal, bool) {
+	var se *statusError
+	var ref api.ProtocolRefusal
+	if !errors.As(err, &se) || se.Code != http.StatusUpgradeRequired || json.Unmarshal(se.Body, &ref) != nil {
+		return ref, false
+	}
+	return ref, ref.Reason == api.ProtocolRunnerTooOld || ref.Reason == api.ProtocolServerTooOld
+}
+
+// protocolAdvice is the one line the runner logs when the server refuses its protocol.
+func protocolAdvice(ref api.ProtocolRefusal) string {
+	what := "update the runner: install the release that matches the server and restart it"
+	if ref.Reason == api.ProtocolServerTooOld {
+		what = "update the server to a release that serves protocol " + fmt.Sprint(ref.RunnerProtocol) + ", or install an older runner"
+	}
+	return fmt.Sprintf("server refuses this runner: runner protocol %d, server %s serves %d to %d. To fix it, %s. See the Versions page of the documentation",
+		ref.RunnerProtocol, orUnknown(ref.ServerVersion), ref.MinRunnerProtocol, ref.ServerProtocol, what)
+}
+
+func orUnknown(s string) string {
+	if s == "" {
+		return "(version unknown)"
+	}
+	return s
+}
+
+// serverVersion asks the server which protocols it serves. The route is unsigned.
+func (c *client) serverVersion(ctx context.Context) (api.ServerVersion, error) {
+	var v api.ServerVersion
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/runner/v1/version", nil)
+	if err != nil {
+		return v, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return v, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if err != nil {
+		return v, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return v, &statusError{Code: resp.StatusCode, Text: shorten(strings.TrimSpace(string(data)), 200)}
+	}
+	return v, json.Unmarshal(data, &v)
+}
+
 // CollectInventory describes the device. A tool that is not found leaves its version empty.
 func CollectInventory(ctx context.Context, version, claudePath, stateDir string) api.Inventory {
 	inv := api.Inventory{
+		Protocol:      api.ProtocolVersion,
 		OS:            runtime.GOOS,
 		Arch:          runtime.GOARCH,
 		CPUCores:      runtime.NumCPU(),
