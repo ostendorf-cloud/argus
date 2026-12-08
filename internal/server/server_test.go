@@ -1028,6 +1028,50 @@ func TestOwnerAPINeedsSessionAndCSRFHeader(t *testing.T) {
 	}
 }
 
+func TestRemoveRepository(t *testing.T) {
+	e := newEnv(t)
+	item := e.newItem("first")
+	var repos []api.Repository
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/repositories", nil, &repos)
+	path := "/api/v1/repositories/" + item.RepositoryID
+
+	// A ready item blocks the removal. The harness checks that the answer carries an error text.
+	e.must(http.StatusConflict, http.MethodDelete, path, nil, nil)
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/repositories", nil, &repos)
+	if len(repos) != 1 {
+		t.Fatalf("repositories after a refused removal = %+v", repos)
+	}
+	e.must(http.StatusNotFound, http.MethodDelete, "/api/v1/repositories/missing", nil, nil)
+	if status := e.call(e.owner, http.MethodDelete, path, nil, nil, nil); status != http.StatusForbidden {
+		t.Fatalf("delete without the CSRF header = %d, want 403", status)
+	}
+
+	// A cancelled item does not block. The history stays readable.
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items/"+item.ID+"/cancel", nil, nil)
+	e.must(http.StatusNoContent, http.MethodDelete, path, nil, nil)
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/repositories", nil, &repos)
+	if len(repos) != 0 {
+		t.Fatalf("repositories after the removal = %+v", repos)
+	}
+	if d := e.detail(item.ID); d.RepositoryName != "acme/app" {
+		t.Fatalf("detail of a removed repository = %+v", d)
+	}
+	e.must(http.StatusNotFound, http.MethodDelete, path, nil, nil)
+	e.must(http.StatusNotFound, http.MethodPatch, path, map[string]any{"paused": true}, nil)
+	e.must(http.StatusNotFound, http.MethodGet, path+"/concept", nil, nil)
+	e.must(http.StatusBadRequest, http.MethodPost, "/api/v1/work-items",
+		api.NewWorkItem{RepositoryID: item.RepositoryID, Title: "late"}, nil)
+
+	// The same name comes back with the old id and takes new work.
+	var again api.Repository
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/repositories", api.NewRepository{Name: "acme/app"}, &again)
+	if again.ID != item.RepositoryID {
+		t.Fatalf("re-added repository = %+v, want id %s", again, item.RepositoryID)
+	}
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items",
+		api.NewWorkItem{RepositoryID: again.ID, Title: "again"}, nil)
+}
+
 func TestRepositoriesConceptAndValidation(t *testing.T) {
 	e := newEnv(t)
 	for _, name := range []string{"", "argus", "a/b/c", "a b/c", "/repo", "-a/b", "a/.."} {

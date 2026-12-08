@@ -235,6 +235,10 @@ export default {
     'repo.pauseLabel': '{name} pausieren',
     'repo.openConcept': 'Konzept lesen',
     'repo.writeConcept': 'Konzept schreiben',
+    'repo.remove': 'Entfernen',
+    'repo.removeLabel': '{name} entfernen',
+    'repo.removeConfirm':
+      '„{name}“ aus Argus entfernen? Abgeschlossene Aufgaben und Läufe bleiben lesbar. Bei GitHub ändert sich nichts. Du kannst das Repository später wieder hinzufügen.',
     'repo.name': 'Name',
     'repo.nameHint': 'Das Repository auf GitHub, in der Form owner/repo.',
     'repo.nameInvalid': 'Der Name hat die Form owner/repo.',

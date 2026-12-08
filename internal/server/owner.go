@@ -78,6 +78,7 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/repositories", s.listRepositories)
 	mux.HandleFunc("POST /api/v1/repositories", s.createRepository)
 	mux.HandleFunc("PATCH /api/v1/repositories/{id}", s.patchRepository)
+	mux.HandleFunc("DELETE /api/v1/repositories/{id}", s.removeRepository)
 	mux.HandleFunc("GET /api/v1/repositories/{id}/concept", s.getConcept)
 	mux.HandleFunc("PUT /api/v1/repositories/{id}/concept", s.putConcept)
 	mux.HandleFunc("GET /api/v1/work-items", s.listWorkItems)
@@ -263,6 +264,21 @@ func (s *Server) patchRepository(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.writeRepository(w, r, id)
+}
+
+// removeRepository hides a repository in Argus. Nothing changes at GitHub.
+func (s *Server) removeRepository(w http.ResponseWriter, r *http.Request) {
+	err := s.store.RemoveRepository(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrRepositoryBusy) {
+		writeError(w, http.StatusConflict,
+			"the repository has work items that are not finished, finish or cancel them first")
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) getConcept(w http.ResponseWriter, r *http.Request) {

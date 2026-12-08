@@ -122,6 +122,8 @@ export const api = {
   addRepository: (body: NewRepository) => request<Repository>('POST', `${v1}/repositories`, body),
   patchRepository: (repositoryId: string, body: RepositoryPatch) =>
     request<Repository>('PATCH', `${v1}/repositories/${id(repositoryId)}`, body),
+  removeRepository: (repositoryId: string) =>
+    request<void>('DELETE', `${v1}/repositories/${id(repositoryId)}`),
   concept: (repositoryId: string) =>
     request<Concept>('GET', `${v1}/repositories/${id(repositoryId)}/concept`),
   putConcept: (repositoryId: string, body: Concept) =>

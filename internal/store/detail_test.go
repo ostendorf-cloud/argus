@@ -50,6 +50,91 @@ func TestRepositoryReadAndDefaultBranch(t *testing.T) {
 	}
 }
 
+func TestRemoveRepository(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	repo, _, item := fixture(t, s)
+	if err := s.SetConcept(ctx, repo, "# Concept"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRepositoryDefaultBranch(ctx, repo, "trunk"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRepositoryPause(ctx, repo, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// The running item blocks the removal and nothing changes.
+	if err := s.RemoveRepository(ctx, repo); !errors.Is(err, ErrRepositoryBusy) {
+		t.Fatalf("running item: want ErrRepositoryBusy, got %v", err)
+	}
+	if _, err := s.GetRepository(ctx, repo); err != nil {
+		t.Fatalf("repository after a refused removal: %v", err)
+	}
+	if err := s.RemoveRepository(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown repository: want ErrNotFound, got %v", err)
+	}
+
+	if _, err := s.pool.Exec(ctx, `UPDATE work_item SET phase = 'done' WHERE id = $1`, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveRepository(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+
+	// The repository is hidden and takes no change, the history stays readable.
+	if _, err := s.GetRepository(ctx, repo); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("removed repository: want ErrNotFound, got %v", err)
+	}
+	if list, err := s.ListRepositories(ctx); err != nil || len(list) != 0 {
+		t.Fatalf("list = %+v, err = %v", list, err)
+	}
+	if err := s.SetRepositoryPause(ctx, repo, false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("pause: want ErrNotFound, got %v", err)
+	}
+	if err := s.SetConcept(ctx, repo, "x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("concept: want ErrNotFound, got %v", err)
+	}
+	if err := s.RemoveRepository(ctx, repo); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second removal: want ErrNotFound, got %v", err)
+	}
+	info, err := s.GetWorkItemInfo(ctx, item.ID)
+	if err != nil || info.RepositoryName != "ostendorf-cloud/argus" {
+		t.Fatalf("history of a removed repository = %+v, err = %v", info, err)
+	}
+	if p, err := s.Pauses(ctx); err != nil || p.Repositories[repo] {
+		t.Fatalf("pauses = %+v, err = %v", p, err)
+	}
+
+	// Adding the name again reactivates the row with the defaults and the old concept.
+	again, err := s.CreateRepository(ctx, "ostendorf-cloud/argus")
+	if err != nil || again != repo {
+		t.Fatalf("add again = %q, %v, want id %q", again, err, repo)
+	}
+	got, err := s.GetRepository(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Paused || got.DefaultBranch != "main" || got.ConceptUpdatedAt == nil {
+		t.Fatalf("reactivated repository = %+v", got)
+	}
+	if _, err := s.CreateRepository(ctx, "ostendorf-cloud/argus"); !errors.Is(err, ErrExists) {
+		t.Fatalf("active duplicate: want ErrExists, got %v", err)
+	}
+
+	// A cancelled item does not block, an item in any other phase does.
+	if _, err := s.pool.Exec(ctx, `UPDATE work_item SET phase = 'cancelled' WHERE id = $1`, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateWorkItem(ctx, core.WorkItem{RepositoryID: repo, Title: "ready",
+		Phase: core.PhaseReady, Next: core.StepImplement}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveRepository(ctx, repo); !errors.Is(err, ErrRepositoryBusy) {
+		t.Fatalf("ready item: want ErrRepositoryBusy, got %v", err)
+	}
+}
+
 func TestWorkItemInfoPlanFieldsAndUsage(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
