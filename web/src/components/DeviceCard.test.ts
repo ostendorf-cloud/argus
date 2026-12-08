@@ -17,7 +17,9 @@ function device(fields: Partial<Device> = {}, checks?: Check[]): Device {
     last_seen_at: new Date().toISOString(),
     created_at: '2026-12-01T00:00:00Z',
     rate_limits: [],
+    protocol: { state: 'ok', runner: 1, min_runner: 1, server: 1, server_version: '0.2.0' },
     inventory: {
+      protocol: 1,
       os: 'darwin',
       arch: 'arm64',
       cpu_cores: 12,
@@ -81,6 +83,45 @@ describe('DeviceCard states', () => {
     expect(card.find('[data-test="requirements-notice"]').exists()).toBe(false)
     expect(card.find('article').classes()).not.toContain('warning')
     expect(card.find('[data-test="legacy-note"]').exists()).toBe(false)
+  })
+
+  it('shows update needed with both protocols and versions when the runner is too old', () => {
+    const card = mountCard(
+      device(
+        { protocol: { state: 'runner_too_old', runner: 0, min_runner: 2, server: 3, server_version: '1.4.0' } },
+        healthy,
+      ),
+    )
+    expect(card.find('[data-test="update-needed"]').text()).toBe('Update needed')
+    expect(card.find('[data-test="update-notice"]').text()).toContain('too old for the server')
+    expect(card.find('[data-test="update-runner"]').text()).toBe('Runner: protocol none, version 0.2.0')
+    expect(card.find('[data-test="update-server"]').text()).toBe('Server: protocol 2 to 3, version 1.4.0')
+    expect(card.find('article').classes()).toContain('warning')
+  })
+
+  it('says to update the server when the runner is newer, in German too', () => {
+    const value = device(
+      { protocol: { state: 'server_too_old', runner: 4, min_runner: 1, server: 3, server_version: '' } },
+      healthy,
+    )
+    const card = mountCard(value)
+    expect(card.find('[data-test="update-notice"]').text()).toContain('newer than the server')
+    expect(card.find('[data-test="update-server"]').text()).toBe('Server: protocol 1 to 3, version unknown')
+    wrapper?.unmount()
+
+    setLocale('de')
+    const german = mountCard(value)
+    expect(german.find('[data-test="update-needed"]').text()).toBe('Update nötig')
+    expect(german.find('[data-test="update-notice"]').text()).toContain('neuer als der Server')
+    expect(german.find('[data-test="update-runner"]').text()).toBe('Runner: Protokoll 4, Version 0.2.0')
+    expect(german.find('[data-test="update-server"]').text()).toBe('Server: Protokoll 1 bis 3, Version unbekannt')
+  })
+
+  it('shows no update note for a revoked device', () => {
+    const card = mountCard(
+      device({ revoked: true, protocol: { state: 'runner_too_old', runner: 0, min_runner: 1, server: 1, server_version: '' } }, healthy),
+    )
+    expect(card.find('[data-test="update-needed"]').exists()).toBe(false)
   })
 
   it('shows the weekly limit of the subscription and leaves the section out without one', () => {

@@ -235,6 +235,10 @@ type fakeServer struct {
 	heartbeatCancel bool
 	heartbeatStatus int
 	finishStatus    []int // one status per finish call, then 204
+	// refusal makes every poll answer 426 with this body.
+	refusal *api.ProtocolRefusal
+	// version is the answer to GET /runner/v1/version. Nil answers 404.
+	version *api.ServerVersion
 
 	finished chan api.FinishRequest
 }
@@ -265,6 +269,14 @@ func (f *fakeServer) handle(w http.ResponseWriter, req *http.Request) {
 		reply(200, api.EnrolResponse{DeviceID: "dev-1"})
 		return
 	}
+	if path == "/runner/v1/version" {
+		if f.version == nil {
+			reply(404, map[string]string{"error": "not found"})
+			return
+		}
+		reply(200, f.version)
+		return
+	}
 	if api.DeviceID(req) != "dev-1" || api.Verify(req, f.pub, body, time.Now()) != nil {
 		f.badSignatures++
 		reply(401, map[string]string{"error": "bad signature"})
@@ -275,6 +287,10 @@ func (f *fakeServer) handle(w http.ResponseWriter, req *http.Request) {
 		var p api.PollRequest
 		_ = json.Unmarshal(body, &p)
 		f.polls = append(f.polls, p)
+		if f.refusal != nil {
+			reply(http.StatusUpgradeRequired, f.refusal)
+			return
+		}
 		resp := api.PollResponse{WaitSeconds: 1}
 		if len(f.jobs) > 0 {
 			resp.Job, f.jobs = &f.jobs[0], f.jobs[1:]

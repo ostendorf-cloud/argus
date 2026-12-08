@@ -64,6 +64,11 @@
 //	POST /runner/v1/runs/{id}/heartbeat    HeartbeatRequest -> HeartbeatResponse
 //	POST /runner/v1/runs/{id}/token        -> GitToken
 //	POST /runner/v1/runs/{id}/finish       FinishRequest -> 204
+//	GET  /runner/v1/version                -> ServerVersion (unsigned, version numbers only)
+//
+// The runner states its protocol version in Inventory.Protocol, in the enrol and poll bodies.
+// A poll of a runner whose protocol does not fit answers 426 with ProtocolRefusal and hands
+// out no job. See ProtocolVersion.
 //
 // A heartbeat or finish for a run that is no longer running answers 409. The runner then
 // stops the session and drops the job.
@@ -475,7 +480,10 @@ type Device struct {
 	Revoked    bool       `json:"revoked"`
 	LastSeenAt *time.Time `json:"last_seen_at"`
 	Inventory  Inventory  `json:"inventory"`
-	CreatedAt  time.Time  `json:"created_at"`
+	// Protocol says whether the runner protocol of the device fits the server. A device
+	// that does not fit gets no job.
+	Protocol  DeviceProtocol `json:"protocol"`
+	CreatedAt time.Time      `json:"created_at"`
 	// RateLimits is the last state of each subscription limit window the device saw.
 	RateLimits []RateLimit `json:"rate_limits"`
 }
@@ -540,8 +548,85 @@ type PushMessage struct {
 
 // ---- runner protocol ----------------------------------------------------------------
 
+// ProtocolVersion is the version of the runner protocol this build speaks. A runner sends
+// it in Inventory.Protocol. The server hands jobs only to a runner whose version lies in
+// [MinRunnerProtocol, ProtocolVersion of the server].
+//
+// Bump it by one for every change that a peer of the other version would misread:
+//   - a new step type or a new value of an existing enum
+//   - a new field that the peer must act on, or that a job cannot run without
+//   - a changed meaning, unit or format of an existing field
+//   - a changed route, status code or signature scheme
+//
+// Do not bump it for a field that a peer may ignore, or for a change that only one side sees.
+// A bump of the server raises the version of the server, so an older runner stays in range
+// as long as MinRunnerProtocol is not raised. Raise MinRunnerProtocol only when the server
+// can no longer serve the older protocol. Add a row to docs/3.reference/4.versions.md with
+// the bump, and name it in the release notes.
+//
+// History:
+//
+//	1  the protocol as it was when versions were introduced
+const ProtocolVersion = 1
+
+// MinRunnerProtocol is the oldest runner protocol this server still serves.
+const MinRunnerProtocol = 1
+
+// Reasons of a protocol mismatch, as ProtocolRefusal.Reason and Device.Protocol.State say them.
+const (
+	ProtocolOK           = "ok"
+	ProtocolRunnerTooOld = "runner_too_old"
+	ProtocolServerTooOld = "server_too_old"
+)
+
+// ProtocolFit says how a runner of the given protocol version relates to a server that
+// serves [minRunner, server]. It returns ProtocolOK, ProtocolRunnerTooOld or
+// ProtocolServerTooOld. A runner that sent no version has version 0.
+func ProtocolFit(runner, minRunner, server int) string {
+	switch {
+	case runner < minRunner:
+		return ProtocolRunnerTooOld
+	case runner > server:
+		return ProtocolServerTooOld
+	}
+	return ProtocolOK
+}
+
+// ProtocolRefusal is the body of the 426 answer to a poll of a runner whose protocol does
+// not fit. Error is a sentence for the log of the runner.
+type ProtocolRefusal struct {
+	Error  string `json:"error"`
+	Reason string `json:"reason"`
+	// RunnerProtocol is what the runner sent, zero when it sent none.
+	RunnerProtocol    int    `json:"runner_protocol"`
+	MinRunnerProtocol int    `json:"min_runner_protocol"`
+	ServerProtocol    int    `json:"server_protocol"`
+	ServerVersion     string `json:"server_version"`
+}
+
+// ServerVersion is the answer to GET /runner/v1/version. It holds version numbers only.
+type ServerVersion struct {
+	Version           string `json:"version"`
+	Protocol          int    `json:"protocol"`
+	MinRunnerProtocol int    `json:"min_runner_protocol"`
+}
+
+// DeviceProtocol is how the protocol of a device relates to the server, for the device card.
+type DeviceProtocol struct {
+	// State is ProtocolOK, ProtocolRunnerTooOld or ProtocolServerTooOld.
+	State string `json:"state"`
+	// Runner is the protocol the device reported, zero for none.
+	Runner            int    `json:"runner"`
+	MinRunnerProtocol int    `json:"min_runner"`
+	Server            int    `json:"server"`
+	ServerVersion     string `json:"server_version"`
+}
+
 // Inventory is what `argus-runner doctor` finds on a device. Empty means not found.
 type Inventory struct {
+	// Protocol is the runner protocol version of the runner, see ProtocolVersion. Zero means
+	// the runner sent none.
+	Protocol      int    `json:"protocol"`
 	OS            string `json:"os"`
 	Arch          string `json:"arch"`
 	CPUCores      int    `json:"cpu_cores"`

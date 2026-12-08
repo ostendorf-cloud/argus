@@ -36,6 +36,12 @@ const environmentHelp = `The runner reads these environment variables.
                                 through. Same commands as above.
   ARGUS_SIGNING_KEY             Public key to pick when the agent holds several.
                                 Needs ARGUS_SIGNING_AGENT_SOCKET.
+  ARGUS_LOG_FORMAT              Log format of run: json or text. Default is text on a
+                                terminal and json otherwise, for example in a
+                                service. An invalid value stops the start.
+  ARGUS_LOG_LEVEL               Log level of run: debug, info, warn or error.
+                                Default is info. service install passes both
+                                variables to the service when they are set.
 
 Sessions get ARGUS_OUT and ARGUS_MAX_CHANGED_LINES from the runner. They are for
 the command argus inside a session, not for you.`

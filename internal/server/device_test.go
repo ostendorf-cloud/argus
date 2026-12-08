@@ -129,7 +129,8 @@ func TestInventoryChecksAreStoredAndBounded(t *testing.T) {
 
 	// What a runner reports comes back unchanged and in order.
 	sent := api.Inventory{
-		OS: "darwin", Arch: "arm64", CPUCores: 10, RunnerVersion: "1.2.3", ClaudeVersion: "2.0.1 (Claude Code)",
+		Protocol: api.ProtocolVersion,
+		OS:       "darwin", Arch: "arm64", CPUCores: 10, RunnerVersion: "1.2.3", ClaudeVersion: "2.0.1 (Claude Code)",
 		GitVersion: "git version 2.47.0", MiseVersion: "2026.12.0",
 		Checks: []api.Check{
 			{ID: "git", Required: true, OK: true, Version: "2.47.0"},
@@ -142,12 +143,12 @@ func TestInventoryChecksAreStoredAndBounded(t *testing.T) {
 		t.Fatalf("inventory = %+v\nwant        %+v", got, sent)
 	}
 	// A runner that predates the checks sends none, and the old ones go.
-	if got := poll(api.Inventory{OS: "darwin"}); got.Checks != nil || got.OS != "darwin" || got.Arch != "" {
+	if got := poll(api.Inventory{Protocol: api.ProtocolVersion, OS: "darwin"}); got.Checks != nil || got.OS != "darwin" || got.Arch != "" {
 		t.Fatalf("inventory without checks = %+v", got)
 	}
 
 	// A device cannot store megabytes: the list and every string are cut.
-	huge := api.Inventory{OS: strings.Repeat("o", 5000), GitVersion: strings.Repeat("ü", 5000), CPUCores: -4}
+	huge := api.Inventory{Protocol: api.ProtocolVersion, OS: strings.Repeat("o", 5000), GitVersion: strings.Repeat("ü", 5000), CPUCores: -4}
 	for i := range 100 {
 		huge.Checks = append(huge.Checks, api.Check{ID: fmt.Sprintf("check-%03d-%s", i, strings.Repeat("i", 1000)),
 			OK: true, Version: strings.Repeat("v", 3000), Detail: strings.Repeat("d", 3000)})

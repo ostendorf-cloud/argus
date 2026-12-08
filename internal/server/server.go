@@ -79,6 +79,8 @@ type Config struct {
 	// GitIdentity is the author and committer of every commit Argus makes and the name in
 	// its sign-off. It must pass ValidGitIdentity.
 	GitIdentity api.GitIdentity
+	// Version is the release of this server, shown beside the protocol. Empty means unknown.
+	Version string
 }
 
 // Deps are the collaborators of the server.
@@ -159,6 +161,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/config", s.publicConfig)
 	mux.HandleFunc("/api/", notFound)
 
+	mux.HandleFunc("GET /runner/v1/version", s.serverVersion)
 	mux.HandleFunc("POST /runner/v1/enrol", s.enrol)
 	mux.HandleFunc("POST /runner/v1/poll", s.signed(s.poll))
 	mux.HandleFunc("POST /runner/v1/runs/{id}/heartbeat", s.signed(s.heartbeat))

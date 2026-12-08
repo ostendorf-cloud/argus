@@ -835,7 +835,7 @@ func TestSignatureAndRevokedDevice(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("mac")
 	poll := func(d device, at time.Time, tamper bool) int {
-		return e.call(e.anon, http.MethodPost, "/runner/v1/poll", api.PollRequest{}, nil, func(r *http.Request, raw []byte) {
+		return e.call(e.anon, http.MethodPost, "/runner/v1/poll", currentPoll, nil, func(r *http.Request, raw []byte) {
 			if tamper {
 				raw = append([]byte(" "), raw...)
 			}

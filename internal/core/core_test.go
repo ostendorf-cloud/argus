@@ -25,6 +25,7 @@ func TestDeviceFree(t *testing.T) {
 		{"over full", Device{Slots: 2, Busy: 3, Online: true}, 0},
 		{"offline", Device{Slots: 4, Online: false}, 0},
 		{"revoked", Device{Slots: 4, Online: true, Revoked: true}, 0},
+		{"protocol does not fit", Device{Slots: 4, Online: true, Incompatible: true}, 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

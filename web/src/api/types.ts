@@ -504,6 +504,8 @@ export interface PauseRequest {
 }
 
 export interface Inventory {
+  /** The runner protocol version of the runner. Zero when it sent none. */
+  protocol?: number
   os: string
   arch: string
   cpu_cores: number
@@ -527,6 +529,17 @@ export interface Check {
   detail?: string
 }
 
+/** How the runner protocol of a device relates to the server. A device that does not fit gets no work. */
+export interface DeviceProtocol {
+  state: 'ok' | 'runner_too_old' | 'server_too_old'
+  /** What the device reported, zero for none. */
+  runner: number
+  min_runner: number
+  server: number
+  /** Empty when the server does not know its release. */
+  server_version: string
+}
+
 export interface Device {
   id: string
   name: string
@@ -536,6 +549,7 @@ export interface Device {
   revoked: boolean
   last_seen_at: string | null
   inventory: Inventory
+  protocol: DeviceProtocol
   created_at: string
   rate_limits: RateLimit[]
 }

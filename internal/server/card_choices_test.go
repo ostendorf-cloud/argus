@@ -90,7 +90,7 @@ func unverifiedLoop(t *testing.T, reason string) (*env, device, api.WorkItem) {
 	job := e.job(dev)
 	e.implemented(dev, job, sha1)
 	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBmockmockmockmockmockmockmockmockmockmockmock argus@mac"
-	if status := e.runner(dev, "/runner/v1/poll", api.PollRequest{Inventory: api.Inventory{OS: "darwin", SigningKey: key}}, nil); status != http.StatusOK {
+	if status := e.runner(dev, "/runner/v1/poll", api.PollRequest{Inventory: api.Inventory{Protocol: api.ProtocolVersion, OS: "darwin", SigningKey: key}}, nil); status != http.StatusOK {
 		t.Fatalf("poll = %d", status)
 	}
 	bad := goodCommit(sha1)
