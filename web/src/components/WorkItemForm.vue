@@ -18,6 +18,7 @@ const limitFields: { key: LimitKey; label: MessageKey; hint: MessageKey }[] = [
   { key: 'max_rework_rounds', label: 'limit.reworkRounds', hint: 'limit.reworkRoundsHint' },
   { key: 'max_attempts', label: 'limit.attempts', hint: 'limit.attemptsHint' },
   { key: 'max_ci_reruns', label: 'limit.ciReruns', hint: 'limit.ciRerunsHint' },
+  { key: 'max_plan_rounds', label: 'limit.planRounds', hint: 'limit.planRoundsHint' },
 ]
 
 function emptyLimits(): Record<LimitKey, number | ''> {
@@ -27,14 +28,18 @@ function emptyLimits(): Record<LimitKey, number | ''> {
     max_rework_rounds: '',
     max_attempts: '',
     max_ci_reruns: '',
+    max_plan_rounds: '',
   }
 }
 
+// By default the text is an idea and the plan step works it out. A finished plan skips
+// that step and then needs its paths.
 const form = reactive({
   repository_id: '',
   title: '',
   body: '',
   priority: 1,
+  readySlice: false,
   planned: '',
   generated: '',
   limits: emptyLimits(),
@@ -53,6 +58,7 @@ function reset(): void {
   form.title = ''
   form.body = ''
   form.priority = 1
+  form.readySlice = false
   form.planned = ''
   form.generated = ''
   form.limits = emptyLimits()
@@ -64,7 +70,11 @@ async function submit(): Promise<void> {
     problem.value = t('workForm.needRepository')
     return
   }
-  if (form.title.trim() === '' || form.body.trim() === '') {
+  if (form.title.trim() === '') {
+    problem.value = form.readySlice ? t('workForm.needTitleAndPlan') : t('workForm.needTitle')
+    return
+  }
+  if (form.readySlice && form.body.trim() === '') {
     problem.value = t('workForm.needTitleAndPlan')
     return
   }
@@ -73,14 +83,17 @@ async function submit(): Promise<void> {
     title: form.title.trim(),
     body: form.body,
     priority: form.priority,
-    planned_paths: splitLines(form.planned),
-    generated_paths: splitLines(form.generated),
+    ready_slice: form.readySlice,
+    // An idea names no paths: the plan does.
+    planned_paths: form.readySlice ? splitLines(form.planned) : [],
+    generated_paths: form.readySlice ? splitLines(form.generated) : [],
     limits: {
       max_changed_lines: limitValue('max_changed_lines'),
       max_context_tokens: limitValue('max_context_tokens'),
       max_rework_rounds: limitValue('max_rework_rounds'),
       max_attempts: limitValue('max_attempts'),
       max_ci_reruns: limitValue('max_ci_reruns'),
+      max_plan_rounds: limitValue('max_plan_rounds'),
     },
   }
   busy.value = true
@@ -124,13 +137,28 @@ async function submit(): Promise<void> {
     </div>
 
     <div class="field">
-      <label for="wi-body">{{ t('workForm.plan') }}</label>
-      <textarea id="wi-body" v-model="form.body" class="code" rows="9" required :disabled="busy"></textarea>
-      <span class="hint">{{ t('workForm.planHint') }}</span>
+      <label class="check-label" for="wi-ready-slice">
+        <input id="wi-ready-slice" v-model="form.readySlice" type="checkbox" :disabled="busy" />
+        {{ t('workForm.readySlice') }}
+      </label>
+      <span class="hint">{{ t('workForm.readySliceHint') }}</span>
+    </div>
+
+    <div class="field">
+      <label for="wi-body">{{ form.readySlice ? t('workForm.plan') : t('workForm.idea') }}</label>
+      <textarea
+        id="wi-body"
+        v-model="form.body"
+        class="code"
+        rows="9"
+        :required="form.readySlice"
+        :disabled="busy"
+      ></textarea>
+      <span class="hint">{{ form.readySlice ? t('workForm.planHint') : t('workForm.ideaHint') }}</span>
       <DictateButton v-model="form.body" :disabled="busy" />
     </div>
 
-    <div class="form-grid">
+    <div v-if="form.readySlice" class="form-grid">
       <div class="field">
         <label for="wi-planned">{{ t('workForm.plannedPaths') }}</label>
         <textarea id="wi-planned" v-model="form.planned" class="code" rows="3" :disabled="busy"></textarea>

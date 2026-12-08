@@ -1,6 +1,7 @@
 # Argus concept
 
 Status: approved by the owner on 2026-12-07 as the basis for stage 1.
+Updated on 2026-12-08 for the plan step, slicing and the plan gate of stage 2.
 
 This file is a seed. The concept of a repository lives in Argus, not in the repository.
 It moves into Argus as the concept document of this repository once stage 1 runs, and is deleted here.
@@ -96,7 +97,7 @@ A session talks to Argus through a small CLI. The CLI adds no tool descriptions 
 | Command | Effect |
 |---|---|
 | `argus ask` | Creates an inbox card and ends the step as `waiting` |
-| `argus report` | Stores the structured result of the step |
+| `argus report` | Stores the structured result of the step. A plan step adds its plan with `--plan <file>`. |
 | `argus propose` | Proposes a new work item, for example work in another repository |
 | `argus search` | Searches decisions, ADRs and conventions (stage 4) |
 
@@ -108,7 +109,7 @@ An agent that wants to change another repository proposes a work item. It never 
 |---|---|---|
 | Intake | Owner | Writes free text |
 | Grill | Agent | Yes, all questions in one card |
-| Research, critique, plan and slicing | Agent, one session | Only on deviation from the owner's input, architecture impact or a budget above the threshold |
+| Research, critique, plan and slicing | Agent, one session | Always, at the plan gate. A threshold that skips the gate on a clean plan comes later. |
 | Implement | Agent | Only on a blocker |
 | Pre-checks | Code | No |
 | Review | Agent | No |
@@ -122,6 +123,45 @@ An agent that wants to change another repository proposes a work item. It never 
 - The planner splits only a feature that is too large for one step budget or one readable diff.
 - The planner states the expected size.
 - Start values, settings per step type and repository: 5,000 changed lines per pull request without generated files, 150,000 tokens of context per step, 5 rework rounds.
+
+### Plan step
+
+Built in stage 2. A new work item starts with the plan step. A work item created with `ready_slice` skips it.
+
+- The plan step is a session that reads the repository and changes nothing. It runs detached on the default branch with a read-only token.
+- The runner fails the step when the session commits or changes a tracked file.
+- The session gives its result through `argus report --summary <text> --plan <file>`. The file is JSON with the plan text and one to twelve slices.
+- A slice has a key, a title, a description, acceptance criteria, dependencies on other slices, an estimated size and planned paths. Generated paths are optional.
+- One check in code decides what a valid plan is. The agent CLI, the runner, the server and the owner's edit all use it. It checks every length, the character set, the size limit of the work item, the paths and cycles in the dependencies.
+- The plan step uses the context limit of the work item. A budget per step type comes with the step definitions.
+- The brief holds the idea, the concept document of the repository, the decisions of the owner and, after a send back, the last plan with the comment. The concept document is cut at 30,000 characters. All of it is data, not instructions.
+- A slice that is built as one pull request is the work item itself. Several slices turn the work item into a parent. Each slice becomes a child work item with its own planned paths and a body that stands alone.
+- A child starts only when the slices it depends on are merged. Children with overlapping paths run one after the other, as all work items of a repository do.
+- The parent is done when every child is finished and at least one merged. It is cancelled when none merged. Cancelling a parent cancels its open children. Cancelling a child cancels the open slices that wait for it.
+- Pausing a parent pauses its open children.
+- A runner that predates the plan step fails a plan job as an unknown step. The devices update first.
+
+### Plan gate
+
+The owner decides on every plan.
+
+- Approve, edit and approve, or send back with a comment. An edit passes the same checks as the session's plan.
+- A send back starts the next round of the plan step with the plan and the comment in the brief. A work item allows three rounds. At the limit the owner can still approve, edit or cancel.
+- The gate is an inbox card of the reason `plan_gate`. It is decided on the work item page, never with free text.
+- Every approval and every send back is stored as a decision.
+
+#### Concept change at the gate
+
+The plan may propose a change to the concept document of the repository.
+
+- The plan JSON has an optional `concept_change` with a reason and the full new text. The brief asks for one only when the idea adds something the concept does not cover or contradicts it, and asks to keep everything else unchanged.
+- No session writes the concept. The change is a proposal that waits at the gate.
+- The owner decides on it apart from the slices: accept, edit and accept, or reject. A decision is required when a change is proposed.
+- The web app shows the reason and the lines that change, with added and removed lines marked by symbol and text as well as colour.
+- Accepting writes the concept in the same transaction as the approval and adds an audit entry to the work item.
+- The plan stores a hash of the concept the session read. When the concept differs at the time of the decision, the approval answers 409. The owner can then reject the change or send the plan back.
+- Sending the plan back discards the proposed change of that round.
+- A proposal that equals the current concept is dropped. A concept longer than the brief shows takes no proposals.
 
 ### Pre-checks in code
 
@@ -175,7 +215,8 @@ A release pull request always needs the owner's confirmation.
 |---|---|
 | Workspace | Separation of contexts. Stage 1 has exactly one, the model already carries the field. |
 | Repository | A git repository with its devices and conventions |
-| Work item | One unit of intent: feature, fix, dependency update, external issue |
+| Work item | One unit of intent: feature, fix, dependency update, external issue. A slice of a plan is a child work item of its parent. |
+| Plan | One round of a plan step for a work item: text, slices, the owner's decision and an optional concept change |
 | Step | One pipeline step of a work item with type, state and budget |
 | Run | One session execution of a step on a device, with usage |
 | Card | A question or notice for the owner, with the answer |
@@ -232,6 +273,8 @@ Each stage is complete and usable on its own.
 | 4 Knowledge | ADRs and conventions in Argus, search by CLI, brief built from matching entries, Markdown export | A brief contains only matching entries and no permanent rule text |
 | 5 Comfort | Free interactive sessions with a browser terminal, timeline per run, harness profiler, Grafana endpoint, more workspaces, second provider, Windows runner | Each item is its own decision |
 
+Stage 2 is built in parts. Plan, slicing and the plan gate with the concept change proposal exist. Intake by chat and the grill step are still open.
+
 From the end of stage 1 Argus builds its own next stages.
 The rework of the skills repository, conventions and roles is its first outside task.
 All other repositories stay paused until stage 1 runs.
@@ -265,6 +308,23 @@ These came from the existing workflow notes and were not derived fresh.
 | GitHub App key | The server takes the private key as PEM text in the environment or as a file path. Both ways stay supported. |
 | Pipeline definition | Static in code for now. The target is below under Backlog. |
 | Publishing | Images and the chart are published only by a release, not from the default branch. Names: `<repo>/api`, `<repo>/frontend` and `<repo>/charts/argus` in the container registry. |
+
+## Decisions, 2026-12-08
+
+Stage 2, plan step with slicing and plan gate.
+
+| Topic | Decision |
+|---|---|
+| Plan gate | Every plan goes to the owner. Skipping the gate on a clean plan comes later as a setting. |
+| Step type | One step type `plan`. Research stays part of it and extends its brief later. |
+| Slices | A slice carries planned paths, and optional generated paths, so the path check and the order of overlapping items work. |
+| Source of slices | They come through `argus report --plan`. `argus propose` stays for work in other repositories. |
+| Budget | The plan step uses the context limit of the work item. A budget per step type comes with the step definitions. |
+| Concept in the brief | The plan brief holds the concept document of the repository. No other step gets it. |
+| Rounds | At most 3 rounds per work item, then approve, edit or cancel. |
+| Parent | Done when every child is finished and at least one merged. Cancelled when none merged. |
+| Old runners | A runner without the plan step fails a plan job. The devices update first. No version gate. |
+| Concept change | The plan may propose a change of the concept document. The owner decides at the gate. No session writes the concept. |
 
 ## Owner rules
 
@@ -329,6 +389,18 @@ Asked for by the owner on 2026-12-07. This is the intake and grill step of stage
 - The result is a work item with a plan. The form stays as the direct way.
 - Open: whether the chat runs as sessions on a device like every other step, and how a chat turn maps to a run with a budget.
 - Dictation into the text fields of the web app exists already. It uses the speech recognition of the browser.
+
+### Concept change proposals from other steps
+
+Asked for by the owner on 2026-12-08. Not first in line.
+
+The plan step may propose a change to the concept document of a repository, and the owner decides on it at the plan gate. Other steps see the same need.
+
+- Later any step may propose a concept change, for example the review step when a change makes the concept wrong, or the implement step when it finds that the concept does not match the code.
+- A proposal has a reason and the full new text, as the plan step's has. It stores the hash of the concept the session read.
+- The owner decides on every proposal, apart from the result of the step. It becomes a card or a part of an existing gate.
+- No session writes the concept. The write happens in the same transaction as the owner's decision, with an audit entry.
+- Open: where a proposal of a step without a gate shows, and how several open proposals for one concept are merged or ordered.
 
 ### Linked GitHub account
 

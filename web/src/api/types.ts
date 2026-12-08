@@ -80,6 +80,7 @@ export interface Limits {
   max_rework_rounds: number
   max_attempts: number
   max_ci_reruns: number
+  max_plan_rounds: number
 }
 
 export type Phase =
@@ -88,10 +89,11 @@ export type Phase =
   | 'running'
   | 'waiting_ci'
   | 'waiting_owner'
+  | 'waiting_children'
   | 'done'
   | 'cancelled'
 
-export type StepName = 'implement' | 'precheck' | 'review' | 'rework' | 'merge'
+export type StepName = 'plan' | 'implement' | 'precheck' | 'review' | 'rework' | 'merge'
 
 export interface Usage {
   input_tokens: number
@@ -121,17 +123,92 @@ export interface WorkItem {
   card_reason: string
   created_at: string
   started_at: string | null
+  /** The work item this one is a slice of. Empty for a top level item. */
+  parent_id: string
+  plan_rounds: number
+  /** The ids of the slices this item waits for until they are merged. */
+  waits_for: string[]
+  children_total: number
+  children_done: number
   usage: Usage
 }
 
 export interface NewWorkItem {
   repository_id: string
   title: string
+  /** The idea, or with ready_slice the finished plan. An idea may be empty. */
   body: string
   priority: number | null
+  /** True skips the plan step: the body is a finished plan and the paths count. */
+  ready_slice: boolean
   planned_paths: string[]
   generated_paths: string[]
   limits: Limits
+}
+
+/** One planned pull request. */
+export interface Slice {
+  key: string
+  title: string
+  description: string
+  acceptance: string[]
+  depends_on: string[]
+  estimated_lines: number
+  planned_paths: string[]
+  generated_paths: string[]
+}
+
+/** A proposal for a new concept document of the repository. */
+export interface ConceptChange {
+  reason: string
+  /** The full new concept document, Markdown. */
+  text: string
+}
+
+export interface Plan {
+  /** The plan as Markdown. */
+  plan: string
+  slices: Slice[]
+  concept_change?: ConceptChange
+}
+
+export type ConceptState = 'none' | 'proposed' | 'accepted' | 'rejected'
+
+/** One round of the plan of a work item. */
+export interface PlanInfo extends Plan {
+  round: number
+  /** proposed, approved or rejected. */
+  state: string
+  summary: string
+  base_sha: string
+  edited: boolean
+  comment: string
+  created_at: string
+  decided_at: string | null
+  concept_state: ConceptState | string
+  /** True while the concept of the repository is not the one the plan session read. */
+  concept_stale: boolean
+}
+
+export interface PlanApproval {
+  round: number
+  /** The plan as the owner edited it. Absent means the plan as proposed. */
+  plan?: Plan | null
+  /** Required when the plan proposes a concept change. */
+  concept?: 'accept' | 'reject' | ''
+  /** The concept as the owner edited it. Empty means the proposed text. */
+  concept_text?: string
+}
+
+export interface PlanRejection {
+  round: number
+  comment: string
+}
+
+export interface WorkItemRef {
+  id: string
+  title: string
+  phase: string
 }
 
 export interface RunResult {
@@ -139,6 +216,7 @@ export interface RunResult {
   verdict?: string
   findings?: string[]
   question?: string
+  plan?: Plan
 }
 
 export interface Run {
@@ -159,7 +237,13 @@ export interface Run {
   error: string
 }
 
-export type CardReason = 'question' | 'budget' | 'attempts' | 'rework_cap' | 'unavailable'
+export type CardReason =
+  | 'question'
+  | 'budget'
+  | 'attempts'
+  | 'rework_cap'
+  | 'unavailable'
+  | 'plan_gate'
 
 export interface Card {
   id: string
@@ -204,6 +288,14 @@ export interface WorkItemDetail extends WorkItem {
   runs: Run[] | null
   cards: Card[] | null
   audit: AuditEntry[] | null
+  /** The latest round of the plan. Null until a plan step gave one. */
+  plan: PlanInfo | null
+  /** The slices of a parent. */
+  children: WorkItem[] | null
+  /** Set on a slice. */
+  parent: WorkItemRef | null
+  /** The slices this item waits for, merged or not. */
+  depends_on: WorkItemRef[] | null
 }
 
 export interface PauseRequest {

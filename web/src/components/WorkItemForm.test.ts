@@ -12,6 +12,16 @@ const repositories: Repository[] = [
 
 const created = { id: 'wi-new', title: 'Add a thing' } as WorkItem
 
+// A limit field that stays empty is sent as zero, which means the default of the server.
+const noLimits = {
+  max_changed_lines: 0,
+  max_context_tokens: 0,
+  max_rework_rounds: 0,
+  max_attempts: 0,
+  max_ci_reruns: 0,
+  max_plan_rounds: 0,
+}
+
 let wrapper: VueWrapper | null = null
 
 function mountForm(): VueWrapper {
@@ -35,13 +45,13 @@ describe('WorkItemForm', () => {
     expect(options).toEqual(['Choose a repository', 'acme/app', 'acme/infra (paused)'])
   })
 
-  it('posts a minimal work item with defaults', async () => {
+  it('posts an idea with defaults: the plan step works it out', async () => {
     const { requests } = stubFetch(() => ({ body: created }))
     const form = mountForm()
 
     await form.find('#wi-repository').setValue('r1')
     await form.find('#wi-title').setValue('  Add a thing  ')
-    await form.find('#wi-body').setValue('## Goal\n\nDo it.\n')
+    await form.find('#wi-body').setValue('Make it faster.')
     await form.find('form').trigger('submit')
     await flushPromises()
 
@@ -52,19 +62,63 @@ describe('WorkItemForm', () => {
     expect(requests[0]?.body).toEqual({
       repository_id: 'r1',
       title: 'Add a thing',
-      body: '## Goal\n\nDo it.\n',
+      body: 'Make it faster.',
       priority: 1,
+      ready_slice: false,
       planned_paths: [],
       generated_paths: [],
-      limits: {
-        max_changed_lines: 0,
-        max_context_tokens: 0,
-        max_rework_rounds: 0,
-        max_attempts: 0,
-        max_ci_reruns: 0,
-      },
+      limits: { ...noLimits },
     })
     expect(form.emitted('created')?.[0]).toEqual([created])
+  })
+
+  it('takes an idea without any text', async () => {
+    const { requests } = stubFetch(() => ({ body: created }))
+    const form = mountForm()
+
+    await form.find('#wi-repository').setValue('r1')
+    await form.find('#wi-title').setValue('Only a title')
+    await form.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(requests[0]?.body).toMatchObject({ title: 'Only a title', body: '', ready_slice: false })
+  })
+
+  it('a ready slice shows the plan fields and skips the plan step', async () => {
+    const { requests } = stubFetch(() => ({ body: created }))
+    const form = mountForm()
+    expect(form.find('label[for="wi-body"]').text()).toBe('Idea')
+    expect(form.find('#wi-planned').exists()).toBe(false)
+    expect(form.find('#wi-generated').exists()).toBe(false)
+
+    await form.find('#wi-ready-slice').setValue(true)
+    expect(form.find('label[for="wi-body"]').text()).toBe('Plan')
+    expect(form.find('#wi-planned').exists()).toBe(true)
+    expect(form.find('#wi-generated').exists()).toBe(true)
+
+    await form.find('#wi-repository').setValue('r1')
+    await form.find('#wi-title').setValue('Add a thing')
+    await form.find('#wi-body').setValue('## Goal\n\nDo it.\n')
+    await form.find('#wi-planned').setValue('internal/a/')
+    await form.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(requests[0]?.body).toMatchObject({ ready_slice: true, body: '## Goal\n\nDo it.\n', planned_paths: ['internal/a/'] })
+  })
+
+  it('sends no paths for an idea, also when they were typed before the box was cleared', async () => {
+    const { requests } = stubFetch(() => ({ body: created }))
+    const form = mountForm()
+
+    await form.find('#wi-ready-slice').setValue(true)
+    await form.find('#wi-planned').setValue('internal/a/')
+    await form.find('#wi-ready-slice').setValue(false)
+    await form.find('#wi-repository').setValue('r1')
+    await form.find('#wi-title').setValue('Idea')
+    await form.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(requests[0]?.body).toMatchObject({ ready_slice: false, planned_paths: [], generated_paths: [] })
   })
 
   it('sends priority, paths one per line and the advanced limits', async () => {
@@ -74,12 +128,14 @@ describe('WorkItemForm', () => {
     await form.find('#wi-repository').setValue('r2')
     await form.find('#wi-priority').setValue('2')
     await form.find('#wi-title').setValue('Bigger thing')
+    await form.find('#wi-ready-slice').setValue(true)
     await form.find('#wi-body').setValue('Plan')
     await form.find('#wi-planned').setValue('internal/a/\n\n  web/src/ \n')
     await form.find('#wi-generated').setValue('internal/store/queries.sql.go')
     await form.find('#wi-max_changed_lines').setValue('800')
     await form.find('#wi-max_context_tokens').setValue('120000')
     await form.find('#wi-max_rework_rounds').setValue('3')
+    await form.find('#wi-max_plan_rounds').setValue('5')
     await form.find('form').trigger('submit')
     await flushPromises()
 
@@ -88,14 +144,15 @@ describe('WorkItemForm', () => {
       title: 'Bigger thing',
       body: 'Plan',
       priority: 2,
+      ready_slice: true,
       planned_paths: ['internal/a/', 'web/src/'],
       generated_paths: ['internal/store/queries.sql.go'],
       limits: {
+        ...noLimits,
         max_changed_lines: 800,
         max_context_tokens: 120000,
         max_rework_rounds: 3,
-        max_attempts: 0,
-        max_ci_reruns: 0,
+        max_plan_rounds: 5,
       },
     })
   })
@@ -119,12 +176,14 @@ describe('WorkItemForm', () => {
 
   it.each([
     ['no repository', { title: 'T', body: 'B' }, 'Choose a repository.'],
-    ['no title', { repository: 'r1', body: 'B' }, 'Title and plan are required.'],
-    ['a blank plan', { repository: 'r1', title: 'T', body: '   ' }, 'Title and plan are required.'],
-  ])('does not send with %s', async (_name, input: { repository?: string; title?: string; body?: string }, message) => {
+    ['no title', { repository: 'r1', body: 'B' }, 'A title is required.'],
+    ['no title for a ready slice', { repository: 'r1', body: 'B', ready: true }, 'Title and plan are required.'],
+    ['a blank plan', { repository: 'r1', title: 'T', body: '   ', ready: true }, 'Title and plan are required.'],
+  ])('does not send with %s', async (_name, input: { repository?: string; title?: string; body?: string; ready?: boolean }, message) => {
     const { requests } = stubFetch(() => ({ body: created }))
     const form = mountForm()
 
+    if (input.ready) await form.find('#wi-ready-slice').setValue(true)
     if (input.repository) await form.find('#wi-repository').setValue(input.repository)
     if (input.title) await form.find('#wi-title').setValue(input.title)
     if (input.body) await form.find('#wi-body').setValue(input.body)

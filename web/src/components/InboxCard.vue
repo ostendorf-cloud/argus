@@ -61,7 +61,15 @@ async function send(answer: string): Promise<void> {
 
     <p class="prewrap question">{{ card.question }}</p>
 
-    <form v-if="open" class="stack" @submit.prevent="send(text)">
+    <!-- A plan gate is decided on the page of the work item, with the plan in view. -->
+    <div v-if="open && card.reason === 'plan_gate'" class="row">
+      <RouterLink v-if="linkWorkItem" class="btn primary" :to="lp(`/work/${card.work_item_id}`)">
+        {{ t('inbox.reviewPlan') }}
+      </RouterLink>
+      <p v-else class="muted small">{{ t('inbox.planGateHere') }}</p>
+    </div>
+
+    <form v-else-if="open" class="stack" @submit.prevent="send(text)">
       <div class="field">
         <label :for="fieldId">{{ t('inbox.yourAnswer') }}</label>
         <textarea :id="fieldId" v-model="text" rows="3" :disabled="busy"></textarea>

@@ -12,11 +12,13 @@ import type {
   Limits,
   Repository,
   Run,
+  Slice,
   Usage,
   UsageBucket,
   UsageReport,
   WorkItem,
   WorkItemDetail,
+  WorkItemRef,
 } from '../src/api/types'
 
 export interface MockResponse {
@@ -74,6 +76,7 @@ const defaultLimits: Limits = {
   max_rework_rounds: 5,
   max_attempts: 3,
   max_ci_reruns: 2,
+  max_plan_rounds: 3,
 }
 
 // ---- state --------------------------------------------------------------------------
@@ -260,6 +263,11 @@ function makeItem(fields: Partial<Stored> & Pick<Stored, 'id' | 'repository_id' 
     card_reason: '',
     created_at: ago(DAY),
     started_at: null,
+    parent_id: '',
+    plan_rounds: 0,
+    waits_for: [],
+    children_total: 0,
+    children_done: 0,
     usage: zeroUsage(),
     body: '## Goal\n\nDescribe the change.\n',
     planned_paths: [],
@@ -269,6 +277,10 @@ function makeItem(fields: Partial<Stored> & Pick<Stored, 'id' | 'repository_id' 
     runs: [],
     cards: [],
     audit: [],
+    plan: null,
+    children: [],
+    parent: null,
+    depends_on: [],
     ...fields,
   }
 }
@@ -322,7 +334,69 @@ const items: Stored[] = [
     id: 'wi_cancelled', repository_id: 'repo_argus', title: 'Terminal UI for the inbox', phase: 'cancelled', next_step: 'implement',
     created_at: ago(6 * DAY), started_at: ago(6 * DAY - HOUR),
   }),
+  // A plan at the gate, with a proposed change of the concept.
+  makeItem({
+    id: 'wi_gate', repository_id: 'repo_argus', title: 'Let the owner decide on a plan before work starts', phase: 'waiting_owner', next_step: 'plan',
+    card_reason: 'plan_gate', plan_rounds: 1, attempts: 0, created_at: ago(3 * HOUR), started_at: ago(2.5 * HOUR),
+    body: 'Before a session builds anything, a plan should go to the owner. The plan may split the work into slices.',
+  }),
+  // A parent whose slices are in work. The first one is merged, the second one waits for it.
+  makeItem({
+    id: 'wi_parent', repository_id: 'repo_argus', title: 'Show the usage per step type', phase: 'waiting_children', next_step: 'plan',
+    plan_rounds: 1, attempts: 0, created_at: ago(2 * DAY), started_at: ago(2 * DAY - HOUR), children_total: 2, children_done: 1,
+    body: 'Show the usage per step type in the charts.',
+  }),
+  makeItem({
+    id: 'wi_slice_1', repository_id: 'repo_argus', title: 'Group the usage report by step type', phase: 'done', next_step: 'merge',
+    parent_id: 'wi_parent', created_at: ago(DAY + 20 * HOUR), started_at: ago(DAY + 19 * HOUR), branch: 'argus/wi-slice-1', head_sha: sha(),
+    pr_number: 14, pr_url: 'https://github.com/acme/argus/pull/14', planned_paths: ['internal/server/'],
+  }),
+  makeItem({
+    id: 'wi_slice_2', repository_id: 'repo_argus', title: 'Chart the usage per step type', phase: 'ready', next_step: 'implement',
+    parent_id: 'wi_parent', created_at: ago(DAY + 20 * HOUR), attempts: 0, planned_paths: ['web/src/views/'],
+  }),
 ]
+
+function slice(key: string, title: string, lines: number, depends: string[], paths: string[]): Slice {
+  return {
+    key,
+    title,
+    description: `Build **${title.toLowerCase()}**.\n\nKeep the change small and covered by tests.`,
+    acceptance: [`${title} works`, 'The tests pass'],
+    depends_on: depends,
+    estimated_lines: lines,
+    planned_paths: paths,
+    generated_paths: [],
+  }
+}
+
+function proposePlan(item: Stored): void {
+  const concept = (concepts[item.repository_id] ?? { text: '' }).text
+  item.plan = {
+    round: item.plan_rounds || 1,
+    state: 'proposed',
+    summary: 'Two slices: the store first, then the web app. The concept needs a plan step in the pipeline.',
+    base_sha: sha(),
+    edited: false,
+    comment: '',
+    created_at: ago(2.5 * HOUR),
+    decided_at: null,
+    plan: '## Plan\n\nAdd the plan gate to the work item page.\n\n- The server stores the plan.\n- The web app shows it.\n',
+    slices: [
+      slice('store', 'Store the plan', 400, [], ['internal/store/']),
+      slice('web', 'Show the plan gate', 650, ['store'], ['web/src/components/']),
+    ],
+    concept_change: {
+      reason: 'The concept does not name the plan step, and the owner now decides on a plan before work starts.',
+      text: concept.replace(
+        '| Implement | Session | Only on a blocker |',
+        '| Plan | Session | Always, at the plan gate |\n| Implement | Session | Only on a blocker |',
+      ),
+    },
+    concept_state: 'proposed',
+    concept_stale: false,
+  }
+}
 
 // Runs and audit entries.
 {
@@ -392,6 +466,30 @@ const items: Stored[] = [
   audit(cancelled.id, 6 * DAY - HOUR, 'start', 'implement starts on old-laptop')
   makeRun(cancelled, 'implement', 6 * DAY - HOUR - 1000, 'cancelled', { device_id: 'dev_old', device_name: 'old-laptop', model: '' })
   audit(cancelled.id, 6 * DAY - 2 * HOUR, 'stop', 'the owner cancelled the work item')
+
+  const gate = items[9] as Stored
+  audit(gate.id, 2.5 * HOUR, 'step_started', 'step plan started')
+  makeRun(gate, 'plan', 2.5 * HOUR - 3000, 'succeeded', { result: { summary: 'Two slices: the store first, then the web app.' } })
+  audit(gate.id, 2 * HOUR, 'planned', 'owner called: plan round 1 of 3, 2 slices: Two slices: the store first, then the web app.')
+  proposePlan(gate)
+
+  const parent = items[10] as Stored
+  audit(parent.id, 2 * DAY - HOUR, 'step_started', 'step plan started')
+  makeRun(parent, 'plan', 2 * DAY - HOUR - 3000, 'succeeded', { result: { summary: 'Two slices.' } })
+  audit(parent.id, 2 * DAY - 2 * HOUR, 'plan_approved', 'plan approved with 2 slices: Approved')
+  proposePlan(parent)
+  if (parent.plan) {
+    parent.plan.state = 'approved'
+    parent.plan.concept_change = undefined
+    parent.plan.concept_state = 'none'
+    parent.plan.decided_at = ago(2 * DAY - 2 * HOUR)
+  }
+  const slice1 = items[11] as Stored
+  const slice2 = items[12] as Stored
+  slice2.waits_for = []
+  slice2.depends_on = [{ id: slice1.id, title: slice1.title, phase: slice1.phase }]
+  audit(slice1.id, DAY + 20 * HOUR, 'sliced', 'slice 1 of 2 of "Show the usage per step type"')
+  audit(slice2.id, DAY + 20 * HOUR, 'sliced', 'slice 2 of 2 of "Show the usage per step type"')
 }
 
 function card(id: string, item: Stored, reason: string, question: string, openedAgo: number, answer: string | null = null, answeredAgo = 0): void {
@@ -415,6 +513,7 @@ card('card_3', items[4] as Stored, 'rework_cap', 'The review asked for rework 5 
 card('card_4', items[6] as Stored, 'unavailable', 'The CI gate is unavailable: GitHub answered 503 three times in a row.\n\nContinue to try again.', 5 * HOUR)
 card('card_5', items[7] as Stored, 'question', 'Should the store keep soft deleted work items?', 4 * DAY - 2 * HOUR, 'No. Delete them, the audit log is enough.', 4 * DAY - 2.5 * HOUR)
 card('card_6', items[0] as Stored, 'attempts', 'The step "rework" failed 2 times: git push failed.', 6 * HOUR, 'Continue', 5.95 * HOUR)
+card('card_7', items[9] as Stored, 'plan_gate', 'plan round 1 of 3, 2 slices: Two slices: the store first, then the web app.', 2 * HOUR)
 
 const decisions: Decision[] = [
   { id: 'dec_1', repository_name: 'acme/argus', work_item_id: 'wi_done', question: 'Should the store keep soft deleted work items?', answer: 'No. Delete them, the audit log is enough.', decided_at: ago(4 * DAY - 2.5 * HOUR) },
@@ -431,17 +530,35 @@ function itemRuns(id: string): Run[] {
 
 function listView(item: Stored): WorkItem {
   const total = itemRuns(item.id).reduce((sum, run) => addUsage(sum, run.usage), zeroUsage())
-  const { body: _b, planned_paths: _p, generated_paths: _g, feedback: _f, limits: _l, runs: _r, cards: _c, audit: _a, ...rest } = item
-  return { ...rest, usage: total }
+  const {
+    body: _b, planned_paths: _p, generated_paths: _g, feedback: _f, limits: _l, runs: _r, cards: _c, audit: _a,
+    plan: _plan, children: _children, parent: _parent, depends_on: _depends, ...rest
+  } = item
+  const slices = items.filter((other) => other.parent_id === item.id)
+  return {
+    ...rest,
+    usage: total,
+    children_total: slices.length || item.children_total,
+    children_done: slices.length ? slices.filter((other) => other.phase === 'done').length : item.children_done,
+  }
 }
 
+const ref = (item: Stored): WorkItemRef => ({ id: item.id, title: item.title, phase: item.phase })
+
 function detailView(item: Stored): WorkItemDetail {
+  const parent = items.find((other) => other.id === item.parent_id)
   return {
     ...item,
     ...listView(item),
     runs: itemRuns(item.id),
     cards: cards.filter((c) => c.work_item_id === item.id),
     audit: audits[item.id] ?? [],
+    children: items.filter((other) => other.parent_id === item.id).map(listView),
+    parent: parent ? ref(parent) : null,
+    depends_on: item.depends_on?.map((dependency) => {
+      const current = items.find((other) => other.id === dependency.id)
+      return current ? ref(current) : dependency
+    }) ?? [],
   }
 }
 
@@ -519,11 +636,11 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
   if (method !== 'GET' && method !== 'HEAD' && !csrf) return fail(403, 'the header X-Argus-CSRF is missing')
 
   const parts = path.slice('/api/v1/'.length).split('/').map(decodeURIComponent)
-  const [resource, id, action] = parts
+  const [resource, id, action, sub] = parts
   const route =
     resource === 'push'
       ? `${method} push/${id ?? ''}`
-      : `${method} ${resource}${id ? '/:id' : ''}${action ? `/${action}` : ''}`
+      : `${method} ${resource}${id ? '/:id' : ''}${action ? `/${action}` : ''}${sub ? `/${sub}` : ''}`
 
   switch (route) {
     case 'GET me':
@@ -597,16 +714,19 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
     case 'POST work-items': {
       const repository = repositories.find((r) => r.id === body.repository_id)
       if (!repository) return fail(400, 'repository_id is unknown')
-      if (!body.title || !body.body) return fail(400, 'title and body are required')
+      // A finished plan needs its text. An idea may be empty.
+      const ready = body.ready_slice === true
+      if (!body.title || (ready && !body.body)) return fail(400, ready ? 'title and body are required' : 'title is required')
       const limits = { ...defaultLimits }
       for (const [key, value] of Object.entries((body.limits as Body | undefined) ?? {})) {
         if (key in limits && typeof value === 'number' && value > 0) limits[key as keyof Limits] = value
       }
       const item = makeItem({
-        id: nextId('wi'), repository_id: repository.id, title: String(body.title), body: String(body.body), phase: 'ready', next_step: 'implement',
+        id: nextId('wi'), repository_id: repository.id, title: String(body.title), body: String(body.body ?? ''), phase: 'ready',
+        next_step: ready ? 'implement' : 'plan',
         priority: typeof body.priority === 'number' ? body.priority : 1, attempts: 0, created_at: new Date().toISOString(),
-        planned_paths: Array.isArray(body.planned_paths) ? (body.planned_paths as string[]) : [],
-        generated_paths: Array.isArray(body.generated_paths) ? (body.generated_paths as string[]) : [],
+        planned_paths: ready && Array.isArray(body.planned_paths) ? (body.planned_paths as string[]) : [],
+        generated_paths: ready && Array.isArray(body.generated_paths) ? (body.generated_paths as string[]) : [],
         limits,
       })
       items.push(item)
@@ -635,6 +755,71 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       return ok(listView(item))
     }
 
+    case 'POST work-items/:id/plan/approve':
+    case 'POST work-items/:id/plan/reject': {
+      const item = items.find((i) => i.id === id)
+      if (!item) return fail(404, 'work item not found')
+      const info = item.plan
+      if (!info || item.card_reason !== 'plan_gate' || info.state !== 'proposed') return fail(409, 'the work item is not waiting at a plan gate')
+      if (body.round !== info.round) return fail(409, `the plan is at round ${info.round}, not round ${String(body.round)}, reload the page`)
+      const open = cards.filter((c) => c.work_item_id === item.id && !c.answered_at && !c.withdrawn_at)
+      const closeCards = (answer: string): void => {
+        for (const c of open) {
+          c.answer = answer
+          c.answered_at = new Date().toISOString()
+        }
+      }
+      if (route.endsWith('/reject')) {
+        const comment = String(body.comment ?? '').trim()
+        if (comment === '') return fail(400, 'comment must have 1 to 4000 characters and no control characters')
+        if (item.plan_rounds >= item.limits.max_plan_rounds) return fail(409, `the plan round limit of ${item.limits.max_plan_rounds} is reached, approve, edit or cancel instead`)
+        info.state = 'rejected'
+        info.comment = comment
+        info.decided_at = new Date().toISOString()
+        if (info.concept_state === 'proposed') info.concept_state = 'rejected'
+        item.phase = 'ready'
+        item.card_reason = ''
+        closeCards(comment)
+        audit(item.id, 0, 'plan_rejected', `plan sent back, round ${item.plan_rounds + 1} follows: ${comment}`)
+        return ok(listView(item))
+      }
+      if (info.concept_state === 'proposed') {
+        if (body.concept !== 'accept' && body.concept !== 'reject') return fail(400, 'the plan proposes a concept change, set concept to accept or reject')
+        if (body.concept === 'accept') {
+          const text = typeof body.concept_text === 'string' && body.concept_text !== '' ? body.concept_text : info.concept_change?.text ?? ''
+          concepts[item.repository_id] = { text, updated_at: new Date().toISOString() }
+          const repository = repositories.find((r) => r.id === item.repository_id)
+          if (repository) repository.concept_updated_at = concepts[item.repository_id]?.updated_at ?? null
+          info.concept_state = 'accepted'
+          audit(item.id, 0, 'concept_updated', `the owner accepted the concept change: ${info.concept_change?.reason ?? ''}`)
+        } else {
+          info.concept_state = 'rejected'
+          audit(item.id, 0, 'concept_rejected', 'the owner rejected the concept change')
+        }
+      } else if (body.concept) {
+        return fail(400, 'the plan proposes no concept change')
+      }
+      const edited = body.plan as { plan?: string; slices?: Slice[] } | undefined
+      if (edited?.slices) {
+        info.slices = edited.slices
+        info.plan = edited.plan ?? info.plan
+        info.edited = true
+      }
+      info.state = 'approved'
+      info.decided_at = new Date().toISOString()
+      closeCards('Approved')
+      item.card_reason = ''
+      if (info.slices.length === 1) {
+        item.phase = 'ready'
+        item.next_step = 'implement'
+      } else {
+        item.phase = 'waiting_children'
+        item.children_total = info.slices.length
+      }
+      audit(item.id, 0, 'plan_approved', `plan approved with ${info.slices.length} slices: Approved`)
+      return ok(listView(item))
+    }
+
     case 'GET cards': {
       const all = query.get('state') === 'all'
       const list = cards.filter((c) => all || (c.answered_at === null && c.withdrawn_at === null))
@@ -644,6 +829,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       const found = cards.find((c) => c.id === id)
       if (!found) return fail(404, 'card not found')
       if (found.answered_at || found.withdrawn_at) return fail(409, 'the card is already closed')
+      if (found.reason === 'plan_gate') return fail(409, 'answer a plan gate with approve or reject')
       const answer = String(body.answer ?? '').trim()
       if (answer === '') return fail(400, 'answer is required')
       found.answer = answer
