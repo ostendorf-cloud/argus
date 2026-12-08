@@ -19,6 +19,7 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/auth"
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
+	"github.com/ostendorf-cloud/argus/internal/logging"
 	"github.com/ostendorf-cloud/argus/internal/server"
 	"github.com/ostendorf-cloud/argus/internal/store"
 	"github.com/ostendorf-cloud/argus/internal/webpush"
@@ -87,6 +88,8 @@ func seedFromEnv(getenv func(string) string) (map[core.StepType]core.StepSetting
 //	ARGUS_TICK 15s, ARGUS_LEASE 90s, ARGUS_MAX_WALL_TIME 45m, ARGUS_CI_GRACE 10m
 //	ARGUS_PUSH_SUBJECT                 VAPID contact, default the public URL
 //	ARGUS_DEFAULT_LOCALE               fallback locale of the web app, language and region, default "en-US"
+//	ARGUS_LOG_FORMAT                   json (default) or text, read by main with ARGUS_LOG_LEVEL
+//	ARGUS_LOG_LEVEL                    debug, info (default), warn or error
 //	ARGUS_GIT_AUTHOR_NAME           name of the author and committer of every commit, required
 //	ARGUS_GIT_AUTHOR_EMAIL             their email, required. Both also sign the commits off.
 func loadConfig(getenv func(string) string, readFile func(string) ([]byte, error)) (config, error) {
@@ -306,7 +309,11 @@ func run(ctx context.Context, log *slog.Logger) error {
 }
 
 func main() {
-	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	log, err := logging.New(os.Stdout, os.Getenv, logging.JSON)
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "argus-api:", err)
+		os.Exit(1)
+	}
 	slog.SetDefault(log)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

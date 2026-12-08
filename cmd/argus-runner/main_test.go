@@ -340,6 +340,30 @@ func TestDoctorChecksTheServerProtocol(t *testing.T) {
 	}
 }
 
+func TestRunRejectsAnInvalidLogSetting(t *testing.T) {
+	t.Setenv("ARGUS_HOME", filepath.Join(t.TempDir(), "argus"))
+	for name, want := range map[string]string{"ARGUS_LOG_FORMAT": "json or text", "ARGUS_LOG_LEVEL": "debug, info, warn or error"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("ARGUS_LOG_FORMAT", "")
+			t.Setenv("ARGUS_LOG_LEVEL", "")
+			t.Setenv(name, "bogus")
+			code, _, stderr := invoke("argus-runner", "run")
+			if code != 1 || !strings.Contains(stderr, name) || !strings.Contains(stderr, want) {
+				t.Fatalf("code %d, stderr %q", code, stderr)
+			}
+		})
+	}
+}
+
+func TestEnvironmentHelpNamesTheLogSettings(t *testing.T) {
+	_, stdout, _ := invoke("argus-runner", "help", "environment")
+	for _, want := range []string{"ARGUS_LOG_FORMAT", "ARGUS_LOG_LEVEL"} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("help environment lacks %s:\n%s", want, stdout)
+		}
+	}
+}
+
 // The sessions use a configuration directory of their own and need a login there.
 func TestLoginCommandAndHints(t *testing.T) {
 	if runtime.GOOS == "windows" {
