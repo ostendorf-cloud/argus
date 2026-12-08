@@ -4,7 +4,7 @@
 export interface Me {
   subject: string
   name: string
-  /** How the user signed in: "oidc" or "owner". */
+  /** How the user signed in: "github", "oidc" or "owner". For "github" the subject is the numeric account id. */
   kind: string
   /**
    * The state of the workspace of the user. With "reauth" GitHub rejects the stored token, and
@@ -17,7 +17,7 @@ export interface Me {
 
 /** What GitHub reported when the token was stored. The token itself never leaves the server. */
 export interface GitHubToken {
-  /** "classic" or "fine_grained". */
+  /** "classic" or "fine_grained", or "oauth" for the token of Sign in with GitHub. */
   kind: string
   /** The GitHub account the token acts for. */
   login: string
@@ -31,13 +31,28 @@ export interface GitHubToken {
 export interface Profile {
   git_name: string
   git_email: string
+  /** True once the identity was saved. A GitHub user confirms the email once. */
+  confirmed?: boolean
   /** Null while no token is stored. */
   token: GitHubToken | null
 }
 
 export interface ProfileUpdate {
+  /** For a GitHub user empty, or the name of the account. */
   git_name: string
   git_email: string
+}
+
+/** A verified email address of the GitHub account of the user. */
+export interface ProfileEmail {
+  email: string
+  primary: boolean
+  /** The private address GitHub keeps for the account. */
+  noreply: boolean
+}
+
+export interface ProfileEmails {
+  emails: ProfileEmail[]
 }
 
 /** What the app needs before anyone is logged in. GET /api/v1/config, without a session. */
@@ -47,6 +62,8 @@ export interface PublicConfig {
 }
 
 export interface AuthConfig {
+  /** Sign in with GitHub. At most one of the three is true. */
+  github?: boolean
   oidc: boolean
   token: boolean
 }

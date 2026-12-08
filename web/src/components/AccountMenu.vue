@@ -23,7 +23,10 @@ const panel = ref<HTMLElement | null>(null)
 
 const name = computed(() => me.value?.name || me.value?.subject || t('account.fallbackName'))
 // How the user signed in, under the name.
-const email = computed(() => (me.value?.kind === 'oidc' ? t('profile.wayOidc') : me.value ? t('profile.wayOwner') : ''))
+const email = computed(() => {
+  if (me.value?.kind === 'github') return t('profile.wayGitHub')
+  return me.value?.kind === 'oidc' ? t('profile.wayOidc') : me.value ? t('profile.wayOwner') : ''
+})
 const avatar = computed(() => initials(me.value?.name || me.value?.subject || ''))
 
 async function toggle(): Promise<void> {

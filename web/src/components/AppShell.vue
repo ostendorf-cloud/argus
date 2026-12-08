@@ -6,6 +6,7 @@ import { useRoute } from 'vue-router'
 import { api } from '../api/client'
 import { locale, lp, t } from '../i18n'
 import { NARROW_QUERY, useMediaQuery } from '../lib/media'
+import { navigate, signInAgainPath } from '../lib/navigate'
 import { usePolling } from '../lib/poll'
 import { readPref, writePref } from '../lib/prefs'
 import { attempt, ensureOwnerLocale, me, openCardCount, savingPause, setGlobalPause, settings } from '../state'
@@ -48,6 +49,11 @@ usePolling(async () => {
   if (who) me.value = who
   await ensureOwnerLocale(locale.value)
 })
+
+// A full page navigation: the server sends the browser to GitHub and back to this page.
+function signInAgain(): void {
+  navigate(signInAgainPath())
+}
 
 function toggleCollapse(): void {
   collapsed.value = !collapsed.value
@@ -135,10 +141,16 @@ watch(narrow, (isNarrow) => {
       <!-- GitHub rejects the token. Nothing runs for this account until a new one is stored. -->
       <div v-if="tokenBroken" class="token-banner" role="alert" data-test="token-banner">
         <AppIcon name="alert" :size="18" />
-        <p>
+        <p v-if="me?.kind === 'github'">
+          <strong>{{ t('token.brokenGitHubTitle') }}</strong> {{ t('token.brokenGitHubText') }}
+        </p>
+        <p v-else>
           <strong>{{ t('token.brokenTitle') }}</strong> {{ t('token.brokenText') }}
         </p>
-        <RouterLink class="btn small" :to="lp('/profile')" data-test="token-banner-link">
+        <button v-if="me?.kind === 'github'" type="button" class="btn small" data-test="token-banner-signin" @click="signInAgain">
+          {{ t('token.signInAgain') }}
+        </button>
+        <RouterLink v-else class="btn small" :to="lp('/profile')" data-test="token-banner-link">
           {{ t('token.brokenAction') }}
         </RouterLink>
       </div>

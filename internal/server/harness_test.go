@@ -24,6 +24,7 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/auth"
 	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/ghoauth"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/secretbox"
 	"github.com/ostendorf-cloud/argus/internal/store"
@@ -369,6 +370,24 @@ type env struct {
 	inspectErr  error
 	inspectInfo github.TokenInfo
 	inspected   []string
+
+	// freshenFn plays the refresh of an OAuth token. accountEmails and accountEmailsErr are the
+	// answer of GET /user/emails, emailTokens the tokens it was asked with.
+	freshenFn        func(ctx context.Context, workspaceID string) error
+	accountEmails    []ghoauth.Email
+	accountEmailsErr error
+	emailTokens      []string
+	// freshens counts the calls of the refresh hook, allowlistChecks those of the allowlist hook.
+	freshens        int
+	allowlistChecks int
+	checkErr        error
+}
+
+// freshenCount returns how often the refresh hook ran.
+func (e *env) freshenCount() int {
+	e.inspectMu.Lock()
+	defer e.inspectMu.Unlock()
+	return e.freshens
 }
 
 // device is an enrolled fake runner.
@@ -436,7 +455,30 @@ func newEnv(t *testing.T) *env {
 		// in production.
 		GitHubFor:    func(context.Context, string) (GitHub, error) { return e.gh, nil },
 		InspectToken: func(_ context.Context, token string) (github.TokenInfo, error) { return e.inspect(token) },
-		Log:          slog.New(slog.NewTextHandler(io.Discard, nil))})
+		// The fakes of Sign in with GitHub. A test sets freshenFn and accountEmails.
+		Freshen: func(ctx context.Context, id string) error {
+			e.inspectMu.Lock()
+			fn := e.freshenFn
+			e.freshens++
+			e.inspectMu.Unlock()
+			if fn != nil {
+				return fn(ctx, id)
+			}
+			return nil
+		},
+		CheckAllowlist: func(context.Context) error {
+			e.inspectMu.Lock()
+			defer e.inspectMu.Unlock()
+			e.allowlistChecks++
+			return e.checkErr
+		},
+		AccountEmails: func(_ context.Context, token string) ([]ghoauth.Email, error) {
+			e.inspectMu.Lock()
+			defer e.inspectMu.Unlock()
+			e.emailTokens = append(e.emailTokens, token)
+			return e.accountEmails, e.accountEmailsErr
+		},
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	ts := httptest.NewServer(e.srv.Handler())
 	// The pool closes after the server and its background deliveries are done.
 	t.Cleanup(func() {

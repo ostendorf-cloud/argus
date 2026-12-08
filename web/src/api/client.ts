@@ -19,6 +19,7 @@ import type {
   PlanApproval,
   PlanRejection,
   Profile,
+  ProfileEmails,
   ProfileUpdate,
   PushKey,
   PushSubscriptionBody,
@@ -150,6 +151,8 @@ export const api = {
 
   me: () => request<Me>('GET', `${v1}/me`),
   profile: () => request<Profile>('GET', `${v1}/profile`),
+  /** The verified addresses of the GitHub account. Only for a user who signed in with GitHub. */
+  profileEmails: () => request<ProfileEmails>('GET', `${v1}/profile/emails`),
   putProfile: (body: ProfileUpdate) => request<Profile>('PUT', `${v1}/profile`, body),
   /** Stores a personal access token after GitHub accepted it. The answer never holds the token. */
   putToken: (token: string) => request<Profile>('PUT', `${v1}/profile/token`, { token }),

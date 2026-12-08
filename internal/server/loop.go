@@ -37,6 +37,12 @@ func (s *Server) Run(ctx context.Context) {
 // never stops the pass for the others.
 func (s *Server) Tick(ctx context.Context) {
 	s.purgeSessions(ctx)
+	// Users who left the allowlist lose access before the pass looks at their workspaces.
+	if s.checkList != nil {
+		if err := s.checkList(ctx); err != nil {
+			s.log.Error("tick: check the allowlist", "error", err)
+		}
+	}
 	workspaces, err := s.db.Workspaces(ctx)
 	if err != nil {
 		s.log.Error("tick: list workspaces", "error", err)

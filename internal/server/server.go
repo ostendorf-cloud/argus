@@ -17,6 +17,7 @@ import (
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/ghoauth"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/store"
 	"github.com/ostendorf-cloud/argus/internal/webpush"
@@ -98,8 +99,18 @@ type Deps struct {
 	// IdentityFor overrides the author and committer of the commits of a workspace. Nil means
 	// the name and email of the profile.
 	IdentityFor func(ctx context.Context, workspaceID string) (api.GitIdentity, error)
-	Push        Pusher
-	Auth        Auth
+	// Freshen refreshes the OAuth token of the workspace when it is about to expire, see
+	// ghoauth.Tokens.Fresh. It runs before the GitHub client of a workspace is made. A
+	// temporary error is logged and the old token is used. Nil means no token expires.
+	Freshen func(ctx context.Context, workspaceID string) error
+	// CheckAllowlist checks the allowlist for the users whose check is due, see
+	// ghoauth.Tokens.CheckDue. The loop calls it on every pass. Nil means no allowlist.
+	CheckAllowlist func(ctx context.Context) error
+	// AccountEmails lists the verified email addresses of the GitHub account of a token. Nil
+	// means Sign in with GitHub is not configured.
+	AccountEmails func(ctx context.Context, token string) ([]ghoauth.Email, error)
+	Push          Pusher
+	Auth          Auth
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 	// Log nil means slog.Default.
@@ -114,6 +125,9 @@ type Server struct {
 	githubFor   func(ctx context.Context, workspaceID string) (GitHub, error)
 	identityFor func(ctx context.Context, workspaceID string) (api.GitIdentity, error)
 	inspect     func(ctx context.Context, token string) (github.TokenInfo, error)
+	freshen     func(ctx context.Context, workspaceID string) error
+	checkList   func(ctx context.Context) error
+	emails      func(ctx context.Context, token string) ([]ghoauth.Email, error)
 	push        Pusher
 	auth        Auth
 	now         func() time.Time
@@ -217,7 +231,8 @@ func New(cfg Config, d Deps) *Server {
 			return api.GitIdentity{Name: p.GitName, Email: p.GitEmail}, err
 		}
 	}
-	return &Server{cfg: cfg, db: d.DB, githubFor: d.GitHubFor, identityFor: d.IdentityFor, inspect: d.InspectToken, push: d.Push,
+	return &Server{cfg: cfg, db: d.DB, githubFor: d.GitHubFor, identityFor: d.IdentityFor, inspect: d.InspectToken,
+		freshen: d.Freshen, checkList: d.CheckAllowlist, emails: d.AccountEmails, push: d.Push,
 		auth: d.Auth, now: d.Now, log: d.Log, memories: map[string]*wsMemory{}}
 }
 

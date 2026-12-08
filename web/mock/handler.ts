@@ -109,13 +109,40 @@ const settings = {
 let profile: {
   git_name: string
   git_email: string
+  confirmed?: boolean
   token: null | { kind: string; login: string; scopes: string[]; repositories: number; repositories_truncated: boolean; verified_at: string }
 } = {
   git_name: 'Mock Owner',
   git_email: 'owner@example.org',
   token: { kind: 'classic', login: 'mock-owner', scopes: ['repo'], repositories: 7, repositories_truncated: false, verified_at: ago(2 * DAY) },
 }
-const setupComplete = (): boolean => profile.git_name !== '' && profile.git_email !== '' && profile.token !== null
+
+// The way to sign in. 'github' plays Sign in with GitHub: the identity comes from the account,
+// the token from the login, and the user confirms the email once. Open the mock with
+// setMockWay('github') to see it. The state 'reauth' shows the notice to sign in again.
+export type MockWay = 'owner' | 'github'
+let mockWay: MockWay = 'owner'
+let githubState: 'active' | 'reauth' = 'active'
+const githubAccount = { id: '70595012', name: 'Mock Octocat' }
+const githubEmails = [
+  { email: '70595012+octocat@users.noreply.github.com', primary: false, noreply: true },
+  { email: 'octocat@example.org', primary: true, noreply: false },
+  { email: 'octocat@work.example.org', primary: false, noreply: false },
+]
+export function setMockWay(way: MockWay, state: 'active' | 'reauth' = 'active'): void {
+  mockWay = way
+  githubState = state
+  if (way === 'github') {
+    profile = {
+      git_name: githubAccount.name,
+      git_email: githubEmails[0]!.email,
+      confirmed: false,
+      token: { kind: 'oauth', login: 'octocat', scopes: ['repo', 'user:email', 'write:ssh_signing_key'], repositories: 0, repositories_truncated: false, verified_at: ago(1 * DAY) },
+    }
+  }
+}
+const setupComplete = (): boolean =>
+  profile.git_name !== '' && profile.git_email !== '' && profile.token !== null && (mockWay !== 'github' || profile.confirmed === true)
 // The step settings, in pipeline order. A PUT validates like the server and stores all or none.
 const stepSettings = [
   { step: 'plan', model: 'claude-opus-5-5', effort: 'high' },
@@ -847,7 +874,14 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
   const query = parsed.searchParams
   const body: Body = raw && typeof raw === 'object' ? (raw as Body) : {}
 
-  if (path === '/auth/config' && method === 'GET') return ok({ oidc: true, token: true })
+  if (path === '/auth/config' && method === 'GET') {
+    return ok(mockWay === 'github' ? { github: true, oidc: false, token: false } : { github: false, oidc: true, token: true })
+  }
+  if (path === '/auth/github/login') {
+    // The real route redirects to GitHub and back. The mock signs in at once.
+    loggedIn = true
+    return ok()
+  }
   if (path === '/auth/login') return fail(501, 'The mock has no identity provider. Use the token "argus".')
   if (path === '/auth/token' && method === 'POST') {
     if (body.token !== 'argus') return fail(401, 'The token is wrong. The mock accepts "argus".')
@@ -874,17 +908,32 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
 
   switch (route) {
     case 'GET me':
+      if (mockWay === 'github') {
+        return ok({ subject: githubAccount.id, name: githubAccount.name, kind: 'github', account_state: githubState, setup_complete: setupComplete() })
+      }
       return ok({ subject: 'mock|owner', name: 'Mock Owner', kind: 'owner', account_state: 'active', setup_complete: setupComplete() })
     case 'GET profile':
       return ok(profile)
+    case 'GET profile/:id':
+      if (id !== 'emails' || mockWay !== 'github') return fail(409, 'only a user who signed in with GitHub has addresses to pick')
+      return ok({ emails: githubEmails })
     case 'PUT profile': {
       const name = String(body.git_name ?? '').trim()
       const email = String(body.git_email ?? '').trim()
+      if (mockWay === 'github') {
+        // Name and email are not free text: the name is the account's, the email is verified.
+        if (name !== '' && name !== profile.git_name) return fail(400, 'the name comes from the GitHub account')
+        const known = githubEmails.find((entry) => entry.email.toLowerCase() === email.toLowerCase())
+        if (!known) return fail(400, 'that address is not a verified address of the GitHub account')
+        profile = { ...profile, git_email: known.email, confirmed: true }
+        return ok(profile)
+      }
       if (name === '' || !/^[^@\s<>]+@[^@\s<>]+$/.test(email)) return fail(400, 'the name or the email is not valid')
       profile = { ...profile, git_name: name, git_email: email }
       return ok(profile)
     }
     case 'PUT profile/:id': {
+      if (mockWay === 'github') return fail(409, 'the token of a GitHub user comes from the login')
       if (id !== 'token') return fail(404, 'not found')
       const token = String(body.token ?? '').trim()
       if (!/^(ghp_|github_pat_)\S{8,}$/.test(token)) return fail(422, 'GitHub does not accept this token')
@@ -896,6 +945,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       return ok(profile)
     }
     case 'DELETE profile/:id':
+      if (mockWay === 'github') return fail(409, 'the token of a GitHub user comes from the login')
       if (id !== 'token') return fail(404, 'not found')
       profile = { ...profile, token: null }
       return ok(profile)

@@ -6,6 +6,7 @@ import type { AuthConfig } from '../api/types'
 import LanguageChoice from '../components/LanguageChoice.vue'
 import LogoMark from '../components/LogoMark.vue'
 import { lp, t } from '../i18n'
+import { navigate } from '../lib/navigate'
 import { clearErrors, errorMessage } from '../state'
 
 const router = useRouter()
@@ -29,6 +30,11 @@ onMounted(loadConfig)
 // A full page navigation: the server redirects to the identity provider.
 function oidcLogin(): void {
   window.location.assign('/auth/login')
+}
+
+// A full page navigation: the server redirects to GitHub.
+function githubLogin(): void {
+  navigate('/auth/github/login')
 }
 
 async function submitToken(): Promise<void> {
@@ -63,6 +69,10 @@ async function submitToken(): Promise<void> {
       </div>
 
       <template v-if="config">
+        <button v-if="config.github" type="button" class="btn primary" data-test="login-github" @click="githubLogin">
+          {{ t('login.github') }}
+        </button>
+
         <button v-if="config.oidc" type="button" class="btn primary" @click="oidcLogin">
           {{ t('login.submit') }}
         </button>
@@ -92,7 +102,7 @@ async function submitToken(): Promise<void> {
           </button>
         </form>
 
-        <p v-if="!config.oidc && !config.token" class="form-error" role="alert">
+        <p v-if="!config.github && !config.oidc && !config.token" class="form-error" role="alert">
           {{ t('login.noMethod') }}
         </p>
       </template>

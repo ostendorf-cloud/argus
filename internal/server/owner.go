@@ -81,6 +81,7 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	route(mux, "PUT /api/v1/profile", (*wsCtx).putProfile)
 	route(mux, "PUT /api/v1/profile/token", (*wsCtx).putToken)
 	route(mux, "DELETE /api/v1/profile/token", (*wsCtx).deleteToken)
+	route(mux, "GET /api/v1/profile/emails", (*wsCtx).getEmails)
 	route(mux, "GET /api/v1/settings", (*wsCtx).getSettings)
 	route(mux, "PUT /api/v1/settings", (*wsCtx).putSettings)
 	route(mux, "PUT /api/v1/settings/owner-locale", (*wsCtx).putOwnerLocale)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/auth"
+	"github.com/ostendorf-cloud/argus/internal/ghoauth"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
@@ -35,6 +36,9 @@ type wsCtx struct {
 	// tokenVersion is the version of the stored token when the client was made. A 401 for a
 	// token that was replaced since then does not count.
 	tokenVersion string
+	// expired is set when the access token is past its end and the refresh failed. No call may
+	// use the token then, whether it goes through gh or not.
+	expired error
 }
 
 // wsKey is the context key of the wsCtx of a request.
@@ -43,6 +47,28 @@ type wsKey struct{}
 // bind makes the context of a workspace. It asks the hooks for the GitHub client and the identity.
 func (s *Server) bind(ctx context.Context, w store.Workspace) (*wsCtx, error) {
 	var inner GitHub
+	// A token that is about to expire is refreshed first, so the version below and the client
+	// are those of the fresh token. A refresh that fails for good changes the state of the
+	// workspace, so it is read again. A temporary failure keeps the old token.
+	var expired error
+	if s.freshen != nil {
+		if err := s.freshen(ctx, w.ID); err != nil {
+			if errors.Is(err, ghoauth.ErrExpired) {
+				// The access token is past its end and could not be renewed. No call may use it.
+				// The workspace stays active and the next pass tries again.
+				expired = err
+				s.log.Warn("the token of a workspace is expired and the refresh failed", "workspace", w.ID, "error", err)
+			} else if errors.Is(err, ghoauth.ErrRejected) || errors.Is(err, ghoauth.ErrNotAllowed) {
+				reloaded, gerr := s.db.GetWorkspace(ctx, w.ID)
+				if gerr != nil {
+					return nil, fmt.Errorf("workspace %s: %w", w.ID, gerr)
+				}
+				w = reloaded
+			} else {
+				s.log.Warn("refresh the token of a workspace", "workspace", w.ID, "error", err)
+			}
+		}
+	}
 	// The version is read before the client is made. A token stored in between makes the
 	// client newer than its version, and a rejection is then ignored, which is the safe side.
 	version, err := s.db.Workspace(w.ID).TokenVersion(ctx)
@@ -51,6 +77,9 @@ func (s *Server) bind(ctx context.Context, w store.Workspace) (*wsCtx, error) {
 	}
 	gh, err := s.githubFor(ctx, w.ID)
 	switch {
+	case expired != nil:
+		// The client of the expired token is never made, so nothing can call GitHub with it.
+		inner = unavailableGitHub{err: expired}
 	case errors.Is(err, ErrNoGitHubToken):
 		// The user has not stored a token yet. The workspace works for the profile and the
 		// setup, and every call to GitHub fails with ErrNoGitHubToken.
@@ -66,6 +95,7 @@ func (s *Server) bind(ctx context.Context, w store.Workspace) (*wsCtx, error) {
 	}
 	c := &wsCtx{Server: s, wsMemory: s.memoryOf(w.ID), id: w.ID, store: s.db.Workspace(w.ID), identity: identity, state: w.State}
 	c.tokenVersion = version
+	c.expired = expired
 	c.guard = &guardedGitHub{GitHub: inner, onRejected: c.tokenRejected}
 	c.gh = c.guard
 	return c, nil
@@ -207,6 +237,45 @@ func (missingGitHub) CommentPR(context.Context, string, int, string) error { ret
 func (missingGitHub) DeleteBranch(context.Context, string, string) error   { return ErrNoGitHubToken }
 func (missingGitHub) BranchExists(context.Context, string, string) (bool, error) {
 	return false, ErrNoGitHubToken
+}
+
+// unavailableGitHub is the GitHub client of a workspace whose access token is expired and could
+// not be refreshed. Every call fails with the temporary error, and no call reaches GitHub. The
+// error is no github.ErrUnauthorized, so the workspace stays active.
+type unavailableGitHub struct{ err error }
+
+func (u unavailableGitHub) RepoToken(context.Context, string, bool) (github.Token, error) {
+	return github.Token{}, u.err
+}
+func (u unavailableGitHub) FindPR(context.Context, string, string) (github.PR, bool, error) {
+	return github.PR{}, false, u.err
+}
+func (u unavailableGitHub) CreateDraftPR(context.Context, string, string, string, string, string) (github.PR, error) {
+	return github.PR{}, u.err
+}
+func (u unavailableGitHub) GetPR(context.Context, string, int) (github.PR, error) {
+	return github.PR{}, u.err
+}
+func (u unavailableGitHub) Diff(context.Context, string, int) (string, error) { return "", u.err }
+func (u unavailableGitHub) CI(context.Context, string, string) (github.CIResult, error) {
+	return github.CIResult{}, u.err
+}
+func (u unavailableGitHub) RerunFailed(context.Context, string, string) error { return u.err }
+func (u unavailableGitHub) MarkReady(context.Context, string, int) error      { return u.err }
+func (u unavailableGitHub) Commits(context.Context, string, int) ([]github.Commit, error) {
+	return nil, u.err
+}
+func (u unavailableGitHub) Merge(context.Context, string, int, string, string, string) error {
+	return u.err
+}
+func (u unavailableGitHub) ListRepositories(context.Context) (github.RepoList, error) {
+	return github.RepoList{}, u.err
+}
+func (u unavailableGitHub) ClosePR(context.Context, string, int) error           { return u.err }
+func (u unavailableGitHub) CommentPR(context.Context, string, int, string) error { return u.err }
+func (u unavailableGitHub) DeleteBranch(context.Context, string, string) error   { return u.err }
+func (u unavailableGitHub) BranchExists(context.Context, string, string) (bool, error) {
+	return false, u.err
 }
 
 // wsOf loads the workspace and makes its context. An unknown workspace gets store.ErrNotFound.
