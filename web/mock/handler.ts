@@ -6,6 +6,7 @@
 import type {
   AuditEntry,
   Card,
+  CardOption,
   Concept,
   Decision,
   Device,
@@ -516,6 +517,8 @@ function card(id: string, item: Stored, reason: string, question: string, opened
     repository_name: item.repository_name,
     reason,
     question,
+    options: [],
+    recommend: 0,
     answer,
     opened_at: ago(openedAgo),
     answered_at: answer === null ? null : ago(answeredAgo),
@@ -524,12 +527,28 @@ function card(id: string, item: Stored, reason: string, question: string, opened
 }
 
 card('card_1', items[1] as Stored, 'budget', 'The step "implement" stopped at 163,200 context tokens. The limit is 150,000.\n\nContinue with a fresh session, or change the plan?', 27.5 * HOUR)
-card('card_2', items[2] as Stored, 'question', 'The imprint names two companies. Which one is the publisher of the new site?\n\n  a) Example Org GmbH\n  b) Example Org Services UG\n\nThe privacy page depends on the answer.', 24.6 * HOUR)
+card('card_2', items[2] as Stored, 'question', 'The imprint names two companies. Which one is the publisher of the new site?\n\nThe privacy page depends on the answer.', 24.6 * HOUR)
 card('card_3', items[4] as Stored, 'rework_cap', 'The review asked for rework 5 times. The last finding:\n\n- The session id is not written before the first heartbeat.\n\nContinue with more rounds, or take over?', 8 * HOUR)
 card('card_4', items[6] as Stored, 'unavailable', 'The CI gate is unavailable: GitHub answered 503 three times in a row.\n\nContinue to try again.', 5 * HOUR)
 card('card_5', items[7] as Stored, 'question', 'Should the store keep soft deleted work items?', 4 * DAY - 2 * HOUR, 'No. Delete them, the audit log is enough.', 4 * DAY - 2.5 * HOUR)
 card('card_6', items[0] as Stored, 'attempts', 'The step "rework" failed 2 times: git push failed.', 6 * HOUR, 'Continue', 5.95 * HOUR)
 card('card_7', items[9] as Stored, 'plan_gate', 'plan round 1 of 3, 2 slices: Two slices: the store first, then the web app.', 2 * HOUR)
+
+/** Gives a card its choices, as the server does when it opens the card. */
+function choices(id: string, options: CardOption[], recommend = 0): void {
+  const found = cards.find((c) => c.id === id)
+  if (!found) return
+  found.options = options
+  found.recommend = recommend
+}
+const continueOrCancel: CardOption[] = [
+  { key: 'continue', label: 'Continue' },
+  { key: 'cancel', label: 'Cancel the work item' },
+]
+choices('card_1', continueOrCancel)
+choices('card_2', [{ label: 'Example Org GmbH' }, { label: 'Example Org Services UG' }], 1)
+choices('card_3', continueOrCancel)
+choices('card_4', continueOrCancel)
 
 const decisions: Decision[] = [
   { id: 'dec_1', repository_name: 'acme/argus', work_item_id: 'wi_done', question: 'Should the store keep soft deleted work items?', answer: 'No. Delete them, the audit log is enough.', decided_at: ago(4 * DAY - 2.5 * HOUR) },

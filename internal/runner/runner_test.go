@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,6 +83,9 @@ case "$mode" in
     git add -A && git commit -q -m "feat: change" || exit 8 ;;
   dirty) echo change >> file.txt ;;
   ask) argus ask "Which way?" || exit 8 ;;
+  ask-options) argus ask "Which way?" --option "Left" --option "Right" --recommend 2 || exit 8 ;;
+  ask-hostile)
+    printf '%s' '{"question":"Which way?","options":["only one"]}' > "$ARGUS_OUT/question.json" ;;
   approve) argus report --summary "looks good" --verdict approve --finding "nit" || exit 8 ;;
   review-edit)
     echo x >> README.md
@@ -944,6 +948,54 @@ func TestImplementFailures(t *testing.T) {
 	}
 }
 
+func TestAskWithOptions(t *testing.T) {
+	e := newEnv(t, "ask-options")
+	fin := e.runJob(e.job(stepImplement))
+	if fin.Outcome != api.OutcomeAsked || fin.Result.Question != "Which way?" ||
+		!slices.Equal(fin.Result.Options, []string{"Left", "Right"}) || fin.Result.Recommend != 2 {
+		t.Fatalf("finish = %+v", fin)
+	}
+	e.checkClean()
+}
+
+// A session can write the file itself and skip the checks of the command.
+func TestAskWithHostileOptionsFailsTheStep(t *testing.T) {
+	e := newEnv(t, "ask-hostile")
+	fin := e.runJob(e.job(stepImplement))
+	if fin.Outcome != api.OutcomeFailed || !strings.Contains(fin.Error, "question of the session is invalid") {
+		t.Fatalf("finish = %+v", fin)
+	}
+	e.checkClean()
+}
+
+func TestAskParsesItsTwoFlags(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args []string
+		want questionAsked
+	}{
+		"plain":              {[]string{"Which", "way?"}, questionAsked{Question: "Which way?"}},
+		"leading dash":       {[]string{"-1", "or", "-2?"}, questionAsked{Question: "-1 or -2?"}},
+		"flags anywhere":     {[]string{"--option", "A", "Which?", "--option=B", "--recommend=1"}, questionAsked{Question: "Which?", Options: []string{"A", "B"}, Recommend: 1}},
+		"double dash":        {[]string{"--option", "A", "--option", "B", "--", "--option", "x"}, questionAsked{Question: "--option x", Options: []string{"A", "B"}}},
+		"other flag is text": {[]string{"--verbose", "why?"}, questionAsked{Question: "--verbose why?"}},
+	} {
+		got, err := parseAsk(tc.args)
+		if err != nil || got.Question != tc.want.Question || !slices.Equal(got.Options, tc.want.Options) || got.Recommend != tc.want.Recommend {
+			t.Errorf("%s: got %+v, err %v, want %+v", name, got, err, tc.want)
+		}
+	}
+	for name, args := range map[string][]string{
+		"one option":        {"q", "--option", "A"},
+		"missing value":     {"q", "--option"},
+		"recommend text":    {"q", "--option", "A", "--option", "B", "--recommend", "x"},
+		"recommend too big": {"q", "--option", "A", "--option", "B", "--recommend", "3"},
+	} {
+		if _, err := parseAsk(args); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
 func TestAsk(t *testing.T) {
 	e := newEnv(t, "ask")
 	fin := e.runJob(e.job(stepImplement))
@@ -1503,6 +1555,28 @@ func TestAgentCLI(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(out, questionFile)); string(b) != "Which way?\n" {
 		t.Fatalf("question = %q", b)
+	}
+
+	// A question with options goes to question.json and replaces the plain one.
+	code, _, stderr := run("ask", "Which", "way?", "--option", "Left", "--option", "Right", "--recommend", "1")
+	if code != 0 {
+		t.Fatalf("ask with options: code %d, stderr %q", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(out, questionFile)); !os.IsNotExist(err) {
+		t.Fatalf("question.md must be gone, err = %v", err)
+	}
+	if q, ok, err := readQuestion(out); err != nil || !ok || q.Question != "Which way?" || len(q.Options) != 2 || q.Recommend != 1 {
+		t.Fatalf("question = %+v, ok = %v, err = %v", q, ok, err)
+	}
+	if code, _, stderr := run("ask", "Which", "way?", "--option", "Left"); code != 1 || !strings.Contains(stderr, "2 to 6 options") {
+		t.Fatalf("one option: code %d, stderr %q", code, stderr)
+	}
+	// A later plain question replaces the one with options.
+	if code, _, _ := run("ask", "Which", "way?"); code != 0 {
+		t.Fatal("plain ask failed")
+	}
+	if q, _, _ := readQuestion(out); len(q.Options) != 0 {
+		t.Fatalf("question = %+v", q)
 	}
 
 	code, stdout, _ = run("report", "--summary", "all good", "--verdict", "rework", "--finding", "a", "--finding", "b")

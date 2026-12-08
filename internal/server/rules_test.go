@@ -258,13 +258,11 @@ func TestCommitRulesInTheLoop(t *testing.T) {
 	// A commit that breaks the rules sends the change back before any review, although the
 	// diff is fine and the planned paths say nothing about commits.
 	bad := goodCommit(sha1)
-	bad.Verified, bad.Reason = false, "unsigned"
 	bad.Message = "feat: named sum\n\nCo-authored-by: Claude <noreply@anthropic.com>"
 	e.gh.commits, e.gh.commitsErr = []github.Commit{bad}, nil
 	e.ticks(2)
 	d := e.state(item.ID, "ready", "rework")
-	for _, want := range []string{"commits: commit 1111111 has no signature GitHub verifies (unsigned)",
-		"commit 1111111 lacks the line", "commit 1111111 has a Co-authored-by line"} {
+	for _, want := range []string{"commit 1111111 lacks the line", "commit 1111111 has a Co-authored-by line"} {
 		if !strings.Contains(d.Feedback, want) {
 			t.Errorf("feedback lacks %q:\n%s", want, d.Feedback)
 		}

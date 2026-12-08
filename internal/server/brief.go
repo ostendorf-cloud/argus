@@ -137,6 +137,7 @@ func buildBrief(in briefInput) string {
 - Write each commit message as one conventional commit subject (`+"`type(scope)!: subject`"+`, type one of %s, at most 72 characters, no final period), plus a body when it helps. This change is a `+"`%s`"+`.
 - Add no co-author line and no tool attribution line to a commit message.
 - To ask the owner, run `+"`argus ask \"<question>\"`"+` and stop working right after it.
+- When you ask and there are distinct ways forward, give each as `+"`--option \"<label>\"`"+` (2 to 6, one line each) and do not put them into the question text. Add `+"`--recommend <n>`"+` with the number of the option you recommend when you can.
 - When everything is committed, finish with `+"`argus report --summary \"<text>\"`"+`.
 `), in.MaxChangedLines, commitrules.TypeList(), commitType(in.CommitType)))
 	}
@@ -212,7 +213,8 @@ func buildPlanBrief(in briefInput) string {
 
 - Finish with ` + "`argus report --summary \"<two sentences>\" --plan \"$ARGUS_OUT/plan.json\"`" + `.
 - Fix what the command rejects and run it again.
-- To ask the owner, run ` + "`argus ask \"<question>\"`" + ` only when the idea cannot be planned at all, and stop working right after it.`)
+- To ask the owner, run ` + "`argus ask \"<question>\"`" + ` only when the idea cannot be planned at all, and stop working right after it.
+- When you ask and there are distinct ways forward, give each as ` + "`--option \"<label>\"`" + ` (2 to 6, one line each) and do not put them into the question text. Add ` + "`--recommend <n>`" + ` with the number of the option you recommend when you can.`)
 	if concept != "" && !cut {
 		rules += "\n" + strings.TrimSpace(`
 - Propose a change of the concept document only when the idea adds something the concept does not cover or contradicts it.

@@ -19,8 +19,61 @@ import (
 const (
 	outDirName   = ".argus"
 	questionFile = "question.md"
-	reportFile   = "report.json"
+	// questionJSONFile holds a question with options: a questionAsked.
+	questionJSONFile = "question.json"
+	reportFile       = "report.json"
 )
+
+// questionAsked is the content of question.json.
+type questionAsked struct {
+	Question  string   `json:"question"`
+	Options   []string `json:"options,omitempty"`
+	Recommend int      `json:"recommend,omitempty"`
+}
+
+// parseAsk reads the words after `argus ask`. Flag parsing is off for the command, so a
+// question may start with a dash. Only --option and --recommend are read, each as a flag
+// with a value ("--option x" or "--option=x"), and "--" ends the flags. Every other word
+// belongs to the question. The options are checked and cleaned.
+func parseAsk(args []string) (questionAsked, error) {
+	var q questionAsked
+	var words []string
+	flagsDone := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		name, value, hasValue := strings.Cut(a, "=")
+		if flagsDone || (name != "--option" && name != "--recommend") {
+			if a == "--" && !flagsDone {
+				flagsDone = true
+				continue
+			}
+			words = append(words, a)
+			continue
+		}
+		if !hasValue {
+			if i+1 >= len(args) {
+				return q, usageError(name + " needs a value")
+			}
+			i++
+			value = args[i]
+		}
+		if name == "--option" {
+			q.Options = append(q.Options, value)
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil {
+			return q, usageError(fmt.Sprintf("--recommend needs the number of an option, got %q", value))
+		}
+		q.Recommend = n
+	}
+	q.Question = strings.TrimSpace(strings.Join(words, " "))
+	var err error
+	if q.Options, q.Recommend, err = api.CleanOptions(q.Options, q.Recommend); err != nil {
+		return q, usageError(err.Error())
+	}
+	return q, nil
+}
 
 // Verdicts of a review.
 const (
@@ -33,7 +86,7 @@ const (
 const defaultMaxChangedLines = 5000
 
 const agentUsage = `usage:
-  argus ask "<question>"
+  argus ask "<question>" [--option "<label>"]... [--recommend <n>]
   argus report --summary "<text>" [--verdict approve|rework] [--finding "<text>"]... [--plan <file>]`
 
 // usageError is a wrong call. The usage text follows its message.
@@ -61,11 +114,27 @@ func agentCLI(args []string, stdout io.Writer) error {
 	}
 	switch args[0] {
 	case "ask":
-		question := strings.TrimSpace(strings.Join(args[1:], " "))
-		if question == "" {
+		q, err := parseAsk(args[1:])
+		if err != nil {
+			return err
+		}
+		if q.Question == "" {
 			return usageError("the question is empty")
 		}
-		if err := writeOut(questionFile, []byte(question+"\n")); err != nil {
+		// The plain form stays what it was: question.md holds the question. A question with
+		// options goes to question.json. A later ask replaces the earlier one, so the other
+		// file goes away.
+		name, stale, data := questionFile, questionJSONFile, []byte(q.Question+"\n")
+		if len(q.Options) > 0 {
+			name, stale = questionJSONFile, questionFile
+			if data, err = json.Marshal(q); err != nil {
+				return err
+			}
+		}
+		if err := writeOut(name, data); err != nil {
+			return err
+		}
+		if err := removeOut(stale); err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintln(stdout, "Question stored. Stop now. The owner will answer.")
@@ -149,6 +218,14 @@ func readPlanFile(name string) (api.Plan, error) {
 }
 
 func validVerdict(v string) bool { return v == verdictApprove || v == verdictRework }
+
+func removeOut(name string) error {
+	dir := os.Getenv("ARGUS_OUT")
+	if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
 
 func writeOut(name string, data []byte) error {
 	dir := os.Getenv("ARGUS_OUT")

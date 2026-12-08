@@ -33,6 +33,13 @@ func requireAll(t *testing.T, brief string, want, forbidden []string) {
 	}
 }
 
+func TestBriefsTellTheSessionToGiveChoicesAsOptions(t *testing.T) {
+	want := []string{"`--option \"<label>\"`", "do not put them into the question text", "`--recommend <n>`"}
+	for _, step := range []core.StepType{core.StepImplement, core.StepRework, core.StepPlan} {
+		requireAll(t, buildBrief(briefInputFor(step)), want, nil)
+	}
+}
+
 func TestImplementBrief(t *testing.T) {
 	requireAll(t, buildBrief(briefInputFor(core.StepImplement)), []string{
 		"# Named sum", "Make Add return a named sum.", "- internal/foo\n- docs/foo.md",
@@ -139,8 +146,8 @@ func TestBriefsStayShort(t *testing.T) {
 	for _, step := range []core.StepType{core.StepImplement, core.StepRework, core.StepReview} {
 		in := briefInputFor(step)
 		in.Plan, in.Feedback, in.ReviewNotes, in.Decisions = "", "", "", nil
-		if n := len(buildBrief(in)); n > 1500 {
-			t.Errorf("the fixed text of the %s brief has %d bytes, want at most 1500", step, n)
+		if n := len(buildBrief(in)); n > 1700 {
+			t.Errorf("the fixed text of the %s brief has %d bytes, want at most 1700", step, n)
 		}
 	}
 }

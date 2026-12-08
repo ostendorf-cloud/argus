@@ -65,8 +65,9 @@
 // on the PATH. It needs no network. It writes into the directory named by ARGUS_OUT, which
 // the runner reads when the session ends.
 //
-//	argus ask "<question>"
-//	    Stores a question for the owner. The agent must stop working after it.
+//	argus ask "<question>" [--option "<label>"]... [--recommend <n>]
+//	    Stores a question for the owner. The agent must stop working after it. The options
+//	    (2 to 6) become one button each, checked with CleanOptions.
 //	argus report --summary "<text>" [--verdict approve|rework] [--finding "<text>"]... [--plan <file>]
 //	    Stores the result of the step. A review step must give a verdict. A plan step must
 //	    give a plan file, which the command checks with Plan.Validate.
@@ -337,6 +338,11 @@ type RunResult struct {
 	Verdict  string   `json:"verdict,omitempty"`
 	Findings []string `json:"findings,omitempty"`
 	Question string   `json:"question,omitempty"`
+	// Options are the answers the session offers with its question, 2 to 6 of them. Empty
+	// means a free text question.
+	Options []string `json:"options,omitempty"`
+	// Recommend is the 1-based index of the option the session recommends, 0 for none.
+	Recommend int `json:"recommend,omitempty"`
 	// Plan is the plan of a plan step.
 	Plan *Plan `json:"plan,omitempty"`
 }
@@ -347,9 +353,15 @@ type Card struct {
 	WorkItemID     string `json:"work_item_id"`
 	WorkItemTitle  string `json:"work_item_title"`
 	RepositoryName string `json:"repository_name"`
-	// Reason is question, budget, attempts, rework_cap or unavailable.
-	Reason      string     `json:"reason"`
-	Question    string     `json:"question"`
+	// Reason is question, budget, attempts, rework_cap, unavailable, plan_gate or
+	// commit_signature.
+	Reason   string `json:"reason"`
+	Question string `json:"question"`
+	// Options are the answers the card offers, empty for a free text card. The answer of a
+	// chosen option is its label.
+	Options []CardOption `json:"options"`
+	// Recommend is the 1-based index of the recommended option, 0 for none.
+	Recommend   int        `json:"recommend"`
 	Answer      *string    `json:"answer"`
 	OpenedAt    time.Time  `json:"opened_at"`
 	AnsweredAt  *time.Time `json:"answered_at"`

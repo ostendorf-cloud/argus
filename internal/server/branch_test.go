@@ -188,6 +188,12 @@ func TestNoFreeBranchNameEndsInACardForTheOwner(t *testing.T) {
 	if d.CardReason != "attempts" || audited(d, "step_failed", "no free branch name: feat/taken-everywhere") != 3 || d.Branch != "" {
 		t.Fatalf("card %q, branch %q, audit %+v", d.CardReason, d.Branch, d.Audit)
 	}
+	// The attempts card carries the fixed options, and the failure text of the retries.
+	cards := openCards(e)
+	if len(cards) != 1 || len(cards[0].Options) != 2 || cards[0].Options[0].Key != "continue" || cards[0].Options[1].Key != "cancel" ||
+		!strings.Contains(cards[0].Question, "no free branch name") {
+		t.Fatalf("cards = %+v", cards)
+	}
 	if len(e.gh.heads) != maxBranchTries {
 		t.Fatalf("a branch was created or removed at GitHub: %d branches", len(e.gh.heads))
 	}

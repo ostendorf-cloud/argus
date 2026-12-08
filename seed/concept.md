@@ -96,7 +96,7 @@ A session talks to Argus through a small CLI. The CLI adds no tool descriptions 
 
 | Command | Effect |
 |---|---|
-| `argus ask` | Creates an inbox card and ends the step as `waiting` |
+| `argus ask` | Creates an inbox card and ends the step as `waiting`. With `--option` (2 to 6) the card shows one button per option, `--recommend` marks one. |
 | `argus report` | Stores the structured result of the step. A plan step adds its plan with `--plan <file>`. |
 | `argus propose` | Proposes a new work item, for example work in another repository |
 | `argus search` | Searches decisions, ADRs and conventions (stage 4) |
@@ -199,6 +199,8 @@ A release pull request always needs the owner's confirmation.
 - A gate result has three states: green, red, unavailable. Unavailable is neither a pass nor a failure.
 - The implementer opens a draft pull request. Only an approve verdict makes it ready.
 - Rework rounds are capped. After the cap the work item becomes an inbox card.
+- A failure that no session can fix goes to the owner at once, with no rework round. Example: GitHub does not verify a commit signature because the signing key of the device is not registered. The card says what to do, shows the public key of the device and offers a check again that starts no session.
+- Cards with a closed answer set carry choices: continue or cancel for budget, attempts, unavailable and rework cap, check again or cancel for a signature failure.
 - A step that makes no progress within its wall time is stopped and reported.
 - No session waits for CI. The scheduler waits and starts the next step.
 - Work items in the same repository are ordered by the scheduler when their planned paths overlap.

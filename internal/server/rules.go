@@ -134,6 +134,20 @@ func prBody(itemBody, itemTitle string) string {
 // closedComment is what the pull request of a cancelled item gets.
 const closedComment = "Closed without merging."
 
+// subjectFindingText names the finding for a subject that is no Conventional Commit.
+const subjectFindingText = "subject that is no Conventional Commit"
+
+// hasSubjectFinding reports whether a finding says that a commit subject breaks the rule.
+// A session can fix that, so it goes to rework even when the owner has a signature to fix too.
+func hasSubjectFinding(red []precheck.Finding) bool {
+	for _, f := range red {
+		if strings.Contains(f.Message, subjectFindingText) {
+			return true
+		}
+	}
+	return false
+}
+
 // commitFindings checks the commits of a pull request against the rules of the owner.
 // Every finding names the short hash of its commit. pending lists what GitHub could not
 // verify yet: that is neither a pass nor a failure.
@@ -153,7 +167,7 @@ func commitFindings(commits []github.Commit, id api.GitIdentity) (red []precheck
 		// The runner cleans messages with the same rules.
 		p := commitrules.Check(c.Message, id.Name, id.Email)
 		if p.Subject != "" {
-			add(c, "has a subject that is no Conventional Commit: %s", p.Subject)
+			add(c, "has a "+subjectFindingText+": %s", p.Subject)
 		}
 		if p.NoSignOff {
 			add(c, "lacks the line %q", want)

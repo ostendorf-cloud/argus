@@ -27,6 +27,7 @@ const reasonKeys: Record<string, MessageKey> = {
   rework_cap: 'reason.rework_cap',
   unavailable: 'reason.unavailable',
   plan_gate: 'reason.plan_gate',
+  commit_signature: 'reason.commit_signature',
 }
 
 export function reasonLabel(reason: string): string {
