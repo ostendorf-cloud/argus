@@ -154,6 +154,8 @@ export interface WorkItem {
   usage: Usage
   /** True while Argus still closes the pull request and deletes the branch of a cancelled item. */
   cleanup_pending: boolean
+  /** True when the cleanup gave up. A pull request or a branch may be left at GitHub. */
+  cleanup_failed: boolean
   /** True while the item waits for that cleanup, then to be deleted. */
   delete_requested: boolean
 }

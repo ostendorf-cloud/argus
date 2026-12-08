@@ -34,6 +34,8 @@
 //	    Adds a comment to the pull request.
 //	DeleteBranch(ctx, repo, branch) error
 //	    Deletes a branch. A branch that does not exist is no error.
+//	BranchExists(ctx, repo, branch) (bool, error)
+//	    Whether the branch exists.
 package github
 
 import (
@@ -67,8 +69,11 @@ type PR struct {
 	URL     string
 	HeadSHA string
 	Head    string
-	Base    string
-	Draft   bool
+	// HeadRepo is the "owner/repo" the head branch lives in. Empty when that repository, a
+	// fork, was deleted.
+	HeadRepo string
+	Base     string
+	Draft    bool
 	// State is "open" or "closed".
 	State  string
 	Merged bool

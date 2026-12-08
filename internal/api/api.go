@@ -213,6 +213,9 @@ type WorkItem struct {
 	// CleanupPending is true while Argus still stops runs, closes the pull request and
 	// deletes the branch of a cancelled item.
 	CleanupPending bool `json:"cleanup_pending"`
+	// CleanupFailed is true when the cleanup gave up. The pull request or the branch may be
+	// left at GitHub. The owner can retry the cleanup or delete the item anyway.
+	CleanupFailed bool `json:"cleanup_failed"`
 	// DeleteRequested is true while the item waits for that cleanup, then to be deleted.
 	DeleteRequested bool `json:"delete_requested"`
 }

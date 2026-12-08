@@ -89,6 +89,7 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/work-items/{id}/pause", s.pauseWorkItem)
 	mux.HandleFunc("POST /api/v1/work-items/{id}/cancel", s.cancelWorkItem)
 	mux.HandleFunc("DELETE /api/v1/work-items/{id}", s.deleteWorkItem)
+	mux.HandleFunc("POST /api/v1/work-items/{id}/cleanup/retry", s.retryCleanup)
 	mux.HandleFunc("POST /api/v1/work-items/{id}/plan/approve", s.approvePlan)
 	mux.HandleFunc("POST /api/v1/work-items/{id}/plan/reject", s.rejectPlan)
 	mux.HandleFunc("GET /api/v1/cards", s.listCards)
@@ -120,7 +121,7 @@ func toWorkItem(i store.WorkItemInfo) api.WorkItem {
 		CreatedAt: i.CreatedAt, StartedAt: i.StartedAt, Usage: api.Usage(i.Usage),
 		ParentID: i.ParentID, PlanRounds: i.PlanRounds, WaitsFor: append([]string{}, i.WaitsFor...),
 		ChildrenTotal: i.ChildrenTotal, ChildrenDone: i.ChildrenDone,
-		CleanupPending: i.CleanupPending, DeleteRequested: i.DeleteRequested,
+		CleanupPending: i.CleanupPending, CleanupFailed: i.CleanupFailed, DeleteRequested: i.DeleteRequested,
 	}
 	if i.PRNumber > 0 {
 		out.PRURL = fmt.Sprintf("https://github.com/%s/pull/%d", i.RepositoryName, i.PRNumber)
@@ -617,9 +618,16 @@ func (s *Server) deleteWorkItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "the cleanup of the work item is not finished, try again in a moment")
 		return
 	}
-	switch err := s.store.DeleteWorkItem(ctx, id); {
+	force := r.URL.Query().Get("force") == "1"
+	var failed *store.CleanupFailedError
+	switch err := s.store.DeleteWorkItem(ctx, id, force); {
 	case err == nil:
+		if force {
+			s.log.Warn("work item deleted with a failed cleanup", "work_item", id)
+		}
 		w.WriteHeader(http.StatusNoContent)
+	case errors.As(err, &failed):
+		writeError(w, http.StatusConflict, leftoverText(failed.Leftovers))
 	case errors.Is(err, store.ErrDeleteBusy):
 		if err := s.store.RequestDelete(ctx, id); err != nil {
 			s.fail(w, r, err)
@@ -630,6 +638,41 @@ func (s *Server) deleteWorkItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "open work items wait for this one, cancel them first")
 	case errors.Is(err, store.ErrParentOpen), errors.Is(err, store.ErrNotFinal):
 		writeError(w, http.StatusConflict, "the work item or one of its slices is still open")
+	default:
+		s.fail(w, r, err)
+	}
+}
+
+// leftoverText names what a failed cleanup may have left at GitHub.
+func leftoverText(left []store.Leftover) string {
+	var parts []string
+	for _, l := range left {
+		var what []string
+		if l.PRNumber > 0 {
+			what = append(what, fmt.Sprintf("pull request #%d", l.PRNumber))
+		}
+		if l.Branch != "" {
+			what = append(what, "branch "+l.Branch)
+		}
+		if len(what) > 0 {
+			parts = append(parts, strings.Join(what, " and "))
+		}
+	}
+	text := "the cleanup at GitHub failed"
+	if len(parts) > 0 {
+		text += ", " + strings.Join(parts, "; ") + " may still exist"
+	}
+	return text + ". Close or delete it by hand, retry the cleanup, or delete anyway with force=1"
+}
+
+// retryCleanup puts a failed cleanup back to pending. The loop tries again at once.
+func (s *Server) retryCleanup(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	switch err := s.store.RetryCleanup(r.Context(), id); {
+	case err == nil:
+		s.writeWorkItem(w, r, id)
+	case errors.Is(err, store.ErrCleanupNotFailed):
+		writeError(w, http.StatusConflict, "the cleanup of the work item did not fail")
 	default:
 		s.fail(w, r, err)
 	}

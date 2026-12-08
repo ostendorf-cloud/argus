@@ -520,7 +520,7 @@ func TestFindPR(t *testing.T) {
 	ctx := context.Background()
 
 	pr, found, err := c.FindPR(ctx, testRepo, "feat/x")
-	want := PR{Number: 3, NodeID: "PR_3", URL: "u3", HeadSHA: "s3", Head: "feat/x", Base: "main", Draft: true, State: "open"}
+	want := PR{Number: 3, NodeID: "PR_3", URL: "u3", HeadSHA: "s3", Head: "feat/x", HeadRepo: "Octo/Widget", Base: "main", Draft: true, State: "open"}
 	if err != nil || !found || pr != want {
 		t.Errorf("FindPR = %+v, %v, %v, want %+v", pr, found, err, want)
 	}
@@ -625,6 +625,42 @@ func TestDeleteBranch(t *testing.T) {
 	want := "heads/argus/wi-1 heads/argus/gone heads/argus/missing heads/main"
 	if got := strings.Join(deleted, " "); got != want {
 		t.Errorf("deleted refs = %q, want %q", got, want)
+	}
+}
+
+func TestBranchExistsAndHeadRepo(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/octo/widget/git/ref/heads/argus/there", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, 200, map[string]any{"ref": "refs/heads/argus/there"})
+	})
+	mux.HandleFunc("GET /repos/octo/widget/git/ref/heads/argus/gone", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, 404, map[string]any{"message": "Not Found"})
+	})
+	mux.HandleFunc("GET /repos/octo/widget/git/ref/heads/argus/broken", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, 500, map[string]any{"message": "Server Error"})
+	})
+	mux.HandleFunc("GET /repos/octo/widget/pulls/9", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, 200, map[string]any{"number": 9, "state": "open",
+			"head": map[string]any{"ref": "argus/x", "sha": "s", "repo": map[string]any{"full_name": "fork/widget"}},
+			"base": map[string]any{"ref": "main"}})
+	})
+	c := tokenClient(t, mux)
+	ctx := context.Background()
+	if ok, err := c.BranchExists(ctx, testRepo, "argus/there"); err != nil || !ok {
+		t.Errorf("BranchExists(there) = %v, %v", ok, err)
+	}
+	if ok, err := c.BranchExists(ctx, testRepo, "argus/gone"); err != nil || ok {
+		t.Errorf("BranchExists(gone) = %v, %v", ok, err)
+	}
+	if _, err := c.BranchExists(ctx, testRepo, "argus/broken"); err == nil {
+		t.Error("BranchExists(broken) succeeded")
+	}
+	if _, err := c.BranchExists(ctx, testRepo, ""); err == nil {
+		t.Error("BranchExists(empty) succeeded")
+	}
+	pr, err := c.GetPR(ctx, testRepo, 9)
+	if err != nil || pr.HeadRepo != "fork/widget" {
+		t.Errorf("GetPR = %+v, %v, want the head repository", pr, err)
 	}
 }
 

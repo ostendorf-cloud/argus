@@ -43,13 +43,16 @@ type WorkItemInfo struct {
 	DeleteRequested bool
 	// CleanupPending is set while the GitHub cleanup after a cancel is not finished.
 	CleanupPending bool
+	// CleanupFailed is set when the cleanup gave up. A pull request or a branch may be left.
+	CleanupFailed bool
 }
 
 // The lateral joins expose only columns with new names, so workItemColumns stays unambiguous.
 const workItemInfoSelect = `SELECT ` + workItemColumns + `,
 		body, generated_paths, branch, pr_number, feedback, review_notes, ci_wait_since,
 		rn.repository_name, u.in_tokens, u.out_tokens, u.read_tokens, u.creation_tokens, u.cost, u.wall,
-		u.cost_kind, ch.children_total, ch.children_done, delete_requested, (cleanup_state = 'pending')
+		u.cost_kind, ch.children_total, ch.children_done, delete_requested,
+			(cleanup_state IN ('pending', 'verify')), (cleanup_state = 'failed')
 	FROM work_item
 	JOIN LATERAL (SELECT count(*)::int AS children_total,
 			(count(*) FILTER (WHERE c.phase = 'done'))::int AS children_done
@@ -75,7 +78,7 @@ func scanWorkItemInfo(row pgx.Row) (WorkItemInfo, error) {
 		&i.Body, &i.GeneratedPaths, &i.Branch, &i.PRNumber, &i.Feedback, &i.ReviewNotes, &i.CIWaitSince,
 		&i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
 		&i.Usage.CacheCreationTokens, &i.Usage.EstimatedCostUSD, &i.Usage.WallSeconds, &i.Usage.CostKind,
-		&i.ChildrenTotal, &i.ChildrenDone, &i.DeleteRequested, &i.CleanupPending)...)
+		&i.ChildrenTotal, &i.ChildrenDone, &i.DeleteRequested, &i.CleanupPending, &i.CleanupFailed)...)
 	i.WorkItem = x.item()
 	i.CIWaitSince = utcPtr(i.CIWaitSince)
 	return i, err

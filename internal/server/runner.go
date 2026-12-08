@@ -388,6 +388,11 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request, dev store.DeviceI
 		s.fail(w, r, err)
 		return
 	}
+	// A cancelled item is cleaned up at GitHub. A push after that would bring its branch back.
+	if run.CancelRequested || item.Phase == core.PhaseCancelled || item.Phase == core.PhaseDone {
+		writeError(w, http.StatusConflict, "the work item is cancelled, the run gets no push token")
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), tokenTimeout)
 	defer cancel()
 	token, err := s.gh.RepoToken(ctx, item.RepositoryName, true)

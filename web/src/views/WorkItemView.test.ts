@@ -27,7 +27,7 @@ const limits = {
 }
 
 function slice(id: string, phase: string): WorkItem {
-  return { ...item({ id, phase, parent_id: 'wi1' }) }
+  return { ...item({ id, title: `Slice ${id}`, phase, parent_id: 'wi1', branch: `argus/${id}`, pr_number: id === 's2' ? 8 : 0 }) }
 }
 
 function item(fields: Partial<WorkItemDetail> = {}): WorkItemDetail {
@@ -56,6 +56,7 @@ function item(fields: Partial<WorkItemDetail> = {}): WorkItemDetail {
     children_done: 0,
     usage,
     cleanup_pending: false,
+    cleanup_failed: false,
     delete_requested: false,
     body: 'Do it.',
     planned_paths: [],
@@ -132,6 +133,11 @@ describe('WorkItemView cancel', () => {
     expect(text).toContain('branch argus/wi1 is deleted')
     expect(text).toContain('open question is closed')
     expect(text).toContain('Open slices cancelled with it: 2.')
+    expect(text).toContain('Slice "Slice s2": its pull request #8 is closed.')
+    expect(text).toContain('Slice "Slice s2": its branch argus/s2 is deleted.')
+    expect(text).toContain('Slice "Slice s3": its branch argus/s3 is deleted.')
+    // A finished slice has nothing left to clean up.
+    expect(text).not.toContain('Slice s1')
     expect(requests.some((r) => r.method === 'POST')).toBe(false)
   })
 
@@ -214,10 +220,55 @@ describe('WorkItemView delete', () => {
     expect(view.find('[data-test="delete"]').exists()).toBe(false)
   })
 
-  it('shows the cleanup of a cancel', async () => {
+  it('shows the cleanup of a cancel and does not offer the delete meanwhile', async () => {
     server(item({ phase: 'cancelled', cleanup_pending: true }))
     const view = mountView()
     await flushPromises()
     expect(view.find('[data-test="cleaning-up"]').exists()).toBe(true)
+    expect(view.get('[data-test="delete"]').attributes('disabled')).toBeDefined()
+  })
+})
+
+describe('WorkItemView failed cleanup', () => {
+  const failed = (): WorkItemDetail => item({ phase: 'cancelled', cleanup_failed: true })
+
+  it('shows what is left with links to GitHub and retries the cleanup', async () => {
+    const { requests } = stubFetch((request) => {
+      if (request.method === 'POST' && request.url === '/api/v1/work-items/wi1/cleanup/retry') {
+        return { body: item({ phase: 'cancelled', cleanup_pending: true }) }
+      }
+      return { body: failed() }
+    })
+    const view = mountView()
+    await flushPromises()
+    const section = view.get('[data-test="cleanup-failed"]')
+    const links = section.findAll('a').map((a) => a.attributes('href'))
+    expect(links).toEqual(['https://github.com/acme/app/pull/7', 'https://github.com/acme/app/tree/argus/wi1'])
+    await view.get('[data-test="retry-cleanup"]').trigger('click')
+    await flushPromises()
+    expect(requests.filter((r) => r.method === 'POST').map((r) => r.url)).toEqual([
+      '/api/v1/work-items/wi1/cleanup/retry',
+    ])
+  })
+
+  it('sends force only after the dialog named the leftover', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const { requests } = server(failed())
+    const view = mountView()
+    await flushPromises()
+    await view.get('[data-test="delete"]').trigger('click')
+    await flushPromises()
+    // No browser confirm and no request yet: the dialog asks.
+    expect(confirm).not.toHaveBeenCalled()
+    expect(requests.some((r) => r.method === 'DELETE')).toBe(false)
+    const dialog = view.get('[data-test="force-dialog"]')
+    expect(dialog.text()).toContain('Pull request #7 on GitHub')
+    expect(dialog.text()).toContain('Branch argus/wi1 on GitHub')
+
+    await view.get('[data-test="force-delete"]').trigger('click')
+    await flushPromises()
+    expect(requests.filter((r) => r.method === 'DELETE').map((r) => r.url)).toEqual([
+      '/api/v1/work-items/wi1?force=1',
+    ])
   })
 })

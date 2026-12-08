@@ -278,6 +278,7 @@ function makeItem(fields: Partial<Stored> & Pick<Stored, 'id' | 'repository_id' 
     children_total: 0,
     children_done: 0,
     cleanup_pending: false,
+    cleanup_failed: false,
     delete_requested: false,
     usage: zeroUsage(),
     body: '## Goal\n\nDescribe the change.\n',
@@ -771,6 +772,14 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       if (!item) return fail(404, 'work item not found')
       if (item.phase === 'done' || item.phase === 'cancelled') return fail(409, `work item is already ${item.phase}`)
       cancelItem(item)
+      return ok(listView(item))
+    }
+    case 'POST work-items/:id/cleanup/retry': {
+      const item = items.find((i) => i.id === id)
+      if (!item) return fail(404, 'not found')
+      // The mock cleans up at once, so its cleanup never fails.
+      if (!item.cleanup_failed) return fail(409, 'the cleanup of the work item did not fail')
+      item.cleanup_failed = false
       return ok(listView(item))
     }
     case 'DELETE work-items/:id': {

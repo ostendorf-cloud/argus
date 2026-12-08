@@ -7,6 +7,7 @@ import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import InboxCard from '../components/InboxCard.vue'
 import MarkdownText from '../components/MarkdownText.vue'
+import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PlanGate from '../components/PlanGate.vue'
 import SkeletonList from '../components/SkeletonList.vue'
@@ -78,6 +79,14 @@ function cancelEffects(current: WorkItemDetail): string[] {
   if (current.branch !== '') effects.push(t('workItem.cancelBranch', { branch: current.branch }))
   if (current.card_reason !== '') effects.push(t('workItem.cancelCards'))
   if (openSlices.value > 0) effects.push(t('workItem.cancelSlices', { count: openSlices.value }))
+  // An open slice has its own pull request and branch, and they go too.
+  for (const child of children.value) {
+    if (isFinished(child.phase)) continue
+    if (child.pr_number > 0) {
+      effects.push(t('workItem.cancelSlicePullRequest', { title: child.title, number: child.pr_number }))
+    }
+    if (child.branch !== '') effects.push(t('workItem.cancelSliceBranch', { title: child.title, branch: child.branch }))
+  }
   if (current.children_total > 0 || current.parent_id !== '') effects.push(t('workItem.cancelWaiting'))
   return effects
 }
@@ -137,11 +146,50 @@ async function cancel(): Promise<void> {
 /** Deletes a finished item, or with cancelFirst an open one once its cleanup is done. */
 async function remove(cancelFirst: boolean): Promise<void> {
   if (!item.value) return
+  // A cleanup that gave up leaves something at GitHub. The dialog shows it before a forced delete.
+  if (!cancelFirst && item.value.cleanup_failed) {
+    forceOpen.value = true
+    return
+  }
   if (!window.confirm(cancelFirst ? cancelDeleteQuestion.value : deleteQuestion.value)) return
   busy.value = true
   try {
-    await api.deleteWorkItem(props.id, cancelFirst)
+    await api.deleteWorkItem(props.id, { cancelFirst })
     await router.push(lp('/work'))
+  } catch (cause) {
+    reportError(cause)
+  } finally {
+    busy.value = false
+  }
+}
+
+const forceOpen = ref(false)
+const pullRequestUrl = computed(() => item.value?.pr_url ?? '')
+const branchUrl = computed(() =>
+  item.value && item.value.branch !== ''
+    ? `https://github.com/${item.value.repository_name}/tree/${item.value.branch}`
+    : '',
+)
+
+/** Deletes a work item whose cleanup failed, after the dialog named what stays at GitHub. */
+async function removeAnyway(): Promise<void> {
+  busy.value = true
+  try {
+    await api.deleteWorkItem(props.id, { force: true })
+    forceOpen.value = false
+    await router.push(lp('/work'))
+  } catch (cause) {
+    reportError(cause)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function retryCleanup(): Promise<void> {
+  busy.value = true
+  try {
+    await api.retryCleanup(props.id)
+    await refresh()
   } catch (cause) {
     reportError(cause)
   } finally {
@@ -175,7 +223,15 @@ async function remove(cancelFirst: boolean): Promise<void> {
           {{ t('workItem.cancelAndDelete') }}
         </button>
       </template>
-      <button v-else type="button" class="btn danger" :disabled="busy" data-test="delete" @click="remove(false)">
+      <button
+        v-else
+        type="button"
+        class="btn danger"
+        :disabled="busy || item.cleanup_pending"
+        :title="item.cleanup_pending ? t('workItem.deleteWaits') : undefined"
+        data-test="delete"
+        @click="remove(false)"
+      >
         {{ t('workItem.delete') }}
       </button>
     </template>
@@ -188,6 +244,28 @@ async function remove(cancelFirst: boolean): Promise<void> {
     <SkeletonList v-else-if="item === null" :rows="5" :label="t('workItem.loading')" />
 
     <template v-else>
+      <section v-if="item.cleanup_failed" class="card stack" data-test="cleanup-failed" :aria-label="t('workItem.cleanupFailed')">
+        <h2>{{ t('workItem.cleanupFailed') }}</h2>
+        <p>{{ t('workItem.cleanupFailedText') }}</p>
+        <ul class="stack tight">
+          <li v-if="pullRequestUrl">
+            <a :href="pullRequestUrl" target="_blank" rel="noopener noreferrer">{{
+              t('workItem.leftoverPullRequest', { number: item.pr_number })
+            }}</a>
+          </li>
+          <li v-if="branchUrl">
+            <a :href="branchUrl" target="_blank" rel="noopener noreferrer">{{
+              t('workItem.leftoverBranch', { branch: item.branch })
+            }}</a>
+          </li>
+        </ul>
+        <div class="row">
+          <button type="button" class="btn" :disabled="busy" data-test="retry-cleanup" @click="retryCleanup">
+            {{ t('workItem.retryCleanup') }}
+          </button>
+        </div>
+      </section>
+
       <section class="card stack" :aria-label="t('workItem.status')">
         <div class="row">
           <span class="badge" :class="phaseTone(item.phase)">{{ statusText(item) }}</span>
@@ -402,6 +480,31 @@ async function remove(cancelFirst: boolean): Promise<void> {
       </section>
     </template>
   </div>
+
+  <ModalDialog :open="forceOpen" :label="t('workItem.forceTitle')" @close="forceOpen = false">
+    <div v-if="item" class="stack" data-test="force-dialog">
+      <p>{{ t('workItem.forceText', { title: item.title }) }}</p>
+      <ul class="stack tight">
+        <li v-if="pullRequestUrl">
+          <a :href="pullRequestUrl" target="_blank" rel="noopener noreferrer">{{
+            t('workItem.leftoverPullRequest', { number: item.pr_number })
+          }}</a>
+        </li>
+        <li v-if="branchUrl">
+          <a :href="branchUrl" target="_blank" rel="noopener noreferrer">{{
+            t('workItem.leftoverBranch', { branch: item.branch })
+          }}</a>
+        </li>
+      </ul>
+      <p>{{ t('workItem.deleteEffects') }}</p>
+      <div class="row">
+        <button type="button" class="btn" :disabled="busy" @click="forceOpen = false">{{ t('action.cancel') }}</button>
+        <button type="button" class="btn danger" :disabled="busy" data-test="force-delete" @click="removeAnyway">
+          {{ t('workItem.deleteAnyway') }}
+        </button>
+      </div>
+    </div>
+  </ModalDialog>
 </template>
 
 <style scoped>

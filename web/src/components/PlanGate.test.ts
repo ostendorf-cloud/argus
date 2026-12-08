@@ -73,6 +73,7 @@ function item(plan: PlanInfo | null, fields: Partial<WorkItemDetail> = {}): Work
     children_done: 0,
     usage,
     cleanup_pending: false,
+    cleanup_failed: false,
     delete_requested: false,
     body: 'The idea.',
     planned_paths: [],
