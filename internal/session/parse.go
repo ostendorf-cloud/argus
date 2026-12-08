@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
+	"sort"
 	"time"
 )
 
@@ -34,10 +35,10 @@ const (
 type RateLimit struct {
 	// Type is the window, such as "five_hour" or "seven_day".
 	Type string
-	// Status is "allowed", "allowed_warning" or "rejected".
+	// Status is "allowed", "allowed_warning" or "rejected" (SDKRateLimitEvent).
 	Status string
-	// Utilization is the used share of the window as the stream reports it. The observed
-	// value 0.24 suggests a fraction of 1. The docs do not state the unit.
+	// Utilization is the used share of the window as the stream reports it, a fraction of 1.
+	// The docs do not state the unit, the owner confirmed it against the CLI display.
 	Utilization *float64
 	ResetsAt    *time.Time
 }
@@ -96,9 +97,22 @@ type Event struct {
 	Totals *Totals
 	// Result is set for EventResult.
 	Result *ResultMessage
-	// RateLimit is set for EventRateLimit.
+	// RateLimit is set for EventRateLimit. It is the window the event is about.
 	RateLimit *RateLimit
+	// OtherLimits are the further windows of unifiedWindows in the same event, by name.
+	OtherLimits []RateLimit
 }
+
+// Limits returns every window of an EventRateLimit: the one the event is about first.
+func (e Event) Limits() []RateLimit {
+	if e.RateLimit == nil {
+		return nil
+	}
+	return append([]RateLimit{*e.RateLimit}, e.OtherLimits...)
+}
+
+// maxWindows bounds how many windows of one event are read.
+const maxWindows = 8
 
 type wireUsage struct {
 	InputTokens         int64 `json:"input_tokens"`
@@ -152,6 +166,30 @@ type wireRateLimit struct {
 	RateLimitType  string                `json:"rateLimitType"`
 	Utilization    *float64              `json:"utilization"`
 	UnifiedWindows map[string]wireWindow `json:"unifiedWindows"`
+}
+
+// others returns the windows of unifiedWindows other than the primary one, in name order.
+// A window without a valid name or without any value is skipped.
+func (w *wireRateLimit) others() []RateLimit {
+	names := make([]string, 0, len(w.UnifiedWindows))
+	for name := range w.UnifiedWindows {
+		if name != w.RateLimitType && plainToken(name, true) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	var out []RateLimit
+	for _, name := range names {
+		if len(out) == maxWindows-1 {
+			break
+		}
+		win := w.UnifiedWindows[name]
+		sub := wireRateLimit{Status: win.Status, ResetsAt: win.ResetsAt, RateLimitType: name, Utilization: win.Utilization}
+		if rl, ok := sub.rateLimit(); ok && (rl.Utilization != nil || rl.Status != "") {
+			out = append(out, rl)
+		}
+	}
+	return out
 }
 
 func (w *wireRateLimit) rateLimit() (RateLimit, bool) {
@@ -246,7 +284,7 @@ func ParseLine(line []byte) (Event, bool) {
 		if !ok {
 			return Event{}, false
 		}
-		return Event{Kind: EventRateLimit, SessionID: w.SessionID, RateLimit: &rl}, true
+		return Event{Kind: EventRateLimit, SessionID: w.SessionID, RateLimit: &rl, OtherLimits: w.RateLimitInfo.others()}, true
 	case "result":
 		r := &ResultMessage{
 			Subtype:           w.Subtype,

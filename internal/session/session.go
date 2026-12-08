@@ -236,11 +236,13 @@ func Run(ctx context.Context, spec Spec, onEvent func(Event)) (Result, error) {
 				terminate(StopOverTokenBudget)
 			}
 		case EventRateLimit:
-			if i, ok := rateIndex[ev.RateLimit.Type]; ok {
-				res.RateLimits[i] = *ev.RateLimit
-			} else {
-				rateIndex[ev.RateLimit.Type] = len(res.RateLimits)
-				res.RateLimits = append(res.RateLimits, *ev.RateLimit)
+			for _, l := range ev.Limits() {
+				if i, ok := rateIndex[l.Type]; ok {
+					res.RateLimits[i] = l
+				} else {
+					rateIndex[l.Type] = len(res.RateLimits)
+					res.RateLimits = append(res.RateLimits, l)
+				}
 			}
 		case EventResult:
 			gotResult = true

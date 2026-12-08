@@ -82,6 +82,30 @@ func TestParseRealRateLimit(t *testing.T) {
 	}
 }
 
+func TestParseRateLimitSeveralWindows(t *testing.T) {
+	line := `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"seven_day","unifiedWindows":{` +
+		`"seven_day":{"utilization":0.24,"resetsAt":1797249600,"status":"allowed"},` +
+		`"five_hour":{"utilization":0.5,"resetsAt":1797000000,"status":"allowed_warning"},` +
+		`"seven_day_opus":{"utilization":0.1,"resetsAt":1797249600},` +
+		`"Bad Name":{"utilization":0.9,"status":"allowed"},` +
+		`"empty":{}}}}`
+	ev, ok := ParseLine([]byte(line))
+	if !ok {
+		t.Fatal("not parsed")
+	}
+	var names []string
+	for _, l := range ev.Limits() {
+		names = append(names, l.Type)
+	}
+	if !reflect.DeepEqual(names, []string{"seven_day", "five_hour", "seven_day_opus"}) {
+		t.Fatalf("windows = %v", names)
+	}
+	five := ev.OtherLimits[0]
+	if five.Status != "allowed_warning" || five.Utilization == nil || *five.Utilization != 0.5 || five.ResetsAt == nil {
+		t.Fatalf("five_hour = %+v", five)
+	}
+}
+
 func TestParseRateLimitBoundsUntrustedValues(t *testing.T) {
 	parse := func(info string) (*RateLimit, bool) {
 		ev, ok := ParseLine([]byte(`{"type":"rate_limit_event","rate_limit_info":` + info + `}`))

@@ -220,7 +220,7 @@ async function revoke(): Promise<void> {
     >
       <h3 :id="`device-limits-${device.id}`">{{ t('limit.heading') }}</h3>
       <div>
-        <RateLimitList :limits="device.rate_limits" />
+        <RateLimitList :limits="device.rate_limits" hide-device />
       </div>
     </section>
 

@@ -74,7 +74,7 @@ export function formatPercent(fraction: number): string {
   return number('percent', { style: 'percent', maximumFractionDigits: 0 }).format(fraction)
 }
 
-function unit(value: number, name: 'hour' | 'minute' | 'second'): string {
+function unit(value: number, name: 'day' | 'hour' | 'minute' | 'second'): string {
   return number(`unit-${name}`, { style: 'unit', unit: name, unitDisplay: 'short' }).format(value)
 }
 
@@ -86,6 +86,20 @@ export function formatDuration(seconds: number): string {
   const minutes = Math.floor(total / 60)
   if (minutes < 60) return `${unit(minutes, 'minute')} ${unit(total % 60, 'second')}`
   return `${unit(Math.floor(minutes / 60), 'hour')} ${unit(minutes % 60, 'minute')}`
+}
+
+/**
+ * A span of seconds in its two largest units, such as "2 days 14 hr", "5 hr 20 min" or "12 min". It is for spans that
+ * lie ahead, such as the time until a reset. A negative span gives "0m".
+ */
+export function formatSpan(seconds: number): string {
+  if (!Number.isFinite(seconds)) return '-'
+  const minutes = Math.max(0, Math.round(seconds / 60))
+  const days = Math.floor(minutes / 1440)
+  const hours = Math.floor((minutes % 1440) / 60)
+  if (days > 0) return hours > 0 ? `${unit(days, 'day')} ${unit(hours, 'hour')}` : unit(days, 'day')
+  if (hours > 0) return minutes % 60 > 0 ? `${unit(hours, 'hour')} ${unit(minutes % 60, 'minute')}` : unit(hours, 'hour')
+  return unit(minutes, 'minute')
 }
 
 export function totalTokens(usage: Usage): number {

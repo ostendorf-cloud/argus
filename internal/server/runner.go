@@ -377,7 +377,7 @@ func (s *Server) recordModelUsed(ctx context.Context, runID, model string) {
 // recordRateLimits stores the limit windows of a request. A failure is logged and does not
 // fail the request, because the limits are a display and the usage of the run is the work.
 func (s *Server) recordRateLimits(ctx context.Context, deviceID string, in []api.RateLimit) {
-	if err := s.store.RecordRateLimits(ctx, deviceID, storeRateLimits(in)); err != nil {
+	if err := s.store.RecordRateLimitsAt(ctx, deviceID, storeRateLimits(in), s.now()); err != nil {
 		s.log.Error("record rate limits", "device", deviceID, "error", err)
 	}
 }

@@ -180,7 +180,13 @@ func CleanRateLimit(l RateLimit, now time.Time) (RateLimit, bool) {
 // a new window does not fit, the one seen longest ago goes. The read and the write happen in one
 // transaction under a row lock, so two heartbeats cannot exceed the cap.
 func (s *Store) RecordRateLimits(ctx context.Context, id string, limits []RateLimit) error {
-	now := time.Now().UTC()
+	return s.RecordRateLimitsAt(ctx, id, limits, time.Now().UTC())
+}
+
+// RecordRateLimitsAt is RecordRateLimits with the time of the reading. It also keeps one
+// utilisation sample per window, see recordSamples.
+func (s *Store) RecordRateLimitsAt(ctx context.Context, id string, limits []RateLimit, now time.Time) error {
+	now = now.UTC()
 	fresh := map[string]RateLimit{}
 	for _, l := range limits {
 		l, ok := CleanRateLimit(l, now)
@@ -234,7 +240,10 @@ func (s *Store) RecordRateLimits(ctx context.Context, id string, limits []RateLi
 		}
 		_, err = tx.Exec(ctx, `UPDATE device SET rate_limits = $3::jsonb WHERE id = $1 AND workspace_id = $2`,
 			id, s.workspaceID, string(out))
-		return err
+		if err != nil {
+			return err
+		}
+		return s.recordSamples(ctx, tx, id, fresh, now)
 	})
 	if err != nil {
 		return fmt.Errorf("record rate limits of device %s: %w", id, err)
