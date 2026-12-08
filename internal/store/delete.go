@@ -192,7 +192,8 @@ func (s *Store) DeleteWorkItem(ctx context.Context, id string, force bool) error
 		}
 		if parent != nil {
 			var parentPhase string
-			if err := tx.QueryRow(ctx, `SELECT phase FROM work_item WHERE id = $1 FOR SHARE`, *parent).Scan(&parentPhase); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT phase FROM work_item WHERE id = $1 AND workspace_id = $2 FOR SHARE`,
+				*parent, s.workspaceID).Scan(&parentPhase); err != nil {
 				return err
 			}
 			if !finalPhase(parentPhase) {
@@ -206,7 +207,7 @@ func (s *Store) DeleteWorkItem(ctx context.Context, id string, force bool) error
 			failed = append(failed, Leftover{ID: id, PRNumber: prNumber, Branch: branch})
 		}
 		rows, err := tx.Query(ctx, `SELECT id, phase, cleanup_state, branch, pr_number FROM work_item
-			WHERE parent_id = $1 AND deleted_at IS NULL ORDER BY id FOR UPDATE`, id)
+			WHERE parent_id = $1 AND workspace_id = $2 AND deleted_at IS NULL ORDER BY id FOR UPDATE`, id, s.workspaceID)
 		if err != nil {
 			return err
 		}
@@ -233,8 +234,9 @@ func (s *Store) DeleteWorkItem(ctx context.Context, id string, force bool) error
 			return ErrNotFinal
 		}
 		var running bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run WHERE work_item_id = ANY($1) AND status = 'running')`,
-			family).Scan(&running); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run
+				WHERE work_item_id = ANY($1) AND workspace_id = $2 AND status = 'running')`,
+			family, s.workspaceID).Scan(&running); err != nil {
 			return err
 		}
 		if busy || running {
@@ -246,15 +248,16 @@ func (s *Store) DeleteWorkItem(ctx context.Context, id string, force bool) error
 		var waiting bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM work_item_dependency d
 				JOIN work_item x ON x.id = d.work_item_id
-				WHERE d.depends_on_id = ANY($1) AND NOT (x.id = ANY($1)) AND x.deleted_at IS NULL
-					AND x.phase NOT IN ('done', 'cancelled'))`, family).Scan(&waiting); err != nil {
+				WHERE d.depends_on_id = ANY($1) AND NOT (x.id = ANY($1)) AND d.workspace_id = $2 AND x.workspace_id = $2
+					AND x.deleted_at IS NULL AND x.phase NOT IN ('done', 'cancelled'))`,
+			family, s.workspaceID).Scan(&waiting); err != nil {
 			return err
 		}
 		if waiting {
 			return ErrHasDependants
 		}
 		if _, err := tx.Exec(ctx, `UPDATE work_item SET deleted_at = $2, delete_requested = false
-			WHERE id = ANY($1)`, family, s.now()); err != nil {
+			WHERE id = ANY($1) AND workspace_id = $3`, family, s.now(), s.workspaceID); err != nil {
 			return err
 		}
 		for _, x := range family {

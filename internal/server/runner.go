@@ -61,10 +61,12 @@ func (g *replayGuard) fresh(deviceID, signature string, now time.Time) bool {
 	return true
 }
 
-// signedHandler handles a request of a device whose signature is proven.
-type signedHandler func(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo, body []byte)
+// signedHandler handles a request of a device whose signature is proven. It runs in the
+// workspace of the device.
+type signedHandler func(s *wsCtx, w http.ResponseWriter, r *http.Request, dev store.DeviceInfo, body []byte)
 
-// signed verifies the device signature over the body before it calls next.
+// signed verifies the device signature over the body before it calls next. The device names
+// its workspace by existing in it, so every runner route runs in the workspace of the device.
 // A bad or repeated signature answers 401, a revoked device 403.
 func (s *Server) signed(next signedHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -73,11 +75,16 @@ func (s *Server) signed(next signedHandler) http.HandlerFunc {
 			bodyError(w, err)
 			return
 		}
-		dev, err := s.store.GetDeviceInfo(r.Context(), api.DeviceID(r))
+		dev, workspaceID, err := s.db.DeviceByID(r.Context(), api.DeviceID(r))
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusUnauthorized, "unknown device")
 			return
 		}
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		ws, err := s.wsOf(r.Context(), workspaceID)
 		if err != nil {
 			s.fail(w, r, err)
 			return
@@ -95,7 +102,7 @@ func (s *Server) signed(next signedHandler) http.HandlerFunc {
 			writeError(w, http.StatusForbidden, "device is revoked")
 			return
 		}
-		next(w, r, dev, body)
+		next(ws, w, r, dev, body)
 	}
 }
 
@@ -137,7 +144,7 @@ func (s *Server) enrol(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	id, err := s.store.Enrol(r.Context(), hashToken(req.Token),
+	id, err := s.db.Enrol(r.Context(), hashToken(req.Token),
 		store.NewDevice{Name: req.Name, PublicKey: req.PublicKey, Slots: req.Slots}, inventory, s.now())
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -152,7 +159,7 @@ func (s *Server) enrol(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) poll(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo, body []byte) {
+func (s *wsCtx) poll(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo, body []byte) {
 	var req api.PollRequest
 	if !parse(w, body, &req) {
 		return
@@ -171,7 +178,10 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request, dev store.DeviceIn
 		s.refuseProtocol(w, p)
 		return
 	}
-	job, err := s.nextJob(ctx, dev.ID)
+	var job *api.Job
+	if s.state == store.WorkspaceActive {
+		job, err = s.nextJob(ctx, dev.ID)
+	}
 	if err != nil {
 		// The runner polls again. A step that could not start is still in the queue.
 		s.log.Warn("no job handed out", "device", dev.ID, "error", err)
@@ -217,7 +227,7 @@ func (s *Server) serverVersion(w http.ResponseWriter, _ *http.Request) {
 // nextJob starts the first step the scheduler gives to the device and builds its job.
 // It returns nil when there is nothing to do. One mutex makes the read of the queue and
 // the start of the step one unit, as scheduler.Assign demands.
-func (s *Server) nextJob(ctx context.Context, deviceID string) (*api.Job, error) {
+func (s *wsCtx) nextJob(ctx context.Context, deviceID string) (*api.Job, error) {
 	s.assignMu.Lock()
 	defer s.assignMu.Unlock()
 
@@ -270,7 +280,7 @@ func (s *Server) nextJob(ctx context.Context, deviceID string) (*api.Job, error)
 
 // assignment asks the scheduler what starts now and returns the first step it gives to
 // the device, or nil.
-func (s *Server) assignment(ctx context.Context, deviceID string) (*scheduler.Assignment, error) {
+func (s *wsCtx) assignment(ctx context.Context, deviceID string) (*scheduler.Assignment, error) {
 	items, err := s.store.ListOpenWorkItems(ctx)
 	if err != nil {
 		return nil, err
@@ -318,7 +328,7 @@ func (s *Server) assignment(ctx context.Context, deviceID string) (*scheduler.As
 
 // buildJob collects everything the runner needs for the run. item is the state before the
 // step started, which changes nothing a job reads.
-func (s *Server) buildJob(ctx context.Context, run store.Run, item store.WorkItemInfo, repo store.Repository, token github.Token) (*api.Job, error) {
+func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItemInfo, repo store.Repository, token github.Token) (*api.Job, error) {
 	// A plan step changes nothing, so it has no branch.
 	if item.Branch == "" && run.Step != core.StepPlan {
 		branch, err := s.pickBranch(ctx, item, repo)
@@ -374,7 +384,7 @@ func (s *Server) buildJob(ctx context.Context, run store.Run, item store.WorkIte
 		}
 	}
 	job := &api.Job{
-		Identity: s.cfg.GitIdentity,
+		Identity: s.identity,
 		RunID:    run.ID, WorkItemID: item.ID, Title: item.Title, Step: string(run.Step),
 		Repository: repo.Name, CloneURL: "https://github.com/" + repo.Name + ".git",
 		BaseBranch: repo.DefaultBranch, Branch: item.Branch, HeadSHA: item.HeadSHA,
@@ -395,7 +405,7 @@ func (s *Server) buildJob(ctx context.Context, run store.Run, item store.WorkIte
 	return job, nil
 }
 
-func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo, body []byte) {
+func (s *wsCtx) heartbeat(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo, body []byte) {
 	var req api.HeartbeatRequest
 	if !parse(w, body, &req) {
 		return
@@ -425,7 +435,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, dev store.Dev
 // recordModelUsed stores the model id the runner saw in the stream. The id comes from a
 // device, so a value that is not a plausible model id is dropped. A failure is logged only,
 // because the id is a display.
-func (s *Server) recordModelUsed(ctx context.Context, runID, model string) {
+func (s *wsCtx) recordModelUsed(ctx context.Context, runID, model string) {
 	if model == "" || core.ValidModel(model) != nil {
 		return
 	}
@@ -436,7 +446,7 @@ func (s *Server) recordModelUsed(ctx context.Context, runID, model string) {
 
 // recordRateLimits stores the limit windows of a request. A failure is logged and does not
 // fail the request, because the limits are a display and the usage of the run is the work.
-func (s *Server) recordRateLimits(ctx context.Context, deviceID string, in []api.RateLimit) {
+func (s *wsCtx) recordRateLimits(ctx context.Context, deviceID string, in []api.RateLimit) {
 	if err := s.store.RecordRateLimitsAt(ctx, deviceID, storeRateLimits(in), s.now()); err != nil {
 		s.log.Error("record rate limits", "device", deviceID, "error", err)
 	}
@@ -457,7 +467,7 @@ func storeRateLimits(in []api.RateLimit) []store.RateLimit {
 }
 
 // ownRun loads a running run of the device. It answers 404 or 409 and returns false otherwise.
-func (s *Server) ownRun(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo) (store.RunInfo, bool) {
+func (s *wsCtx) ownRun(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo) (store.RunInfo, bool) {
 	run, err := s.store.GetRunInfo(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.fail(w, r, err)
@@ -472,7 +482,7 @@ func (s *Server) ownRun(w http.ResponseWriter, r *http.Request, dev store.Device
 
 // token hands out a fresh token for the push at the end of a session. A plan and a review
 // never push, so they get none: their job carries a token that can only read.
-func (s *Server) token(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo, _ []byte) {
+func (s *wsCtx) token(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo, _ []byte) {
 	run, ok := s.ownRun(w, r, dev)
 	if !ok {
 		return
@@ -559,7 +569,7 @@ func outcome(step core.StepType, req api.FinishRequest, maxChangedLines int) (st
 	return "", scheduler.Event{}, "", false
 }
 
-func (s *Server) finish(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo, body []byte) {
+func (s *wsCtx) finish(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo, body []byte) {
 	var req api.FinishRequest
 	if !parse(w, body, &req) {
 		return
@@ -625,7 +635,7 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, dev store.Device
 // stepEnded applies the event of a finished run. When the scheduler rejects it, for
 // example a review of a stale commit, the step counts as failed with that reason, so the
 // item never stays in running without a run. An item that is done or cancelled is left alone.
-func (s *Server) stepEnded(ctx context.Context, itemID string, e scheduler.Event) {
+func (s *wsCtx) stepEnded(ctx context.Context, itemID string, e scheduler.Event) {
 	_, err := s.apply(ctx, itemID, e)
 	if err == nil {
 		return

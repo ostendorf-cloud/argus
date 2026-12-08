@@ -38,13 +38,14 @@ func (s *Store) recordSamples(ctx context.Context, tx pgx.Tx, deviceID string, f
 			continue
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM rate_limit_sample
-			WHERE device_id = $1 AND window_name = $2 AND sampled_at > $3`, deviceID, name, now); err != nil {
+			WHERE device_id = $1 AND window_name = $2 AND sampled_at > $3 AND workspace_id = $4`,
+			deviceID, name, now, s.workspaceID); err != nil {
 			return err
 		}
 		var recent bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM rate_limit_sample
-			WHERE device_id = $1 AND window_name = $2 AND sampled_at > $3)`,
-			deviceID, name, now.Add(-SampleInterval)).Scan(&recent); err != nil {
+			WHERE device_id = $1 AND window_name = $2 AND sampled_at > $3 AND workspace_id = $4)`,
+			deviceID, name, now.Add(-SampleInterval), s.workspaceID).Scan(&recent); err != nil {
 			return err
 		}
 		if !recent {
@@ -59,9 +60,10 @@ func (s *Store) recordSamples(ctx context.Context, tx pgx.Tx, deviceID string, f
 	if err := s.expireSamples(ctx, tx, deviceID, fresh, now); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `DELETE FROM rate_limit_sample WHERE device_id = $1 AND id NOT IN (
-			SELECT id FROM rate_limit_sample WHERE device_id = $1 ORDER BY sampled_at DESC, id DESC LIMIT $2)`,
-		deviceID, MaxSamplesPerDevice)
+	_, err := tx.Exec(ctx, `DELETE FROM rate_limit_sample WHERE device_id = $1 AND workspace_id = $3 AND id NOT IN (
+			SELECT id FROM rate_limit_sample WHERE device_id = $1 AND workspace_id = $3
+			ORDER BY sampled_at DESC, id DESC LIMIT $2)`,
+		deviceID, MaxSamplesPerDevice, s.workspaceID)
 	return err
 }
 
@@ -71,7 +73,7 @@ func (s *Store) recordSamples(ctx context.Context, tx pgx.Tx, deviceID string, f
 // request is never the one that goes while another name is left.
 func (s *Store) expireSamples(ctx context.Context, tx pgx.Tx, deviceID string, fresh map[string]RateLimit, now time.Time) error {
 	rows, err := tx.Query(ctx, `SELECT window_name, max(sampled_at) FROM rate_limit_sample
-		WHERE device_id = $1 GROUP BY window_name`, deviceID)
+		WHERE device_id = $1 AND workspace_id = $2 GROUP BY window_name`, deviceID, s.workspaceID)
 	if err != nil {
 		return err
 	}
@@ -96,8 +98,8 @@ func (s *Store) expireSamples(ctx context.Context, tx pgx.Tx, deviceID string, f
 	for _, n := range names {
 		cutoff := now.Add(-forecast.Retention(n.name))
 		if _, err := tx.Exec(ctx, `DELETE FROM rate_limit_sample
-			WHERE device_id = $1 AND window_name = $2 AND sampled_at < $3`,
-			deviceID, n.name, cutoff); err != nil {
+			WHERE device_id = $1 AND window_name = $2 AND sampled_at < $3 AND workspace_id = $4`,
+			deviceID, n.name, cutoff, s.workspaceID); err != nil {
 			return err
 		}
 		// A name whose newest sample is expired has no samples left.
@@ -120,8 +122,9 @@ func (s *Store) expireSamples(ctx context.Context, tx pgx.Tx, deviceID string, f
 			// Only names of this request are left, and a request carries at most the cap.
 			break
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM rate_limit_sample WHERE device_id = $1 AND window_name = $2`,
-			deviceID, names[oldest].name); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM rate_limit_sample
+			WHERE device_id = $1 AND window_name = $2 AND workspace_id = $3`,
+			deviceID, names[oldest].name, s.workspaceID); err != nil {
 			return err
 		}
 		names = append(names[:oldest], names[oldest+1:]...)

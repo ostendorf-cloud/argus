@@ -74,47 +74,48 @@ func validBranch(name string) bool {
 	return true
 }
 
+// ownerRoutes registers the owner API. Every handler runs in the workspace of the user.
 func (s *Server) ownerRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/me", s.me)
-	mux.HandleFunc("GET /api/v1/settings", s.getSettings)
-	mux.HandleFunc("PUT /api/v1/settings", s.putSettings)
-	mux.HandleFunc("PUT /api/v1/settings/owner-locale", s.putOwnerLocale)
-	mux.HandleFunc("GET /api/v1/settings/steps", s.getStepSettings)
-	mux.HandleFunc("PUT /api/v1/settings/steps", s.putStepSettings)
-	mux.HandleFunc("GET /api/v1/repositories", s.listRepositories)
-	mux.HandleFunc("POST /api/v1/repositories", s.createRepository)
-	mux.HandleFunc("GET /api/v1/github/repositories", s.listReachableRepositories)
-	mux.HandleFunc("PATCH /api/v1/repositories/{id}", s.patchRepository)
-	mux.HandleFunc("DELETE /api/v1/repositories/{id}", s.removeRepository)
-	mux.HandleFunc("GET /api/v1/repositories/{id}/concept", s.getConcept)
-	mux.HandleFunc("PUT /api/v1/repositories/{id}/concept", s.putConcept)
-	mux.HandleFunc("GET /api/v1/work-items", s.listWorkItems)
-	mux.HandleFunc("POST /api/v1/work-items", s.createWorkItem)
-	mux.HandleFunc("GET /api/v1/work-items/{id}", s.getWorkItem)
-	mux.HandleFunc("POST /api/v1/work-items/{id}/pause", s.pauseWorkItem)
-	mux.HandleFunc("POST /api/v1/work-items/{id}/cancel", s.cancelWorkItem)
-	mux.HandleFunc("DELETE /api/v1/work-items/{id}", s.deleteWorkItem)
-	mux.HandleFunc("POST /api/v1/work-items/{id}/cleanup/retry", s.retryCleanup)
-	mux.HandleFunc("POST /api/v1/work-items/{id}/plan/approve", s.approvePlan)
-	mux.HandleFunc("POST /api/v1/work-items/{id}/plan/reject", s.rejectPlan)
-	mux.HandleFunc("GET /api/v1/cards", s.listCards)
-	mux.HandleFunc("POST /api/v1/cards/{id}/answer", s.answerCard)
-	mux.HandleFunc("GET /api/v1/decisions", s.listDecisions)
-	mux.HandleFunc("GET /api/v1/adrs", s.listADRs)
-	mux.HandleFunc("POST /api/v1/adrs", s.createADR)
-	mux.HandleFunc("GET /api/v1/adrs/{id}", s.getADR)
-	mux.HandleFunc("PATCH /api/v1/adrs/{id}", s.patchADR)
-	mux.HandleFunc("POST /api/v1/adrs/{id}/accept", s.acceptADR)
-	mux.HandleFunc("POST /api/v1/adrs/{id}/reject", s.rejectADR)
-	mux.HandleFunc("GET /api/v1/devices", s.listDevices)
-	mux.HandleFunc("PATCH /api/v1/devices/{id}", s.patchDevice)
-	mux.HandleFunc("POST /api/v1/devices/{id}/revoke", s.revokeDevice)
-	mux.HandleFunc("POST /api/v1/enrolment-tokens", s.createEnrolmentToken)
-	mux.HandleFunc("GET /api/v1/usage", s.usage)
-	mux.HandleFunc("GET /api/v1/limits", s.listLimits)
-	mux.HandleFunc("GET /api/v1/push/key", s.pushKey)
-	mux.HandleFunc("POST /api/v1/push/subscriptions", s.subscribePush)
-	mux.HandleFunc("DELETE /api/v1/push/subscriptions", s.unsubscribePush)
+	route(mux, "GET /api/v1/me", (*wsCtx).me)
+	route(mux, "GET /api/v1/settings", (*wsCtx).getSettings)
+	route(mux, "PUT /api/v1/settings", (*wsCtx).putSettings)
+	route(mux, "PUT /api/v1/settings/owner-locale", (*wsCtx).putOwnerLocale)
+	route(mux, "GET /api/v1/settings/steps", (*wsCtx).getStepSettings)
+	route(mux, "PUT /api/v1/settings/steps", (*wsCtx).putStepSettings)
+	route(mux, "GET /api/v1/repositories", (*wsCtx).listRepositories)
+	route(mux, "POST /api/v1/repositories", (*wsCtx).createRepository)
+	route(mux, "GET /api/v1/github/repositories", (*wsCtx).listReachableRepositories)
+	route(mux, "PATCH /api/v1/repositories/{id}", (*wsCtx).patchRepository)
+	route(mux, "DELETE /api/v1/repositories/{id}", (*wsCtx).removeRepository)
+	route(mux, "GET /api/v1/repositories/{id}/concept", (*wsCtx).getConcept)
+	route(mux, "PUT /api/v1/repositories/{id}/concept", (*wsCtx).putConcept)
+	route(mux, "GET /api/v1/work-items", (*wsCtx).listWorkItems)
+	route(mux, "POST /api/v1/work-items", (*wsCtx).createWorkItem)
+	route(mux, "GET /api/v1/work-items/{id}", (*wsCtx).getWorkItem)
+	route(mux, "POST /api/v1/work-items/{id}/pause", (*wsCtx).pauseWorkItem)
+	route(mux, "POST /api/v1/work-items/{id}/cancel", (*wsCtx).cancelWorkItem)
+	route(mux, "DELETE /api/v1/work-items/{id}", (*wsCtx).deleteWorkItem)
+	route(mux, "POST /api/v1/work-items/{id}/cleanup/retry", (*wsCtx).retryCleanup)
+	route(mux, "POST /api/v1/work-items/{id}/plan/approve", (*wsCtx).approvePlan)
+	route(mux, "POST /api/v1/work-items/{id}/plan/reject", (*wsCtx).rejectPlan)
+	route(mux, "GET /api/v1/cards", (*wsCtx).listCards)
+	route(mux, "POST /api/v1/cards/{id}/answer", (*wsCtx).answerCard)
+	route(mux, "GET /api/v1/decisions", (*wsCtx).listDecisions)
+	route(mux, "GET /api/v1/adrs", (*wsCtx).listADRs)
+	route(mux, "POST /api/v1/adrs", (*wsCtx).createADR)
+	route(mux, "GET /api/v1/adrs/{id}", (*wsCtx).getADR)
+	route(mux, "PATCH /api/v1/adrs/{id}", (*wsCtx).patchADR)
+	route(mux, "POST /api/v1/adrs/{id}/accept", (*wsCtx).acceptADR)
+	route(mux, "POST /api/v1/adrs/{id}/reject", (*wsCtx).rejectADR)
+	route(mux, "GET /api/v1/devices", (*wsCtx).listDevices)
+	route(mux, "PATCH /api/v1/devices/{id}", (*wsCtx).patchDevice)
+	route(mux, "POST /api/v1/devices/{id}/revoke", (*wsCtx).revokeDevice)
+	route(mux, "POST /api/v1/enrolment-tokens", (*wsCtx).createEnrolmentToken)
+	route(mux, "GET /api/v1/usage", (*wsCtx).usage)
+	route(mux, "GET /api/v1/limits", (*wsCtx).listLimits)
+	route(mux, "GET /api/v1/push/key", (*wsCtx).pushKey)
+	route(mux, "POST /api/v1/push/subscriptions", (*wsCtx).subscribePush)
+	route(mux, "DELETE /api/v1/push/subscriptions", (*wsCtx).unsubscribePush)
 }
 
 // ---- conversions --------------------------------------------------------------------
@@ -201,7 +202,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, api.Me{Subject: u.Subject, Name: u.Name, Email: u.Email})
 }
 
-func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) getSettings(w http.ResponseWriter, r *http.Request) {
 	p, err := s.store.Pauses(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
@@ -211,20 +212,20 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeSettings answers with the settings. The identity is configuration of the server.
-func (s *Server) writeSettings(w http.ResponseWriter, r *http.Request, pause bool) {
+func (s *wsCtx) writeSettings(w http.ResponseWriter, r *http.Request, pause bool) {
 	tag, err := s.store.OwnerLocale(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	out := api.Settings{GlobalPause: pause, GitIdentity: s.cfg.GitIdentity, OwnerLocale: tag, OwnerLocaleSet: tag != ""}
+	out := api.Settings{GlobalPause: pause, GitIdentity: s.identity, OwnerLocale: tag, OwnerLocaleSet: tag != ""}
 	if tag == "" {
 		out.OwnerLocale = s.cfg.DefaultLocale
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) putSettings(w http.ResponseWriter, r *http.Request) {
 	var req api.Settings
 	if !decode(w, r, &req) {
 		return
@@ -240,7 +241,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 
 // ownerLocale is the language of the texts sessions write to the owner: the stored choice,
 // else the default locale of the configuration.
-func (s *Server) ownerLocale(ctx context.Context) (string, error) {
+func (s *wsCtx) ownerLocale(ctx context.Context) (string, error) {
 	tag, err := s.store.OwnerLocale(ctx)
 	if err != nil {
 		return "", err
@@ -254,7 +255,7 @@ func (s *Server) ownerLocale(ctx context.Context) (string, error) {
 // putOwnerLocale stores the language of the texts sessions write to the owner. The web app
 // sends it when the owner switches the locale. The server does not know which locales the
 // web app has, so it checks only the form of the tag.
-func (s *Server) putOwnerLocale(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) putOwnerLocale(w http.ResponseWriter, r *http.Request) {
 	var req api.OwnerLocale
 	if !decode(w, r, &req) {
 		return
@@ -283,7 +284,7 @@ func (s *Server) putOwnerLocale(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, api.OwnerLocale{OwnerLocale: req.OwnerLocale})
 }
 
-func (s *Server) stepSettingsResponse(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) stepSettingsResponse(w http.ResponseWriter, r *http.Request) {
 	all, err := s.store.StepSettings(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
@@ -296,11 +297,11 @@ func (s *Server) stepSettingsResponse(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) getStepSettings(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) getStepSettings(w http.ResponseWriter, r *http.Request) {
 	s.stepSettingsResponse(w, r)
 }
 
-func (s *Server) putStepSettings(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) putStepSettings(w http.ResponseWriter, r *http.Request) {
 	var req api.StepSettings
 	if !decode(w, r, &req) {
 		return
@@ -332,7 +333,7 @@ func (s *Server) putStepSettings(w http.ResponseWriter, r *http.Request) {
 
 // ---- repositories -------------------------------------------------------------------
 
-func (s *Server) listRepositories(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) listRepositories(w http.ResponseWriter, r *http.Request) {
 	repos, err := s.store.ListRepositories(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
@@ -341,7 +342,7 @@ func (s *Server) listRepositories(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, mapSlice(repos, toRepository))
 }
 
-func (s *Server) writeRepository(w http.ResponseWriter, r *http.Request, id string) {
+func (s *wsCtx) writeRepository(w http.ResponseWriter, r *http.Request, id string) {
 	repo, err := s.store.GetRepository(r.Context(), id)
 	if err != nil {
 		s.fail(w, r, err)
@@ -350,7 +351,7 @@ func (s *Server) writeRepository(w http.ResponseWriter, r *http.Request, id stri
 	writeJSON(w, http.StatusOK, toRepository(repo))
 }
 
-func (s *Server) createRepository(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) createRepository(w http.ResponseWriter, r *http.Request) {
 	var req api.NewRepository
 	if !decode(w, r, &req) {
 		return
@@ -377,7 +378,7 @@ func (s *Server) createRepository(w http.ResponseWriter, r *http.Request) {
 	s.writeRepository(w, r, id)
 }
 
-func (s *Server) patchRepository(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) patchRepository(w http.ResponseWriter, r *http.Request) {
 	var req api.RepositoryPatch
 	if !decode(w, r, &req) {
 		return
@@ -403,7 +404,7 @@ func (s *Server) patchRepository(w http.ResponseWriter, r *http.Request) {
 }
 
 // removeRepository hides a repository in Argus. Nothing changes at GitHub.
-func (s *Server) removeRepository(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) removeRepository(w http.ResponseWriter, r *http.Request) {
 	err := s.store.RemoveRepository(r.Context(), r.PathValue("id"))
 	if errors.Is(err, store.ErrRepositoryBusy) {
 		writeError(w, http.StatusConflict,
@@ -417,7 +418,7 @@ func (s *Server) removeRepository(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) getConcept(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) getConcept(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	repo, err := s.store.GetRepository(r.Context(), id)
 	if err != nil {
@@ -432,7 +433,7 @@ func (s *Server) getConcept(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, api.Concept{Text: text, UpdatedAt: repo.ConceptUpdatedAt})
 }
 
-func (s *Server) putConcept(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) putConcept(w http.ResponseWriter, r *http.Request) {
 	var req api.Concept
 	if !decode(w, r, &req) {
 		return
@@ -446,7 +447,7 @@ func (s *Server) putConcept(w http.ResponseWriter, r *http.Request) {
 
 // ---- work items ---------------------------------------------------------------------
 
-func (s *Server) listWorkItems(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) listWorkItems(w http.ResponseWriter, r *http.Request) {
 	all, ok := openOrAll(w, r)
 	if !ok {
 		return
@@ -459,11 +460,11 @@ func (s *Server) listWorkItems(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, mapSlice(items, toWorkItem))
 }
 
-func (s *Server) writeWorkItem(w http.ResponseWriter, r *http.Request, id string) {
+func (s *wsCtx) writeWorkItem(w http.ResponseWriter, r *http.Request, id string) {
 	s.writeWorkItemStatus(w, r, id, http.StatusOK)
 }
 
-func (s *Server) writeWorkItemStatus(w http.ResponseWriter, r *http.Request, id string, status int) {
+func (s *wsCtx) writeWorkItemStatus(w http.ResponseWriter, r *http.Request, id string, status int) {
 	item, err := s.store.GetWorkItemInfo(r.Context(), id)
 	if err != nil {
 		s.fail(w, r, err)
@@ -504,7 +505,7 @@ func cleanPaths(in []string) []string {
 	return out
 }
 
-func (s *Server) createWorkItem(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) createWorkItem(w http.ResponseWriter, r *http.Request) {
 	var req api.NewWorkItem
 	if !decode(w, r, &req) {
 		return
@@ -568,7 +569,7 @@ func (s *Server) createWorkItem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toWorkItem(item))
 }
 
-func (s *Server) getWorkItem(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) getWorkItem(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	item, err := s.store.GetWorkItemInfo(ctx, r.PathValue("id"))
 	if err != nil {
@@ -607,7 +608,7 @@ func (s *Server) getWorkItem(w http.ResponseWriter, r *http.Request) {
 }
 
 // planDetail adds the plan, the slices and the dependencies to the detail of a work item.
-func (s *Server) planDetail(ctx context.Context, item store.WorkItemInfo, d *api.WorkItemDetail) error {
+func (s *wsCtx) planDetail(ctx context.Context, item store.WorkItemInfo, d *api.WorkItemDetail) error {
 	row, err := s.store.LatestPlan(ctx, item.ID)
 	switch {
 	case err == nil:
@@ -650,7 +651,7 @@ func toRef(r store.WorkItemRef) api.WorkItemRef {
 	return api.WorkItemRef{ID: r.ID, Title: r.Title, Phase: string(r.Phase)}
 }
 
-func (s *Server) pauseWorkItem(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) pauseWorkItem(w http.ResponseWriter, r *http.Request) {
 	var req api.PauseRequest
 	if !decode(w, r, &req) {
 		return
@@ -663,7 +664,7 @@ func (s *Server) pauseWorkItem(w http.ResponseWriter, r *http.Request) {
 	s.writeWorkItem(w, r, id)
 }
 
-func (s *Server) cancelWorkItem(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) cancelWorkItem(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := r.PathValue("id")
 	item, err := s.store.GetWorkItem(ctx, id)
@@ -684,7 +685,7 @@ func (s *Server) cancelWorkItem(w http.ResponseWriter, r *http.Request) {
 
 // cancel cancels an open work item and what goes down with it. Every cancelled item gets
 // its cleanup: the loop closes its pull request and deletes its branch once its run ended.
-func (s *Server) cancel(ctx context.Context, id string) error {
+func (s *wsCtx) cancel(ctx context.Context, id string) error {
 	// The open slices of a parent go with it, and so does everything that waits for a
 	// cancelled slice: such an item could never start.
 	also, err := s.cascadeCancel(ctx, id)
@@ -723,7 +724,7 @@ func (s *Server) cancel(ctx context.Context, id string) error {
 // open item is cancelled first. The delete then waits for the cleanup: the answer is 202 and
 // the loop deletes the item once its runs ended and its pull request and branch are cleaned
 // up. A deleted item answers 404 afterwards.
-func (s *Server) deleteWorkItem(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) deleteWorkItem(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := r.PathValue("id")
 	cancel := r.URL.Query().Get("cancel") == "1"
@@ -807,7 +808,7 @@ func leftoverText(left []store.Leftover) string {
 }
 
 // retryCleanup puts a failed cleanup back to pending. The loop tries again at once.
-func (s *Server) retryCleanup(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) retryCleanup(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	switch err := s.store.RetryCleanup(r.Context(), id); {
 	case err == nil:
@@ -821,7 +822,7 @@ func (s *Server) retryCleanup(w http.ResponseWriter, r *http.Request) {
 
 // ---- cards and decisions ------------------------------------------------------------
 
-func (s *Server) listCards(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) listCards(w http.ResponseWriter, r *http.Request) {
 	all, ok := openOrAll(w, r)
 	if !ok {
 		return
@@ -834,7 +835,7 @@ func (s *Server) listCards(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, mapSlice(cards, toCard))
 }
 
-func (s *Server) answerCard(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) answerCard(w http.ResponseWriter, r *http.Request) {
 	var req api.Answer
 	if !decode(w, r, &req) {
 		return
@@ -879,7 +880,7 @@ func (s *Server) answerCard(w http.ResponseWriter, r *http.Request) {
 
 // ---- devices ------------------------------------------------------------------------
 
-func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) listDevices(w http.ResponseWriter, r *http.Request) {
 	devices, err := s.store.ListDeviceInfos(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
@@ -894,7 +895,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, mapSlice(devices, func(d store.DeviceInfo) api.Device { return s.toDevice(d, samples, now) }))
 }
 
-func (s *Server) writeDevice(w http.ResponseWriter, r *http.Request, id string) {
+func (s *wsCtx) writeDevice(w http.ResponseWriter, r *http.Request, id string) {
 	d, err := s.store.GetDeviceInfo(r.Context(), id)
 	if err != nil {
 		s.fail(w, r, err)
@@ -908,7 +909,7 @@ func (s *Server) writeDevice(w http.ResponseWriter, r *http.Request, id string) 
 	writeJSON(w, http.StatusOK, s.toDevice(d, samples, s.now().UTC()))
 }
 
-func (s *Server) patchDevice(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) patchDevice(w http.ResponseWriter, r *http.Request) {
 	var req api.DevicePatch
 	if !decode(w, r, &req) {
 		return
@@ -994,7 +995,7 @@ func boundInventory(in api.Inventory) api.Inventory {
 	return out
 }
 
-func (s *Server) revokeDevice(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) revokeDevice(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := s.store.RevokeDevice(r.Context(), id); err != nil {
 		s.fail(w, r, err)
@@ -1009,7 +1010,7 @@ func hashToken(token string) []byte {
 	return sum[:]
 }
 
-func (s *Server) createEnrolmentToken(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) createEnrolmentToken(w http.ResponseWriter, r *http.Request) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		s.fail(w, r, err)
@@ -1028,7 +1029,7 @@ func (s *Server) createEnrolmentToken(w http.ResponseWriter, r *http.Request) {
 
 // ---- usage --------------------------------------------------------------------------
 
-func (s *Server) usage(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) usage(w http.ResponseWriter, r *http.Request) {
 	days := 14
 	if v := r.URL.Query().Get("days"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -1139,7 +1140,7 @@ func (s *Server) pushKey(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, api.PushKey{PublicKey: s.cfg.PushPublicKey})
 }
 
-func (s *Server) subscribePush(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) subscribePush(w http.ResponseWriter, r *http.Request) {
 	var req api.PushSubscription
 	if !decode(w, r, &req) {
 		return
@@ -1157,7 +1158,7 @@ func (s *Server) subscribePush(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) unsubscribePush(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) unsubscribePush(w http.ResponseWriter, r *http.Request) {
 	var req api.PushSubscription
 	if !decode(w, r, &req) {
 		return

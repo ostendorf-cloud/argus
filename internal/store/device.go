@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -307,42 +306,6 @@ func (s *Store) CreateEnrolmentToken(ctx context.Context, hash []byte, expiresAt
 	return nil
 }
 
-// Enrol registers a device with an enrolment token and marks the token used, in one
-// transaction. A token that is unknown, used or expired at now gets ErrNotFound. A device
-// name or key that exists gets ErrExists and leaves the token unused.
-func (s *Store) Enrol(ctx context.Context, tokenHash []byte, d NewDevice, inventory []byte, now time.Time) (string, error) {
-	if d.Slots <= 0 {
-		d.Slots = 1
-	}
-	if len(inventory) == 0 {
-		inventory = []byte("{}")
-	}
-	var id string
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		var tokenID string
-		if err := tx.QueryRow(ctx, `SELECT id FROM enrolment_token
-			WHERE token_hash = $1 AND workspace_id = $2 AND used_at IS NULL AND expires_at > $3 FOR UPDATE`,
-			tokenHash, s.workspaceID, now).Scan(&tokenID); err != nil {
-			return notFound(err)
-		}
-		err := tx.QueryRow(ctx, `INSERT INTO device (workspace_id, name, public_key, slots, inventory)
-			VALUES ($1, $2, $3, $4, $5::jsonb) RETURNING id`,
-			s.workspaceID, d.Name, d.PublicKey, d.Slots, string(inventory)).Scan(&id)
-		if isUnique(err) {
-			return ErrExists
-		}
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `UPDATE enrolment_token SET used_at = $2, device_id = $3 WHERE id = $1`, tokenID, now, id)
-		return err
-	})
-	if err != nil {
-		return "", fmt.Errorf("enrol device %s: %w", d.Name, err)
-	}
-	return id, nil
-}
-
 // ---- web push and secrets -----------------------------------------------------------
 
 // PushSubscription is one browser subscription for web push.
@@ -352,11 +315,14 @@ type PushSubscription struct {
 	Auth     string
 }
 
-// SavePushSubscription stores a subscription. A known endpoint gets the new keys.
+// SavePushSubscription stores a subscription. A known endpoint gets the new keys and moves to
+// this workspace, so a browser that signs in to another workspace stops getting the notifications
+// of the first one.
 func (s *Store) SavePushSubscription(ctx context.Context, p PushSubscription) error {
 	_, err := s.pool.Exec(ctx, `INSERT INTO push_subscription (workspace_id, endpoint, p256dh, auth)
 		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (endpoint) DO UPDATE SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth`,
+		ON CONFLICT (endpoint) DO UPDATE SET workspace_id = EXCLUDED.workspace_id,
+			p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth`,
 		s.workspaceID, p.Endpoint, p.P256dh, p.Auth)
 	if err != nil {
 		return fmt.Errorf("save push subscription: %w", err)
@@ -387,33 +353,4 @@ func (s *Store) ListPushSubscriptions(ctx context.Context) ([]PushSubscription, 
 		return nil, fmt.Errorf("list push subscriptions: %w", err)
 	}
 	return out, nil
-}
-
-// Secret returns the named server secret. On first use it stores what create returns.
-// Two servers that start at once end up with the same value.
-func (s *Store) Secret(ctx context.Context, name string, create func() ([]byte, error)) ([]byte, error) {
-	read := func() ([]byte, error) {
-		var value []byte
-		err := s.pool.QueryRow(ctx, `SELECT value FROM server_secret WHERE workspace_id = $1 AND name = $2`,
-			s.workspaceID, name).Scan(&value)
-		return value, err
-	}
-	value, err := read()
-	if err == nil {
-		return value, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("read secret %s: %w", name, err)
-	}
-	if value, err = create(); err != nil {
-		return nil, fmt.Errorf("create secret %s: %w", name, err)
-	}
-	if _, err := s.pool.Exec(ctx, `INSERT INTO server_secret (workspace_id, name, value) VALUES ($1, $2, $3)
-		ON CONFLICT DO NOTHING`, s.workspaceID, name, value); err != nil {
-		return nil, fmt.Errorf("store secret %s: %w", name, err)
-	}
-	if value, err = read(); err != nil {
-		return nil, fmt.Errorf("read secret %s: %w", name, err)
-	}
-	return value, nil
 }

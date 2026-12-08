@@ -164,8 +164,9 @@ func (s *Store) CreateRun(ctx context.Context, workItemID string, step core.Step
 		if revoked {
 			return ErrDeviceRevoked
 		}
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM run WHERE device_id = $1 AND status = 'running'`,
-			deviceID).Scan(&busy); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM run
+			WHERE device_id = $1 AND workspace_id = $2 AND status = 'running'`,
+			deviceID, s.workspaceID).Scan(&busy); err != nil {
 			return err
 		}
 		if busy >= slots {

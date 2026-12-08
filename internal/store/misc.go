@@ -130,13 +130,15 @@ func (s *Store) RemoveRepository(ctx context.Context, id string) error {
 		}
 		var open bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM work_item
-			WHERE repository_id = $1 AND phase NOT IN ('done', 'cancelled'))`, id).Scan(&open); err != nil {
+			WHERE repository_id = $1 AND workspace_id = $2 AND phase NOT IN ('done', 'cancelled'))`,
+			id, s.workspaceID).Scan(&open); err != nil {
 			return err
 		}
 		if open {
 			return ErrRepositoryBusy
 		}
-		_, err = tx.Exec(ctx, `UPDATE repository SET removed_at = $2 WHERE id = $1`, id, s.now())
+		_, err = tx.Exec(ctx, `UPDATE repository SET removed_at = $2 WHERE id = $1 AND workspace_id = $3`,
+			id, s.now(), s.workspaceID)
 		return err
 	})
 	if err != nil {
@@ -300,12 +302,13 @@ func (s *Store) AnswerCard(ctx context.Context, cardID, answer string) (schedule
 			return notFound(err)
 		}
 		var phase string
-		if err := tx.QueryRow(ctx, `SELECT phase FROM work_item WHERE id = $1 FOR UPDATE`, itemID).Scan(&phase); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT phase FROM work_item WHERE id = $1 AND workspace_id = $2 FOR UPDATE`,
+			itemID, s.workspaceID).Scan(&phase); err != nil {
 			return notFound(err)
 		}
 		var answeredAt, withdrawnAt *time.Time
-		if err := tx.QueryRow(ctx, `SELECT answered_at, withdrawn_at FROM card WHERE id = $1 FOR UPDATE`,
-			cardID).Scan(&answeredAt, &withdrawnAt); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT answered_at, withdrawn_at FROM card WHERE id = $1 AND workspace_id = $2 FOR UPDATE`,
+			cardID, s.workspaceID).Scan(&answeredAt, &withdrawnAt); err != nil {
 			return notFound(err)
 		}
 		switch {

@@ -25,7 +25,7 @@ func decisionKinds(param string) ([]string, bool) {
 	return nil, false
 }
 
-func (s *Server) listDecisions(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) listDecisions(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	kinds, ok := decisionKinds(q.Get("kind"))
 	if !ok {
@@ -46,7 +46,7 @@ func (s *Server) listDecisions(w http.ResponseWriter, r *http.Request) {
 	}))
 }
 
-func (s *Server) listADRs(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) listADRs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := store.ADRFilter{Scope: q.Get("scope"), RepositoryID: q.Get("repo"), Status: q.Get("status"),
 		Query: strings.TrimSpace(q.Get("q"))}
@@ -70,7 +70,7 @@ func (s *Server) listADRs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, adrs)
 }
 
-func (s *Server) getADR(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) getADR(w http.ResponseWriter, r *http.Request) {
 	a, err := s.store.GetADR(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.fail(w, r, err)
@@ -79,7 +79,7 @@ func (s *Server) getADR(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, a)
 }
 
-func (s *Server) createADR(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) createADR(w http.ResponseWriter, r *http.Request) {
 	var req api.NewADR
 	if !decode(w, r, &req) {
 		return
@@ -95,7 +95,7 @@ func (s *Server) createADR(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, a)
 }
 
-func (s *Server) patchADR(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) patchADR(w http.ResponseWriter, r *http.Request) {
 	var req api.ADRPatch
 	if !decode(w, r, &req) {
 		return
@@ -107,15 +107,15 @@ func (s *Server) patchADR(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, a)
 }
 
-func (s *Server) acceptADR(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) acceptADR(w http.ResponseWriter, r *http.Request) {
 	s.setADRStatus(w, r, api.ADRAccepted)
 }
 
-func (s *Server) rejectADR(w http.ResponseWriter, r *http.Request) {
+func (s *wsCtx) rejectADR(w http.ResponseWriter, r *http.Request) {
 	s.setADRStatus(w, r, api.ADRRejected)
 }
 
-func (s *Server) setADRStatus(w http.ResponseWriter, r *http.Request, status string) {
+func (s *wsCtx) setADRStatus(w http.ResponseWriter, r *http.Request, status string) {
 	a, err := s.store.SetADRStatus(r.Context(), r.PathValue("id"), status)
 	if s.adrFailed(w, r, err) {
 		return
@@ -124,7 +124,7 @@ func (s *Server) setADRStatus(w http.ResponseWriter, r *http.Request, status str
 }
 
 // adrFailed answers a store error of an ADR route and reports whether there was one.
-func (s *Server) adrFailed(w http.ResponseWriter, r *http.Request, err error) bool {
+func (s *wsCtx) adrFailed(w http.ResponseWriter, r *http.Request, err error) bool {
 	var invalid *store.ADRInvalid
 	switch {
 	case err == nil:

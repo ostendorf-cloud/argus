@@ -19,7 +19,7 @@ const pushTimeout = 30 * time.Second
 // apply feeds one event to the scheduler and carries out what follows from the decision
 // inside the server. It returns the actions the caller has to carry out on GitHub.
 // An event the scheduler rejects changes nothing and comes back as the error.
-func (s *Server) apply(ctx context.Context, id string, e scheduler.Event) ([]scheduler.Action, error) {
+func (s *wsCtx) apply(ctx context.Context, id string, e scheduler.Event) ([]scheduler.Action, error) {
 	before, err := s.store.GetWorkItem(ctx, id)
 	if err != nil {
 		return nil, err
@@ -34,7 +34,7 @@ func (s *Server) apply(ctx context.Context, id string, e scheduler.Event) ([]sch
 // after does the bookkeeping of a stored decision: a web push for each new card, the
 // feedback for the next rework brief and the start of the CI wait. Its failures are
 // logged, the decision is stored already. It returns the actions that are left.
-func (s *Server) after(ctx context.Context, before core.WorkItem, e scheduler.Event, d scheduler.Decision) []scheduler.Action {
+func (s *wsCtx) after(ctx context.Context, before core.WorkItem, e scheduler.Event, d scheduler.Decision) []scheduler.Action {
 	item := d.Item
 	var rest []scheduler.Action
 	for _, a := range d.Actions {
@@ -85,7 +85,7 @@ func feedbackText(e scheduler.Event) string {
 
 // notify sends a web push for a new card to every subscription of the owner. It runs in
 // the background with its own deadline.
-func (s *Server) notify(ctx context.Context, item core.WorkItem, reason string) {
+func (s *wsCtx) notify(ctx context.Context, item core.WorkItem, reason string) {
 	subs, err := s.store.ListPushSubscriptions(ctx)
 	if err != nil {
 		s.log.Error("list push subscriptions", "error", err)

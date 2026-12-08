@@ -350,6 +350,7 @@ func (p *fakePush) Send(_ context.Context, sub webpush.Subscription, payload []b
 
 type env struct {
 	t     *testing.T
+	db    *store.DB
 	store *store.Store
 	pool  *pgxpool.Pool
 	srv   *Server
@@ -396,10 +397,11 @@ func newEnv(t *testing.T) *env {
 	if _, err := pool.Exec(ctx, `DROP SCHEMA IF EXISTS `+testSchema+` CASCADE; CREATE SCHEMA `+testSchema); err != nil {
 		t.Fatal(err)
 	}
-	st := store.New(pool, "")
-	if err := st.Migrate(ctx); err != nil {
+	dbh := store.NewDB(pool)
+	if err := dbh.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	st := dbh.Workspace(store.DefaultWorkspaceID)
 	if err := st.SeedStepSettings(ctx, map[core.StepType]core.StepSetting{
 		core.StepPlan:      {Model: "model-plan", Effort: "max"},
 		core.StepImplement: {Model: "model-implement", Effort: "low"},
@@ -413,13 +415,13 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, store: st, pool: pool, gh: newFakeGitHub(), clock: &fakeClock{t: time.Now()},
+	e := &env{t: t, db: dbh, store: st, pool: pool, gh: newFakeGitHub(), clock: &fakeClock{t: time.Now()},
 		push: &fakePush{sent: map[string][]api.PushMessage{}, gone: map[string]bool{}}}
 	e.srv = New(Config{
 		PublicURL: "https://argus.example/",
 		Tick:      time.Hour, Lease: 90 * time.Second, MaxWallTime: 45 * time.Minute, CIGrace: 10 * time.Minute,
 		PushPublicKey: "vapid-public", GitIdentity: testIdentity, Version: "1.2.3",
-	}, Deps{Store: st, GitHub: e.gh, Push: e.push, Auth: login, Now: e.clock.Now,
+	}, Deps{DB: dbh, GitHub: e.gh, Push: e.push, Auth: login, Now: e.clock.Now,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	ts := httptest.NewServer(e.srv.Handler())
 	// The pool closes after the server and its background deliveries are done.

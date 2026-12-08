@@ -4,7 +4,6 @@ package store
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -42,7 +41,9 @@ var (
 	ErrAlreadyAnswered = errors.New("card is already answered")
 )
 
-// Store is the persistence layer. It is safe for concurrent use.
+// Store is the persistence layer of one workspace. Every method reads and writes only the rows
+// of that workspace. Only DB.Workspace makes a Store, so no call can forget the workspace.
+// It is safe for concurrent use.
 type Store struct {
 	pool        *pgxpool.Pool
 	workspaceID string
@@ -51,31 +52,17 @@ type Store struct {
 	now          func() time.Time
 }
 
-// Open connects to PostgreSQL and applies the migrations.
-// An empty workspaceID selects the default workspace.
-func Open(ctx context.Context, url, workspaceID string) (*Store, error) {
-	pool, err := pgxpool.New(ctx, url)
-	if err != nil {
-		return nil, fmt.Errorf("connect: %w", err)
-	}
-	s := New(pool, workspaceID)
-	if err := s.Migrate(ctx); err != nil {
-		pool.Close()
-		return nil, err
-	}
-	return s, nil
-}
-
-// New wraps an existing pool. It does not migrate.
-func New(pool *pgxpool.Pool, workspaceID string) *Store {
+// newStore binds a pool to one workspace. An empty workspaceID is a bug of the caller and
+// panics: a store never falls back to another workspace.
+func newStore(pool *pgxpool.Pool, workspaceID string) *Store {
 	if workspaceID == "" {
-		workspaceID = DefaultWorkspaceID
+		panic("store: a store needs a workspace id")
 	}
 	return &Store{pool: pool, workspaceID: workspaceID, now: time.Now}
 }
 
-// Close releases the connection pool.
-func (s *Store) Close() { s.pool.Close() }
+// WorkspaceID returns the workspace the store is bound to.
+func (s *Store) WorkspaceID() string { return s.workspaceID }
 
 func (s *Store) onlineWindow() time.Duration {
 	if s.OnlineWindow > 0 {

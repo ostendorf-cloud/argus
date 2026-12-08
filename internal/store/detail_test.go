@@ -611,7 +611,8 @@ func TestCardsDecisionsAndAudit(t *testing.T) {
 }
 
 func TestDeviceInfoAndEnrolment(t *testing.T) {
-	s := newTestStore(t)
+	dbh := newTestDB(t)
+	s := dbh.Workspace(DefaultWorkspaceID)
 	ctx := context.Background()
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	hash := []byte("hash-1")
@@ -620,17 +621,17 @@ func TestDeviceInfoAndEnrolment(t *testing.T) {
 	}
 	key := bytes.Repeat([]byte{1}, 32)
 
-	if _, err := s.Enrol(ctx, []byte("unknown"), NewDevice{Name: "mac", PublicKey: key}, nil, now); !errors.Is(err, ErrNotFound) {
+	if _, err := dbh.Enrol(ctx, []byte("unknown"), NewDevice{Name: "mac", PublicKey: key}, nil, now); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown token: want ErrNotFound, got %v", err)
 	}
-	if _, err := s.Enrol(ctx, hash, NewDevice{Name: "mac", PublicKey: key}, nil, now.Add(2*time.Hour)); !errors.Is(err, ErrNotFound) {
+	if _, err := dbh.Enrol(ctx, hash, NewDevice{Name: "mac", PublicKey: key}, nil, now.Add(2*time.Hour)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expired token: want ErrNotFound, got %v", err)
 	}
-	id, err := s.Enrol(ctx, hash, NewDevice{Name: "mac", PublicKey: key}, []byte(`{"os": "darwin"}`), now)
+	id, err := dbh.Enrol(ctx, hash, NewDevice{Name: "mac", PublicKey: key}, []byte(`{"os": "darwin"}`), now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Enrol(ctx, hash, NewDevice{Name: "other", PublicKey: bytes.Repeat([]byte{2}, 32)}, nil, now); !errors.Is(err, ErrNotFound) {
+	if _, err := dbh.Enrol(ctx, hash, NewDevice{Name: "other", PublicKey: bytes.Repeat([]byte{2}, 32)}, nil, now); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("used token: want ErrNotFound, got %v", err)
 	}
 
@@ -639,10 +640,10 @@ func TestDeviceInfoAndEnrolment(t *testing.T) {
 	if err := s.CreateEnrolmentToken(ctx, second, now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Enrol(ctx, second, NewDevice{Name: "mac", PublicKey: bytes.Repeat([]byte{3}, 32)}, nil, now); !errors.Is(err, ErrExists) {
+	if _, err := dbh.Enrol(ctx, second, NewDevice{Name: "mac", PublicKey: bytes.Repeat([]byte{3}, 32)}, nil, now); !errors.Is(err, ErrExists) {
 		t.Fatalf("duplicate name: want ErrExists, got %v", err)
 	}
-	if _, err := s.Enrol(ctx, second, NewDevice{Name: "linux", PublicKey: bytes.Repeat([]byte{3}, 32), Slots: 4}, nil, now); err != nil {
+	if _, err := dbh.Enrol(ctx, second, NewDevice{Name: "linux", PublicKey: bytes.Repeat([]byte{3}, 32), Slots: 4}, nil, now); err != nil {
 		t.Fatalf("token after a refused enrolment: %v", err)
 	}
 
@@ -680,7 +681,8 @@ func TestDeviceInfoAndEnrolment(t *testing.T) {
 }
 
 func TestPushSubscriptionsAndSecrets(t *testing.T) {
-	s := newTestStore(t)
+	dbh := newTestDB(t)
+	s := dbh.Workspace(DefaultWorkspaceID)
 	ctx := context.Background()
 
 	for _, p := range []PushSubscription{
@@ -711,15 +713,15 @@ func TestPushSubscriptionsAndSecrets(t *testing.T) {
 		calls++
 		return []byte{byte(calls), 2, 3}, nil
 	}
-	first, err := s.Secret(ctx, "cookie_key", create)
+	first, err := dbh.Secret(ctx, "cookie_key", create)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := s.Secret(ctx, "cookie_key", create)
+	again, err := dbh.Secret(ctx, "cookie_key", create)
 	if err != nil || !bytes.Equal(first, again) || calls != 1 {
 		t.Fatalf("secret changed: %v then %v, %d creates, err = %v", first, again, calls, err)
 	}
-	if _, err := s.Secret(ctx, "broken", func() ([]byte, error) { return nil, errors.New("no entropy") }); err == nil {
+	if _, err := dbh.Secret(ctx, "broken", func() ([]byte, error) { return nil, errors.New("no entropy") }); err == nil {
 		t.Fatal("a failed create must fail")
 	}
 }

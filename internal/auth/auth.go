@@ -67,11 +67,17 @@ type Config struct {
 	CookieKey []byte
 }
 
+// DefaultWorkspaceID is the workspace of every user for now. It is the id the store creates
+// in its first migration.
+const DefaultWorkspaceID = "default"
+
 // User is the logged in owner.
 type User struct {
 	Subject string
 	Name    string
 	Email   string
+	// WorkspaceID is the workspace the user works in. It is always the default workspace for now.
+	WorkspaceID string
 }
 
 // Auth holds the login state.
@@ -175,6 +181,12 @@ func (a *Auth) Require(next http.Handler) http.Handler {
 
 // userKey is the context key of the user.
 type userKey struct{}
+
+// WithUser returns a context that holds the user, as Require does. Tests of handlers behind the
+// login use it.
+func WithUser(ctx context.Context, user User) context.Context {
+	return context.WithValue(ctx, userKey{}, user)
+}
 
 // UserFrom returns the user Require stored.
 func UserFrom(ctx context.Context) (User, bool) {
@@ -297,7 +309,7 @@ func (a *Auth) sessionUser(r *http.Request) (User, bool) {
 			return User{}, false
 		}
 	}
-	return User{Subject: s.Sub, Name: s.Name, Email: s.Email}, true
+	return User{Subject: s.Sub, Name: s.Name, Email: s.Email, WorkspaceID: DefaultWorkspaceID}, true
 }
 
 // clearCookie makes the browser drop a cookie.

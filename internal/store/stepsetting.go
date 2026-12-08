@@ -67,27 +67,32 @@ func (s *Store) SetStepSettings(ctx context.Context, in map[core.StepType]core.S
 // overwrites a row, so the app stays the place to change a value. A step missing in seed
 // gets the built in default.
 func (s *Store) SeedStepSettings(ctx context.Context, seed map[core.StepType]core.StepSetting) error {
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		return seedStepSettings(ctx, tx, s.workspaceID, seed)
+	})
+	if err != nil {
+		return fmt.Errorf("seed step settings: %w", err)
+	}
+	return nil
+}
+
+// seedStepSettings is SeedStepSettings inside a transaction, for one workspace.
+func seedStepSettings(ctx context.Context, tx pgx.Tx, workspaceID string, seed map[core.StepType]core.StepSetting) error {
 	all := core.DefaultStepSettings()
 	for step, set := range seed {
 		all[step] = set
 	}
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		for _, step := range core.SessionSteps {
-			set := all[step]
-			if err := set.Validate(); err != nil {
-				return fmt.Errorf("%s: %w", step, err)
-			}
-			_, err := tx.Exec(ctx, `INSERT INTO step_setting (workspace_id, step_type, model, effort)
-				VALUES ($1, $2, $3, $4) ON CONFLICT (workspace_id, step_type) DO NOTHING`,
-				s.workspaceID, string(step), set.Model, set.Effort)
-			if err != nil {
-				return err
-			}
+	for _, step := range core.SessionSteps {
+		set := all[step]
+		if err := set.Validate(); err != nil {
+			return fmt.Errorf("%s: %w", step, err)
 		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("seed step settings: %w", err)
+		_, err := tx.Exec(ctx, `INSERT INTO step_setting (workspace_id, step_type, model, effort)
+			VALUES ($1, $2, $3, $4) ON CONFLICT (workspace_id, step_type) DO NOTHING`,
+			workspaceID, string(step), set.Model, set.Effort)
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

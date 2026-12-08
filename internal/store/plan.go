@@ -125,7 +125,8 @@ func (s *Store) DecidePlanned(ctx context.Context, itemID, runID, baseSHA string
 			return err
 		}
 		var base string
-		if err := tx.QueryRow(ctx, `SELECT concept_base FROM run WHERE id = $1`, runID).Scan(&base); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT concept_base FROM run WHERE id = $1 AND workspace_id = $2`,
+			runID, s.workspaceID).Scan(&base); err != nil {
 			return notFound(err)
 		}
 		state, reason, text := api.ConceptNone, "", ""
@@ -191,7 +192,7 @@ func (s *Store) ApprovePlan(ctx context.Context, itemID string, a PlanDecision) 
 		if d, err = s.applyInTx(ctx, tx, itemID, e); err != nil {
 			return err
 		}
-		stored, err := lockOpenPlan(ctx, tx, itemID, a.Round)
+		stored, err := s.lockOpenPlan(ctx, tx, itemID, a.Round)
 		if err != nil {
 			return err
 		}
@@ -216,7 +217,8 @@ func (s *Store) ApprovePlan(ctx context.Context, itemID string, a PlanDecision) 
 		}
 		_, err = tx.Exec(ctx, `UPDATE plan SET state = 'approved', text = $2, slices = $3, edited = $4,
 				concept_state = $5, concept_text = $6, adrs = $7::jsonb, decided_at = now()
-			WHERE id = $1`, stored.ID, a.Plan.Text, slices, a.Edited, conceptState, conceptTextOf(stored, a, conceptState), string(adrs))
+			WHERE id = $1 AND workspace_id = $8`, stored.ID, a.Plan.Text, slices, a.Edited, conceptState,
+			conceptTextOf(stored, a, conceptState), string(adrs), s.workspaceID)
 		return err
 	})
 	return s.decideResult(d, err, e, itemID)
@@ -231,7 +233,7 @@ func (s *Store) RejectPlan(ctx context.Context, itemID string, round int, commen
 		if d, err = s.applyInTx(ctx, tx, itemID, e); err != nil {
 			return err
 		}
-		stored, err := lockOpenPlan(ctx, tx, itemID, round)
+		stored, err := s.lockOpenPlan(ctx, tx, itemID, round)
 		if err != nil {
 			return err
 		}
@@ -255,16 +257,17 @@ func (s *Store) RejectPlan(ctx context.Context, itemID string, round int, commen
 		}
 		_, err = tx.Exec(ctx, `UPDATE plan SET state = 'rejected', comment = $2, concept_state = $3, adrs = $4::jsonb,
 				decided_at = now()
-			WHERE id = $1`, stored.ID, comment, state, string(adrs))
+			WHERE id = $1 AND workspace_id = $5`, stored.ID, comment, state, string(adrs), s.workspaceID)
 		return err
 	})
 	return s.decideResult(d, err, e, itemID)
 }
 
 // lockOpenPlan locks the plan row of a round that still waits for the owner.
-func lockOpenPlan(ctx context.Context, tx pgx.Tx, itemID string, round int) (PlanRow, error) {
+func (s *Store) lockOpenPlan(ctx context.Context, tx pgx.Tx, itemID string, round int) (PlanRow, error) {
 	p, err := scanPlan(tx.QueryRow(ctx, `SELECT `+planColumns+` FROM plan
-		WHERE work_item_id = $1 AND round = $2 AND state = 'proposed' FOR UPDATE`, itemID, round))
+		WHERE work_item_id = $1 AND round = $2 AND workspace_id = $3 AND state = 'proposed' FOR UPDATE`,
+		itemID, round, s.workspaceID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PlanRow{}, ErrPlanStale
 	}
@@ -303,8 +306,9 @@ func (s *Store) decideConcept(ctx context.Context, tx pgx.Tx, item core.WorkItem
 	if ConceptHash(current) != stored.ConceptBase {
 		return "", ErrConceptStale
 	}
-	if _, err := tx.Exec(ctx, `UPDATE repository SET concept = $2, concept_updated_at = $3 WHERE id = $1`,
-		item.RepositoryID, text, s.now()); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE repository SET concept = $2, concept_updated_at = $3
+		WHERE id = $1 AND workspace_id = $4`,
+		item.RepositoryID, text, s.now(), s.workspaceID); err != nil {
 		return "", err
 	}
 	note := "the owner accepted the concept change: " + stored.Plan.ConceptChange.Reason
@@ -336,8 +340,10 @@ func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkIte
 	if len(plan.Slices) == 1 {
 		sl := plan.Slices[0]
 		_, err := tx.Exec(ctx, `UPDATE work_item SET body = $2, planned_paths = $3, generated_paths = $4,
-				commit_type = $5, branch_slug = $6, summary = $7, change_title = $8 WHERE id = $1`,
-			parent.ID, a.Bodies[0], nonNil(sl.PlannedPaths), nonNil(sl.GeneratedPaths), sl.Type, sl.Branch, sl.Summary, sl.Title)
+				commit_type = $5, branch_slug = $6, summary = $7, change_title = $8
+				WHERE id = $1 AND workspace_id = $9`,
+			parent.ID, a.Bodies[0], nonNil(sl.PlannedPaths), nonNil(sl.GeneratedPaths), sl.Type, sl.Branch, sl.Summary, sl.Title,
+			s.workspaceID)
 		return err
 	}
 	ids := make(map[string]string, len(plan.Slices))
@@ -355,8 +361,10 @@ func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkIte
 		}
 		ids[sl.Key] = child.ID
 		if _, err := tx.Exec(ctx, `UPDATE work_item SET body = $2, generated_paths = $3, slice_key = $4,
-				paused_by_parent = $5, commit_type = $6, branch_slug = $7, summary = $8, change_title = $9 WHERE id = $1`,
-			child.ID, a.Bodies[i], nonNil(sl.GeneratedPaths), sl.Key, parent.Paused, sl.Type, sl.Branch, sl.Summary, sl.Title); err != nil {
+				paused_by_parent = $5, commit_type = $6, branch_slug = $7, summary = $8, change_title = $9
+				WHERE id = $1 AND workspace_id = $10`,
+			child.ID, a.Bodies[i], nonNil(sl.GeneratedPaths), sl.Key, parent.Paused, sl.Type, sl.Branch, sl.Summary, sl.Title,
+			s.workspaceID); err != nil {
 			return err
 		}
 		if err := appendAudit(ctx, tx, s.workspaceID, child.ID, "sliced", "",
@@ -367,8 +375,8 @@ func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkIte
 	}
 	for _, sl := range plan.Slices {
 		for _, dep := range sl.DependsOn {
-			if _, err := tx.Exec(ctx, `INSERT INTO work_item_dependency (work_item_id, depends_on_id) VALUES ($1, $2)`,
-				ids[sl.Key], ids[dep]); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO work_item_dependency (workspace_id, work_item_id, depends_on_id)
+				VALUES ($1, $2, $3)`, s.workspaceID, ids[sl.Key], ids[dep]); err != nil {
 				return err
 			}
 		}
@@ -405,7 +413,7 @@ type WorkItemRef struct {
 func (s *Store) ListDependencies(ctx context.Context, id string) ([]WorkItemRef, error) {
 	rows, err := s.pool.Query(ctx, `SELECT w.id, w.title, w.phase FROM work_item_dependency d
 		JOIN work_item w ON w.id = d.depends_on_id
-		WHERE d.work_item_id = $1 AND w.workspace_id = $2 AND w.deleted_at IS NULL ORDER BY w.created_at, w.id`, id, s.workspaceID)
+		WHERE d.work_item_id = $1 AND d.workspace_id = $2 AND w.workspace_id = $2 AND w.deleted_at IS NULL ORDER BY w.created_at, w.id`, id, s.workspaceID)
 	out, err := collect(rows, err, func(row pgx.Row) (WorkItemRef, error) {
 		var r WorkItemRef
 		var phase string
@@ -436,9 +444,10 @@ func (s *Store) GetWorkItemRef(ctx context.Context, id string) (WorkItemRef, err
 // other work items.
 func (s *Store) ListDependants(ctx context.Context, id string) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `WITH RECURSIVE dependants AS (
-			SELECT work_item_id FROM work_item_dependency WHERE depends_on_id = $1
+			SELECT work_item_id FROM work_item_dependency WHERE depends_on_id = $1 AND workspace_id = $2
 			UNION
 			SELECT x.work_item_id FROM work_item_dependency x JOIN dependants ON x.depends_on_id = dependants.work_item_id
+				WHERE x.workspace_id = $2
 		)
 		SELECT w.id FROM work_item w JOIN dependants ON dependants.work_item_id = w.id
 		WHERE w.workspace_id = $2 AND w.phase NOT IN ('done', 'cancelled') ORDER BY w.created_at, w.id`, id, s.workspaceID)

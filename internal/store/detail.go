@@ -129,7 +129,7 @@ func (s *Store) CreatePlannedWorkItem(ctx context.Context, w core.WorkItem, body
 		}
 		id = created.ID
 		_, err = tx.Exec(ctx, `UPDATE work_item SET body = $2, generated_paths = $3, commit_type = $4, branch_slug = $5
-			WHERE id = $1`, id, body, generated, n.CommitType, n.BranchSlug)
+			WHERE id = $1 AND workspace_id = $6`, id, body, generated, n.CommitType, n.BranchSlug, s.workspaceID)
 		return err
 	})
 	if err != nil {
