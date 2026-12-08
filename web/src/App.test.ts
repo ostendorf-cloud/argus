@@ -63,6 +63,17 @@ function server(): void {
         return { body: [card('c1'), card('c2')] }
       case 'GET /api/v1/settings':
         return { body: { global_pause: globalPause, git_identity: identity } }
+      case 'GET /api/v1/settings/steps':
+        return {
+          body: {
+            steps: [
+              { step: 'plan', model: 'claude-opus-5-5', effort: 'high' },
+              { step: 'implement', model: 'claude-sonnet-5-5', effort: 'medium' },
+              { step: 'rework', model: 'claude-sonnet-5-5', effort: 'medium' },
+              { step: 'review', model: 'claude-opus-5-5', effort: 'high' },
+            ],
+          },
+        }
       case 'PUT /api/v1/settings':
         globalPause = (request.body as { global_pause: boolean }).global_pause
         return { body: { global_pause: globalPause, git_identity: identity } }

@@ -258,8 +258,12 @@ func (s *Store) StrandedWorkItems(ctx context.Context, grace time.Duration) ([]s
 // RunInfo is a run with its result.
 type RunInfo struct {
 	Run
-	DeviceName    string
+	DeviceName string
+	// Model and Effort are what the server asked the session for. ModelUsed is the id the
+	// session stream reported, empty until the first message.
 	Model         string
+	Effort        string
+	ModelUsed     string
 	ContextTokens int64
 	// Result is the structured result of the step as JSON.
 	Result          []byte
@@ -267,7 +271,7 @@ type RunInfo struct {
 	CancelRequested bool
 }
 
-const runInfoSelect = `SELECT ` + runColumns + `, model, context_tokens, result, error, cancel_requested,
+const runInfoSelect = `SELECT ` + runColumns + `, model, effort, model_used, context_tokens, result, error, cancel_requested,
 		dn.device_name
 	FROM run
 	JOIN LATERAL (SELECT d.name AS device_name FROM device d WHERE d.id = run.device_id) dn ON true`
@@ -276,7 +280,7 @@ func scanRunInfo(row pgx.Row) (RunInfo, error) {
 	var i RunInfo
 	var step, status string
 	err := row.Scan(append(runDest(&i.Run, &step, &status),
-		&i.Model, &i.ContextTokens, &i.Result, &i.Error, &i.CancelRequested, &i.DeviceName)...)
+		&i.Model, &i.Effort, &i.ModelUsed, &i.ContextTokens, &i.Result, &i.Error, &i.CancelRequested, &i.DeviceName)...)
 	runFix(&i.Run, step, status)
 	return i, err
 }
@@ -312,12 +316,25 @@ func (s *Store) RecentRuns(ctx context.Context, limit int) ([]RunInfo, error) {
 	return out, nil
 }
 
-// SetRunModel stores the model the session of the run is started with.
-func (s *Store) SetRunModel(ctx context.Context, runID, model string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE run SET model = $3 WHERE id = $1 AND workspace_id = $2`,
-		runID, s.workspaceID, model)
+// SetRunModel stores the model and the effort the session of the run is started with.
+func (s *Store) SetRunModel(ctx context.Context, runID, model, effort string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE run SET model = $3, effort = $4 WHERE id = $1 AND workspace_id = $2`,
+		runID, s.workspaceID, model, effort)
 	if err != nil {
 		return fmt.Errorf("set model of run %s: %w", runID, err)
+	}
+	return nil
+}
+
+// SetRunModelUsed stores the model id the session stream reported. An empty id changes nothing.
+func (s *Store) SetRunModelUsed(ctx context.Context, runID, model string) error {
+	if model == "" {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE run SET model_used = $3 WHERE id = $1 AND workspace_id = $2`,
+		runID, s.workspaceID, model)
+	if err != nil {
+		return fmt.Errorf("set model used of run %s: %w", runID, err)
 	}
 	return nil
 }
@@ -418,7 +435,8 @@ type UsageRow struct {
 
 // UsageSince returns one row per run started at or after since, oldest first.
 func (s *Store) UsageSince(ctx context.Context, since time.Time) ([]UsageRow, error) {
-	rows, err := s.pool.Query(ctx, `SELECT r.started_at, p.name, w.id, w.title, w.deleted_at IS NOT NULL, r.step_type, r.model,
+	rows, err := s.pool.Query(ctx, `SELECT r.started_at, p.name, w.id, w.title, w.deleted_at IS NOT NULL, r.step_type,
+			CASE WHEN r.model_used <> '' THEN r.model_used ELSE r.model END,
 			r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_creation_tokens,
 			r.estimated_cost_usd::float8, r.wall_seconds, r.cost_kind
 		FROM run r JOIN work_item w ON w.id = r.work_item_id JOIN repository p ON p.id = w.repository_id

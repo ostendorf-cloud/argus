@@ -282,14 +282,12 @@ func (s *Server) buildJob(ctx context.Context, run store.Run, item store.WorkIte
 	if err != nil {
 		return nil, err
 	}
-	model := s.cfg.ModelImplement
-	switch run.Step {
-	case core.StepReview:
-		model = s.cfg.ModelReview
-	case core.StepPlan:
-		model = s.cfg.ModelPlan
+	settings, err := s.store.StepSettings(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if err := s.store.SetRunModel(ctx, run.ID, model); err != nil {
+	set := settings[run.Step]
+	if err := s.store.SetRunModel(ctx, run.ID, set.Model, set.Effort); err != nil {
 		return nil, err
 	}
 	in := briefFor(run.Step, item, repo.DefaultBranch, cards)
@@ -324,7 +322,8 @@ func (s *Server) buildJob(ctx context.Context, run store.Run, item store.WorkIte
 		CreateBranch:     run.Step.Pushes() && !item.BranchCreated,
 		MaxChangedLines:  item.Limits.MaxChangedLines,
 		Prompt:           buildBrief(in),
-		Model:            model,
+		Model:            set.Model,
+		Effort:           set.Effort,
 		MaxContextTokens: int64(item.Limits.MaxContextTokens),
 		MaxWallSeconds:   int(s.cfg.MaxWallTime.Seconds()),
 		LeaseSeconds:     int(s.cfg.Lease.Seconds()),
@@ -348,6 +347,9 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, dev store.Dev
 	if err == nil {
 		cancel, err = s.store.RecordProgress(ctx, id, store.Usage(req.Usage), req.ContextTokens)
 	}
+	if err == nil {
+		s.recordModelUsed(ctx, id, req.Model)
+	}
 	if errors.Is(err, store.ErrNotRunning) {
 		writeError(w, http.StatusConflict, "run is not running")
 		return
@@ -358,6 +360,18 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, dev store.Dev
 	}
 	s.recordRateLimits(ctx, dev.ID, req.RateLimits)
 	writeJSON(w, http.StatusOK, api.HeartbeatResponse{Cancel: cancel})
+}
+
+// recordModelUsed stores the model id the runner saw in the stream. The id comes from a
+// device, so a value that is not a plausible model id is dropped. A failure is logged only,
+// because the id is a display.
+func (s *Server) recordModelUsed(ctx context.Context, runID, model string) {
+	if model == "" || core.ValidModel(model) != nil {
+		return
+	}
+	if err := s.store.SetRunModelUsed(ctx, runID, model); err != nil {
+		s.log.Error("record model used", "run", runID, "error", err)
+	}
 }
 
 // recordRateLimits stores the limit windows of a request. A failure is logged and does not
@@ -523,6 +537,7 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, dev store.Device
 	req.Result.Options, req.Result.Recommend = e.Options, e.Recommend
 	result, err := json.Marshal(req.Result)
 	if err == nil {
+		s.recordModelUsed(ctx, run.ID, req.Model)
 		err = s.store.FinishRunWith(ctx, run.ID, status, store.RunOutcome{Usage: store.Usage(req.Usage),
 			SessionID: req.SessionID, ContextTokens: req.ContextTokens, Result: result, Error: errText})
 	}

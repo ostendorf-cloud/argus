@@ -33,6 +33,16 @@ func TestProgressReportsRunningTotalsAndLimits(t *testing.T) {
 	}
 }
 
+func TestProgressReportsTheModelOfTheMainThread(t *testing.T) {
+	p := &progress{start: time.Now()}
+	tot := &session.Totals{CostKind: session.CostEstimated}
+	p.onEvent(session.Event{Kind: session.EventUsage, Model: "claude-opus-5-5", Totals: tot})
+	p.onEvent(session.Event{Kind: session.EventUsage, Model: "claude-haiku-5-5", Subagent: true, Totals: tot})
+	if hb := p.heartbeat(); hb.Model != "claude-opus-5-5" {
+		t.Fatalf("model = %q", hb.Model)
+	}
+}
+
 func TestProgressWithoutEventsIsUnknownCost(t *testing.T) {
 	hb := (&progress{start: time.Now()}).heartbeat()
 	if hb.Usage.CostKind != api.CostUnknown || hb.Usage.EstimatedCostUSD != 0 || hb.RateLimits != nil {

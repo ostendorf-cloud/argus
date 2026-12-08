@@ -11,6 +11,8 @@ function run(id: string, startedAt: string): Run {
     device_name: 'studio',
     session_id: 's',
     model: 'm',
+    effort: 'medium',
+    model_used: '',
     status: 'succeeded',
     started_at: startedAt,
     finished_at: null,

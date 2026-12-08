@@ -88,6 +88,18 @@ export default {
     'settings.identityName': 'Name',
     'settings.identityEmail': 'E-Mail',
     'settings.identityMissing': 'Nicht festgelegt',
+    'pipeline.title': 'Pipeline',
+    'pipeline.text':
+      'Modell und Denkaufwand, mit denen jeder Schritt läuft. Eine Änderung gilt für den nächsten Schritt, der startet. Ein laufender Schritt behält seine Werte.',
+    'pipeline.model': 'Modell',
+    'pipeline.effort': 'Aufwand',
+    'pipeline.invalidModel': 'Ein Modell hat 1 bis 64 Zeichen: Buchstaben, Ziffern und - . _ [ ]. Es beginnt mit einem Buchstaben oder einer Ziffer.',
+    'pipeline.footnote':
+      'Nimm einen Alias wie opus oder sonnet oder eine vollständige Modell-ID. Die CLI prüft den Namen nicht vorab, ein Tippfehler lässt also erst die erste Anfrage des Schritts scheitern. Ein Runner, der älter ist als diese Einstellung, ignoriert den Aufwand.',
+    'pipeline.help.plan': 'Liest die Idee und das Konzept und schlägt Teilaufgaben vor. Der Schritt entscheidet, was gebaut wird, ein stärkeres Modell lohnt sich hier.',
+    'pipeline.help.implement': 'Schreibt Code und Tests. Der größte Teil der Kosten.',
+    'pipeline.help.rework': 'Arbeitet die Befunde eines Reviews ein. Er kann dieselben Werte wie Implementieren nutzen.',
+    'pipeline.help.review': 'Liest den Diff und gibt das Urteil. Vier Augen sind ein starkes Modell wert.',
     'settings.notifications': 'Benachrichtigungen',
     'settings.notificationsText':
       'Eine Push-Benachrichtigung meldet dir, wenn eine Karte aufgeht. Sie gilt je Browser. Schalte sie also auf jedem Gerät an, das sich melden soll.',
@@ -533,7 +545,7 @@ export default {
     'usage.contextSeries': 'Kontext',
     'usage.contextChart': 'Balken: Kontextgröße der letzten Läufe mit der Linie bei {limit} Tokens',
     'usage.overLine': 'über der Linie von {limit}',
-    'usage.defaultModel': 'Standardmodell',
+    'usage.defaultModel': 'Modell nicht erfasst',
     'usage.unknownModel': 'unbekannt',
     'usage.deletedItem': '{title} (gelöscht)',
     'usage.tokensCompact': '{tokens} Tokens',

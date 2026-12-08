@@ -33,7 +33,7 @@ cat "$FIXTURE"
 case "$MODE" in
   exit3) exit 3 ;;
   sleep) sleep 30 ;;
-  ignore) trap '' TERM; sleep 30 ;;
+  ignore) trap '' TERM; : > "$READY_FILE"; sleep 30 ;;
 esac
 `
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
@@ -47,11 +47,14 @@ esac
 		WorkDir:    t.TempDir(),
 		Prompt:     "do the thing",
 		Model:      "sonnet",
+		Effort:     "xhigh",
 		ClaudePath: script,
 		KillGrace:  300 * time.Millisecond,
 		Env: map[string]string{
-			"ARGS_FILE":   filepath.Join(dir, "args"),
-			"PID_FILE":    filepath.Join(dir, "pid"),
+			"ARGS_FILE": filepath.Join(dir, "args"),
+			"PID_FILE":  filepath.Join(dir, "pid"),
+			// Created by mode "ignore" as soon as its TERM trap is installed.
+			"READY_FILE":  filepath.Join(dir, "ready"),
 			"PROMPT_FILE": filepath.Join(dir, "prompt"),
 			"FIXTURE":     abs,
 			"MODE":        mode,
@@ -125,7 +128,7 @@ func TestRunNormal(t *testing.T) {
 	}
 
 	args := strings.Join(readArgs(t, s), " ")
-	want := "-p --output-format stream-json --verbose --model sonnet --setting-sources project --permission-mode acceptEdits --permission-prompts none --settings " + s.SettingsJSON
+	want := "-p --output-format stream-json --verbose --model sonnet --effort xhigh --setting-sources project --permission-mode acceptEdits --permission-prompts none --settings " + s.SettingsJSON
 	if args != want {
 		t.Fatalf("args = %q\nwant   %q", args, want)
 	}
@@ -285,17 +288,29 @@ func TestRunWallTime(t *testing.T) {
 }
 
 func TestRunWallTimeKillsStubbornProcess(t *testing.T) {
-	s := fakeClaude(t, "testdata/over_budget.jsonl", "ignore")
-	s.MaxWallTime = 200 * time.Millisecond
-	start := time.Now()
-	res, _ := run(t, context.Background(), s)
-	d := time.Since(start)
-	if res.Stop != StopOverWallTime {
-		t.Fatalf("stop = %s", res.Stop)
+	// A fresh script can take a second to start, for example while the system scans it. A
+	// SIGTERM before the script installed its trap ends it at once and shows no grace
+	// period. The ready file proves the trap was in place, and a run without it is not a
+	// measurement: it is repeated with a fresh script.
+	for attempt := 1; attempt <= 5; attempt++ {
+		s := fakeClaude(t, "testdata/over_budget.jsonl", "ignore")
+		s.MaxWallTime = 500 * time.Millisecond
+		start := time.Now()
+		res, _ := run(t, context.Background(), s)
+		d := time.Since(start)
+		if _, err := os.Stat(s.Env["READY_FILE"]); err != nil {
+			t.Logf("attempt %d: the trap was not installed before the wall time, trying again", attempt)
+			continue
+		}
+		if res.Stop != StopOverWallTime {
+			t.Fatalf("stop = %s", res.Stop)
+		}
+		if d < 800*time.Millisecond || d > 10*time.Second {
+			t.Fatalf("took %v, want SIGKILL after wall time plus grace", d)
+		}
+		return
 	}
-	if d < 400*time.Millisecond || d > 10*time.Second {
-		t.Fatalf("took %v, want SIGKILL after wall time plus grace", d)
-	}
+	t.Fatal("the script never installed its TERM trap before the wall time")
 }
 
 func TestRunContextCancel(t *testing.T) {
@@ -404,6 +419,29 @@ func TestRunUnknownModelHasUnknownCost(t *testing.T) {
 	res, _ := run(t, context.Background(), s)
 	if res.CostKind != CostUnknown || res.CostUSD != 0 || res.Usage.OutputTokens != 5 {
 		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestRunReportsTheModelOfTheMainThread(t *testing.T) {
+	s := fakeClaude(t, writeFixture(t,
+		`{"type":"system","subtype":"init","session_id":"s"}`,
+		`{"type":"assistant","session_id":"s","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":10,"output_tokens":5}}}`,
+		`{"type":"assistant","session_id":"s","parent_tool_use_id":"t1","message":{"id":"m2","model":"claude-haiku-5-5","usage":{"input_tokens":1,"output_tokens":1}}}`,
+	), "")
+	res, _ := run(t, context.Background(), s)
+	if res.Model != "claude-opus-5-5" {
+		t.Fatalf("model = %q, want the one of the main thread", res.Model)
+	}
+}
+
+func TestBuildArgsLeavesOutEmptyModelAndEffort(t *testing.T) {
+	args := strings.Join(buildArgs(Spec{}), " ")
+	if strings.Contains(args, "--model") || strings.Contains(args, "--effort") {
+		t.Fatalf("args = %q", args)
+	}
+	args = strings.Join(buildArgs(Spec{Model: "opus", Effort: "max"}), " ")
+	if !strings.Contains(args, "--model opus --effort max") {
+		t.Fatalf("args = %q", args)
 	}
 }
 

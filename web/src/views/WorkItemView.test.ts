@@ -270,7 +270,9 @@ const someRun: Run = {
   device_id: 'd1',
   device_name: 'studio',
   session_id: 's1',
-  model: '',
+  model: 'claude-sonnet-5-5',
+  effort: 'medium',
+  model_used: '',
   status: 'succeeded',
   started_at: '2026-12-01T01:00:00Z',
   finished_at: '2026-12-01T01:10:00Z',
@@ -371,6 +373,7 @@ describe('WorkItemView tabs', () => {
     await flushPromises()
     expect(selected(view)).toBe('runs')
     expect(view.find('[data-test="runs"]').exists()).toBe(true)
+    expect(view.get('[data-test="runs"]').text()).toContain('claude-sonnet-5-5, medium')
 
     await view.get('[data-tab="history"]').trigger('click')
     await flushPromises()

@@ -19,6 +19,7 @@ import type {
   Repository,
   RepositoryPatch,
   Settings,
+  StepSettings,
   TokenLogin,
   UsageReport,
   WorkItem,
@@ -120,6 +121,9 @@ export const api = {
   settings: () => request<Settings>('GET', `${v1}/settings`),
   // Only the switch is sent. The commit identity is read only.
   putSettings: (body: Pick<Settings, 'global_pause'>) => request<Settings>('PUT', `${v1}/settings`, body),
+
+  stepSettings: () => request<StepSettings>('GET', `${v1}/settings/steps`),
+  putStepSettings: (body: StepSettings) => request<StepSettings>('PUT', `${v1}/settings/steps`, body),
 
   repositories: () => list<Repository>(`${v1}/repositories`),
   addRepository: (body: NewRepository) => request<Repository>('POST', `${v1}/repositories`, body),

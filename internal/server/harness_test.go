@@ -23,6 +23,7 @@ import (
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/auth"
+	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/store"
 	"github.com/ostendorf-cloud/argus/internal/webpush"
@@ -399,6 +400,14 @@ func newEnv(t *testing.T) *env {
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.SeedStepSettings(ctx, map[core.StepType]core.StepSetting{
+		core.StepPlan:      {Model: "model-plan", Effort: "max"},
+		core.StepImplement: {Model: "model-implement", Effort: "low"},
+		core.StepRework:    {Model: "model-rework", Effort: "xhigh"},
+		core.StepReview:    {Model: "model-review", Effort: "high"},
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	login, err := auth.New(auth.Config{OwnerToken: ownerToken, CookieKey: bytes.Repeat([]byte{7}, 32)}, nil)
 	if err != nil {
@@ -407,8 +416,8 @@ func newEnv(t *testing.T) *env {
 	e := &env{t: t, store: st, pool: pool, gh: newFakeGitHub(), clock: &fakeClock{t: time.Now()},
 		push: &fakePush{sent: map[string][]api.PushMessage{}, gone: map[string]bool{}}}
 	e.srv = New(Config{
-		PublicURL: "https://argus.example/", ModelImplement: "model-implement", ModelReview: "model-review", ModelPlan: "model-plan",
-		Tick: time.Hour, Lease: 90 * time.Second, MaxWallTime: 45 * time.Minute, CIGrace: 10 * time.Minute,
+		PublicURL: "https://argus.example/",
+		Tick:      time.Hour, Lease: 90 * time.Second, MaxWallTime: 45 * time.Minute, CIGrace: 10 * time.Minute,
 		PushPublicKey: "vapid-public", GitIdentity: testIdentity,
 	}, Deps{Store: st, GitHub: e.gh, Push: e.push, Auth: login, Now: e.clock.Now,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
