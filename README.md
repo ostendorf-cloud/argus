@@ -41,7 +41,7 @@ scripts/dev-runner.sh        # enrols this machine as a device, signs in, runs t
 ```
 
 Log in with the owner token, add a repository and a work item, and watch the pipeline run.
-The full walk through is in [docs/1.getting-started/1.local-trial.md](docs/1.getting-started/1.local-trial.md).
+The full walk through is in [docs/user/1.getting-started/1.local-trial.md](docs/user/1.getting-started/1.local-trial.md).
 
 ## ✨ Features
 
@@ -63,15 +63,15 @@ That GitHub shows the signed commits of the runner as verified is not verified y
 
 ## 📚 Documentation
 
-- [Local trial](docs/1.getting-started/1.local-trial.md): compose, first login, dev runner, first work item.
-- [Concepts](docs/1.getting-started/2.concepts.md): runner, session, work item, step, card, pipeline.
-- [Devices](docs/2.guides/1.devices.md): install, enrol, doctor, autostart, revoke.
-- [Kubernetes](docs/2.guides/2.kubernetes.md): the chart, the Secret, Ingress, the GitHub App key.
-- [GitHub](docs/2.guides/3.github.md): App or token, pull requests, CI, commit rules.
-- [Configuration](docs/3.reference/1.configuration.md): every environment variable of the server.
-- [Runner CLI](docs/3.reference/2.runner-cli.md): every command of `argus-runner` and `argus`.
-- [Security](docs/3.reference/3.security.md): what a session can reach and what is verified.
-- [Versions](docs/3.reference/4.versions.md): which runner works with which server.
+- [Local trial](docs/user/1.getting-started/1.local-trial.md): compose, first login, dev runner, first work item.
+- [Concepts](docs/user/1.getting-started/2.concepts.md): runner, session, work item, step, card, pipeline.
+- [Devices](docs/user/2.guides/1.devices.md): install, enrol, doctor, autostart, revoke.
+- [Kubernetes](docs/user/2.guides/2.kubernetes.md): the chart, the Secret, Ingress, the GitHub App key.
+- [GitHub](docs/user/2.guides/3.github.md): App or token, pull requests, CI, commit rules.
+- [Configuration](docs/user/3.reference/1.configuration.md): every environment variable of the server.
+- [Runner CLI](docs/user/3.reference/2.runner-cli.md): every command of `argus-runner` and `argus`.
+- [Security](docs/user/3.reference/3.security.md): what a session can reach and what is verified.
+- [Versions](docs/user/3.reference/4.versions.md): which runner works with which server.
 
 ## 🤝 Contributing
 
