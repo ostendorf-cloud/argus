@@ -127,7 +127,7 @@ func (s *Store) createWorkItem(ctx context.Context, q querier, w core.WorkItem) 
 // GetWorkItem loads one work item.
 func (s *Store) GetWorkItem(ctx context.Context, id string) (core.WorkItem, error) {
 	w, err := scanWorkItem(s.pool.QueryRow(ctx,
-		`SELECT `+workItemColumns+` FROM work_item WHERE id = $1 AND workspace_id = $2`, id, s.workspaceID))
+		`SELECT `+workItemColumns+` FROM work_item WHERE id = $1 AND workspace_id = $2 AND deleted_at IS NULL`, id, s.workspaceID))
 	if err != nil {
 		return core.WorkItem{}, fmt.Errorf("get work item %s: %w", id, notFound(err))
 	}

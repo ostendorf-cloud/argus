@@ -88,6 +88,8 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/work-items/{id}", s.getWorkItem)
 	mux.HandleFunc("POST /api/v1/work-items/{id}/pause", s.pauseWorkItem)
 	mux.HandleFunc("POST /api/v1/work-items/{id}/cancel", s.cancelWorkItem)
+	mux.HandleFunc("DELETE /api/v1/work-items/{id}", s.deleteWorkItem)
+	mux.HandleFunc("POST /api/v1/work-items/{id}/cleanup/retry", s.retryCleanup)
 	mux.HandleFunc("POST /api/v1/work-items/{id}/plan/approve", s.approvePlan)
 	mux.HandleFunc("POST /api/v1/work-items/{id}/plan/reject", s.rejectPlan)
 	mux.HandleFunc("GET /api/v1/cards", s.listCards)
@@ -119,6 +121,7 @@ func toWorkItem(i store.WorkItemInfo) api.WorkItem {
 		CreatedAt: i.CreatedAt, StartedAt: i.StartedAt, Usage: api.Usage(i.Usage),
 		ParentID: i.ParentID, PlanRounds: i.PlanRounds, WaitsFor: append([]string{}, i.WaitsFor...),
 		ChildrenTotal: i.ChildrenTotal, ChildrenDone: i.ChildrenDone,
+		CleanupPending: i.CleanupPending, CleanupFailed: i.CleanupFailed, DeleteRequested: i.DeleteRequested,
 	}
 	if i.PRNumber > 0 {
 		out.PRURL = fmt.Sprintf("https://github.com/%s/pull/%d", i.RepositoryName, i.PRNumber)
@@ -336,12 +339,16 @@ func (s *Server) listWorkItems(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeWorkItem(w http.ResponseWriter, r *http.Request, id string) {
+	s.writeWorkItemStatus(w, r, id, http.StatusOK)
+}
+
+func (s *Server) writeWorkItemStatus(w http.ResponseWriter, r *http.Request, id string, status int) {
 	item, err := s.store.GetWorkItemInfo(r.Context(), id)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toWorkItem(item))
+	writeJSON(w, status, toWorkItem(item))
 }
 
 // limitsFrom fills every zero field with its default.
@@ -530,21 +537,31 @@ func (s *Server) cancelWorkItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "work item is already "+string(item.Phase))
 		return
 	}
+	if err := s.cancel(ctx, id); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeWorkItem(w, r, id)
+}
+
+// cancel cancels an open work item and what goes down with it. Every cancelled item gets
+// its cleanup: the loop closes its pull request and deletes its branch once its run ended.
+func (s *Server) cancel(ctx context.Context, id string) error {
 	// The open slices of a parent go with it, and so does everything that waits for a
 	// cancelled slice: such an item could never start.
 	also, err := s.cascadeCancel(ctx, id)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return err
 	}
 	if _, err := s.apply(ctx, id, scheduler.Event{Kind: scheduler.EventCancelled}); err != nil {
-		s.fail(w, r, err)
-		return
+		return err
 	}
 	// The next heartbeat of a running session tells the runner to stop.
 	if err := s.store.RequestCancel(ctx, id); err != nil {
-		s.fail(w, r, err)
-		return
+		return err
+	}
+	if err := s.store.RequestCleanup(ctx, id); err != nil {
+		return err
 	}
 	for _, other := range also {
 		e := scheduler.Event{Kind: scheduler.EventCancelled, Reason: "cancelled with " + id}
@@ -554,11 +571,111 @@ func (s *Server) cancelWorkItem(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := s.store.RequestCancel(ctx, other); err != nil {
+			return err
+		}
+		if err := s.store.RequestCleanup(ctx, other); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// deleteWorkItem deletes a done or cancelled work item with its slices. With cancel=1 an
+// open item is cancelled first. The delete then waits for the cleanup: the answer is 202 and
+// the loop deletes the item once its runs ended and its pull request and branch are cleaned
+// up. A deleted item answers 404 afterwards.
+func (s *Server) deleteWorkItem(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	cancel := r.URL.Query().Get("cancel") == "1"
+	item, err := s.store.GetWorkItemInfo(ctx, id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	final := item.Phase == core.PhaseDone || item.Phase == core.PhaseCancelled
+	if !final && !cancel {
+		writeError(w, http.StatusConflict, "cancel the work item first")
+		return
+	}
+	if item.ParentID != "" {
+		parent, err := s.store.GetWorkItemRef(ctx, item.ParentID)
+		if err != nil {
 			s.fail(w, r, err)
 			return
 		}
+		if parent.Phase != core.PhaseDone && parent.Phase != core.PhaseCancelled {
+			writeError(w, http.StatusConflict, "the work item is a slice of an open work item, cancel or delete that one")
+			return
+		}
 	}
-	s.writeWorkItem(w, r, id)
+	if !final {
+		if err := s.cancel(ctx, id); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	} else if item.CleanupPending && !cancel {
+		writeError(w, http.StatusConflict, "the cleanup of the work item is not finished, try again in a moment")
+		return
+	}
+	force := r.URL.Query().Get("force") == "1"
+	var failed *store.CleanupFailedError
+	switch err := s.store.DeleteWorkItem(ctx, id, force); {
+	case err == nil:
+		if force {
+			s.log.Warn("work item deleted with a failed cleanup", "work_item", id)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case errors.As(err, &failed):
+		writeError(w, http.StatusConflict, leftoverText(failed.Leftovers))
+	case errors.Is(err, store.ErrDeleteBusy):
+		if err := s.store.RequestDelete(ctx, id); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		s.writeWorkItemStatus(w, r, id, http.StatusAccepted)
+	case errors.Is(err, store.ErrHasDependants):
+		writeError(w, http.StatusConflict, "open work items wait for this one, cancel them first")
+	case errors.Is(err, store.ErrParentOpen), errors.Is(err, store.ErrNotFinal):
+		writeError(w, http.StatusConflict, "the work item or one of its slices is still open")
+	default:
+		s.fail(w, r, err)
+	}
+}
+
+// leftoverText names what a failed cleanup may have left at GitHub.
+func leftoverText(left []store.Leftover) string {
+	var parts []string
+	for _, l := range left {
+		var what []string
+		if l.PRNumber > 0 {
+			what = append(what, fmt.Sprintf("pull request #%d", l.PRNumber))
+		}
+		if l.Branch != "" {
+			what = append(what, "branch "+l.Branch)
+		}
+		if len(what) > 0 {
+			parts = append(parts, strings.Join(what, " and "))
+		}
+	}
+	text := "the cleanup at GitHub failed"
+	if len(parts) > 0 {
+		text += ", " + strings.Join(parts, "; ") + " may still exist"
+	}
+	return text + ". Close or delete it by hand, retry the cleanup, or delete anyway with force=1"
+}
+
+// retryCleanup puts a failed cleanup back to pending. The loop tries again at once.
+func (s *Server) retryCleanup(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	switch err := s.store.RetryCleanup(r.Context(), id); {
+	case err == nil:
+		s.writeWorkItem(w, r, id)
+	case errors.Is(err, store.ErrCleanupNotFailed):
+		writeError(w, http.StatusConflict, "the cleanup of the work item did not fail")
+	default:
+		s.fail(w, r, err)
+	}
 }
 
 // ---- cards and decisions ------------------------------------------------------------
@@ -852,6 +969,7 @@ func (b *buckets) byCost() []api.UsageBucket {
 func usageReport(rows []store.UsageRow, since time.Time, days int) api.UsageReport {
 	const day = "2006-01-02"
 	var perDay, perRepo, perStep, perModel, perItem buckets
+	deleted := map[string]bool{}
 	for i := range days {
 		perDay.add(since.AddDate(0, 0, i).Format(day), "", 0, store.Usage{})
 	}
@@ -861,8 +979,12 @@ func usageReport(rows []store.UsageRow, since time.Time, days int) api.UsageRepo
 		perStep.add(r.Step, r.Step, 1, r.Usage)
 		perModel.add(r.Model, r.Model, 1, r.Usage)
 		perItem.add(r.WorkItemID, r.WorkItemTitle, 1, r.Usage)
+		deleted[r.WorkItemID] = r.WorkItemDeleted
 	}
 	items := perItem.byCost()
+	for i := range items {
+		items[i].Deleted = deleted[items[i].Key]
+	}
 	if len(items) > 20 {
 		items = items[:20]
 	}
