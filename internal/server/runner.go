@@ -332,7 +332,30 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, dev store.Dev
 		s.fail(w, r, err)
 		return
 	}
+	s.recordRateLimits(ctx, dev.ID, req.RateLimits)
 	writeJSON(w, http.StatusOK, api.HeartbeatResponse{Cancel: cancel})
+}
+
+// recordRateLimits stores the limit windows of a request. A failure is logged and does not
+// fail the request, because the limits are a display and the usage of the run is the work.
+func (s *Server) recordRateLimits(ctx context.Context, deviceID string, in []api.RateLimit) {
+	if err := s.store.RecordRateLimits(ctx, deviceID, storeRateLimits(in)); err != nil {
+		s.log.Error("record rate limits", "device", deviceID, "error", err)
+	}
+}
+
+// storeRateLimits converts the limits of a request. It looks at no more than the number of
+// windows a device keeps. The store drops names, statuses, numbers and times outside the
+// allowed range, see store.CleanRateLimit.
+func storeRateLimits(in []api.RateLimit) []store.RateLimit {
+	var out []store.RateLimit
+	for _, l := range in {
+		if len(out) == store.MaxRateLimitWindows {
+			break
+		}
+		out = append(out, store.RateLimit{Type: l.Type, Status: l.Status, Utilization: l.Utilization, ResetsAt: l.ResetsAt})
+	}
+	return out
 }
 
 // ownRun loads a running run of the device. It answers 404 or 409 and returns false otherwise.
@@ -467,6 +490,7 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, dev store.Device
 		s.fail(w, r, err)
 		return
 	}
+	s.recordRateLimits(ctx, dev.ID, req.RateLimits)
 	if e.Kind == scheduler.EventPlanned {
 		s.planEnded(ctx, run, e, *req.Result.Plan)
 	} else {

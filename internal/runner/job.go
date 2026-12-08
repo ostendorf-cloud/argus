@@ -95,8 +95,9 @@ type progress struct {
 	mu            sync.Mutex
 	start         time.Time
 	sessionID     string
-	usage         session.Usage
+	totals        session.Totals
 	contextTokens int64
+	limits        []session.RateLimit
 }
 
 func (p *progress) onEvent(ev session.Event) {
@@ -107,31 +108,62 @@ func (p *progress) onEvent(ev session.Event) {
 	}
 	switch ev.Kind {
 	case session.EventUsage:
-		// The stream has no running total. The usage of the last message is a lower bound
-		// until the result line arrives.
-		p.usage = ev.Usage
-		p.contextTokens = ev.Usage.ContextTokens()
+		// Run keeps the running total of the session, each message counted once.
+		p.totals = *ev.Totals
+		if !ev.Subagent {
+			p.contextTokens = ev.Usage.ContextTokens()
+		}
 	case session.EventResult:
-		p.usage = ev.Result.Usage
+		p.totals = *ev.Totals
+	case session.EventRateLimit:
+		p.limits = mergeLimits(p.limits, *ev.RateLimit)
 	}
+}
+
+// mergeLimits replaces the entry of the same window or appends a new one.
+func mergeLimits(list []session.RateLimit, l session.RateLimit) []session.RateLimit {
+	for i := range list {
+		if list[i].Type == l.Type {
+			list[i] = l
+			return list
+		}
+	}
+	return append(list, l)
 }
 
 func (p *progress) heartbeat() api.HeartbeatRequest {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	u := mapUsage(p.usage, 0)
+	u := mapUsage(p.totals)
 	u.WallSeconds = time.Since(p.start).Seconds()
-	return api.HeartbeatRequest{SessionID: p.sessionID, Usage: u, ContextTokens: p.contextTokens}
+	return api.HeartbeatRequest{SessionID: p.sessionID, Usage: u, ContextTokens: p.contextTokens,
+		RateLimits: mapLimits(p.limits)}
 }
 
-func mapUsage(u session.Usage, costUSD float64) api.Usage {
-	return api.Usage{
-		InputTokens:         u.InputTokens,
-		OutputTokens:        u.OutputTokens,
-		CacheReadTokens:     u.CacheReadTokens,
-		CacheCreationTokens: u.CacheCreationTokens,
-		EstimatedCostUSD:    costUSD,
+func mapUsage(t session.Totals) api.Usage {
+	kind := api.CostUnknown
+	switch t.CostKind {
+	case session.CostReported:
+		kind = api.CostReported
+	case session.CostEstimated:
+		kind = api.CostEstimated
 	}
+	return api.Usage{
+		InputTokens:         t.Usage.InputTokens,
+		OutputTokens:        t.Usage.OutputTokens,
+		CacheReadTokens:     t.Usage.CacheReadTokens,
+		CacheCreationTokens: t.Usage.CacheCreationTokens,
+		EstimatedCostUSD:    t.CostUSD,
+		CostKind:            kind,
+	}
+}
+
+func mapLimits(in []session.RateLimit) []api.RateLimit {
+	var out []api.RateLimit
+	for _, l := range in {
+		out = append(out, api.RateLimit{Type: l.Type, Status: l.Status, Utilization: l.Utilization, ResetsAt: l.ResetsAt})
+	}
+	return out
 }
 
 // runJob runs one job from the worktree to the finish request.
@@ -283,7 +315,8 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	}
 	fin.SessionID = res.SessionID
 	fin.ContextTokens = res.ContextTokens
-	fin.Usage = mapUsage(res.Usage, res.TotalCostUSD)
+	fin.Usage = mapUsage(session.Totals{Usage: res.Usage, CostUSD: res.CostUSD, CostKind: res.CostKind})
+	fin.RateLimits = mapLimits(res.RateLimits)
 	fin.Usage.WallSeconds = res.WallTime.Seconds()
 	log.Info("session ended", "stop", string(res.Stop), "session", res.SessionID, "context_tokens", res.ContextTokens)
 

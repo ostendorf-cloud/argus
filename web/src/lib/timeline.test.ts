@@ -21,6 +21,7 @@ function run(id: string, startedAt: string): Run {
       cache_creation_tokens: 0,
       estimated_cost_usd: 0,
       wall_seconds: 0,
+      cost_kind: 'unknown',
     },
     context_tokens: 0,
     result: {},
