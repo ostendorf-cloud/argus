@@ -47,7 +47,7 @@ type config struct {
 //	ARGUS_GITHUB_APP_ID                the id of the GitHub App
 //	ARGUS_GITHUB_APP_PRIVATE_KEY       its private key as PEM text, or
 //	ARGUS_GITHUB_APP_PRIVATE_KEY_FILE  the path of a file that holds it. Both set is an error.
-//	ARGUS_MODEL_IMPLEMENT, ARGUS_MODEL_REVIEW   default empty, the default of the CLI
+//	ARGUS_MODEL_IMPLEMENT, ARGUS_MODEL_REVIEW, ARGUS_MODEL_PLAN   default empty, the default of the CLI
 //	ARGUS_TICK 15s, ARGUS_LEASE 90s, ARGUS_MAX_WALL_TIME 45m, ARGUS_CI_GRACE 10m
 //	ARGUS_PUSH_SUBJECT                 VAPID contact, default the public URL
 //	ARGUS_DEFAULT_LOCALE               fallback locale of the web app, language and region, default "en-US"
@@ -94,6 +94,7 @@ func loadConfig(getenv func(string) string, readFile func(string) ([]byte, error
 			PublicURL:      publicURL,
 			ModelImplement: getenv("ARGUS_MODEL_IMPLEMENT"),
 			ModelReview:    getenv("ARGUS_MODEL_REVIEW"),
+			ModelPlan:      getenv("ARGUS_MODEL_PLAN"),
 			Tick:           duration("ARGUS_TICK", 15*time.Second),
 			Lease:          duration("ARGUS_LEASE", 90*time.Second),
 			MaxWallTime:    duration("ARGUS_MAX_WALL_TIME", 45*time.Minute),

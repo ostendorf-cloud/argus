@@ -1118,13 +1118,21 @@ func TestRepositoriesConceptAndValidation(t *testing.T) {
 	high := 2
 	var item api.WorkItem
 	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: repo.ID, Title: " Limits ", Priority: &high,
-		Body: "plan", PlannedPaths: []string{" a ", ""}, GeneratedPaths: []string{"gen"}, Limits: api.Limits{MaxReworkRounds: 2}}, &item)
+		Body: "plan", ReadySlice: true, PlannedPaths: []string{" a ", ""}, GeneratedPaths: []string{"gen"}, Limits: api.Limits{MaxReworkRounds: 2}}, &item)
 	d := e.detail(item.ID)
 	if d.Title != "Limits" || d.Priority != 2 || d.Body != "plan" || len(d.PlannedPaths) != 1 || d.PlannedPaths[0] != "a" ||
 		len(d.GeneratedPaths) != 1 || d.Limits.MaxReworkRounds != 2 || d.Limits.MaxChangedLines != 5000 ||
 		d.Limits.MaxContextTokens != 150000 || d.Limits.MaxAttempts != 3 || d.Limits.MaxCIReruns != 1 ||
-		d.Runs == nil || d.Cards == nil || d.Audit == nil {
+		d.Limits.MaxPlanRounds != 3 || d.NextStep != "implement" ||
+		d.Runs == nil || d.Cards == nil || d.Audit == nil || d.Children == nil || d.DependsOn == nil || d.Plan != nil {
 		t.Fatalf("detail = %+v", d)
+	}
+	// An idea starts with the plan step and takes no paths from the owner.
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: repo.ID, Title: "Idea",
+		PlannedPaths: []string{"ignored"}, Limits: api.Limits{MaxPlanRounds: 5}}, &item)
+	d = e.detail(item.ID)
+	if d.NextStep != "plan" || d.Body != "" || len(d.PlannedPaths) != 0 || d.Limits.MaxPlanRounds != 5 {
+		t.Fatalf("idea detail = %+v", d)
 	}
 	e.must(http.StatusNotFound, http.MethodGet, "/api/v1/work-items/missing", nil, nil)
 	e.must(http.StatusBadRequest, http.MethodGet, "/api/v1/work-items?state=closed", nil, nil)

@@ -357,7 +357,7 @@ func newEnv(t *testing.T) *env {
 	e := &env{t: t, store: st, pool: pool, gh: newFakeGitHub(), clock: &fakeClock{t: time.Now()},
 		push: &fakePush{sent: map[string][]api.PushMessage{}, gone: map[string]bool{}}}
 	e.srv = New(Config{
-		PublicURL: "https://argus.example/", ModelImplement: "model-implement", ModelReview: "model-review",
+		PublicURL: "https://argus.example/", ModelImplement: "model-implement", ModelReview: "model-review", ModelPlan: "model-plan",
 		Tick: time.Hour, Lease: 90 * time.Second, MaxWallTime: 45 * time.Minute, CIGrace: 10 * time.Minute,
 		PushPublicKey: "vapid-public", GitIdentity: testIdentity,
 	}, Deps{Store: st, GitHub: e.gh, Push: e.push, Auth: login, Now: e.clock.Now,
@@ -463,8 +463,8 @@ func (e *env) enrol(name string) device {
 	return device{id: resp.DeviceID, key: key}
 }
 
-// newItem creates the repository acme/app on first use and a work item planned on internal/foo.
-func (e *env) newItem(title string) api.WorkItem {
+// repo creates the repository acme/app on first use and returns it.
+func (e *env) repo() api.Repository {
 	e.t.Helper()
 	var repos []api.Repository
 	e.must(http.StatusOK, http.MethodGet, "/api/v1/repositories", nil, &repos)
@@ -472,9 +472,25 @@ func (e *env) newItem(title string) api.WorkItem {
 		repos = make([]api.Repository, 1)
 		e.must(http.StatusOK, http.MethodPost, "/api/v1/repositories", api.NewRepository{Name: "acme/app"}, &repos[0])
 	}
+	return repos[0]
+}
+
+// newItem creates the repository acme/app on first use and a ready slice planned on
+// internal/foo. It skips the plan step.
+func (e *env) newItem(title string) api.WorkItem {
+	e.t.Helper()
 	var item api.WorkItem
-	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: repos[0].ID, Title: title,
-		Body: "Make Add return a named sum.", PlannedPaths: []string{"internal/foo"}}, &item)
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: e.repo().ID, Title: title,
+		Body: "Make Add return a named sum.", ReadySlice: true, PlannedPaths: []string{"internal/foo"}}, &item)
+	return item
+}
+
+// newIdea creates a work item that starts with the plan step.
+func (e *env) newIdea(title, idea string) api.WorkItem {
+	e.t.Helper()
+	var item api.WorkItem
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: e.repo().ID, Title: title,
+		Body: idea}, &item)
 	return item
 }
 
