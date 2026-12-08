@@ -36,12 +36,22 @@ type ServiceSpec struct {
 	StateDir string
 	// Path is the PATH of the service. A service does not get the PATH of a login shell.
 	Path string
-	// SigningKeyFile is passed as ARGUS_SIGNING_KEY_FILE when the owner provides the signing
-	// key. Empty means the runner creates its own.
-	SigningKeyFile string
-	// AgentSocket is passed as SSH_AUTH_SOCK in agent mode, when SigningKeyFile holds a public
-	// key. The path must stay stable: the service keeps the value it was installed with.
-	AgentSocket string
+	// SigningKeyFile, AgentSocket and SigningKey are passed as ARGUS_SIGNING_KEY_FILE,
+	// ARGUS_SIGNING_AGENT_SOCKET and ARGUS_SIGNING_KEY when the owner sets them. All empty
+	// means the runner creates its own key. The paths must stay stable: the service keeps the
+	// values it was installed with.
+	SigningKeyFile, AgentSocket, SigningKey string
+}
+
+// signingVars lists the signing settings that are set, in a fixed order.
+func (s ServiceSpec) signingVars() [][2]string {
+	var vars [][2]string
+	for _, v := range [][2]string{{SigningKeyFileEnv, s.SigningKeyFile}, {AgentSocketEnv, s.AgentSocket}, {SigningKeyEnv, s.SigningKey}} {
+		if v[1] != "" {
+			vars = append(vars, v)
+		}
+	}
+	return vars
 }
 
 // ServicePath builds the PATH of the service. It holds the directory of the runner, the
@@ -83,11 +93,8 @@ func LaunchdPlist(s ServiceSpec) string {
 	}
 	log := esc(filepath.Join(s.StateDir, logFile))
 	signing := ""
-	if s.SigningKeyFile != "" {
-		signing = "\n\t\t<key>" + SigningKeyEnv + "</key>\n\t\t<string>" + esc(s.SigningKeyFile) + "</string>"
-	}
-	if s.AgentSocket != "" {
-		signing += "\n\t\t<key>" + AgentSocketEnv + "</key>\n\t\t<string>" + esc(s.AgentSocket) + "</string>"
+	for _, v := range s.signingVars() {
+		signing += "\n\t\t<key>" + v[0] + "</key>\n\t\t<string>" + esc(v[1]) + "</string>"
 	}
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -134,11 +141,8 @@ func LaunchdPlist(s ServiceSpec) string {
 // path nobody has.
 func SystemdUnit(s ServiceSpec) (string, error) {
 	checked := map[string]string{"the path of argus-runner": s.Binary, "ARGUS_HOME": s.StateDir, "PATH": s.Path}
-	if s.SigningKeyFile != "" {
-		checked[SigningKeyEnv] = s.SigningKeyFile
-	}
-	if s.AgentSocket != "" {
-		checked[AgentSocketEnv] = s.AgentSocket
+	for _, v := range s.signingVars() {
+		checked[v[0]] = v[1]
 	}
 	for name, value := range checked {
 		if i := strings.IndexFunc(value, func(r rune) bool { return unicode.IsControl(r) || r == '"' || r == '\\' }); i >= 0 {
@@ -147,11 +151,8 @@ func SystemdUnit(s ServiceSpec) (string, error) {
 	}
 	percent := func(v string) string { return strings.ReplaceAll(v, "%", "%%") }
 	signing := ""
-	if s.SigningKeyFile != "" {
-		signing = "Environment=\"" + SigningKeyEnv + "=" + percent(s.SigningKeyFile) + "\"\n"
-	}
-	if s.AgentSocket != "" {
-		signing += "Environment=\"" + AgentSocketEnv + "=" + percent(s.AgentSocket) + "\"\n"
+	for _, v := range s.signingVars() {
+		signing += "Environment=\"" + v[0] + "=" + percent(v[1]) + "\"\n"
 	}
 	return `[Unit]
 Description=Argus runner
@@ -203,10 +204,8 @@ func NewService(stateDir string, stdout io.Writer) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
-	spec := ServiceSpec{Binary: bin, StateDir: stateDir, Path: ServicePath(exec.LookPath, bin, home), SigningKeyFile: ProvidedSigningKeyFile()}
-	if agentModeFile(spec.SigningKeyFile) {
-		spec.AgentSocket = ProvidedAgentSocket()
-	}
+	spec := ServiceSpec{Binary: bin, StateDir: stateDir, Path: ServicePath(exec.LookPath, bin, home), SigningKeyFile: ProvidedSigningKeyFile(),
+		AgentSocket: ProvidedAgentSocket(), SigningKey: ProvidedAgentKey()}
 	return Service{
 		GOOS:   runtime.GOOS,
 		Home:   home,

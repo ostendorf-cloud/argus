@@ -96,7 +96,7 @@ func signingCheck(stateDir string) api.Check {
 	}
 	info, err := SigningKeyDetails(stateDir)
 	pub := info.Pub
-	if _, provided := signingKeyPath(stateDir); provided {
+	if signingProvided() {
 		if err != nil {
 			c.Detail = err.Error()
 			return c

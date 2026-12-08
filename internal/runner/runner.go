@@ -49,9 +49,14 @@ func (r *Runner) sessionSettings() string {
 	rule := func(path string) string { return "Read(/" + filepath.ToSlash(path) + ")" }
 	deny := []string{"Bash(git push *)", rule(repos + "/**"), rule(key), rule(config), rule(signing)}
 	denyRead := []string{repos, key, config, signing}
-	// A provided signing key lies anywhere. It is denied by its own path and by the target
+	// A provided signing key file lies anywhere. It is denied by its own path and by the target
 	// of a symlink, because a sandbox rule may match the resolved path.
-	if provided := ProvidedSigningKeyFile(); provided != "" {
+	// The socket of a signing agent is denied the same way. A read rule is no proof that the
+	// sandbox blocks connect() to a socket: the session also lacks the variable.
+	for _, provided := range []string{ProvidedSigningKeyFile(), ProvidedAgentSocket()} {
+		if provided == "" {
+			continue
+		}
 		paths := []string{provided}
 		if resolved, err := filepath.EvalSymlinks(provided); err == nil && resolved != provided {
 			paths = append(paths, resolved)
@@ -59,18 +64,6 @@ func (r *Runner) sessionSettings() string {
 		for _, p := range paths {
 			deny = append(deny, rule(p))
 			denyRead = append(denyRead, p)
-		}
-		// In agent mode the socket is denied the same way. A read rule is no proof that the
-		// sandbox blocks connect() to a socket: the session also lacks the variable.
-		if sock := ProvidedAgentSocket(); sock != "" && agentModeFile(provided) {
-			socks := []string{sock}
-			if resolved, err := filepath.EvalSymlinks(sock); err == nil && resolved != sock {
-				socks = append(socks, resolved)
-			}
-			for _, p := range socks {
-				deny = append(deny, rule(p))
-				denyRead = append(denyRead, p)
-			}
 		}
 	}
 	b, err := json.Marshal(struct {
