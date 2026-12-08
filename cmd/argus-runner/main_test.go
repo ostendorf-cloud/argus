@@ -8,8 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 )
@@ -24,11 +28,176 @@ func TestVersionAndUsage(t *testing.T) {
 	if code, stdout, _ := invoke("argus-runner", "version"); code != 0 || strings.TrimSpace(stdout) != version {
 		t.Fatalf("version: code %d, stdout %q", code, stdout)
 	}
-	if code, _, stderr := invoke("argus-runner"); code != 2 || !strings.Contains(stderr, "usage:") {
+	if code, stdout, _ := invoke("argus-runner", "--version"); code != 0 || strings.TrimSpace(stdout) != version {
+		t.Fatalf("--version: code %d, stdout %q", code, stdout)
+	}
+	if code, _, stderr := invoke("argus-runner"); code != 2 || !strings.Contains(stderr, "Usage:") {
 		t.Fatalf("no command: code %d, stderr %q", code, stderr)
 	}
-	if code, _, stderr := invoke("argus-runner", "dance"); code != 2 || !strings.Contains(stderr, "unknown command") {
-		t.Fatalf("unknown command: code %d, stderr %q", code, stderr)
+	code, stdout, stderr := invoke("argus-runner", "dance")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "unknown command") || !strings.Contains(stderr, "argus-runner --help") || strings.Contains(stderr, "Usage:") {
+		t.Fatalf("unknown command: code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if code, _, stderr := invoke("argus-runner", "run", "--bogus"); code != 2 || !strings.Contains(stderr, "unknown flag") || !strings.Contains(stderr, "argus-runner run --help") {
+		t.Fatalf("unknown flag: code %d, stderr %q", code, stderr)
+	}
+	if code, _, stderr := invoke("argus-runner", "run", "extra"); code != 2 || !strings.Contains(stderr, "unexpected argument") {
+		t.Fatalf("extra argument: code %d, stderr %q", code, stderr)
+	}
+}
+
+// allCommands lists the commands of a tree, without the help topics and the commands that
+// cobra adds.
+func allCommands(c *cobra.Command) []*cobra.Command {
+	var out []*cobra.Command
+	for _, sub := range c.Commands() {
+		if sub.Name() == "help" || sub.Name() == "completion" || sub.IsAdditionalHelpTopicCommand() {
+			continue
+		}
+		out = append(out, sub)
+		out = append(out, allCommands(sub)...)
+	}
+	return out
+}
+
+func TestEveryCommandIsDocumented(t *testing.T) {
+	for _, root := range []*cobra.Command{newRunnerRoot(), newAgentRoot()} {
+		cmds := append([]*cobra.Command{root}, allCommands(root)...)
+		for _, c := range cmds {
+			path := c.CommandPath()
+			if c.Short == "" || strings.Contains(c.Short, "\n") {
+				t.Errorf("%s: Short is %q, want one line", path, c.Short)
+			}
+			if len(strings.Fields(c.Long)) < 10 {
+				t.Errorf("%s: Long is %q", path, c.Long)
+			}
+			if c.Example == "" {
+				t.Errorf("%s: no Example", path)
+			}
+			c.Flags().VisitAll(func(f *pflag.Flag) {
+				if f.Usage == "" {
+					t.Errorf("%s: flag --%s has no description", path, f.Name)
+				}
+			})
+		}
+	}
+	// Every command of the runner sits in a group.
+	for _, c := range newRunnerRoot().Commands() {
+		if c.GroupID == "" && !c.IsAdditionalHelpTopicCommand() {
+			t.Errorf("%s: no group", c.Name())
+		}
+	}
+}
+
+func TestHelpExitsZero(t *testing.T) {
+	cases := [][]string{
+		{"argus-runner", "--help"},
+		{"argus-runner", "help"},
+		{"argus-runner", "help", "environment"},
+		{"argus-runner", "completion", "--help"},
+		{"argus", "--help"},
+		{"argus", "help", "report"},
+	}
+	for _, c := range append(cases, helpCalls("argus-runner", newRunnerRoot())...) {
+		code, stdout, stderr := invoke(c...)
+		if code != 0 || stdout == "" || stderr != "" {
+			t.Errorf("%v: code %d, stdout %q, stderr %q", c, code, stdout, stderr)
+		}
+	}
+	for _, c := range helpCalls("argus", newAgentRoot()) {
+		if code, stdout, _ := invoke(c...); code != 0 || !strings.Contains(stdout, "Usage:") {
+			t.Errorf("%v: code %d, stdout %q", c, code, stdout)
+		}
+	}
+	// The root help lists the groups.
+	_, stdout, _ := invoke("argus-runner", "--help")
+	for _, want := range []string{"Set up:", "Run:", "Other:", "enrol", "doctor", "completion", "help environment"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("root help lacks %q:\n%s", want, stdout)
+		}
+	}
+}
+
+// helpCalls returns `<name> <command> --help` for every command of a tree.
+func helpCalls(name string, root *cobra.Command) [][]string {
+	var calls [][]string
+	for _, c := range allCommands(root) {
+		path := strings.Fields(strings.TrimPrefix(c.CommandPath(), root.Name()+" "))
+		calls = append(calls, append(append([]string{name}, path...), "--help"))
+	}
+	return calls
+}
+
+func TestLoginHelpAndPassThrough(t *testing.T) {
+	code, stdout, _ := invoke("argus-runner", "login", "--help")
+	if code != 0 || !strings.Contains(stdout, "claude auth login") {
+		t.Fatalf("login --help: code %d, stdout %q", code, stdout)
+	}
+	// Flags that argus-runner does not know are not an error of the runner. Without a
+	// terminal the call stops at the terminal check.
+	t.Setenv("ARGUS_HOME", filepath.Join(t.TempDir(), "argus"))
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close(); _ = w.Close() }()
+	old := os.Stdin
+	os.Stdin = r
+	defer func() { os.Stdin = old }()
+	code, _, stderr := invoke("argus-runner", "login", "--console", "--email", "me@example.com")
+	if code != 1 || !strings.Contains(stderr, "needs a terminal") || strings.Contains(stderr, "unknown flag") {
+		t.Fatalf("login with claude flags: code %d, stderr %q", code, stderr)
+	}
+}
+
+func TestShellCompletion(t *testing.T) {
+	for _, shell := range []string{"bash", "zsh", "fish", "powershell"} {
+		if code, stdout, _ := invoke("argus-runner", "completion", shell); code != 0 || stdout == "" {
+			t.Errorf("completion %s: code %d", shell, code)
+		}
+	}
+	// Completion lists commands, also under the group of the root.
+	if code, stdout, _ := invoke("argus-runner", "__complete", ""); code != 0 || !strings.Contains(stdout, "enrol") || !strings.Contains(stdout, "signing-key") {
+		t.Errorf("__complete: code %d, stdout %q", code, stdout)
+	}
+}
+
+// Under the name argus there are two commands and no runner command.
+func TestAgentModeSurface(t *testing.T) {
+	root := newAgentRoot()
+	var names []string
+	for _, c := range root.Commands() {
+		names = append(names, c.Name())
+	}
+	if len(names) != 2 || !slices.Contains(names, "ask") || !slices.Contains(names, "report") {
+		t.Fatalf("commands = %v, want ask and report", names)
+	}
+	code, stdout, _ := invoke("argus", "--help")
+	for _, bad := range []string{"enrol", "login", "service", "doctor", "signing-key", "completion", "version", "agent"} {
+		if strings.Contains(stdout, bad) {
+			t.Errorf("argus --help shows %q:\n%s", bad, stdout)
+		}
+	}
+	if code != 0 || !strings.Contains(stdout, "ask") || !strings.Contains(stdout, "report") {
+		t.Fatalf("argus --help: code %d, stdout %q", code, stdout)
+	}
+	if code, _, stderr := invoke("argus", "completion"); code != 1 || !strings.Contains(stderr, "unknown command") {
+		t.Errorf("argus completion: code %d, stderr %q", code, stderr)
+	}
+	if code, _, stderr := invoke("argus", "report", "--bogus"); code != 1 || !strings.Contains(stderr, "unknown flag") {
+		t.Errorf("argus report --bogus: code %d, stderr %q", code, stderr)
+	}
+	if code, _, stderr := invoke("argus", "report"); code != 1 || !strings.Contains(stderr, "--summary is required") {
+		t.Errorf("argus report: code %d, stderr %q", code, stderr)
+	}
+	// A question may start with a dash.
+	t.Setenv("ARGUS_OUT", t.TempDir())
+	if code, _, stderr := invoke("argus", "ask", "-1", "or", "+1?"); code != 0 {
+		t.Errorf("argus ask -1: code %d, stderr %q", code, stderr)
+	}
+	// The runner lists the same two under agent.
+	if code, stdout, _ := invoke("argus-runner", "agent", "--help"); code != 0 || !strings.Contains(stdout, "ask") || !strings.Contains(stdout, "report") {
+		t.Errorf("agent --help: code %d, stdout %q", code, stdout)
 	}
 }
 
