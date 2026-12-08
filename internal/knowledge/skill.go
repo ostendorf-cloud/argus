@@ -98,10 +98,7 @@ func ParseSkill(dir string, files map[string][]byte, strict bool) (Skill, []Prob
 		return finish()
 	}
 	sk.Body = body
-	if line, msg := checkText(body); msg != "" {
-		if line > 0 {
-			line += bytes.Count(src[:len(src)-len(body)], []byte("\n"))
-		}
+	if line, msg := checkText(body, bytes.Count(src[:len(src)-len(body)], []byte("\n"))); msg != "" {
 		add(SkillFile, line, "%s", msg)
 	}
 	doc, err := frontmatter.Parse(head)
@@ -210,10 +207,10 @@ func checkSkillFiles(files map[string][]byte, add func(file string, line int, fo
 		if n := strings.Count(name, "/") + 1; n > MaxSkillDepth {
 			add(name, 0, "the file is nested deeper than %d levels", MaxSkillDepth)
 		}
-		// A binary file is stored under the size cap and never rendered. Every other file
-		// is text that a session may read.
-		if name != SkillFile && !isBinary(files[name]) {
-			if line, msg := checkText(files[name]); msg != "" {
+		// Every supporting file is text that a session may read. Binary files are not
+		// supported in this version.
+		if name != SkillFile {
+			if line, msg := checkTextFile(files[name]); msg != "" {
 				add(name, line, "%s", msg)
 			}
 		}

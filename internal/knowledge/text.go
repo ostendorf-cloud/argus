@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -14,29 +15,43 @@ import (
 // other than tab, line feed and carriage return, and without characters that hide or
 // reorder text: bidirectional controls and zero-width characters. line is the line of the
 // first violation, or 0 when the problem is the encoding as a whole.
-func checkText(b []byte) (line int, msg string) {
+//
+// base is the number of lines that come before b in the file, so the line in the message
+// is a line of the file.
+func checkText(b []byte, base int) (line int, msg string) {
 	if !utf8.Valid(b) {
 		return 0, "the file is not valid UTF-8"
 	}
-	line = 1
+	n := base + 1
 	for _, r := range string(b) {
 		switch {
 		case r == '\n':
-			line++
+			n++
 		case r == '\t' || r == '\r':
 		case unicode.IsControl(r):
-			return line, "the file holds a control character"
+			return n, fmt.Sprintf("control character U+%04X at line %d", r, n)
 		case frontmatter.HiddenRune(r):
-			return line, "the file holds a character that hides or reorders text"
+			return n, fmt.Sprintf("invisible or formatting character U+%04X at line %d", r, n)
 		}
 	}
 	return 0, ""
 }
 
-// isBinary reports whether a supporting file is treated as binary: it holds a NUL byte or
-// is not valid UTF-8. A binary file is only stored under its size cap and is never rendered.
+// isBinary reports whether a file holds a NUL byte or is not valid UTF-8. Binary files are
+// not supported in this version: every file of a skill, a hook directory or the records
+// must be text, so that a session never reads a file that no check has seen.
 func isBinary(b []byte) bool {
 	return bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b)
+}
+
+const binaryMessage = "binary files are not supported yet, the file must be UTF-8 text"
+
+// checkTextFile is the check of a file that must be text: not binary, then checkText.
+func checkTextFile(b []byte) (line int, msg string) {
+	if isBinary(b) {
+		return 0, binaryMessage
+	}
+	return checkText(b, 0)
 }
 
 // safePath reports whether every byte of a relative path is a letter, a digit, '.', '_',
@@ -57,9 +72,15 @@ func safePath(p string) bool {
 		}
 	}
 	for _, seg := range strings.Split(p, "/") {
-		if seg == "" || seg == "." || seg == ".." {
+		// A segment starts with a letter or a digit. So there is no dot file, no ".git"
+		// and no name that a command would read as an option, such as "-rf".
+		if seg == "" || !isAlnum(seg[0]) {
 			return false
 		}
 	}
 	return true
+}
+
+func isAlnum(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }

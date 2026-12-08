@@ -42,7 +42,7 @@ func Validate(tree Tree) (State, []Problem) {
 	}
 
 	if src, ok := tree.Files["AGENTS.md"]; ok {
-		switch line, msg := checkText(src); {
+		switch line, msg := checkText(src, 0); {
 		case msg != "":
 			ps = append(ps, Problem{Path: "AGENTS.md", Line: line, Message: msg})
 			st.Instructions = ""
@@ -62,7 +62,16 @@ func Validate(tree Tree) (State, []Problem) {
 				fail("", "a hook file name must start with a letter or digit and hold only letters, digits, . _ - and at most 64 characters")
 				continue
 			}
+			if line, msg := checkTextFile(b); msg != "" {
+				ps = append(ps, Problem{Path: p, Line: line, Message: msg})
+				continue
+			}
 			st.Hooks[name] = b
+		}
+		if strings.HasPrefix(p, GlobalRecordDir+"/") {
+			if line, msg := checkTextFile(b); msg != "" {
+				ps = append(ps, Problem{Path: p, Line: line, Message: msg})
+			}
 		}
 	}
 	if src, ok := tree.Files[SettingsFile]; ok {

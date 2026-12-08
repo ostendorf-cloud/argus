@@ -301,20 +301,20 @@ func (s *ToolSettings) normalise() error {
 		return err
 	}
 	n := &s.Sandbox.Network
-	if n.AllowedDomains, err = cleanList("sandbox.network.allowedDomains", n.AllowedDomains, strings.ToLower, checkDomain); err != nil {
+	if n.AllowedDomains, err = cleanList("sandbox.network.allowedDomains", n.AllowedDomains, normHost, checkAllowedDomain); err != nil {
 		return err
 	}
-	if n.DeniedDomains, err = cleanList("sandbox.network.deniedDomains", n.DeniedDomains, strings.ToLower, checkDomain); err != nil {
+	if n.DeniedDomains, err = cleanList("sandbox.network.deniedDomains", n.DeniedDomains, normHost, checkDeniedDomain); err != nil {
 		return err
 	}
 	f := &s.Sandbox.Filesystem
-	if f.AllowWrite, err = cleanList("sandbox.filesystem.allowWrite", f.AllowWrite, nil, checkFSPath); err != nil {
+	if f.AllowWrite, err = cleanList("sandbox.filesystem.allowWrite", f.AllowWrite, normFSPath, checkFSPath); err != nil {
 		return err
 	}
-	if f.DenyWrite, err = cleanList("sandbox.filesystem.denyWrite", f.DenyWrite, nil, checkFSPath); err != nil {
+	if f.DenyWrite, err = cleanList("sandbox.filesystem.denyWrite", f.DenyWrite, normFSPath, checkFSPath); err != nil {
 		return err
 	}
-	if f.DenyRead, err = cleanList("sandbox.filesystem.denyRead", f.DenyRead, nil, checkFSPath); err != nil {
+	if f.DenyRead, err = cleanList("sandbox.filesystem.denyRead", f.DenyRead, normFSPath, checkFSPath); err != nil {
 		return err
 	}
 	return s.normaliseHooks()
@@ -510,31 +510,48 @@ func checkAllowRule(e string) error {
 		return nil
 	case bashRulePattern.MatchString(e):
 		body := bashRulePattern.FindStringSubmatch(e)[1]
-		if strings.Trim(body, " :*") == "" {
+		if strings.Trim(body, " :*?[]") == "" {
 			return errors.New("a Bash rule must name a command, a rule of only wildcards is too broad")
 		}
 		return nil
 	}
 	if m := fetchRulePattern.FindStringSubmatch(e); m != nil {
-		return checkHost(m[1])
+		if strings.HasPrefix(m[1], "*") {
+			return errors.New("WebFetch takes a host name without wildcard")
+		}
+		return checkAllowedDomain(m[1])
 	}
 	return errors.New("an allow rule must be Bash(<command>), WebFetch(domain:<host>) or WebSearch")
 }
 
 // sharedSuffixes are well-known domains below which anybody can register a name. A
-// wildcard directly below one of them would name every tenant. The standard library has no
-// public suffix list, so this is a guard and not a complete list. Every added domain is
-// confirmed by the owner anyway.
-var sharedSuffixes = map[string]bool{
-	"github.io": true, "githubusercontent.com": true, "amazonaws.com": true, "cloudfront.net": true,
-	"azurewebsites.net": true, "web.app": true, "pages.dev": true, "vercel.app": true,
-	"netlify.app": true, "herokuapp.com": true,
+// wildcard whose base is one of them, or lies below one of them, would name every tenant
+// of a hosting service. The standard library has no public suffix list, so this is a guard
+// and not a complete list. Every added domain is confirmed by the owner anyway.
+var sharedSuffixes = []string{
+	"github.io", "githubusercontent.com", "amazonaws.com", "cloudfront.net",
+	"azurewebsites.net", "azurestaticapps.net", "web.app", "firebaseapp.com", "pages.dev",
+	"workers.dev", "r2.dev", "vercel.app", "netlify.app", "herokuapp.com", "blogspot.com",
+	"appspot.com", "fly.dev", "onrender.com", "repl.co", "glitch.me", "trycloudflare.com",
+	"ngrok.io", "ngrok-free.app", "nip.io", "sslip.io",
+}
+
+// embeddedAddressSuffixes name hosts that resolve to the address written in the name, so an
+// exact host below them is an IP address in disguise.
+var embeddedAddressSuffixes = []string{"nip.io", "sslip.io"}
+
+// localSuffixes are the last labels of names that are local or reserved.
+var localSuffixes = map[string]bool{
+	"localhost": true, "local": true, "internal": true, "lan": true, "test": true, "example": true,
+	"invalid": true, "localdomain": true, "corp": true, "intranet": true,
 }
 
 var (
-	countrySuffixPattern = regexp.MustCompile(`^(co|com|org|net|ac|gov)\.[a-z]{2}$`)
+	countrySuffixPattern = regexp.MustCompile(`^(co|com|org|net|ac|gov|edu|ne|or|go)\.[a-z]{2}$`)
 	numericLabelPattern  = regexp.MustCompile(`^(0x[0-9a-f]*|[0-9]+)$`)
 )
+
+func underSuffix(h, suffix string) bool { return h == suffix || strings.HasSuffix(h, "."+suffix) }
 
 // checkHost checks an exact host name. It must be lower case, have at least two labels, end
 // in a name with a letter, and be no IP address in any spelling (dotted decimal, octal,
@@ -543,6 +560,11 @@ var (
 func checkHost(h string) error {
 	if h == "" || len(h) > MaxHostLen {
 		return errors.New("the host name is empty or too long")
+	}
+	for i := 0; i < len(h); i++ {
+		if h[i] >= utf8.RuneSelf {
+			return errors.New("a host name must be ASCII, write an international name as an xn-- label")
+		}
 	}
 	labels := strings.Split(h, ".")
 	for _, label := range labels {
@@ -557,58 +579,131 @@ func checkHost(h string) error {
 	if numericLabelPattern.MatchString(last) || strings.Trim(last, "0123456789-") == "" {
 		return errors.New("an IP address is not allowed, name the host")
 	}
-	switch last {
-	case "localhost", "local", "internal":
-		return errors.New("local and internal host names are not allowed")
+	if localSuffixes[last] || underSuffix(h, "home.arpa") {
+		return errors.New("local, reserved and internal host names are not allowed")
 	}
 	return nil
 }
 
-// checkDomain checks an entry of the network lists, already lower case. A wildcard is
-// "*." plus a domain, needs at least three labels in total and must not sit directly
-// below a shared suffix.
-func checkDomain(e string) error {
+// normHost lower-cases an entry that is plain ASCII. A name with another character stays as
+// written, so the check refuses it instead of the folding changing it (U+212A KELVIN SIGN
+// would become "k").
+func normHost(e string) string {
+	for i := 0; i < len(e); i++ {
+		if e[i] >= utf8.RuneSelf {
+			return e
+		}
+	}
+	return strings.ToLower(e)
+}
+
+// checkDeniedDomain checks an entry of deniedDomains. It is a host or a wildcard with at
+// least three labels. A broad suffix may be denied, so the shared suffix guard does not apply.
+func checkDeniedDomain(e string) error {
+	_, err := checkDomain(e)
+	return err
+}
+
+// checkAllowedDomain checks an entry of allowedDomains or the host of WebFetch. On top of
+// checkDomain, a wildcard must not name every tenant of a shared suffix, an exact host must
+// not be a shared suffix itself, and no exact host may lie below nip.io or sslip.io, which
+// resolve to the address in the name.
+func checkAllowedDomain(e string) error {
+	base, err := checkDomain(e)
+	if err != nil {
+		return err
+	}
+	wildcard := strings.HasPrefix(e, "*.")
+	for _, s := range sharedSuffixes {
+		if wildcard && underSuffix(base, s) || !wildcard && base == s {
+			return errors.New("a domain that is, or sits below, a shared or public suffix names too many sites")
+		}
+	}
+	if countrySuffixPattern.MatchString(base) {
+		return errors.New("a domain that is a shared or public suffix names too many sites")
+	}
+	for _, s := range embeddedAddressSuffixes {
+		if strings.HasSuffix(base, "."+s) {
+			return errors.New("a host below nip.io or sslip.io is an IP address in disguise")
+		}
+	}
+	return nil
+}
+
+// checkDomain checks the shape of an entry, already lower case. A wildcard is "*." plus a
+// domain, needs at least three labels in total. It returns the host without the wildcard.
+func checkDomain(e string) (base string, err error) {
 	if e == "*" {
-		return errors.New("a bare * is not allowed")
+		return "", errors.New("a bare * is not allowed")
 	}
 	rest, ok := strings.CutPrefix(e, "*.")
 	if !ok {
-		return checkHost(e)
+		return e, checkHost(e)
 	}
 	if strings.Count(rest, ".") < 1 {
-		return errors.New("a wildcard needs a domain with at least two labels, for example *.example.com")
+		return "", errors.New("a wildcard needs a domain with at least two labels, for example *.example.com")
 	}
-	if err := checkHost(rest); err != nil {
-		return err
-	}
-	if sharedSuffixes[rest] || countrySuffixPattern.MatchString(rest) {
-		return errors.New("a wildcard below a shared or public suffix names too many sites")
-	}
-	return nil
+	return rest, checkHost(rest)
 }
 
 // checkFSPath checks a file system entry of the sandbox. It is a syntax check. The list of
 // protected paths, such as ~/.ssh or /etc, belongs to the runner floor (F4), which checks
 // every entry again on the device. Until then the loosening list is the guard.
 func checkFSPath(e string) error {
-	if len(e) > MaxPathLen || !plainText(e) {
-		return fmt.Errorf("a path must be at most %d characters without control characters", MaxPathLen)
+	_, err := cleanFSPath(e)
+	return err
+}
+
+// normFSPath returns the cleaned form of an entry, or the entry unchanged when it is
+// invalid, so that the check reports it.
+func normFSPath(e string) string {
+	if c, err := cleanFSPath(e); err == nil {
+		return c
 	}
-	if e == "/" || e == "~" || e == "~/" {
-		return errors.New("the whole file system or the whole home directory is not allowed")
+	return e
+}
+
+// cleanFSPath cleans an entry and checks the cleaned form: repeated slashes collapse, "."
+// segments and a trailing slash go, and a ".." segment is an error. The root and the home
+// directory are refused in every spelling ("/", "//", "/.", "~/", "~//", "~/./"). The
+// cleaned form is what the settings store and what the runner sees.
+func cleanFSPath(e string) (string, error) {
+	if len(e) > MaxPathLen || !plainText(e) {
+		return "", fmt.Errorf("a path must be at most %d characters without control characters", MaxPathLen)
 	}
 	if strings.ContainsAny(e, "$*?`\\") {
-		return errors.New("a path must not hold $, *, ?, a backtick or a backslash")
+		return "", errors.New("a path must not hold $, *, ?, a backtick or a backslash")
 	}
-	if !strings.HasPrefix(e, "./") && !strings.HasPrefix(e, "~/") && !strings.HasPrefix(e, "/") {
-		return errors.New("a path must start with ./, ~/ or /")
+	var prefix string
+	switch {
+	case e == "~":
+		return "", errors.New("the whole file system or the whole home directory is not allowed")
+	case strings.HasPrefix(e, "/"):
+		prefix = "/"
+	case strings.HasPrefix(e, "~/"):
+		prefix = "~/"
+	case strings.HasPrefix(e, "./"):
+		prefix = "./"
+	default:
+		return "", errors.New("a path must start with ./, ~/ or /")
 	}
-	for _, seg := range strings.Split(e, "/") {
-		if seg == ".." {
-			return errors.New("a path must not hold a parent directory segment")
+	var segs []string
+	for _, seg := range strings.Split(e[strings.IndexByte(prefix, '/'):], "/") {
+		switch seg {
+		case "", ".":
+		case "..":
+			return "", errors.New("a path must not hold a parent directory segment")
+		default:
+			segs = append(segs, seg)
 		}
 	}
-	return nil
+	if len(segs) == 0 {
+		if prefix == "./" {
+			return "./", nil
+		}
+		return "", errors.New("the whole file system or the whole home directory is not allowed")
+	}
+	return prefix + strings.Join(segs, "/"), nil
 }
 
 // LooseItem is one change that makes the sandbox or the permissions weaker.

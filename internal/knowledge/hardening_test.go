@@ -25,12 +25,12 @@ func TestAllowRulesAreNotFilteredByText(t *testing.T) {
 }
 
 func TestDomainsAccepted(t *testing.T) {
-	s := mustSettings(t, `{"sandbox": {"network": {"allowedDomains": ["Example.COM", "*.Example.com", "*.foo.github.io", "a.co.uk", "x.github.io", "*.sub.co.uk"], "deniedDomains": ["EVIL.example.com"]}}}`)
-	want := []string{"*.example.com", "*.foo.github.io", "*.sub.co.uk", "a.co.uk", "example.com", "x.github.io"}
+	s := mustSettings(t, `{"sandbox": {"network": {"allowedDomains": ["Example.COM", "*.Example.com", "a.co.uk", "x.github.io", "*.sub.co.uk", "xn--bcher-kva.de"], "deniedDomains": ["EVIL.example.com", "*.github.io", "*.co.uk", "*.s3.amazonaws.com"]}}}`)
+	want := []string{"*.example.com", "*.sub.co.uk", "a.co.uk", "example.com", "x.github.io", "xn--bcher-kva.de"}
 	if !reflect.DeepEqual(s.Sandbox.Network.AllowedDomains, want) {
 		t.Fatalf("got %q", s.Sandbox.Network.AllowedDomains)
 	}
-	if !reflect.DeepEqual(s.Sandbox.Network.DeniedDomains, []string{"evil.example.com"}) {
+	if !reflect.DeepEqual(s.Sandbox.Network.DeniedDomains, []string{"*.co.uk", "*.github.io", "*.s3.amazonaws.com", "evil.example.com"}) {
 		t.Fatalf("got %q", s.Sandbox.Network.DeniedDomains)
 	}
 }
@@ -246,15 +246,26 @@ func TestTextContent(t *testing.T) {
 			}
 			// A supporting text file.
 			_, ps = ParseSkill("x", skillFiles("---\nname: x\ndescription: d\n---\n", map[string]string{"notes.md": "ok\n" + text}), true)
-			if name == "nul" || name == "invalid utf8" {
-				// These make the file binary. A binary file is stored and never rendered.
-				if len(ps) != 0 {
-					t.Fatalf("a binary file must be accepted, got %v", ps)
-				}
-				return
-			}
 			if len(ps) == 0 {
 				t.Fatal("the supporting text file must be refused")
+			}
+			if name == "nul" || name == "invalid utf8" {
+				if !hasMessage(ps, "binary files are not supported") {
+					t.Fatalf("want the binary message, got %v", ps)
+				}
+			} else if !hasMessage(ps, "U+") {
+				t.Fatalf("want the rune in the message, got %v", ps)
+			}
+			// A hook file and a decision file go through the same check.
+			tree = sampleTree()
+			tree.Files["tools/claude/hooks/report.sh"] = []byte("#!/bin/sh\n" + text)
+			if _, vps := Validate(tree); !HasErrors(vps) {
+				t.Fatal("the hook file must be refused")
+			}
+			tree = sampleTree()
+			tree.Files["decisions/0002-x.md"] = []byte(text)
+			if _, vps := Validate(tree); !HasErrors(vps) {
+				t.Fatal("the decision file must be refused")
 			}
 		})
 	}

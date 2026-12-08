@@ -193,15 +193,34 @@ func badRune(r rune) bool {
 	return unicode.IsControl(r) || HiddenRune(r) || r == utf8.RuneError
 }
 
-// HiddenRune reports whether r can hide or reorder text: the Unicode line and paragraph
-// separators, the zero-width characters, the byte order mark, the word joiner and every
-// bidirectional control character.
+// HiddenRune reports whether r is invisible or only formats text, so that it can hide or
+// reorder what a reader sees. It is true for:
+//   - every character of the Unicode category Cf (zero-width, bidirectional controls,
+//     soft hyphen, invisible operators, the byte order mark, the tag characters and more);
+//   - private use characters (Co) and noncharacters;
+//   - the tag block U+E0000 to U+E007F and the variation selectors U+FE00 to U+FE0F and
+//     U+E0100 to U+E01EF;
+//   - the invisible fillers that are not Cf: U+034F, U+115F, U+1160, U+3164, U+FFA0, U+180E,
+//     U+2028, U+2029 and U+FFF9 to U+FFFC.
+//
+// Emoji with a variation selector or a joiner are refused with it. The files are plain
+// technical text.
 func HiddenRune(r rune) bool {
 	switch {
-	case r >= 0x200B && r <= 0x200F, r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069:
+	case unicode.Is(unicode.Cf, r), unicode.Is(unicode.Co, r):
+		return true
+	case r >= 0xE0000 && r <= 0xE007F, r >= 0xFE00 && r <= 0xFE0F, r >= 0xE0100 && r <= 0xE01EF:
+		return true
+	case r >= 0xFDD0 && r <= 0xFDEF, r&0xFFFE == 0xFFFE && r <= 0x10FFFF:
+		return true
+	case r >= 0xFFF9 && r <= 0xFFFC:
 		return true
 	}
-	return r == 0x2028 || r == 0x2029 || r == 0xFEFF || r == 0x2060 || r == 0x061C
+	switch r {
+	case 0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x180E, 0x2028, 0x2029:
+		return true
+	}
+	return false
 }
 
 // ValidKey reports whether s is a key that Parse accepts.
@@ -244,6 +263,8 @@ func Parse(head []byte) (Doc, error) {
 			switch {
 			case r == '\t':
 				return Doc{}, errAt(i+1, "tabs are not allowed, use spaces")
+			case HiddenRune(r):
+				return Doc{}, errAt(i+1, "invisible or formatting character U+%04X is not allowed", r)
 			case badRune(r):
 				return Doc{}, errAt(i+1, "control characters are not allowed")
 			}
