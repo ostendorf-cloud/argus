@@ -470,6 +470,7 @@ export default {
     'usage.overLine': 'über der Linie von {limit}',
     'usage.defaultModel': 'Standardmodell',
     'usage.unknownModel': 'unbekannt',
+    'usage.deletedItem': '{title} (gelöscht)',
     'usage.tokensCompact': '{tokens} Tokens',
     'usage.whereHeading': 'Wohin es geht',
     'usage.metricLabel': 'Maß für die Ranglisten',

@@ -466,6 +466,7 @@ export default {
   'usage.overLine': 'over the line of {limit}',
   'usage.defaultModel': 'default model',
   'usage.unknownModel': 'unknown',
+  'usage.deletedItem': '{title} (deleted)',
   'usage.tokensCompact': '{tokens} tokens',
   'usage.whereHeading': 'Where it goes',
   'usage.metricLabel': 'Measure for the rankings',

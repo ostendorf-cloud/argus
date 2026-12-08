@@ -411,6 +411,8 @@ type UsageBucket struct {
 	Label string `json:"label"`
 	Runs  int    `json:"runs"`
 	Usage Usage  `json:"usage"`
+	// Deleted is true in ByWorkItem for a work item the owner deleted. Its usage still counts.
+	Deleted bool `json:"deleted,omitempty"`
 }
 
 // PushKey is the VAPID public key, base64url without padding, as PushManager.subscribe takes it.

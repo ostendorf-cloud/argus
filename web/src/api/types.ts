@@ -381,6 +381,8 @@ export interface UsageBucket {
   label: string
   runs: number
   usage: Usage
+  /** Set in the work item list for an item the owner deleted. Its usage still counts. */
+  deleted?: boolean
 }
 
 export interface UsageReport {

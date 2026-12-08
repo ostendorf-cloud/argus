@@ -340,21 +340,23 @@ type UsageRow struct {
 	RepositoryName string
 	WorkItemID     string
 	WorkItemTitle  string
-	Step           string
-	Model          string
-	Usage          Usage
+	// WorkItemDeleted is true when the owner deleted the work item.
+	WorkItemDeleted bool
+	Step            string
+	Model           string
+	Usage           Usage
 }
 
 // UsageSince returns one row per run started at or after since, oldest first.
 func (s *Store) UsageSince(ctx context.Context, since time.Time) ([]UsageRow, error) {
-	rows, err := s.pool.Query(ctx, `SELECT r.started_at, p.name, w.id, w.title, r.step_type, r.model,
+	rows, err := s.pool.Query(ctx, `SELECT r.started_at, p.name, w.id, w.title, w.deleted_at IS NOT NULL, r.step_type, r.model,
 			r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_creation_tokens,
 			r.estimated_cost_usd::float8, r.wall_seconds, r.cost_kind
 		FROM run r JOIN work_item w ON w.id = r.work_item_id JOIN repository p ON p.id = w.repository_id
 		WHERE r.workspace_id = $1 AND r.started_at >= $2 ORDER BY r.started_at, r.id`, s.workspaceID, since)
 	out, err := collect(rows, err, func(row pgx.Row) (UsageRow, error) {
 		var u UsageRow
-		err := row.Scan(&u.StartedAt, &u.RepositoryName, &u.WorkItemID, &u.WorkItemTitle, &u.Step, &u.Model,
+		err := row.Scan(&u.StartedAt, &u.RepositoryName, &u.WorkItemID, &u.WorkItemTitle, &u.WorkItemDeleted, &u.Step, &u.Model,
 			&u.Usage.InputTokens, &u.Usage.OutputTokens, &u.Usage.CacheReadTokens, &u.Usage.CacheCreationTokens,
 			&u.Usage.EstimatedCostUSD, &u.Usage.WallSeconds, &u.Usage.CostKind)
 		u.StartedAt = u.StartedAt.UTC()

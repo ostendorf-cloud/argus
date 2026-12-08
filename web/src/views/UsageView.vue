@@ -160,7 +160,7 @@ const overLimit = computed(() => contextRuns.value.filter((run) => run.flagged).
 function ranking(
   buckets: UsageBucket[] | null | undefined,
   label: (bucket: UsageBucket) => string,
-  to?: (bucket: UsageBucket) => string,
+  to?: (bucket: UsageBucket) => string | undefined,
 ): HBarItem[] {
   const value = (bucket: UsageBucket): number =>
     metric.value === 'cost' ? bucket.usage.estimated_cost_usd : totalTokens(bucket.usage)
@@ -187,8 +187,9 @@ const byModel = computed(() =>
 const byWorkItem = computed(() =>
   ranking(
     report.value?.by_work_item,
-    (b) => b.label || b.key,
-    (b) => lp(`/work/${b.key}`),
+    (b) => (b.deleted ? t('usage.deletedItem', { title: b.label || b.key }) : b.label || b.key),
+    // A deleted work item has no page, so its row has no link.
+    (b) => (b.deleted ? undefined : lp(`/work/${b.key}`)),
   ),
 )
 </script>

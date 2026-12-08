@@ -926,6 +926,7 @@ func (b *buckets) byCost() []api.UsageBucket {
 func usageReport(rows []store.UsageRow, since time.Time, days int) api.UsageReport {
 	const day = "2006-01-02"
 	var perDay, perRepo, perStep, perModel, perItem buckets
+	deleted := map[string]bool{}
 	for i := range days {
 		perDay.add(since.AddDate(0, 0, i).Format(day), "", 0, store.Usage{})
 	}
@@ -935,8 +936,12 @@ func usageReport(rows []store.UsageRow, since time.Time, days int) api.UsageRepo
 		perStep.add(r.Step, r.Step, 1, r.Usage)
 		perModel.add(r.Model, r.Model, 1, r.Usage)
 		perItem.add(r.WorkItemID, r.WorkItemTitle, 1, r.Usage)
+		deleted[r.WorkItemID] = r.WorkItemDeleted
 	}
 	items := perItem.byCost()
+	for i := range items {
+		items[i].Deleted = deleted[items[i].Key]
+	}
 	if len(items) > 20 {
 		items = items[:20]
 	}

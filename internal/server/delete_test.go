@@ -203,6 +203,33 @@ func TestDeleteKeepsTheUsage(t *testing.T) {
 	if after := e.usageOfRepo(); after != before {
 		t.Fatalf("usage after the delete = %+v, before = %+v", after, before)
 	}
+	// The list of work items says the item is deleted, so the web app shows no link.
+	var report api.UsageReport
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/usage?days=7", nil, &report)
+	if len(report.ByWorkItem) != 1 || report.ByWorkItem[0].Key != item.ID || !report.ByWorkItem[0].Deleted {
+		t.Fatalf("usage by work item = %+v", report.ByWorkItem)
+	}
+}
+
+func TestDeleteWithCancelCascadesToAnOpenDependant(t *testing.T) {
+	e := newEnv(t)
+	first := e.newItem("First")
+	second := e.newItem("Second")
+	if _, err := e.pool.Exec(context.Background(), `INSERT INTO work_item_dependency (work_item_id, depends_on_id) VALUES ($1, $2)`,
+		second.ID, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The dependant is open, but the cancel of the first item takes it down, so it no longer blocks.
+	e.must(http.StatusAccepted, http.MethodDelete, "/api/v1/work-items/"+first.ID+"?cancel=1", nil, nil)
+	if d := e.detail(second.ID); d.Phase != "cancelled" {
+		t.Fatalf("dependant = %+v", d.WorkItem)
+	}
+	e.tick()
+	e.must(http.StatusNotFound, http.MethodGet, "/api/v1/work-items/"+first.ID, nil, nil)
+	// The dependant stays, cancelled and visible. It is not part of the delete.
+	if e.deletedAt(second.ID) {
+		t.Fatal("the dependant was deleted too")
+	}
 }
 
 func TestCancelAndDeleteWaitsForTheCleanup(t *testing.T) {
