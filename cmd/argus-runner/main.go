@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -26,89 +25,62 @@ var version = "dev"
 // tokenEnv carries the enrolment token when it should not show in the process list.
 const tokenEnv = "ARGUS_ENROL_TOKEN"
 
-const usage = `usage:
-  argus-runner enrol --server <url> [--token <token>] [--name <device name>] [--slots <n>] [--force]
-      Registers this device. Without --token the token is read from $ARGUS_ENROL_TOKEN.
-  argus-runner run [--skip-checks]
-      Polls the server and runs sessions. Refuses to start when a required check fails.
-  argus-runner login [--check | claude auth login flags]
-      Signs in to Claude Code for the sessions. They use a configuration directory of their
-      own, not ~/.claude, and it needs its own login. Needs a terminal. --check only
-      tests and fails when the login is missing.
-  argus-runner doctor
-      Checks what the device needs: git, claude and its login, the sandbox, mise, containers.
-  argus-runner service install|uninstall|status [--no-start]
-      Runs the runner at every login: a launchd agent on macOS, a systemd user unit on Linux.
-  argus-runner signing-key
-      Prints the public key the runner signs commits with, and creates the key when missing.
-      Register it at GitHub as a signing key. With $ARGUS_SIGNING_KEY_FILE (a private
-      key file) or $ARGUS_SIGNING_AGENT_SOCKET (an SSH agent, with $ARGUS_SIGNING_KEY to pick
-      its key) set, it prints that public key instead and creates nothing.
-  argus-runner version
-  argus-runner agent ask|report ...
-      The agent CLI of a session, also reachable as ` + "`argus`" + `.
-
-The state directory is $ARGUS_HOME, or "argus" in the configuration directory of the user.
-The sessions use "claude" in the state directory as their Claude Code configuration
-directory, or $ARGUS_CLAUDE_CONFIG_DIR (an absolute path) when set.`
-
 func main() {
 	os.Exit(run(os.Args, os.Stdout, os.Stderr))
 }
 
+// run executes one call of the binary and returns the exit code. The name the binary is
+// called by picks the command tree: `argus` is the agent CLI of a session, anything else
+// is the runner.
 func run(args []string, stdout, stderr io.Writer) int {
 	name := strings.TrimSuffix(filepath.Base(args[0]), ".exe")
-	args = args[1:]
-	if name == "argus" {
-		return runner.AgentCLI(args, stdout, stderr)
+	agent := name == "argus"
+	prefix, failCode := "argus-runner", 1
+	root := newRunnerRoot()
+	if agent {
+		prefix = "argus"
+		root = newAgentRoot()
 	}
-	if len(args) == 0 {
-		_, _ = fmt.Fprintln(stderr, usage)
-		return 2
-	}
+	root.SetArgs(args[1:])
+	root.SetOut(stdout)
+	root.SetErr(stderr)
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var err error
-	switch args[0] {
-	case "agent":
-		return runner.AgentCLI(args[1:], stdout, stderr)
-	case "enrol":
-		err = enrol(ctx, args[1:], stdout)
-	case "run":
-		err = serve(ctx, args[1:], stderr)
-	case "login":
-		err = login(ctx, args[1:], stdout, stderr)
-	case "doctor":
-		err = doctor(ctx, stdout)
-	case "service":
-		err = service(args[1:], stdout)
-	case "signing-key":
-		err = signingKey(ctx, stdout)
-	case "version":
-		_, _ = fmt.Fprintln(stdout, version)
-	default:
-		_, _ = fmt.Fprintf(stderr, "unknown command %q\n%s\n", args[0], usage)
-		return 2
+	cmd, err := root.ExecuteContextC(ctx)
+	if err == nil {
+		return 0
 	}
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "argus-runner:", err)
-		return 1
+	// The agent CLI prints its own errors and says the exit code it wants.
+	var code exitCode
+	if errors.As(err, &code) {
+		return int(code)
 	}
-	return 0
+	var ue usageError
+	wrong := errors.As(err, &ue) || strings.HasPrefix(err.Error(), "unknown command")
+	_, _ = fmt.Fprintln(stderr, prefix+":", err)
+	if wrong {
+		_, _ = fmt.Fprintf(stderr, "Run '%s --help' for usage.\n", cmd.CommandPath())
+		if !agent {
+			failCode = 2
+		}
+	}
+	return failCode
 }
 
-func enrol(ctx context.Context, args []string, stdout io.Writer) error {
-	var o runner.EnrolOptions
-	fs := flag.NewFlagSet("enrol", flag.ContinueOnError)
-	fs.StringVar(&o.Server, "server", "", "URL of the Argus server")
-	fs.StringVar(&o.Token, "token", "", "one time enrolment token, default is $"+tokenEnv)
-	fs.StringVar(&o.Name, "name", "", "device name, default is the hostname")
-	fs.IntVar(&o.Slots, "slots", 0, "parallel sessions, default is half the CPU cores")
-	fs.BoolVar(&o.Force, "force", false, "replace an existing enrolment")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
+// exitCode ends the call with a code and prints nothing more.
+type exitCode int
+
+func (e exitCode) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+
+// usageError is a wrong call: an unknown flag or an argument that does not belong.
+type usageError struct{ err error }
+
+func (e usageError) Error() string { return e.err.Error() }
+func (e usageError) Unwrap() error { return e.err }
+
+func enrol(ctx context.Context, o runner.EnrolOptions, stdout io.Writer) error {
 	// The environment keeps the token out of the process list.
 	if o.Token == "" {
 		o.Token = os.Getenv(tokenEnv)
@@ -151,7 +123,7 @@ func login(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		return nil
 	}
-	return runner.Login(ctx,runner.LoginOptions{Dir: dir, Args: args, Stdin: os.Stdin, Stdout: stdout, Stderr: stderr})
+	return runner.Login(ctx, runner.LoginOptions{Dir: dir, Args: args, Stdin: os.Stdin, Stdout: stdout, Stderr: stderr})
 }
 
 // signingKey creates the signing key of the device when it is missing and prints the
@@ -173,12 +145,7 @@ func printSigningKey(w io.Writer, pub string) {
 	_, _ = fmt.Fprintf(w, "\nThe runner signs its commits with this key:\n\n%s\n\n%s\n", pub, runner.SigningKeyHint)
 }
 
-func serve(ctx context.Context, args []string, stderr io.Writer) error {
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	skipChecks := fs.Bool("skip-checks", false, "start although a required check of `doctor` fails")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
+func serve(ctx context.Context, skipChecks bool, stderr io.Writer) error {
 	dir, err := runner.StateDir()
 	if err != nil {
 		return err
@@ -192,7 +159,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if _, err := runner.EnsureSigningKey(ctx, dir); err != nil {
 		_, _ = fmt.Fprintln(stderr, "argus-runner: no signing key:", err)
 	}
-	if !*skipChecks {
+	if !skipChecks {
 		checks := runner.Doctor(ctx, "", dir)
 		if failed := runner.RequiredFailures(checks); len(failed) > 0 {
 			printChecks(stderr, checks)
@@ -255,15 +222,7 @@ func printChecks(w io.Writer, checks []api.Check) {
 }
 
 // service installs, removes or shows the autostart service of the user.
-func service(args []string, stdout io.Writer) error {
-	fs := flag.NewFlagSet("service", flag.ContinueOnError)
-	noStart := fs.Bool("no-start", false, "write or remove the service file without telling the service manager")
-	if len(args) == 0 {
-		return errors.New("service needs install, uninstall or status")
-	}
-	if err := fs.Parse(args[1:]); err != nil {
-		return err
-	}
+func service(action string, noStart bool, stdout io.Writer) error {
 	dir, err := runner.StateDir()
 	if err != nil {
 		return err
@@ -272,8 +231,8 @@ func service(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	s.NoStart = *noStart
-	switch args[0] {
+	s.NoStart = noStart
+	switch action {
 	case "install":
 		return s.Install()
 	case "uninstall":
@@ -281,5 +240,5 @@ func service(args []string, stdout io.Writer) error {
 	case "status":
 		return s.Status()
 	}
-	return fmt.Errorf("unknown service command %q, want install, uninstall or status", args[0])
+	return fmt.Errorf("unknown service command %q, want install, uninstall or status", action)
 }
