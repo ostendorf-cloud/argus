@@ -1,0 +1,6 @@
+version: "2"
+
+# The default linters stay on. The formatter check makes an unformatted file fail the lint.
+formatters:
+  enable:
+    - gofmt

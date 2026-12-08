@@ -586,7 +586,7 @@ func TestImplementPushesBranch(t *testing.T) {
 	if fin.Result.Summary != "did it" || len(fin.Result.Findings) != 1 || fin.SessionID != "sess-1" {
 		t.Fatalf("result = %+v, session = %q", fin.Result, fin.SessionID)
 	}
-	want := api.Usage{InputTokens: 300, OutputTokens: 40, CacheReadTokens: 2000, CacheCreationTokens: 60, EstimatedCostUSD: 0.5}
+	want := api.Usage{InputTokens: 300, OutputTokens: 40, CacheReadTokens: 2000, CacheCreationTokens: 60, EstimatedCostUSD: 0.5, CostKind: api.CostReported}
 	got := fin.Usage
 	got.WallSeconds = 0
 	if got != want || fin.Usage.WallSeconds <= 0 || fin.ContextTokens != 1150 {

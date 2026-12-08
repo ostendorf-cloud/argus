@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -19,7 +20,7 @@ func TestParseLine(t *testing.T) {
 		{"plain text", "hello", false, Event{}},
 		{"truncated json", `{"type":"assistant"`, false, Event{}},
 		{"json array", `[1]`, false, Event{}},
-		{"unknown type", `{"type":"rate_limit_event","x":1}`, false, Event{}},
+		{"unknown type", `{"type":"tool_progress","x":1}`, false, Event{}},
 		{"other system subtype", `{"type":"system","subtype":"api_retry","session_id":"s"}`, false, Event{}},
 		{"init without session", `{"type":"system","subtype":"init"}`, false, Event{}},
 		{"init", `{"type":"system","subtype":"init","session_id":"s1"}`, true,
@@ -28,7 +29,12 @@ func TestParseLine(t *testing.T) {
 			Event{Kind: EventUsage, SessionID: "s1", Usage: Usage{1, 2, 3, 4}}},
 		{"assistant without parent field", `{"type":"assistant","message":{"usage":{"input_tokens":5}}}`, true,
 			Event{Kind: EventUsage, Usage: Usage{InputTokens: 5}}},
-		{"assistant of a subagent", `{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"usage":{"input_tokens":5}}}`, false, Event{}},
+		{"assistant of a subagent", `{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"id":"msg_s","model":"m","usage":{"input_tokens":5}}}`, true,
+			Event{Kind: EventUsage, Usage: Usage{InputTokens: 5}, MessageID: "msg_s", Model: "m", Subagent: true}},
+		{"assistant with id and model", `{"type":"assistant","message":{"id":"msg_1","model":"claude-sonnet-5-5","usage":{"output_tokens":2}}}`, true,
+			Event{Kind: EventUsage, Usage: Usage{OutputTokens: 2}, MessageID: "msg_1", Model: "claude-sonnet-5-5"}},
+		{"rate limit without info", `{"type":"rate_limit_event"}`, false, Event{}},
+		{"rate limit without type", `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}`, false, Event{}},
 		{"assistant without usage", `{"type":"assistant","message":{"content":[]}}`, false, Event{}},
 		{"assistant message is a string", `{"type":"assistant","message":"x"}`, false, Event{}},
 		{"assistant bad token type", `{"type":"assistant","message":{"usage":{"input_tokens":"x"}}}`, false, Event{}},
@@ -36,7 +42,9 @@ func TestParseLine(t *testing.T) {
 		{"assistant null usage", `{"type":"assistant","message":{"usage":null}}`, false, Event{}},
 		{"result success", `{"type":"result","subtype":"success","session_id":"s1","is_error":false,"result":"ok","stop_reason":"end_turn","total_cost_usd":1.5,"num_turns":3,"usage":{"input_tokens":1,"output_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":4}}`, true,
 			Event{Kind: EventResult, SessionID: "s1", Result: &ResultMessage{
-				Subtype: "success", Text: "ok", StopReason: "end_turn", TotalCostUSD: 1.5, NumTurns: 3, Usage: Usage{1, 2, 3, 4}}}},
+				Subtype: "success", Text: "ok", StopReason: "end_turn", TotalCostUSD: 1.5, HasCost: true, NumTurns: 3, Usage: Usage{1, 2, 3, 4}}}},
+		{"result with zero cost", `{"type":"result","subtype":"success","total_cost_usd":0}`, true,
+			Event{Kind: EventResult, Result: &ResultMessage{Subtype: "success", HasCost: true}}},
 		{"result error subtype implies error", `{"type":"result","subtype":"error_max_turns","session_id":"s1","stop_reason":null,"errors":["e"]}`, true,
 			Event{Kind: EventResult, SessionID: "s1", Result: &ResultMessage{
 				Subtype: "error_max_turns", IsError: true, Errors: []string{"e"}}}},
@@ -59,15 +67,64 @@ func TestParseLine(t *testing.T) {
 	}
 }
 
+func TestParseRealRateLimit(t *testing.T) {
+	line := `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1797249600,"rateLimitType":"seven_day","overageStatus":"rejected","isUsingOverage":false,"unifiedWindows":{"seven_day":{"utilization":0.24,"resetsAt":1797249600,"status":"allowed"}}},"session_id":"s"}`
+	ev, ok := ParseLine([]byte(line))
+	if !ok || ev.Kind != EventRateLimit || ev.SessionID != "s" {
+		t.Fatalf("event = %+v, ok = %v", ev, ok)
+	}
+	rl := ev.RateLimit
+	if rl.Type != "seven_day" || rl.Status != "allowed" || rl.Utilization == nil || *rl.Utilization != 0.24 {
+		t.Fatalf("rate limit = %+v", rl)
+	}
+	if rl.ResetsAt == nil || rl.ResetsAt.Unix() != 1797249600 {
+		t.Fatalf("resets at = %v", rl.ResetsAt)
+	}
+}
+
+func TestParseRateLimitBoundsUntrustedValues(t *testing.T) {
+	parse := func(info string) (*RateLimit, bool) {
+		ev, ok := ParseLine([]byte(`{"type":"rate_limit_event","rate_limit_info":` + info + `}`))
+		return ev.RateLimit, ok
+	}
+	for _, name := range []string{`""`, `"Seven Day"`, `"a-b"`, `"<script>"`, `"` + strings.Repeat("a", 33) + `"`} {
+		if _, ok := parse(`{"status":"allowed","rateLimitType":` + name + `}`); ok {
+			t.Errorf("window %s passed", name)
+		}
+	}
+	if rl, ok := parse(`{"status":"Allowed!","rateLimitType":"seven_day"}`); !ok || rl.Status != "" {
+		t.Errorf("odd status = %+v, %v", rl, ok)
+	}
+	if rl, _ := parse(`{"status":"allowed","rateLimitType":"seven_day","utilization":5}`); *rl.Utilization != 1 {
+		t.Errorf("utilisation not clamped: %v", *rl.Utilization)
+	}
+	if rl, _ := parse(`{"status":"allowed","rateLimitType":"seven_day","utilization":-2}`); *rl.Utilization != 0 {
+		t.Errorf("utilisation not clamped: %v", *rl.Utilization)
+	}
+	if rl, _ := parse(`{"status":"allowed","rateLimitType":"seven_day","resetsAt":1e300}`); rl.ResetsAt != nil {
+		t.Errorf("absurd reset kept: %v", rl.ResetsAt)
+	}
+}
+
+func TestParseRateLimitTopLevelUtilization(t *testing.T) {
+	line := `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","utilization":1}}`
+	ev, ok := ParseLine([]byte(line))
+	if !ok || ev.RateLimit.Utilization == nil || *ev.RateLimit.Utilization != 1 || ev.RateLimit.ResetsAt != nil {
+		t.Fatalf("event = %+v, ok = %v", ev.RateLimit, ok)
+	}
+}
+
 func TestParseFixtures(t *testing.T) {
 	tests := []struct {
 		file  string
 		kinds []EventKind
 	}{
 		{"normal.jsonl", []EventKind{EventStarted, EventUsage, EventUsage, EventResult}},
-		{"garbage.jsonl", []EventKind{EventStarted, EventResult}},
+		{"garbage.jsonl", []EventKind{EventStarted, EventUsage, EventResult}},
 		{"over_budget.jsonl", []EventKind{EventStarted, EventUsage}},
 		{"error_result.jsonl", []EventKind{EventStarted, EventResult}},
+		{"real_ok.jsonl", []EventKind{EventStarted, EventUsage, EventRateLimit, EventResult}},
+		{"killed_repeated_ids.jsonl", []EventKind{EventStarted, EventUsage, EventUsage, EventUsage, EventUsage, EventUsage, EventRateLimit}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {

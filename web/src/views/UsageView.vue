@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { api } from '../api/client'
-import type { Usage, UsageBucket, UsageReport } from '../api/types'
+import type { CostKind, Device, Usage, UsageBucket, UsageReport } from '../api/types'
 import BarChart, { type BarItem, type BarSeries } from '../components/charts/BarChart.vue'
 import HBarList, { type HBarItem } from '../components/charts/HBarList.vue'
 import EmptyState from '../components/EmptyState.vue'
 import PageHeader from '../components/PageHeader.vue'
+import RateLimitList from '../components/RateLimitList.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import { lp, t, tn } from '../i18n'
 import {
+  combineCostKinds,
   formatCost,
   formatDateTime,
   formatDay,
@@ -29,17 +31,24 @@ const ranges = [7, 14, 30, 90]
 const days = ref(14)
 const metric = ref<'cost' | 'tokens'>('cost')
 const report = ref<UsageReport | null>(null)
+const devices = ref<Device[]>([])
 
 async function load(): Promise<void> {
   const wanted = days.value
   try {
-    const result = await api.usage(wanted)
+    const [result, list] = await Promise.all([api.usage(wanted), api.devices()])
     if (wanted !== days.value) return
     report.value = result
+    devices.value = list
   } catch (cause) {
     reportError(cause)
   }
 }
+
+// The limits of the subscription, per device that saw one. A revoked device is out.
+const limitDevices = computed(() =>
+  devices.value.filter((device) => !device.revoked && device.rate_limits.length > 0),
+)
 
 usePolling(load)
 watch(days, () => void load())
@@ -68,9 +77,13 @@ const totals = computed(() => {
     cache_creation_tokens: 0,
     estimated_cost_usd: 0,
     wall_seconds: 0,
+    cost_kind: 'reported',
   }
+  let kind: CostKind | null = null
   let runs = 0
   for (const bucket of dayBuckets.value) {
+    // A day without runs is an exact zero and says nothing about the kind.
+    if (bucket.runs > 0) kind = combineCostKinds(kind, bucket.usage.cost_kind)
     sum.input_tokens += bucket.usage.input_tokens
     sum.output_tokens += bucket.usage.output_tokens
     sum.cache_read_tokens += bucket.usage.cache_read_tokens
@@ -79,6 +92,7 @@ const totals = computed(() => {
     sum.wall_seconds += bucket.usage.wall_seconds
     runs += bucket.runs
   }
+  sum.cost_kind = kind ?? 'reported'
   return { usage: sum, runs }
 })
 
@@ -86,7 +100,7 @@ const tiles = computed(() => {
   const { usage, runs } = totals.value
   const tokens = (value: number) => ({ text: formatTokens(value), title: tn('count.tokens', value) })
   return [
-    { name: t('work.colCost'), text: formatCost(usage.estimated_cost_usd), title: t('usage.costNote') },
+    { name: t('work.colCost'), text: formatCost(usage), title: t('usage.costNote') },
     { name: t('usage.allTokens'), ...tokens(totalTokens(usage)) },
     { name: t('usage.input'), ...tokens(usage.input_tokens) },
     { name: t('usage.output'), ...tokens(usage.output_tokens) },
@@ -113,9 +127,17 @@ const costDays = computed<BarItem[]>(() =>
     label: formatDayLabel(bucket.key),
     title: formatDay(bucket.key),
     values: [bucket.usage.estimated_cost_usd],
-    note: tn('count.runs', bucket.runs),
+    note: [tn('count.runs', bucket.runs), costNote(bucket)].filter((part) => part !== '').join(', '),
   })),
 )
+
+/** A day with an estimated or unknown cost says so next to its bar. */
+function costNote(bucket: UsageBucket): string {
+  if (bucket.runs === 0) return ''
+  if (bucket.usage.cost_kind === 'estimated') return t('cost.noteEstimated')
+  if (bucket.usage.cost_kind === 'unknown') return t('cost.noteUnknown')
+  return ''
+}
 
 const contextRuns = computed<BarItem[]>(() =>
   [...(report.value?.recent_runs ?? [])].reverse().map((run) => ({
@@ -150,7 +172,7 @@ function ranking(
       value: value(bucket),
       text:
         metric.value === 'cost'
-          ? formatCost(value(bucket))
+          ? formatCost(bucket.usage)
           : t('usage.tokensCompact', { tokens: formatTokens(value(bucket)) }),
       detail: tn('count.runs', bucket.runs),
       to: to?.(bucket),
@@ -190,6 +212,18 @@ const byWorkItem = computed(() =>
   </PageHeader>
 
   <div class="page wide usage">
+    <section v-if="report !== null" class="card stack limits" aria-labelledby="limits-heading" data-test="limits">
+      <h2 id="limits-heading">{{ t('limit.heading') }}</h2>
+      <p v-if="limitDevices.length === 0" class="muted small" data-test="limits-none">{{ t('limit.none') }}</p>
+      <template v-else>
+        <div v-for="device in limitDevices" :key="device.id" class="stack" :data-device="device.id">
+          <h3>{{ device.name }}</h3>
+          <RateLimitList :limits="device.rate_limits" />
+        </div>
+        <p class="muted small">{{ t('limit.note') }}</p>
+      </template>
+    </section>
+
     <SkeletonList v-if="report === null" :rows="4" tall :label="t('usage.loading')" />
 
     <EmptyState
@@ -248,7 +282,7 @@ const byWorkItem = computed(() =>
                     <td>{{ formatInt(bucket.usage.output_tokens) }}</td>
                     <td>{{ formatInt(bucket.usage.cache_read_tokens) }}</td>
                     <td>{{ formatInt(bucket.usage.cache_creation_tokens) }}</td>
-                    <td>{{ formatCost(bucket.usage.estimated_cost_usd) }}</td>
+                    <td>{{ bucket.runs === 0 ? formatUSD(0) : formatCost(bucket.usage) }}</td>
                   </tr>
                 </tbody>
               </table>
@@ -261,7 +295,7 @@ const byWorkItem = computed(() =>
           <BarChart
             :series="costSeries"
             :items="costDays"
-            :format-value="formatCost"
+            :format-value="formatUSD"
             :format-tick="formatUSD"
             :height="190"
             :description="t('usage.costChart')"

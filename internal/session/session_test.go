@@ -5,8 +5,10 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
@@ -103,7 +105,7 @@ func TestRunNormal(t *testing.T) {
 	if res.Stop != StopCompleted || res.IsError {
 		t.Fatalf("stop = %s, is_error = %v", res.Stop, res.IsError)
 	}
-	if res.SessionID != "sess-123" || res.Text != "all done" || res.TotalCostUSD != 0.0123 {
+	if res.SessionID != "sess-123" || res.Text != "all done" || res.CostUSD != 0.0123 || res.CostKind != CostReported {
 		t.Fatalf("result = %+v", res)
 	}
 	if want := (Usage{30, 12, 2200, 200}); res.Usage != want {
@@ -325,8 +327,9 @@ func TestRunGarbageLines(t *testing.T) {
 	if res.Stop != StopCompleted || res.Text != "fine" || res.SessionID != "sess-9" {
 		t.Fatalf("result = %+v", res)
 	}
-	if len(evs) != 2 {
-		t.Fatalf("events = %+v", evs)
+	// started, the subagent usage line and the result. The subagent has no main context.
+	if len(evs) != 3 || !evs[1].Subagent || res.ContextTokens != 0 {
+		t.Fatalf("events = %+v, context = %d", evs, res.ContextTokens)
 	}
 }
 
@@ -342,6 +345,64 @@ func TestRunErrorResult(t *testing.T) {
 	s := fakeClaude(t, "testdata/error_result.jsonl", "")
 	res, _ := run(t, context.Background(), s)
 	if res.Stop != StopFailed || !res.IsError || res.Subtype != "error_during_execution" {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestRunWithoutResultCountsEachMessageOnce(t *testing.T) {
+	s := fakeClaude(t, "testdata/killed_repeated_ids.jsonl", "")
+	// The subagent message has a context of 50003. Only the main thread counts.
+	s.MaxContextTokens = 12000
+	res, evs := run(t, context.Background(), s)
+	if res.Stop != StopFailed {
+		t.Fatalf("stop = %s", res.Stop)
+	}
+	// msg_A (latest line), msg_S1 of the subagent and msg_B (latest line), each once.
+	if want := (Usage{7, 600, 71000, 1500}); res.Usage != want {
+		t.Fatalf("usage = %+v, want %+v", res.Usage, want)
+	}
+	if res.ContextTokens != 11502 {
+		t.Fatalf("context = %d, want the latest main thread message, 11502", res.ContextTokens)
+	}
+	if res.CostKind != CostEstimated || math.Abs(res.CostUSD-0.019114) > 1e-9 {
+		t.Fatalf("cost = %v %v", res.CostKind, res.CostUSD)
+	}
+	if len(res.RateLimits) != 1 || res.RateLimits[0].Type != "seven_day" || res.RateLimits[0].Status != "allowed_warning" {
+		t.Fatalf("rate limits = %+v", res.RateLimits)
+	}
+	// The running total after the first line of msg_A is partial, the second line replaces it.
+	var outputs []int64
+	for _, e := range evs {
+		if e.Kind == EventUsage {
+			outputs = append(outputs, e.Totals.Usage.OutputTokens)
+		}
+	}
+	if want := []int64{8, 300, 400, 405, 600}; !reflect.DeepEqual(outputs, want) {
+		t.Fatalf("running output tokens = %v, want %v", outputs, want)
+	}
+}
+
+func TestRunResultIsAuthoritative(t *testing.T) {
+	s := fakeClaude(t, "testdata/real_ok.jsonl", "")
+	res, _ := run(t, context.Background(), s)
+	if res.Stop != StopCompleted || res.CostKind != CostReported || res.CostUSD != 0.0418797 {
+		t.Fatalf("result = %+v", res)
+	}
+	if want := (Usage{2, 4, 11837, 10163}); res.Usage != want {
+		t.Fatalf("usage = %+v", res.Usage)
+	}
+	if len(res.RateLimits) != 1 || res.RateLimits[0].Utilization == nil || *res.RateLimits[0].Utilization != 0.24 {
+		t.Fatalf("rate limits = %+v", res.RateLimits)
+	}
+}
+
+func TestRunUnknownModelHasUnknownCost(t *testing.T) {
+	s := fakeClaude(t, writeFixture(t,
+		`{"type":"system","subtype":"init","session_id":"s"}`,
+		`{"type":"assistant","session_id":"s","message":{"id":"m1","model":"claude-future-9","usage":{"input_tokens":10,"output_tokens":5}}}`,
+	), "")
+	res, _ := run(t, context.Background(), s)
+	if res.CostKind != CostUnknown || res.CostUSD != 0 || res.Usage.OutputTokens != 5 {
 		t.Fatalf("result = %+v", res)
 	}
 }

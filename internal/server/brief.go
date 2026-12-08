@@ -202,7 +202,7 @@ func buildPlanBrief(in briefInput) string {
 	if concept != "" && !cut {
 		rules += "\n" + strings.TrimSpace(`
 - Propose a change of the concept document only when the idea adds something the concept does not cover or contradicts it.
-  Add to the plan JSON the key ` + "`concept_change`" + ` with ` + "`reason`" + ` (why, at most 2,000 characters) and ` + "`text`" + `
+  Add to the plan JSON the key `+"`concept_change`"+` with `+"`reason`"+` (why, at most 2,000 characters) and `+"`text`"+`
   (the full new concept document). Keep everything else of the document unchanged.
 - Never edit a file to change the concept. The owner decides on the proposal.`)
 	} else if cut {

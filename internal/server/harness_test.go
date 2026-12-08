@@ -532,7 +532,7 @@ func (e *env) implemented(d device, j api.Job, sha string) {
 	e.t.Helper()
 	e.gh.pushed(j.Branch, sha)
 	e.finish(d, j, api.FinishRequest{Outcome: api.OutcomeSucceeded, HeadSHA: sha, SessionID: "sess-" + sha,
-		Usage:         api.Usage{InputTokens: 100, OutputTokens: 50, EstimatedCostUSD: 0.5, WallSeconds: 60},
+		Usage:         api.Usage{InputTokens: 100, OutputTokens: 50, EstimatedCostUSD: 0.5, WallSeconds: 60, CostKind: api.CostReported},
 		ContextTokens: 40000, Result: api.RunResult{Summary: "done"}})
 }
 

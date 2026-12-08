@@ -45,7 +45,7 @@ type WorkItemInfo struct {
 const workItemInfoSelect = `SELECT ` + workItemColumns + `,
 		body, generated_paths, branch, pr_number, feedback, review_notes, ci_wait_since,
 		rn.repository_name, u.in_tokens, u.out_tokens, u.read_tokens, u.creation_tokens, u.cost, u.wall,
-		ch.children_total, ch.children_done
+		u.cost_kind, ch.children_total, ch.children_done
 	FROM work_item
 	JOIN LATERAL (SELECT count(*)::int AS children_total,
 			(count(*) FILTER (WHERE c.phase = 'done'))::int AS children_done
@@ -57,7 +57,11 @@ const workItemInfoSelect = `SELECT ` + workItemColumns + `,
 			COALESCE(sum(x.cache_read_tokens), 0)::bigint AS read_tokens,
 			COALESCE(sum(x.cache_creation_tokens), 0)::bigint AS creation_tokens,
 			COALESCE(sum(x.estimated_cost_usd), 0)::float8 AS cost,
-			COALESCE(sum(x.wall_seconds), 0)::float8 AS wall
+			COALESCE(sum(x.wall_seconds), 0)::float8 AS wall,
+			CASE WHEN count(*) = 0 THEN 'reported'
+				WHEN count(*) FILTER (WHERE x.cost_kind <> 'unknown') = 0 THEN 'unknown'
+				WHEN count(*) FILTER (WHERE x.cost_kind <> 'reported') = 0 THEN 'reported'
+				ELSE 'estimated' END AS cost_kind
 		FROM run x WHERE x.work_item_id = work_item.id) u ON true`
 
 func scanWorkItemInfo(row pgx.Row) (WorkItemInfo, error) {
@@ -66,7 +70,7 @@ func scanWorkItemInfo(row pgx.Row) (WorkItemInfo, error) {
 	err := row.Scan(append(x.dest(),
 		&i.Body, &i.GeneratedPaths, &i.Branch, &i.PRNumber, &i.Feedback, &i.ReviewNotes, &i.CIWaitSince,
 		&i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
-		&i.Usage.CacheCreationTokens, &i.Usage.EstimatedCostUSD, &i.Usage.WallSeconds,
+		&i.Usage.CacheCreationTokens, &i.Usage.EstimatedCostUSD, &i.Usage.WallSeconds, &i.Usage.CostKind,
 		&i.ChildrenTotal, &i.ChildrenDone)...)
 	i.WorkItem = x.item()
 	i.CIWaitSince = utcPtr(i.CIWaitSince)
@@ -249,10 +253,11 @@ func (s *Store) SetRunModel(ctx context.Context, runID, model string) error {
 // asked to stop it. A run that is not running gets ErrNotRunning.
 func (s *Store) RecordProgress(ctx context.Context, runID string, u Usage, contextTokens int64) (cancel bool, err error) {
 	err = s.pool.QueryRow(ctx, `UPDATE run SET input_tokens = $3, output_tokens = $4, cache_read_tokens = $5,
-			cache_creation_tokens = $6, estimated_cost_usd = $7::float8, wall_seconds = $8, context_tokens = $9
+			cache_creation_tokens = $6, estimated_cost_usd = $7::float8, wall_seconds = $8, context_tokens = $9,
+			cost_kind = $10
 		WHERE id = $1 AND workspace_id = $2 AND status = 'running' RETURNING cancel_requested`,
 		runID, s.workspaceID, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheCreationTokens,
-		u.EstimatedCostUSD, u.WallSeconds, contextTokens).Scan(&cancel)
+		u.EstimatedCostUSD, u.WallSeconds, contextTokens, NormalCostKind(u.CostKind)).Scan(&cancel)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, fmt.Errorf("record progress of %s: %w", runID, ErrNotRunning)
 	}
@@ -286,11 +291,11 @@ func (s *Store) FinishRunWith(ctx context.Context, runID string, status RunStatu
 			input_tokens = $4, output_tokens = $5, cache_read_tokens = $6, cache_creation_tokens = $7,
 			estimated_cost_usd = $8::float8, wall_seconds = $9,
 			session_id = CASE WHEN $10 = '' THEN session_id ELSE $10 END,
-			context_tokens = $11, result = $12::jsonb, error = $13
+			context_tokens = $11, result = $12::jsonb, error = $13, cost_kind = $14
 		WHERE id = $1 AND workspace_id = $2 AND status = 'running'`,
 		runID, s.workspaceID, string(status),
 		u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheCreationTokens, u.EstimatedCostUSD, u.WallSeconds,
-		o.SessionID, o.ContextTokens, result, o.Error)
+		o.SessionID, o.ContextTokens, result, o.Error, NormalCostKind(u.CostKind))
 	if err != nil {
 		return fmt.Errorf("finish run %s: %w", runID, err)
 	}
@@ -340,14 +345,14 @@ type UsageRow struct {
 func (s *Store) UsageSince(ctx context.Context, since time.Time) ([]UsageRow, error) {
 	rows, err := s.pool.Query(ctx, `SELECT r.started_at, p.name, w.id, w.title, r.step_type, r.model,
 			r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_creation_tokens,
-			r.estimated_cost_usd::float8, r.wall_seconds
+			r.estimated_cost_usd::float8, r.wall_seconds, r.cost_kind
 		FROM run r JOIN work_item w ON w.id = r.work_item_id JOIN repository p ON p.id = w.repository_id
 		WHERE r.workspace_id = $1 AND r.started_at >= $2 ORDER BY r.started_at, r.id`, s.workspaceID, since)
 	out, err := collect(rows, err, func(row pgx.Row) (UsageRow, error) {
 		var u UsageRow
 		err := row.Scan(&u.StartedAt, &u.RepositoryName, &u.WorkItemID, &u.WorkItemTitle, &u.Step, &u.Model,
 			&u.Usage.InputTokens, &u.Usage.OutputTokens, &u.Usage.CacheReadTokens, &u.Usage.CacheCreationTokens,
-			&u.Usage.EstimatedCostUSD, &u.Usage.WallSeconds)
+			&u.Usage.EstimatedCostUSD, &u.Usage.WallSeconds, &u.Usage.CostKind)
 		u.StartedAt = u.StartedAt.UTC()
 		return u, err
 	})
