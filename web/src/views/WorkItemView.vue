@@ -513,7 +513,7 @@ async function retryCleanup(): Promise<void> {
                   <span class="badge" :class="runTone(run.status)">{{ runLabel(run.status) }}</span>
                 </td>
                 <td>{{ run.device_name || run.device_id || t('workItem.noDevice') }}</td>
-                <td>{{ run.model || t('usage.defaultModel') }}</td>
+                <td>{{ runModelLabel(run) }}</td>
                 <td class="right num nowrap">
                   {{ formatDuration(runSeconds(run.started_at, run.finished_at, run.usage.wall_seconds)) }}
                 </td>
