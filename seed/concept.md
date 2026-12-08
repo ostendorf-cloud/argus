@@ -360,6 +360,14 @@ First rules, stated by the owner on 2026-12-07. All three are enforceable in cod
 | Branches are named `<type>/<slug>`. | Enforced | The type is one of feat, fix, docs, refactor, test, chore, ci, build, perf, style. The slug is 3 to 50 characters of a-z, 0-9 and `-`. The plan names both per slice, the owner edits them at the gate. A ready slice gets the type from the owner and the slug from the title. The server picks a free name, with `-2`, `-3` up to `-20` on a clash, and never reuses a branch that exists. |
 | Commits and pull request titles are Conventional Commits. | Enforced | `type(scope)!: subject`, at most 72 characters, no final period. The brief tells the session. The runner refuses to push a commit that breaks it and the pre-check turns red for one that arrives otherwise. The pull request title is built from the type and the title of the slice. The squash subject is that title and `(#n)`, the body is the first paragraph of the description and the sign-off. |
 
+Rules about language and about the text of pull requests, stated by the owner on 2026-12-08:
+
+| Rule | Form | Where |
+|---|---|---|
+| Every text addressed to the owner is in the owner's language. | Enforced and text in the brief | The server sends its own sentences as a key with parameters. The web app renders them in the language of the switch and falls back to the stored English text. A text a session writes for the owner, such as the summary of a plan, a question, an option or a review finding, is in the language of the owner setting. The briefs name the language. The web app sets it when the owner switches the language, the default is `ARGUS_DEFAULT_LOCALE`. |
+| Everything for the repository or GitHub is English. | Text in the brief | Code, comments, commit messages, branch slugs, pull request titles and bodies. This includes the title, description and acceptance criteria of a slice, because they become the pull request. The gate therefore shows them in English. |
+| Texts for GitHub say what changes and why. | Enforced and text in the brief | No tour of the repository, no file list, no restated task, no note on process or tool. Short active sentences of at most 20 words, no filler. The description of a pull request keeps at most 8 lines and 600 characters, cut at a sentence end. The pull request shows at most 5 acceptance criteria. A commit body has at most 5 lines. |
+
 Not built yet. Today the runner commits as "Argus" without a sign-off and without a signature, and the server squashes without a sign-off.
 
 Decided by the owner on 2026-12-07: every commit carries a signature and a sign-off, also every commit inside a pull request. The squash commit alone is not enough.

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setLocale } from '../i18n'
 import { stubFetch } from '../test/fetch'
 import { api, ApiError, onUnauthorized, request } from './client'
 
@@ -42,6 +43,23 @@ describe('request', () => {
     expect(failure).toBeInstanceOf(ApiError)
     expect((failure as ApiError).status).toBe(409)
     expect((failure as ApiError).message).toBe('the card is already closed')
+  })
+
+  it('shows an error with a key in the language of the app and keeps the text for an unknown key', async () => {
+    const keyed = { error: 'the plan was decided in the meantime, reload the page', msg: { key: 'err.planDecided' } }
+    stubFetch(() => ({ status: 409, body: keyed }))
+    let failure = await api.answerCard('c1', { answer: 'yes' }).catch((cause: unknown) => cause)
+    expect((failure as ApiError).message).toBe('The plan was decided in the meantime. Reload the page.')
+    setLocale('de-DE')
+    try {
+      failure = await api.answerCard('c1', { answer: 'yes' }).catch((cause: unknown) => cause)
+      expect((failure as ApiError).message).toBe('Über den Plan wurde inzwischen entschieden. Lade die Seite neu.')
+    } finally {
+      setLocale('en-US')
+    }
+    stubFetch(() => ({ status: 409, body: { error: 'stored text', msg: { key: 'err.fromTheFuture' } } }))
+    failure = await api.answerCard('c1', { answer: 'yes' }).catch((cause: unknown) => cause)
+    expect((failure as ApiError).message).toBe('stored text')
   })
 
   it('falls back to the status when the error body is not JSON', async () => {

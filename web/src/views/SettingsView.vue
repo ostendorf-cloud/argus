@@ -4,8 +4,15 @@ import PageHeader from '../components/PageHeader.vue'
 import PushToggle from '../components/PushToggle.vue'
 import StepSettingsCard from '../components/StepSettingsCard.vue'
 import ThemeChoice from '../components/ThemeChoice.vue'
-import { t } from '../i18n'
-import { savingPause, setGlobalPause, settings } from '../state'
+import { computed } from 'vue'
+import { locales, t } from '../i18n'
+import { savingOwnerLocale, savingPause, setGlobalPause, settings } from '../state'
+
+// The name of the language in its own language, or the tag when the app has no such locale.
+const ownerLanguage = computed(() => {
+  const tag = settings.value?.owner_locale ?? ''
+  return locales.find((entry) => entry.code === tag)?.name ?? tag
+})
 
 // The shell polls the settings, so this view only shows and changes them.
 async function onPause(event: Event): Promise<void> {
@@ -76,6 +83,16 @@ async function onPause(event: Event): Promise<void> {
       <div class="choice">
         <LanguageChoice />
       </div>
+      <!-- The language of the texts sessions write to the owner. It follows the switch above. -->
+      <dl class="facts" data-test="owner-language">
+        <div>
+          <dt>{{ t('settings.ownerLanguageTitle') }}</dt>
+          <dd data-test="owner-language-name">
+            {{ savingOwnerLocale ? t('settings.ownerLanguageSaving') : ownerLanguage }}
+          </dd>
+        </div>
+      </dl>
+      <p class="muted">{{ t('settings.ownerLanguageText') }}</p>
     </section>
   </div>
 </template>

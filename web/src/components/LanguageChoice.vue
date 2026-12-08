@@ -2,12 +2,16 @@
 // The language switch. It keeps the page: only the language in the path changes.
 import { useRoute, useRouter } from 'vue-router'
 import { locale, locales, rememberLocale, t } from '../i18n'
+import { saveOwnerLocale } from '../state'
 
 const route = useRoute()
 const router = useRouter()
 
 async function choose(code: string): Promise<void> {
   rememberLocale(code)
+  // Sessions write to the owner in the language of the switch. This also holds when the
+  // owner picks the language that is active already: the setting may still name another one.
+  void saveOwnerLocale(code)
   if (code === locale.value) return
   await router.push({
     name: route.name ?? 'inbox',

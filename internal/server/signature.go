@@ -91,18 +91,22 @@ func signatureCard(bad []github.Commit, device, key string) (string, core.Msg) {
 		if i == listed {
 			break
 		}
+		var reason any = c.Reason
+		if c.Reason == "" {
+			reason = core.NewMsg("sig.noReason")
+		}
 		commits = append(commits, core.NewMsg("sig.commit", "sha", shortSHA(c.SHA),
-			"reason", c.Reason, "advice", signatureAdviceMsg(c.Reason, c.CommitterEmail)))
+			"reason", reason, "advice", signatureAdviceMsg(c.Reason, c.CommitterEmail)))
 	}
 	var more, keyMsg any = "", ""
 	if len(bad) > listed {
 		more = core.NewMsg("sig.more", "n", len(bad)-listed)
 	}
 	if key != "" {
-		keyMsg = core.NewMsg("sig.key", "device", device, "key", key)
+		keyMsg = core.NewMsg("sig.key", "device", device, "publicKey", key)
 	}
 	return signatureCardText(bad, device, key),
-		core.NewMsg("card.signature", "count", len(bad), "commits", commits, "more", more, "key", keyMsg)
+		core.NewMsg("card.signature", "count", len(bad), "commits", commits, "more", more, "signingKey", keyMsg)
 }
 
 // signatureAdviceMsg is signatureAdvice as a message. Reasons without a text of their own

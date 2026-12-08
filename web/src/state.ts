@@ -74,6 +74,29 @@ export async function setGlobalPause(paused: boolean): Promise<boolean> {
   }
 }
 
+/** True while the language of the texts written to the owner is on its way to the server. */
+export const savingOwnerLocale = ref(false)
+
+/**
+ * Tells the server in which language sessions write to the owner. The app calls it when the
+ * owner switches the language. Without a login there is nobody to tell, so it does nothing.
+ * It reports an error and returns false when the server refused.
+ */
+export async function saveOwnerLocale(code: string): Promise<boolean> {
+  if (me.value === null) return false
+  savingOwnerLocale.value = true
+  try {
+    const saved = await api.putOwnerLocale(code)
+    if (settings.value) settings.value = { ...settings.value, owner_locale: saved.owner_locale }
+    return true
+  } catch (cause) {
+    reportError(cause)
+    return false
+  } finally {
+    savingOwnerLocale.value = false
+  }
+}
+
 /** Forgets everything that belongs to the session. */
 export function resetSession(): void {
   me.value = null

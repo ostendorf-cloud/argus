@@ -608,7 +608,7 @@ func applyActionFailed(w core.WorkItem, e Event) (Decision, error) {
 		return Decision{Item: w}, err
 	}
 	return retry(w, core.CardAttempts, why{fmt.Sprintf("action %s failed: %s", e.Action, e.Reason),
-		msg("why.actionFailed", "action", msg("action."+string(e.Action)), "reason", reasonOf(e))}), nil
+		msg("why.actionFailed", "action", msg("action.name."+string(e.Action)), "reason", reasonOf(e))}), nil
 }
 
 // retry counts one failed try of the current step. A session step goes back to ready.

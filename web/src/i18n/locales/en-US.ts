@@ -1,6 +1,6 @@
 // English (United States). This file is the schema: every other locale is typed against
-// it. Texts the server sends, such as error messages, card questions and audit reasons,
-// are data and are not in here.
+// it. Texts the server sends as a key with parameters are in here under "srv.". Free text
+// the server stores, such as a comment or the summary of a session, is data and is not.
 //
 // The texts are vue-i18n messages: {name} is a placeholder, and a key under "count." holds
 // its plural forms separated by " | ", in the order of the plural categories of the
@@ -588,4 +588,208 @@ export default {
     '{count} is over the line of {limit} tokens. | {count} are over the line of {limit} tokens.',
   'count.cores': '{count} core | {count} cores',
   'count.unchangedLines': '{count} unchanged line | {count} unchanged lines',
+
+  // Texts the server sends as a key with parameters, see lib/servertext.ts. Every key of the
+  // server is here with the prefix "srv.", and a test checks that none is missing. A text
+  // that a session wrote, such as the summary of a plan, comes in as a parameter. The server
+  // keeps the English text beside each key as the fallback for old rows. A message with a
+  // parameter "count" or "slices" holds plural forms separated by " | ".
+  'srv.step.plan': 'plan',
+  'srv.step.implement': 'implement',
+  'srv.step.rework': 'rework',
+  'srv.step.review': 'review',
+  'srv.step.precheck': 'pre-checks',
+  'srv.step.merge': 'merge',
+  'srv.action.name.merge': 'merge',
+  'srv.action.name.mark_ready': 'mark ready',
+  'srv.action.name.run_prechecks': 'pre-checks',
+  'srv.action.name.rerun_ci': 'CI rerun',
+
+  // The timeline
+  'srv.audit.cancelledOwner': 'Cancelled by the owner.',
+  'srv.audit.triaged': 'Accepted, implement follows.',
+  'srv.audit.planApprovedOne': 'Plan approved with one slice, implement follows: {reason}',
+  'srv.audit.planApprovedMany': 'Plan approved with {slices} slices: {reason}',
+  'srv.audit.planSentBack': 'Plan sent back, round {round} follows: {reason}',
+  'srv.audit.childrenDone': 'Every slice is finished.',
+  'srv.audit.ownerCalled': 'Owner called: {card}',
+  'srv.audit.stepStarted': 'Step {step} started.',
+  'srv.audit.pushed': 'Change pushed, waiting for CI.',
+  'srv.audit.prechecksGreen': 'Pre-checks green, review follows.',
+  'srv.audit.reviewApproved': 'Review approved, merge follows when CI is green on the head commit.',
+  'srv.audit.markedReady': 'Pull request ready, merge follows when CI is green on the head commit.',
+  'srv.audit.merged': 'Merged.',
+  'srv.audit.ownerAnswered': 'Owner answered, {step} continues.',
+  'srv.audit.ciGreenMarkReady': 'CI green, marking the pull request ready.',
+  'srv.audit.ciGreenMerging': 'CI green, merging.',
+  'srv.audit.ciGreenPrechecks': 'CI green, running pre-checks.',
+  'srv.audit.ciRerun': 'CI failed outside the change, rerun {n} of {max}.',
+  'srv.audit.ciUnavailable': 'CI result unavailable, checking again.',
+  'srv.audit.headMoved': 'Head moved to {sha}, waiting for CI.',
+  'srv.audit.retry': '{why}, attempt {attempt} of {max} follows.',
+  'srv.audit.rework': 'Rework round {round} of {max}: {why}',
+  'srv.audit.deleted': 'The owner deleted the work item.',
+  'srv.audit.deleteStopped':
+    'The cleanup at GitHub failed, the work item is not deleted: retry the cleanup or delete it anyway.',
+  'srv.audit.conceptDiscarded': 'Concept change discarded with the plan sent back.',
+  'srv.audit.conceptRejected': 'The owner rejected the concept change.',
+  'srv.audit.conceptAccepted': 'The owner accepted the concept change: {reason}',
+  'srv.audit.conceptAcceptedEdited': 'The owner accepted the concept change with edits: {reason}',
+  'srv.audit.sliced': 'Slice {n} of {total} of "{title}"',
+  'srv.audit.cleanup': '{done}',
+  'srv.audit.cleanupFailed': 'Try {try} of {max}: {error}',
+  'srv.audit.cleanupFailedRetry': 'Try {try} of {max}: {error} (next try in {minutes} minutes)',
+  'srv.audit.cleanupFailedAfter': '{done}\n{failure}',
+  'srv.audit.cleanupGaveUp':
+    'The pull request or the branch may still be open at GitHub, close or delete it by hand.',
+  'srv.audit.cleanupBranchReturned': 'Branch {branch} existed again after the cleanup, deleted once more.',
+  'srv.audit.cleanupVerifyFailed': 'Branch {branch}: {error}',
+  'srv.audit.branchExists':
+    'Branch {leftover} exists at GitHub and no push of this work item is recorded for it. It is not used and not deleted: delete it by hand if it is a leftover. The next attempt uses {next}.',
+  'srv.audit.branchExistsNoNext':
+    'Branch {leftover} exists at GitHub and no push of this work item is recorded for it. It is not used and not deleted: delete it by hand if it is a leftover. The next branch name is not chosen yet.',
+  'srv.cleanup.prClosed': 'Pull request #{number} closed',
+  'srv.cleanup.branchDeleted': 'Branch {branch} deleted',
+
+  // What an action of the scheduler did
+  'srv.action.reviewApproved': 'Review approved.',
+  'srv.action.markReadyDraft': 'Approved and CI green, the pull request is still a draft.',
+  'srv.action.merge': 'Approve verdict and green CI on the head commit.',
+  'srv.action.runPrechecks': 'Running the pre-checks.',
+  'srv.action.rerunCI': 'Rerunning CI: {reason}',
+
+  // Why a step went back, as part of a longer text
+  'srv.why.step_failed': 'Step {step} failed: {reason}',
+  'srv.why.lease_expired': 'Lease expired in step {step}: {reason}',
+  'srv.why.precheckFailed': 'Pre-check failed: {reason}',
+  'srv.why.prechecksUnavailable': 'Pre-checks unavailable: {reason}',
+  'srv.why.reviewRework': 'Review asks for rework: {reason}',
+  'srv.why.mergeBlocked': 'Merge blocked: {reason}',
+  'srv.why.ciFailed': 'CI failed: {reason}',
+  'srv.why.actionFailed': 'Action {action} failed: {reason}',
+
+  // Reasons the server gives for an event
+  'srv.reason.leaseExpired': 'The device went silent, the lease expired.',
+  'srv.reason.noResult': 'The run ended without a result.',
+  'srv.reason.slicesCancelled': 'Every slice was cancelled.',
+  'srv.reason.slicesMerged': '{done} of {total} slices merged',
+  'srv.reason.slicesMergedCancelled': '{done} of {total} slices merged, {cancelled} cancelled',
+  'srv.reason.githubFailing': 'GitHub calls keep failing: {error}',
+  'srv.reason.prClosedOutside': 'Pull request closed outside Argus.',
+  'srv.reason.prMergedOutside': 'Pull request merged outside Argus.',
+  'srv.reason.headMoved': 'The head of the pull request moved.',
+  'srv.reason.noCheck': 'No check reported.',
+  'srv.reason.planNotStored': 'The plan could not be stored: {error}',
+  'srv.reason.cancelledWith': 'Cancelled with {id}.',
+  'srv.reason.runCancelled': 'Run cancelled.',
+  'srv.reason.approved': 'Approved.',
+  'srv.note.conceptDropped':
+    '{summary} (A concept change was dropped: the concept is longer than a brief shows.)',
+
+  // Cards
+  'srv.card.planRound':
+    'Plan round {round} of {max}, one slice: {summary} | Plan round {round} of {max}, {slices} slices: {summary}',
+  'srv.card.question': 'Question from the session: {text}',
+  'srv.card.ciUnavailable': 'CI result unavailable {n} times: {reason}',
+  'srv.card.attempts': 'Step {step} failed {n} times: {why}',
+  'srv.card.reworkCap': 'Rework cap of {max} rounds reached, last reason: {why}',
+  'srv.card.overBudget': 'Step {step} exceeded its budget: {reason}',
+  'srv.card.signature':
+    'GitHub does not verify the signature of a commit of the pull request. The merge needs verified commits. A session cannot fix this, so no session was started.\n{commits}{more}{signingKey}\n\nWhen you fixed it, choose the check again option. Argus then checks the pull request once more. It checks only when you ask, so it does not poll GitHub. | GitHub does not verify the signature of {count} commits of the pull request. The merge needs verified commits. A session cannot fix this, so no session was started.\n{commits}{more}{signingKey}\n\nWhen you fixed it, choose the check again option. Argus then checks the pull request once more. It checks only when you ask, so it does not poll GitHub.',
+  'srv.card.subject':
+    'A commit of the pull request has a subject that breaks the Conventional Commits rule:\n{commits}\n\nNo session can rewrite a pushed commit. Rewrite the history of the branch so every subject follows `type(scope): subject` and push it, then choose "I rewrote the history, check again". Or cancel the work item.',
+  'srv.finding.commitSubject': '- Commit {sha} has a subject that is no Conventional Commit: {subject}',
+  'srv.sig.commit': '\nCommit {sha}, reason {reason}. {advice}',
+  'srv.sig.noReason': 'no reason given',
+  'srv.sig.more': '\n... and {n} more commits.',
+  'srv.sig.key': 'Public signing key of the device "{device}":\n{publicKey}',
+  'srv.sig.register':
+    'Register the public signing key of the device below as a signing key on the GitHub account that owns the email {email} (Settings, SSH and GPG keys, New SSH key, key type signing).',
+  'srv.sig.advice.unknown_key': 'GitHub does not know the key that signed the commit. {register}',
+  'srv.sig.advice.no_user':
+    'No GitHub account uses the committer email {email}. Add this email to the account that should own the commits. {register}',
+  'srv.sig.advice.unverified_email':
+    'The committer email {email} belongs to an account but is not verified there. Verify the email in the settings of the account.',
+  'srv.sig.advice.bad_email':
+    'The committer email {email} is not an identity of the signing key. Use a key that GitHub links to this email. {register}',
+  'srv.sig.advice.expired_key':
+    'The signing key has expired. Create a new key on the device with `argus-runner signing-key` and register it, or remove the expiry.',
+  'srv.sig.advice.not_signing_key':
+    'The key is registered at GitHub but not for signing. Register it again with the key type signing.',
+  'srv.sig.advice.unsigned':
+    'The commit has no signature. The runner did not sign it. Run `argus-runner doctor` on the device and fix its signing setup.',
+  'srv.sig.advice.unknown_signature_type':
+    'The signature has a type GitHub does not verify. Argus signs with an SSH key. Run `argus-runner doctor` on the device.',
+  'srv.sig.advice.invalid':
+    'GitHub cannot verify the signature. The runner may sign wrongly. Run `argus-runner doctor` on the device.',
+  'srv.sig.advice.none': 'GitHub gave no reason. {register}',
+  'srv.sig.advice.other': 'GitHub reports the reason {reason}. {register}',
+
+  // Answers to a request that cannot be done
+  'srv.err.noPlan': 'The work item has no plan.',
+  'srv.err.notAtGate': 'The work item is not waiting at a plan gate.',
+  'srv.err.planRound': 'The plan is at round {have}, not round {asked}. Reload the page.',
+  'srv.err.conceptNeedsDecision': 'The plan proposes a concept change. Accept or reject it.',
+  'srv.err.noConceptChange': 'The plan proposes no concept change.',
+  'srv.err.conceptStale':
+    'The concept of the repository changed after the plan session read it, so the change cannot be applied. Reject the concept change, or send the plan back.',
+  'srv.err.conceptDecision': 'The concept decision does not fit the plan.',
+  'srv.err.roundLimit': 'The plan round limit of {max} is reached. Approve, edit or cancel instead.',
+  'srv.err.planDecided': 'The plan was decided in the meantime. Reload the page.',
+  'srv.err.already.done': 'The work item is already done.',
+  'srv.err.already.cancelled': 'The work item is already cancelled.',
+  'srv.err.cancelFirst': 'Cancel the work item first.',
+  'srv.err.parentOpen': 'The work item is a slice of an open work item. Cancel or delete that one.',
+  'srv.err.cleanupPending': 'The cleanup of the work item is not finished. Try again in a moment.',
+  'srv.err.hasDependants': 'Open work items wait for this one. Cancel them first.',
+  'srv.err.notFinal': 'The work item or one of its slices is still open.',
+  'srv.err.answerPlanGate': 'Answer a plan gate with approve or send back.',
+  'srv.err.cardClosed': 'The card is no longer open.',
+
+  // The name of a row of the timeline. An event the web app does not know stays as it is.
+  'srv.event.triaged': 'Accepted',
+  'srv.event.step_started': 'Step started',
+  'srv.event.step_succeeded': 'Step finished',
+  'srv.event.step_failed': 'Step failed',
+  'srv.event.lease_expired': 'Lease expired',
+  'srv.event.over_budget': 'Over budget',
+  'srv.event.asked': 'Question',
+  'srv.event.owner_answered': 'Answered',
+  'srv.event.ci': 'CI',
+  'srv.event.precheck': 'Pre-checks',
+  'srv.event.signature_failed': 'Signature failed',
+  'srv.event.subject_failed': 'Commit subject failed',
+  'srv.event.review': 'Review',
+  'srv.event.action_failed': 'Action failed',
+  'srv.event.marked_ready': 'Marked ready',
+  'srv.event.head_moved': 'Head moved',
+  'srv.event.merged': 'Merged',
+  'srv.event.merge_blocked': 'Merge blocked',
+  'srv.event.cancelled': 'Cancelled',
+  'srv.event.planned': 'Planned',
+  'srv.event.plan_approved': 'Plan approved',
+  'srv.event.plan_rejected': 'Plan sent back',
+  'srv.event.children_done': 'Slices finished',
+  'srv.event.action.rerun_ci': 'CI rerun',
+  'srv.event.action.run_prechecks': 'Pre-checks',
+  'srv.event.action.mark_ready': 'Mark ready',
+  'srv.event.action.merge': 'Merge',
+  'srv.event.pull_request_closed': 'Pull request closed',
+  'srv.event.concept_rejected': 'Concept change rejected',
+  'srv.event.concept_updated': 'Concept updated',
+  'srv.event.sliced': 'Slice created',
+  'srv.event.deleted': 'Deleted',
+  'srv.event.cleanup': 'Cleanup',
+  'srv.event.cleanup_failed': 'Cleanup failed',
+  'srv.event.cleanup_gave_up': 'Cleanup gave up',
+  'srv.event.cleanup_branch_returned': 'Branch returned',
+  'srv.event.cleanup_verify_failed': 'Cleanup check failed',
+  'srv.event.delete_stopped': 'Delete stopped',
+  'srv.event.branch_exists': 'Branch exists',
+
+  // The language of the texts that sessions write to the owner
+  'settings.ownerLanguageTitle': 'Texts written to you',
+  'settings.ownerLanguageText':
+    'Sessions write the summary of a plan, their questions and their review findings in this language. Everything that goes into the repository or to GitHub stays English. The language follows the switch above.',
+  'settings.ownerLanguageSaving': 'Saving ...',
 }

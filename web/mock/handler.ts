@@ -94,7 +94,11 @@ export function setMockDefaultLocale(tag: string): void {
   defaultLocale = tag
 }
 // The identity is read only, as on the server: a PUT changes the pause and nothing else.
-const settings = { global_pause: false, git_identity: { name: 'Mock Owner', email: 'owner@example.org' } }
+const settings = {
+  global_pause: false,
+  git_identity: { name: 'Mock Owner', email: 'owner@example.org' },
+  owner_locale: 'en-US',
+}
 // The step settings, in pipeline order. A PUT validates like the server and stores all or none.
 const stepSettings = [
   { step: 'plan', model: 'claude-opus-5-5', effort: 'high' },
@@ -710,6 +714,12 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
     case 'GET settings/:id':
       return id === 'steps' ? ok({ steps: stepSettings }) : fail(404, 'not found')
     case 'PUT settings/:id': {
+      if (id === 'owner-locale') {
+        const tag = String(body.owner_locale ?? '')
+        if (!/^[a-z]{2,3}-[A-Z]{2}$/.test(tag)) return fail(400, 'owner_locale: not a language and a region like "en-US"')
+        settings.owner_locale = tag
+        return ok({ owner_locale: tag })
+      }
       if (id !== 'steps') return fail(404, 'not found')
       const incoming = Array.isArray(body.steps) ? (body.steps as Array<Record<string, string>>) : []
       for (const entry of incoming) {
