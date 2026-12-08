@@ -700,6 +700,22 @@ textarea {
   cursor: pointer;
   text-decoration: none;
   white-space: nowrap;
+  /* Buttons and links side by side in a line sit on the same middle, with or without icon. */
+  vertical-align: middle;
+  box-sizing: border-box;
+}
+
+/* An icon never makes a button taller than its text: the box of the icon is not above one line. */
+.btn > .icon {
+  height: 1.3em;
+  max-height: 1.3em;
+}
+
+/* Buttons side by side, for example in a table cell. Whitespace between tags is not a gap. */
+.btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
 }
 
 .btn:hover:not(:disabled) {
