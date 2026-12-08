@@ -432,6 +432,13 @@ func (s *Server) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo
 			s.actionFailed(ctx, item.ID, action, err)
 			return nil
 		}
+		if bad := unverifiedCommits(commits); len(bad) > 0 {
+			// Only the owner can fix a signature GitHub does not verify.
+			device, key := s.deviceSigningKey(ctx, item.ID)
+			_, err := s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventSignatureFailed, SHA: item.HeadSHA,
+				Reason: signatureCardText(bad, device, key)})
+			return err
+		}
 		red, pending := commitFindings(commits, s.cfg.GitIdentity)
 		switch {
 		case len(red) > 0:

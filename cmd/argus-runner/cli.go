@@ -381,13 +381,22 @@ when the session ends.`,
 
 func askCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "ask <question>",
+		Use:   "ask <question> [--option <label>]... [--recommend <n>]",
 		Short: "Store a question for the owner",
 		Long: `Stores a question for the owner and prints "Question stored. Stop now. The owner will
 answer." Stop your work after it. The run ends as asked and a card opens in the inbox.
-All words after ask are the question. Flags are not parsed.`,
-		Example: `  argus ask "Which database should the app use?"`,
-		// A question may start with a dash.
+
+All words after ask are the question. When there are distinct ways forward, give each as
+--option "<label>" and keep them out of the question text. The owner gets one button per
+option and can still write another answer. Give 2 to 6 options of 1 to 200 characters each,
+on one line. --recommend <n> marks the option with the number n (counted from 1) as your
+recommendation.
+
+Only --option and --recommend are read as flags, anywhere in the call. "--" ends them.
+Every other word, also one that starts with a dash, belongs to the question.`,
+		Example: `  argus ask "Which database should the app use?"
+  argus ask "Which database should the app use?" --option "PostgreSQL" --option "SQLite" --recommend 1`,
+		// A question may start with a dash. The agent CLI reads its two flags itself.
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
