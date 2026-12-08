@@ -62,6 +62,8 @@ func TestValidateRejects(t *testing.T) {
 		{"too many planned paths", with(func(s *Slice) { s.PlannedPaths = make([]string, 51) }), "planned paths"},
 		{"too many generated paths", with(func(s *Slice) { s.GeneratedPaths = make([]string, 51) }), "generated paths"},
 		{"absolute path", with(func(s *Slice) { s.PlannedPaths = []string{"/etc"} }), "not relative"},
+		{"backslash in path", with(func(s *Slice) { s.PlannedPaths = []string{"a\\..\\b"} }), "backslash"},
+		{"leading backslash", with(func(s *Slice) { s.PlannedPaths = []string{"\\etc"} }), "backslash"},
 		{"parent path", with(func(s *Slice) { s.PlannedPaths = []string{"a/../b"} }), "leaves the repository"},
 		{"long path", with(func(s *Slice) { s.PlannedPaths = []string{long(301)} }), "longer than"},
 		{"control character in path", with(func(s *Slice) { s.GeneratedPaths = []string{"a\tb\x01"} }), "control character"},

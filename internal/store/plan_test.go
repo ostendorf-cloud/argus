@@ -438,6 +438,79 @@ func TestPauseReachesTheOpenChildren(t *testing.T) {
 	}
 }
 
+func TestResumingAParentKeepsASliceThatWasPausedAlone(t *testing.T) {
+	f := newPlanFix(t)
+	ctx := context.Background()
+	p := planOf(slice("a"), slice("b"), slice("c"))
+	f.planned(t, p)
+	if err := f.approve(t, p, 1); err != nil {
+		t.Fatal(err)
+	}
+	children, _ := f.s.ListChildren(ctx, f.item.ID)
+	// The owner paused slice a on its own before the parent was paused.
+	if err := f.s.SetWorkItemPause(ctx, children[0].ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.SetWorkItemPause(ctx, f.item.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	paused := func() []bool {
+		list, _ := f.s.ListChildren(ctx, f.item.ID)
+		return []bool{list[0].Paused, list[1].Paused, list[2].Paused}
+	}
+	if got := paused(); !slices.Equal(got, []bool{true, true, true}) {
+		t.Fatalf("after pausing the parent: %v", got)
+	}
+	if err := f.s.SetWorkItemPause(ctx, f.item.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := paused(); !slices.Equal(got, []bool{true, false, false}) {
+		t.Fatalf("after resuming the parent only the slices it paused resume: %v", got)
+	}
+
+	// A slice the parent paused and the owner resumed alone stays resumed, and a later
+	// pause of the slice is its own.
+	if err := f.s.SetWorkItemPause(ctx, f.item.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.SetWorkItemPause(ctx, children[1].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.SetWorkItemPause(ctx, children[2].ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.SetWorkItemPause(ctx, f.item.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := paused(); !slices.Equal(got, []bool{true, false, true}) {
+		t.Fatalf("a slice paused by the owner after the parent stays paused: %v", got)
+	}
+}
+
+func TestSlicesOfAPausedParentStartPaused(t *testing.T) {
+	f := newPlanFix(t)
+	ctx := context.Background()
+	p := planOf(slice("a"), slice("b"))
+	f.planned(t, p)
+	if err := f.s.SetWorkItemPause(ctx, f.item.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.approve(t, p, 1); err != nil {
+		t.Fatal(err)
+	}
+	children, _ := f.s.ListChildren(ctx, f.item.ID)
+	if !children[0].Paused || !children[1].Paused {
+		t.Fatalf("children of a paused parent run: %v %v", children[0].Paused, children[1].Paused)
+	}
+	if err := f.s.SetWorkItemPause(ctx, f.item.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	children, _ = f.s.ListChildren(ctx, f.item.ID)
+	if children[0].Paused || children[1].Paused {
+		t.Fatalf("resuming the parent must resume them: %v %v", children[0].Paused, children[1].Paused)
+	}
+}
+
 func TestStrandedFindsAPlanStepWithoutARun(t *testing.T) {
 	f := newPlanFix(t)
 	ctx := context.Background()

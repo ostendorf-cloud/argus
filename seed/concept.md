@@ -138,7 +138,8 @@ Built in stage 2. A new work item starts with the plan step. A work item created
 - A slice that is built as one pull request is the work item itself. Several slices turn the work item into a parent. Each slice becomes a child work item with its own planned paths and a body that stands alone.
 - A child starts only when the slices it depends on are merged. Children with overlapping paths run one after the other, as all work items of a repository do.
 - The parent is done when every child is finished and at least one merged. It is cancelled when none merged. Cancelling a parent cancels its open children. Cancelling a child cancels the open slices that wait for it.
-- Pausing a parent pauses its open children.
+- Pausing a parent pauses its open children. Resuming the parent resumes only the children it paused, so a child the owner paused alone stays paused. Children created under a paused parent start paused.
+- The plan step gives a work item no start position. The first step that changes files does, so an approved slice waits for any item that started changing overlapping paths meanwhile.
 - A runner that predates the plan step fails a plan job as an unknown step. The devices update first.
 
 ### Plan gate

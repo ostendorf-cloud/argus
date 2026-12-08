@@ -297,13 +297,16 @@ func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkIte
 			RepositoryID: parent.RepositoryID, Title: sl.Title, Priority: parent.Priority,
 			Phase: core.PhaseReady, Next: core.StepImplement, PlannedPaths: nonNil(sl.PlannedPaths),
 			Limits: parent.Limits, ParentID: parent.ID, CreatedAt: now.Add(time.Duration(i) * time.Microsecond),
+			// A paused parent gives paused children. Resuming the parent resumes them.
+			Paused: parent.Paused,
 		})
 		if err != nil {
 			return err
 		}
 		ids[sl.Key] = child.ID
-		if _, err := tx.Exec(ctx, `UPDATE work_item SET body = $2, generated_paths = $3, slice_key = $4 WHERE id = $1`,
-			child.ID, a.Bodies[i], nonNil(sl.GeneratedPaths), sl.Key); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE work_item SET body = $2, generated_paths = $3, slice_key = $4,
+				paused_by_parent = $5 WHERE id = $1`,
+			child.ID, a.Bodies[i], nonNil(sl.GeneratedPaths), sl.Key, parent.Paused); err != nil {
 			return err
 		}
 		if err := appendAudit(ctx, tx, s.workspaceID, child.ID, "sliced", "",

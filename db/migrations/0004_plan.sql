@@ -31,6 +31,9 @@ ALTER TABLE work_item
     ADD COLUMN parent_id       text REFERENCES work_item (id),
     -- The key of the slice the child came from.
     ADD COLUMN slice_key       text NOT NULL DEFAULT '',
+    -- True when pausing the parent paused this child. Resuming the parent resumes only such
+    -- children, so a child the owner paused on its own stays paused.
+    ADD COLUMN paused_by_parent boolean NOT NULL DEFAULT false,
     -- The plans the planning session has proposed, and how often the owner may send one back.
     ADD COLUMN plan_rounds     integer NOT NULL DEFAULT 0,
     ADD COLUMN max_plan_rounds integer NOT NULL DEFAULT 3;

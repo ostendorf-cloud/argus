@@ -195,20 +195,29 @@ func (s *Store) SetRepositoryPause(ctx context.Context, repositoryID string, pau
 	return nil
 }
 
-// SetWorkItemPause switches the pause of one work item and of its open slices.
+// SetWorkItemPause switches the pause of one work item. Pausing a parent pauses its open
+// slices that run, and marks them. Resuming the parent resumes only the marked ones, so a
+// slice the owner paused on its own stays paused. A pause or resume of a slice itself
+// removes its mark.
 func (s *Store) SetWorkItemPause(ctx context.Context, workItemID string, paused bool) error {
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE work_item SET paused = $3 WHERE id = $1 AND workspace_id = $2`,
-			workItemID, s.workspaceID, paused)
+		tag, err := tx.Exec(ctx, `UPDATE work_item SET paused = $3, paused_by_parent = false
+			WHERE id = $1 AND workspace_id = $2`, workItemID, s.workspaceID, paused)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
 			return ErrNotFound
 		}
-		_, err = tx.Exec(ctx, `UPDATE work_item SET paused = $3
-			WHERE parent_id = $1 AND workspace_id = $2 AND phase NOT IN ('done', 'cancelled')`,
-			workItemID, s.workspaceID, paused)
+		if paused {
+			_, err = tx.Exec(ctx, `UPDATE work_item SET paused = true, paused_by_parent = true
+				WHERE parent_id = $1 AND workspace_id = $2 AND NOT paused AND phase NOT IN ('done', 'cancelled')`,
+				workItemID, s.workspaceID)
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE work_item SET paused = false, paused_by_parent = false
+			WHERE parent_id = $1 AND workspace_id = $2 AND paused_by_parent AND phase NOT IN ('done', 'cancelled')`,
+			workItemID, s.workspaceID)
 		return err
 	})
 	if err != nil {

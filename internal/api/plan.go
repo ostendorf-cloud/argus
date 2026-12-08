@@ -247,7 +247,9 @@ func validPath(where, p string) error {
 	switch {
 	case strings.TrimSpace(p) == "" || len(p) > maxPathBytes:
 		return fmt.Errorf("%s has a path that is empty or longer than %d bytes", where, maxPathBytes)
-	case strings.HasPrefix(p, "/") || strings.HasPrefix(p, "\\"):
+	case strings.Contains(p, "\\"):
+		return fmt.Errorf("%s has the path %q, which holds a backslash", where, p)
+	case strings.HasPrefix(p, "/"):
 		return fmt.Errorf("%s has the path %q, which is not relative to the repository root", where, p)
 	case slices.Contains(strings.Split(p, "/"), ".."):
 		return fmt.Errorf("%s has the path %q, which leaves the repository", where, p)

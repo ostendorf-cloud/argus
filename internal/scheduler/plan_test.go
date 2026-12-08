@@ -219,12 +219,37 @@ func TestTwoPlanStepsStartTogetherAndHoldNothingAfterwards(t *testing.T) {
 	}
 }
 
-func TestStartedAtOfAPlanItemSurvivesTheApproval(t *testing.T) {
-	w := atGate(1)
-	at := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	w.StartedAt = &at
-	d := mustApply(t, w, Event{Kind: EventPlanApproved, Slices: 1})
-	if d.Item.StartedAt == nil || !d.Item.StartedAt.Equal(at) {
-		t.Fatalf("got %v", d.Item.StartedAt)
+func TestPlanStepGivesNoStartPosition(t *testing.T) {
+	d := mustApply(t, planItem(core.PhaseReady), Event{Kind: EventStepStarted, Time: t0})
+	if d.Item.StartedAt != nil {
+		t.Fatalf("a plan step set StartedAt: %v", d.Item.StartedAt)
+	}
+	d = mustApply(t, d.Item, Event{Kind: EventPlanned, Slices: 1, Reason: "one"})
+	d = mustApply(t, d.Item, Event{Kind: EventPlanApproved, Slices: 1})
+	if d.Item.StartedAt != nil {
+		t.Fatalf("approval set StartedAt: %v", d.Item.StartedAt)
+	}
+	// The first step that changes files starts the item.
+	d = mustApply(t, d.Item, Event{Kind: EventStepStarted, Time: t0.Add(time.Hour)})
+	if d.Item.StartedAt == nil || !d.Item.StartedAt.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("implement did not start the item: %v", d.Item.StartedAt)
+	}
+}
+
+func TestApprovedSliceWaitsForAnItemThatStartedImplementingMeanwhile(t *testing.T) {
+	devices := []core.Device{device("mac", 8, 0, "r1")}
+	// A began implementing on paths P while B was still planning.
+	a := started(ready("a", core.PriorityNormal, 10, "api"), 5)
+	a.Phase = core.PhaseRunning
+	// B is older and was approved with one slice on overlapping paths. It never started a file step.
+	b := ready("b", core.PriorityNormal, 60, "api/handlers")
+	got := Assign([]core.WorkItem{a, b}, devices, Pauses{})
+	if len(got) != 0 {
+		t.Fatalf("B started beside A: %v", ids(got))
+	}
+	// When A is done B goes on.
+	a.Phase = core.PhaseDone
+	if got := Assign([]core.WorkItem{b}, devices, Pauses{}); !equal(ids(got), []string{"b"}) {
+		t.Fatalf("got %v", ids(got))
 	}
 }

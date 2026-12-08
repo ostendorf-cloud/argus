@@ -220,7 +220,9 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 			return Decision{Item: w}, errors.New("event step_started needs a time")
 		}
 		w.Phase = core.PhaseRunning
-		if w.StartedAt == nil {
+		// A plan step changes no file, so it gives the item no start position. The start
+		// orders the items that hold paths, and it begins with the first step that changes files.
+		if w.StartedAt == nil && w.Next != core.StepPlan {
 			t := e.Time
 			w.StartedAt = &t
 		}
