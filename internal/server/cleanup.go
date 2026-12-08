@@ -40,6 +40,23 @@ func branchRefusal(job store.CleanupJob) string {
 	return ""
 }
 
+// refusal is branchRefusal plus the check that no other open work item of the repository
+// holds the name now. A cancelled item frees its name, and a new item may have taken it
+// before the cleanup or its second look runs.
+func (s *Server) refusal(ctx context.Context, job store.CleanupJob) (string, error) {
+	if why := branchRefusal(job); why != "" {
+		return why, nil
+	}
+	held, err := s.store.BranchHeldByOther(ctx, job.RepositoryID, job.Branch, job.ID)
+	if err != nil {
+		return "", err
+	}
+	if held {
+		return "another open work item of the repository holds the name now", nil
+	}
+	return "", nil
+}
+
 // ownsBranch reports whether the cleanup has anything to do at GitHub: the item has a branch
 // that a push of its own created.
 func ownsBranch(job store.CleanupJob) bool {
@@ -147,9 +164,13 @@ func (s *Server) verifyCleanup(ctx context.Context, job store.CleanupJob) {
 	}
 	exists, err := s.gh.BranchExists(ctx, job.RepositoryName, job.Branch)
 	if err == nil && exists {
-		if why := branchRefusal(job); why != "" {
+		why, rerr := s.refusal(ctx, job)
+		switch {
+		case rerr != nil:
+			err = rerr
+		case why != "":
 			err = fmt.Errorf("the stored branch %q is not deleted: %s", job.Branch, why)
-		} else {
+		default:
 			err = s.gh.DeleteBranch(ctx, job.RepositoryName, job.Branch)
 		}
 		if err == nil {
@@ -182,7 +203,11 @@ func (s *Server) cleanupGitHub(ctx context.Context, job store.CleanupJob) (done 
 		// The item never reached a push that creates its branch, so there is nothing of ours.
 		return nil, nil
 	}
-	if why := branchRefusal(job); why != "" {
+	why, err := s.refusal(ctx, job)
+	if err != nil {
+		return nil, err
+	}
+	if why != "" {
 		return nil, fmt.Errorf("the stored branch %q is not deleted: %s, nothing is touched", branch, why)
 	}
 	number := job.PRNumber

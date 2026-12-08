@@ -605,6 +605,11 @@ const (
 	OutcomeCancelled = "cancelled"
 )
 
+// BranchExistsMarker is the text a runner puts into the error of a run that was refused
+// because the branch exists although no earlier run created it. The server reads it to pick
+// another name.
+const BranchExistsMarker = "exists on the remote although no earlier run created it"
+
 // FinishRequest ends a run.
 type FinishRequest struct {
 	Outcome       string `json:"outcome"`

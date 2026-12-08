@@ -386,14 +386,15 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	if err != nil {
 		return fail("%v", err)
 	}
-	// A plain push of that one commit from the cache: the remote rejects anything that is
-	// not a fast forward.
-	if _, err := r.git(ctx, gitCall{dir: cache, token: token.Token}, "push", "--quiet", "--", remote, head+":refs/heads/"+job.Branch); err != nil {
-		return fail("push failed: %s", scrub(err.Error(), token.Token))
+	// The push of that one commit from the cache is guarded by a lease, so a branch that
+	// someone else made or moved after the session started is never touched.
+	created, err := r.push(ctx, job, cache, remote, token.Token, head)
+	if err != nil {
+		return fail("%s", scrub(err.Error(), token.Token))
 	}
 	fin.Outcome, fin.HeadSHA = api.OutcomeSucceeded, head
-	// The branch did not exist before this run, so this push created it.
-	fin.BranchCreated = job.CreateBranch
+	// Only a push that made the ref counts as the creation of the branch.
+	fin.BranchCreated = created
 	if hasReport {
 		fin.Result = api.RunResult{Summary: report.Summary, Findings: report.Findings}
 	}

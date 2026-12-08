@@ -135,6 +135,18 @@ case "$mode" in
   rewrite)
     echo change >> file.txt
     git add -A && git commit -q --amend -m "chore: rewritten" || exit 8 ;;
+  race)
+    # A commit as usual. Meanwhile someone else makes, or moves, the branch of the job at the
+    # remote: at the base commit, which is an ancestor of the commit of the session, or at an
+    # unrelated commit.
+    echo change >> file.txt
+    git add -A && git commit -q -m "feat: change" || exit 8
+    case "$FAKE_RACE" in
+      ancestor) git push -q -f "$FAKE_REMOTE" "HEAD~1:refs/heads/$FAKE_RACE_BRANCH" || exit 8 ;;
+      unrelated)
+        other=$(git commit-tree -m "feat: other" "$(git hash-object -t tree /dev/null)") || exit 8
+        git push -q -f "$FAKE_REMOTE" "$other:refs/heads/$FAKE_RACE_BRANCH" || exit 8 ;;
+    esac ;;
   bad-subject)
     echo one >> file.txt
     git add -A && git commit -q -m "feat: a fine first commit" || exit 8
@@ -421,7 +433,7 @@ func newEnv(t *testing.T, mode string) *env {
 	if _, err := EnsureSigningKey(context.Background(), e.state); err != nil {
 		t.Fatal(err)
 	}
-	e.runner.passEnv = []string{"FAKE_DIR", "FAKE_MODE", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"}
+	e.runner.passEnv = []string{"FAKE_DIR", "FAKE_MODE", "FAKE_REMOTE", "FAKE_RACE", "FAKE_RACE_BRANCH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"}
 	// What a device may hold and no session may see.
 	for _, name := range []string{"GH_TOKEN", "SSH_AUTH_SOCK", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "AWS_SECRET_ACCESS_KEY", "MISE_GITHUB_TOKEN"} {
 		t.Setenv(name, "device-secret")

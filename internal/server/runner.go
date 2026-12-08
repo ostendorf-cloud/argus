@@ -535,6 +535,9 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, dev store.Device
 		return
 	}
 	s.recordRateLimits(ctx, dev.ID, req.RateLimits)
+	if req.Outcome == api.OutcomeFailed && run.Step.Pushes() && strings.Contains(req.Error, api.BranchExistsMarker) {
+		s.moveToNextBranch(ctx, run.WorkItemID)
+	}
 	if e.Kind == scheduler.EventPlanned {
 		s.planEnded(ctx, run, e, *req.Result.Plan)
 	} else {

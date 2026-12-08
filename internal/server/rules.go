@@ -137,15 +137,21 @@ const closedComment = "Closed without merging."
 // subjectFindingText names the finding for a subject that is no Conventional Commit.
 const subjectFindingText = "subject that is no Conventional Commit"
 
-// hasSubjectFinding reports whether a finding says that a commit subject breaks the rule.
-// A session can fix that, so it goes to rework even when the owner has a signature to fix too.
-func hasSubjectFinding(red []precheck.Finding) bool {
+// subjectCardText is the text of the card for commits whose subject breaks the rule, or ""
+// when none does. A pushed commit cannot be rewritten by a session, so the owner decides.
+func subjectCardText(red []precheck.Finding) string {
+	var lines []string
 	for _, f := range red {
 		if strings.Contains(f.Message, subjectFindingText) {
-			return true
+			lines = append(lines, "- "+f.Message)
 		}
 	}
-	return false
+	if len(lines) == 0 {
+		return ""
+	}
+	return "A commit of the pull request has a subject that breaks the Conventional Commits rule:\n" + strings.Join(lines, "\n") +
+		"\n\nNo session can rewrite a pushed commit. Rewrite the history of the branch so every subject follows `type(scope): subject` " +
+		"and push it, then choose \"check again\". Or cancel the work item."
 }
 
 // commitFindings checks the commits of a pull request against the rules of the owner.
@@ -166,7 +172,8 @@ func commitFindings(commits []github.Commit, id api.GitIdentity) (red []precheck
 		}
 		// The runner cleans messages with the same rules.
 		p := commitrules.Check(c.Message, id.Name, id.Email)
-		if p.Subject != "" {
+		// A merge commit carries the subject git or GitHub gave it, not one of a session.
+		if p.Subject != "" && c.Parents < 2 {
 			add(c, "has a "+subjectFindingText+": %s", p.Subject)
 		}
 		if p.NoSignOff {

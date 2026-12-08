@@ -100,19 +100,41 @@ func unverifiedLoop(t *testing.T, reason string) (*env, device, api.WorkItem) {
 	return e, dev, item
 }
 
-// A subject that is no Conventional Commit is for the session. The signature card must not
-// swallow it, also when a commit has an unverified signature at the same time.
-func TestBadSubjectGoesToReworkBeforeTheSignatureCard(t *testing.T) {
-	e, _, item := unverifiedLoop(t, "unknown_key")
-	bad := goodCommit(sha1)
-	bad.Verified, bad.Reason = false, "unknown_key"
-	bad.Message = "add a named sum\n\nSigned-off-by: Ada Owner <ada@example.com>"
-	e.gh.commits = []github.Commit{bad}
-	e.ticks(2)
-	d := e.state(item.ID, "ready", "rework")
-	if d.CardReason != "" || !strings.Contains(d.Feedback, "no Conventional Commit") || len(openCards(e)) != 0 {
-		t.Fatalf("card %q, feedback %q", d.CardReason, d.Feedback)
+// A pushed commit whose subject is no Conventional Commit cannot be rewritten by a session, so
+// the owner gets a card with the commit and the subject, and no rework loop starts. The
+// signature of the same commit may be bad too: the card still names the subject.
+func TestBadSubjectOfAPushedCommitCallsTheOwner(t *testing.T) {
+	for name, unsigned := range map[string]bool{"verified": false, "unverified": true} {
+		t.Run(name, func(t *testing.T) {
+			e, dev, item := unverifiedLoop(t, "unknown_key")
+			bad := goodCommit(sha1)
+			bad.Verified, bad.Reason = !unsigned, "unknown_key"
+			bad.Message = "add a named sum\n\nSigned-off-by: Ada Owner <ada@example.com>"
+			e.gh.commits = []github.Commit{bad}
+			e.ticks(2)
+			d := e.state(item.ID, "waiting_owner", "precheck")
+			if d.CardReason != "commit_signature" || d.ReworkRounds != 0 || len(d.Runs) != 1 {
+				t.Fatalf("work item = %+v, runs = %d", d.WorkItem, len(d.Runs))
+			}
+			e.noJob(dev)
+			cards := openCards(e)
+			if len(cards) != 1 || !strings.Contains(cards[0].Question, "commit 1111111") ||
+				!strings.Contains(cards[0].Question, "add a named sum") || !strings.Contains(cards[0].Question, "Conventional Commit") {
+				t.Fatalf("cards = %+v", cards)
+			}
+		})
 	}
+}
+
+// A merge commit carries a subject nobody of ours wrote. It is not checked for it.
+func TestMergeCommitSubjectIsNotChecked(t *testing.T) {
+	e, _, item := unverifiedLoop(t, "valid")
+	merge := goodCommit(sha1)
+	merge.Message = "Merge branch 'main' into feat/x\n\nSigned-off-by: Ada Owner <ada@example.com>"
+	merge.Parents = 2
+	e.gh.commits = []github.Commit{merge}
+	e.ticks(2)
+	e.state(item.ID, "ready", "review")
 }
 
 func TestUnverifiedCommitCallsTheOwnerAndStartsNoSession(t *testing.T) {

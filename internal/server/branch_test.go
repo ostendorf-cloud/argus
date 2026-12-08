@@ -159,6 +159,45 @@ func TestReviewRunCannotRecordABranch(t *testing.T) {
 	}
 }
 
+// A push whose report was lost leaves the branch at GitHub without a record. The next attempt
+// takes the next free name, the timeline names the leftover and nothing is deleted.
+func TestRefusedCreatePushMovesTheItemToTheNextName(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	item := e.newItem("Lost report")
+	first := e.job(dev)
+	if first.Branch != "feat/lost-report" {
+		t.Fatalf("branch = %q", first.Branch)
+	}
+	// The branch exists now: the runner pushed, but the report never arrived, or a human made it.
+	e.gh.pushed(first.Branch, sha1)
+	e.finish(dev, first, api.FinishRequest{Outcome: api.OutcomeFailed,
+		Error: `push failed, the branch "feat/lost-report" ` + api.BranchExistsMarker + `: rejected`})
+	d := e.detail(item.ID)
+	if d.Branch != "feat/lost-report-2" || audited(d, "branch_exists", "feat/lost-report exists at GitHub") != 1 ||
+		audited(d, "branch_exists", "The next attempt uses feat/lost-report-2.") != 1 {
+		t.Fatalf("branch %q, audit %+v", d.Branch, d.Audit)
+	}
+	second := e.job(dev)
+	if second.Branch != "feat/lost-report-2" || !second.CreateBranch {
+		t.Fatalf("second job = %+v", second)
+	}
+	// The leftover is neither adopted nor deleted.
+	if got := e.gh.heads["feat/lost-report"]; got != sha1 || len(e.gh.deleted) != 0 {
+		t.Fatalf("leftover = %q, deleted = %v", got, e.gh.deleted)
+	}
+	e.implemented(dev, second, sha2)
+	if !e.branchCreated(item.ID) {
+		t.Fatal("the push to the new name was not recorded")
+	}
+	// A cancel deletes the branch it created and still leaves the leftover alone.
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items/"+item.ID+"/cancel", nil, nil)
+	e.ticks(3)
+	if len(e.gh.deleted) != 1 || e.gh.deleted[0] != "feat/lost-report-2" {
+		t.Fatalf("deleted = %v", e.gh.deleted)
+	}
+}
+
 func TestSameTitleWithAnotherTypeIsAnotherBranch(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("mac")

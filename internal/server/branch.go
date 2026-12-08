@@ -22,6 +22,40 @@ func numberedSlug(slug string, n int) string {
 	return commitrules.CutSlug(slug, commitrules.MaxSlug-len(suffix)) + suffix
 }
 
+// moveToNextBranch handles a create push that the runner refused because the branch exists
+// although no run of the item recorded its creation. That happens when a human made the
+// branch meanwhile, or when an earlier push succeeded and its report was lost. Nothing is
+// adopted and nothing is deleted: the item takes the next free name for its next attempt, and
+// the timeline names the leftover so the owner can delete it by hand.
+func (s *Server) moveToNextBranch(ctx context.Context, itemID string) {
+	item, err := s.store.GetWorkItemInfo(ctx, itemID)
+	if err != nil || item.BranchCreated || item.Branch == "" {
+		if err != nil {
+			s.log.Error("move to the next branch", "work_item", itemID, "error", err)
+		}
+		return
+	}
+	repo, err := s.store.GetRepository(ctx, item.RepositoryID)
+	if err != nil {
+		s.log.Error("move to the next branch", "work_item", itemID, "error", err)
+		return
+	}
+	leftover := item.Branch
+	if err := s.store.SetBranch(ctx, itemID, ""); err != nil {
+		s.log.Error("move to the next branch", "work_item", itemID, "error", err)
+		return
+	}
+	item.Branch = ""
+	next, err := s.pickBranch(ctx, item, repo)
+	if err != nil {
+		// The next job picks again and fails with the reason if no name is free.
+		s.log.Warn("no next branch name", "work_item", itemID, "error", err)
+		next = "none yet"
+	}
+	s.audit(ctx, itemID, "branch_exists", fmt.Sprintf("branch %s exists at GitHub and no push of this work item is recorded for it. "+
+		"It is not used and not deleted: delete it by hand if it is a leftover. The next attempt uses %s.", leftover, next))
+}
+
 // pickBranch chooses the branch of a work item that has none yet and stores it. The name is
 // `<type>/<slug>`. It is free when no open work item of the repository holds it and it does
 // not exist at GitHub: a branch that exists is never reused or adopted. When the plain name

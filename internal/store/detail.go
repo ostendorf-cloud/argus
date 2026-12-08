@@ -180,16 +180,32 @@ func (s *Store) ClaimBranch(ctx context.Context, id, branch string) (bool, error
 	return tag.RowsAffected() == 1, nil
 }
 
-// BranchInUse reports whether an open work item of the repository holds the branch.
+// BranchInUse reports whether the branch is reserved in the repository: an open work item
+// holds it, or a cancelled one still has a cleanup to do for it, so the name is not handed
+// out before that cleanup is over.
 func (s *Store) BranchInUse(ctx context.Context, repositoryID, branch string) (bool, error) {
 	var used bool
 	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM work_item
 		WHERE workspace_id = $1 AND repository_id = $2 AND branch = $3 AND deleted_at IS NULL
-			AND phase NOT IN ('done', 'cancelled'))`, s.workspaceID, repositoryID, branch).Scan(&used)
+			AND (phase NOT IN ('done', 'cancelled') OR cleanup_state IN ('pending', 'verify')))`,
+		s.workspaceID, repositoryID, branch).Scan(&used)
 	if err != nil {
 		return false, fmt.Errorf("branch in use: %w", err)
 	}
 	return used, nil
+}
+
+// BranchHeldByOther reports whether another open work item of the repository holds the
+// branch. The cleanup of a cancelled item must then leave it alone.
+func (s *Store) BranchHeldByOther(ctx context.Context, repositoryID, branch, exceptID string) (bool, error) {
+	var held bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM work_item
+		WHERE workspace_id = $1 AND repository_id = $2 AND branch = $3 AND id <> $4 AND deleted_at IS NULL
+			AND phase NOT IN ('done', 'cancelled'))`, s.workspaceID, repositoryID, branch, exceptID).Scan(&held)
+	if err != nil {
+		return false, fmt.Errorf("branch held by another item: %w", err)
+	}
+	return held, nil
 }
 
 // MarkBranchCreated records that the push of a run created the branch of the item at GitHub.

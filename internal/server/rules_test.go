@@ -189,6 +189,12 @@ func TestCommitFindings(t *testing.T) {
 		"subject above 72 characters": {change(func(c *github.Commit) {
 			c.Message = "feat: " + strings.Repeat("a", 67) + "\n\nSigned-off-by: Ada Owner <ada@example.com>"
 		}), []string{"the limit is 72"}, 0},
+		"merge commit with its own subject": {change(func(c *github.Commit) {
+			c.Message, c.Parents = "Merge branch 'main' into feat/x\n\nSigned-off-by: Ada Owner <ada@example.com>", 2
+		}), nil, 0},
+		"merge commit still needs its sign-off": {change(func(c *github.Commit) {
+			c.Message, c.Parents = "Merge branch 'main' into feat/x", 2
+		}), []string{"lacks the line"}, 0},
 		"subject with scope and breaking mark": {change(func(c *github.Commit) {
 			c.Message = "refactor(server)!: split the loop\n\nSigned-off-by: Ada Owner <ada@example.com>"
 		}), nil, 0},

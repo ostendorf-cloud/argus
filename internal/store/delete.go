@@ -57,6 +57,7 @@ func (s *Store) RequestCleanup(ctx context.Context, id string) error {
 type CleanupJob struct {
 	ID             string
 	RepositoryName string
+	RepositoryID   string
 	DefaultBranch  string
 	// Branch and PRNumber are what Argus stored for the item. They may be empty and zero.
 	Branch   string
@@ -73,7 +74,7 @@ type CleanupJob struct {
 // ListCleanups returns the cancelled work items whose cleanup is pending or to be verified
 // and whose next try is due at now, oldest first.
 func (s *Store) ListCleanups(ctx context.Context, now time.Time) ([]CleanupJob, error) {
-	rows, err := s.pool.Query(ctx, `SELECT w.id, r.name, r.default_branch, w.branch, w.pr_number, w.cleanup_attempts,
+	rows, err := s.pool.Query(ctx, `SELECT w.id, r.name, r.id, r.default_branch, w.branch, w.pr_number, w.cleanup_attempts,
 			w.branch_created, w.cleanup_state = 'verify',
 			EXISTS (SELECT 1 FROM run x WHERE x.work_item_id = w.id AND x.status = 'running')
 		FROM work_item w JOIN repository r ON r.id = w.repository_id
@@ -82,7 +83,7 @@ func (s *Store) ListCleanups(ctx context.Context, now time.Time) ([]CleanupJob, 
 		ORDER BY w.created_at, w.id`, s.workspaceID, now)
 	out, err := collect(rows, err, func(row pgx.Row) (CleanupJob, error) {
 		var j CleanupJob
-		err := row.Scan(&j.ID, &j.RepositoryName, &j.DefaultBranch, &j.Branch, &j.PRNumber, &j.Attempts, &j.BranchCreated, &j.Verify, &j.Running)
+		err := row.Scan(&j.ID, &j.RepositoryName, &j.RepositoryID, &j.DefaultBranch, &j.Branch, &j.PRNumber, &j.Attempts, &j.BranchCreated, &j.Verify, &j.Running)
 		return j, err
 	})
 	if err != nil {

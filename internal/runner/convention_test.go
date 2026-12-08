@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -43,6 +44,127 @@ func TestPushThatCreatesTheBranchIsReported(t *testing.T) {
 	fin = e.runJob(again)
 	if fin.Outcome != api.OutcomeSucceeded || fin.BranchCreated {
 		t.Fatalf("second finish = %+v", fin)
+	}
+}
+
+// A branch that someone else makes while the session runs is never pushed onto, whatever its
+// commit: an ancestor of the commit of the session would take a plain fast forward push.
+func TestBranchMadeDuringTheSessionIsNotPushedOnto(t *testing.T) {
+	for _, race := range []string{"ancestor", "unrelated"} {
+		t.Run(race, func(t *testing.T) {
+			e := newEnv(t, "race")
+			t.Setenv("FAKE_REMOTE", e.remote)
+			t.Setenv("FAKE_RACE", race)
+			t.Setenv("FAKE_RACE_BRANCH", "feat/raced")
+			job := e.job(stepImplement)
+			job.Branch, job.CreateBranch = "feat/raced", true
+			fin := e.runJob(job)
+			if fin.Outcome != api.OutcomeFailed || !strings.Contains(fin.Error, api.BranchExistsMarker) || fin.BranchCreated || fin.HeadSHA != "" {
+				t.Fatalf("finish = %+v", fin)
+			}
+			theirs := e.remoteHead("feat/raced")
+			if race == "ancestor" && theirs != e.remoteHead("main") {
+				t.Fatalf("the branch of someone else moved to %s", theirs)
+			}
+			if parent := gitCmd(t, e.remote, "log", "-1", "--format=%s", theirs); race == "unrelated" && parent != "feat: other" {
+				t.Fatalf("the branch of someone else is now %q", parent)
+			}
+			e.checkClean()
+		})
+	}
+}
+
+// Without create_branch the push expects the head the server stored. A push of someone else
+// onto the branch in between fails it.
+func TestPushOntoABranchMovedByAnotherFails(t *testing.T) {
+	e := newEnv(t, "race")
+	t.Setenv("FAKE_REMOTE", e.remote)
+	t.Setenv("FAKE_RACE", "unrelated")
+	t.Setenv("FAKE_RACE_BRANCH", "feat/moved")
+	// The branch exists at the head the server stored.
+	gitCmd(t, e.remote, "branch", "feat/moved", "main")
+	job := e.job(stepRework)
+	job.Branch, job.HeadSHA = "feat/moved", e.remoteHead("main")
+	fin := e.runJob(job)
+	if fin.Outcome != api.OutcomeFailed || !strings.Contains(fin.Error, "push failed") || fin.BranchCreated {
+		t.Fatalf("finish = %+v", fin)
+	}
+	if got := gitCmd(t, e.remote, "log", "-1", "--format=%s", "refs/heads/feat/moved"); got != "feat: other" {
+		t.Fatalf("the branch of someone else is now %q", got)
+	}
+}
+
+// The push itself, against a real bare remote: create only when the ref is absent, update only
+// from the expected head.
+func TestPushLease(t *testing.T) {
+	e := newEnv(t, "commit")
+	first := e.job(stepImplement)
+	first.Branch, first.CreateBranch = "feat/first", true
+	fin := e.runJob(first)
+	if fin.Outcome != api.OutcomeSucceeded || !fin.BranchCreated {
+		t.Fatalf("finish = %+v", fin)
+	}
+	head := fin.HeadSHA
+	base := e.remoteHead("main")
+	cache := e.runner.cachePath("acme/widget")
+	remote, err := e.runner.remote(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An unrelated commit, made in the cache.
+	unrelated := gitCmd(t, cache, "commit-tree", "-m", "feat: other", gitCmd(t, cache, "hash-object", "-t", "tree", "/dev/null"))
+	push := func(branch, sha string, create bool, expect string) (bool, error) {
+		job := first
+		job.Branch, job.CreateBranch, job.HeadSHA = branch, create, expect
+		return e.runner.push(context.Background(), job, cache, remote, "token", sha)
+	}
+	reset := func(branch, sha string) {
+		if sha == "" {
+			gitCmd(t, e.remote, "update-ref", "-d", "refs/heads/"+branch)
+			return
+		}
+		gitCmd(t, e.remote, "fetch", "-q", cache, sha)
+		gitCmd(t, e.remote, "update-ref", "refs/heads/"+branch, sha)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		existing string // the commit of the branch at the remote, empty when absent
+		want     bool
+	}{
+		{"absent", "", true},
+		{"at the same commit", head, false},
+		{"at an ancestor", base, false},
+		{"at an unrelated commit", unrelated, false},
+	} {
+		reset("feat/probe", tc.existing)
+		created, err := push("feat/probe", head, true, "")
+		if (err == nil) != tc.want || created != tc.want {
+			t.Errorf("create, branch %s: created = %v, err = %v", tc.name, created, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), api.BranchExistsMarker) {
+			t.Errorf("create, branch %s: error %q lacks the marker", tc.name, err)
+		}
+		if !tc.want && tc.existing != "" {
+			if got := e.remoteHead("feat/probe"); got != tc.existing {
+				t.Errorf("create, branch %s: the branch moved to %s", tc.name, got)
+			}
+		}
+	}
+
+	// An update from the stored head goes through. From a head that is not the one at the
+	// remote, or onto a branch that is gone, it is refused.
+	reset("feat/update", base)
+	if created, err := push("feat/update", head, false, base); err != nil || created {
+		t.Errorf("update from the stored head: created = %v, err = %v", created, err)
+	}
+	reset("feat/update", unrelated)
+	if _, err := push("feat/update", head, false, base); err == nil {
+		t.Error("update onto a branch that someone else moved was accepted")
+	}
+	reset("feat/update", "")
+	if _, err := push("feat/update", head, false, base); err == nil {
+		t.Error("update onto a branch that is gone was accepted")
 	}
 }
 

@@ -434,9 +434,15 @@ func (s *Server) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo
 			return nil
 		}
 		red, pending := commitFindings(commits, s.cfg.GitIdentity)
-		if bad := unverifiedCommits(commits); len(bad) > 0 && !hasSubjectFinding(red) {
-			// Only the owner can fix a signature GitHub does not verify. A subject that is no
-			// Conventional Commit is a finding for the session and goes to rework first.
+		if text := subjectCardText(red); text != "" {
+			// The commits of the pull request are pushed. No session can rewrite them, and the
+			// runner refuses to push such a subject, so this is the owner's to fix. A rework
+			// loop would only repeat it.
+			_, err := s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventSignatureFailed, SHA: item.HeadSHA, Reason: text})
+			return err
+		}
+		if bad := unverifiedCommits(commits); len(bad) > 0 {
+			// Only the owner can fix a signature GitHub does not verify.
 			device, key := s.deviceSigningKey(ctx, item.ID)
 			_, err := s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventSignatureFailed, SHA: item.HeadSHA,
 				Reason: signatureCardText(bad, device, key)})

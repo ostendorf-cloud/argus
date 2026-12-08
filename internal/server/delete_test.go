@@ -345,6 +345,56 @@ func TestCleanupTouchesOnlyABranchOfItsOwn(t *testing.T) {
 	}
 }
 
+// A cancelled item frees its name only once its cleanup is over. Until then no new item gets it.
+func TestNameStaysReservedWhileTheCleanupIsPending(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	first, job := e.toWaitingCI(dev, "Reserved name")
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items/"+first.ID+"/cancel", nil, nil)
+	// The branch is gone at GitHub already (someone deleted it), the cleanup is still open.
+	e.gh.set(func(f *fakeGitHub) { delete(f.heads, job.Branch) })
+	used, err := e.store.BranchInUse(context.Background(), first.RepositoryID, job.Branch)
+	if err != nil || !used {
+		t.Fatalf("a name with a pending cleanup is in use: %v, %v", used, err)
+	}
+	second := e.slice("Reserved name", "feat", "internal/other")
+	if got := e.job(dev).Branch; got != job.Branch+"-2" || got == "" {
+		t.Fatalf("branch of the second item = %q, want the numbered name", got)
+	}
+	e.ticks(3)
+	if used, err := e.store.BranchInUse(context.Background(), first.RepositoryID, job.Branch); err != nil || used {
+		t.Fatalf("a name after its cleanup is free: %v, %v", used, err)
+	}
+	_ = second
+}
+
+// The cleanup and its second look leave a branch alone when another open item holds the name.
+func TestCleanupLeavesABranchThatAnotherOpenItemHolds(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	item, job := e.toWaitingCI(dev, "Contested name")
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items/"+item.ID+"/cancel", nil, nil)
+	// Another open item holds the name, as it could after a cleanup that came too late.
+	other := e.slice("Other thing", "feat", "internal/other")
+	if _, err := e.pool.Exec(context.Background(), `UPDATE work_item SET branch = $2 WHERE id = $1`, other.ID, job.Branch); err != nil {
+		t.Fatal(err)
+	}
+	e.ticks(2)
+	d := e.detail(item.ID)
+	if len(e.gh.deleted) != 0 || e.gh.pr(1).State != "open" || audited(d, "cleanup_failed", "another open work item") != 1 {
+		t.Fatalf("deleted = %v, pr = %+v, audit = %+v", e.gh.deleted, e.gh.pr(1), d.Audit)
+	}
+	// The second look refuses as well. Make it reach that pass: the first pass ended, the name changed hands.
+	if _, err := e.pool.Exec(context.Background(), `UPDATE work_item SET cleanup_state = 'verify', cleanup_next_at = NULL WHERE id = $1`, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	d = e.detail(item.ID)
+	if len(e.gh.deleted) != 0 || audited(d, "cleanup_verify_failed", "another open work item") != 1 {
+		t.Fatalf("deleted = %v, audit = %+v", e.gh.deleted, d.Audit)
+	}
+}
+
 func TestCleanupDoesNotDeleteABranchThatReturnsWithoutARecord(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("mac")
