@@ -48,7 +48,7 @@ func renderPlanText(p api.Plan) string {
 	var b strings.Builder
 	b.WriteString(strings.TrimSpace(p.Text))
 	for _, sl := range p.Slices {
-		fmt.Fprintf(&b, "\n\n- %s: %s (about %d changed lines", sl.Key, sl.Title, sl.EstimatedLines)
+		fmt.Fprintf(&b, "\n\n- %s: %s (%s, branch %s, about %d changed lines", sl.Key, sl.Title, sl.Type, sl.Branch, sl.EstimatedLines)
 		if len(sl.DependsOn) > 0 {
 			b.WriteString(", after " + strings.Join(sl.DependsOn, ", "))
 		}

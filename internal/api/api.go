@@ -207,17 +207,24 @@ type WorkItem struct {
 	// cancelled.
 	Phase string `json:"phase"`
 	// NextStep is plan, implement, precheck, review, rework or merge.
-	NextStep     string     `json:"next_step"`
-	ReworkRounds int        `json:"rework_rounds"`
-	Attempts     int        `json:"attempts"`
-	Paused       bool       `json:"paused"`
-	HeadSHA      string     `json:"head_sha"`
-	Branch       string     `json:"branch"`
-	PRNumber     int        `json:"pr_number"`
-	PRURL        string     `json:"pr_url"`
-	CardReason   string     `json:"card_reason"`
-	CreatedAt    time.Time  `json:"created_at"`
-	StartedAt    *time.Time `json:"started_at"`
+	NextStep     string `json:"next_step"`
+	ReworkRounds int    `json:"rework_rounds"`
+	Attempts     int    `json:"attempts"`
+	Paused       bool   `json:"paused"`
+	HeadSHA      string `json:"head_sha"`
+	// Branch is the full branch name, `<commit_type>/<branch_slug>` for items made after the
+	// naming rule. It is empty until the first session step starts.
+	Branch string `json:"branch"`
+	// CommitType is the Conventional Commits type of the change. Empty for an item that still
+	// waits for its plan, and for items made before the naming rule.
+	CommitType string `json:"commit_type"`
+	// BranchSlug is the planned slug of the branch name.
+	BranchSlug string     `json:"branch_slug"`
+	PRNumber   int        `json:"pr_number"`
+	PRURL      string     `json:"pr_url"`
+	CardReason string     `json:"card_reason"`
+	CreatedAt  time.Time  `json:"created_at"`
+	StartedAt  *time.Time `json:"started_at"`
 	// ParentID is the work item this one is a slice of. Empty for a top level item.
 	ParentID string `json:"parent_id"`
 	// PlanRounds counts the plans proposed so far.
@@ -250,7 +257,12 @@ type NewWorkItem struct {
 	// and implements at once, with PlannedPaths and GeneratedPaths. False, the default, says
 	// the body is an idea, which may be empty. A plan step works it out, and the paths are
 	// ignored.
-	ReadySlice     bool     `json:"ready_slice"`
+	ReadySlice bool `json:"ready_slice"`
+	// CommitType and Branch name the change of a ready slice: a Conventional Commits type, which
+	// is required, and the slug of the branch name, which defaults to the slug of the title.
+	// An idea gets both from its plan, so they are ignored there.
+	CommitType     string   `json:"commit_type"`
+	Branch         string   `json:"branch"`
 	PlannedPaths   []string `json:"planned_paths"`
 	GeneratedPaths []string `json:"generated_paths"`
 	Limits         Limits   `json:"limits"`
@@ -363,8 +375,8 @@ type Card struct {
 	WorkItemID     string `json:"work_item_id"`
 	WorkItemTitle  string `json:"work_item_title"`
 	RepositoryName string `json:"repository_name"`
-	// Reason is question, budget, attempts, rework_cap, unavailable, plan_gate or
-	// commit_signature.
+	// Reason is question, budget, attempts, rework_cap, unavailable, plan_gate,
+	// commit_signature or commit_subject.
 	Reason   string `json:"reason"`
 	Question string `json:"question"`
 	// Options are the answers the card offers, empty for a free text card. The answer of a
@@ -556,6 +568,12 @@ type Job struct {
 	// yet: the runner then creates it from BaseBranch. Otherwise the runner starts from the
 	// remote branch. Empty for plan.
 	Branch string `json:"branch"`
+	// CommitType is the Conventional Commits type of the change. Empty for plan.
+	CommitType string `json:"commit_type"`
+	// CreateBranch is true while the server has no record that its branch exists. The branch
+	// must then not exist on the remote: the runner refuses to adopt one, and a push that
+	// creates it is reported as FinishRequest.BranchCreated.
+	CreateBranch bool `json:"create_branch"`
 	// HeadSHA is the commit a review looks at. Empty for the first implement and for plan.
 	HeadSHA string `json:"head_sha"`
 	// MaxChangedLines is the largest slice a plan may ask for. The runner passes it to the
@@ -614,6 +632,11 @@ const (
 	OutcomeCancelled = "cancelled"
 )
 
+// BranchExistsMarker is the text a runner puts into the error of a run that was refused
+// because the branch exists although no earlier run created it. The server reads it to pick
+// another name.
+const BranchExistsMarker = "exists on the remote although no earlier run created it"
+
 // FinishRequest ends a run.
 type FinishRequest struct {
 	Outcome       string `json:"outcome"`
@@ -624,9 +647,11 @@ type FinishRequest struct {
 	Model string `json:"model,omitempty"`
 	// HeadSHA is the pushed head commit of Branch for implement and rework, and the reviewed
 	// commit for review.
-	HeadSHA string    `json:"head_sha"`
-	Result  RunResult `json:"result"`
-	Error   string    `json:"error"`
+	HeadSHA string `json:"head_sha"`
+	// BranchCreated is true when the push of this run created the branch at the remote.
+	BranchCreated bool      `json:"branch_created"`
+	Result        RunResult `json:"result"`
+	Error         string    `json:"error"`
 	// RateLimits holds the limit windows the session saw. SeenAt is ignored.
 	RateLimits []RateLimit `json:"rate_limits,omitempty"`
 }

@@ -67,7 +67,7 @@ func TestCancelClosesThePullRequestAndDeletesTheBranch(t *testing.T) {
 	if pr := e.gh.pr(1); pr.State != "closed" {
 		t.Fatalf("pull request = %+v", pr)
 	}
-	if !reflect.DeepEqual(e.gh.comments[1], []string{"Cancelled in Argus."}) || !reflect.DeepEqual(e.gh.deleted, []string{job.Branch}) {
+	if !reflect.DeepEqual(e.gh.comments[1], []string{"Closed without merging."}) || !reflect.DeepEqual(e.gh.deleted, []string{job.Branch}) {
 		t.Fatalf("comments = %v, deleted = %v", e.gh.comments, e.gh.deleted)
 	}
 	// The cleanup runs once.
@@ -144,7 +144,8 @@ func TestCleanupWaitsForTheRunningRun(t *testing.T) {
 	if status := e.runner(dev, "/runner/v1/runs/"+job.RunID+"/heartbeat", api.HeartbeatRequest{}, &beat); status != http.StatusOK || !beat.Cancel {
 		t.Fatalf("heartbeat = %d, %+v", status, beat)
 	}
-	e.finish(dev, job, api.FinishRequest{Outcome: api.OutcomeCancelled})
+	// The push of the runner won the race against the cancel and created the branch.
+	e.implemented(dev, job, sha1)
 	e.ticks(2)
 	if !reflect.DeepEqual(e.gh.deleted, []string{job.Branch}) || e.detail(item.ID).CleanupPending {
 		t.Fatalf("deleted = %v, detail = %+v", e.gh.deleted, e.detail(item.ID).WorkItem)
@@ -182,7 +183,7 @@ func TestCleanupRetriesAndGivesUp(t *testing.T) {
 	job2 := e.job(dev)
 	e.gh.set(func(f *fakeGitHub) { f.branchErr = errBoom })
 	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items/"+item2.ID+"/cancel", nil, nil)
-	e.finish(dev, job2, api.FinishRequest{Outcome: api.OutcomeCancelled})
+	e.implemented(dev, job2, sha2)
 	e.tick()
 	for i, wait := range []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour} {
 		e.clock.Add(wait - time.Second)
@@ -281,20 +282,133 @@ func TestCleanupLeavesAForkPullRequestOpen(t *testing.T) {
 	}
 }
 
-func TestCleanupTouchesOnlyTheBranchOfTheItem(t *testing.T) {
+// TestCleanupTouchesOnlyABranchOfItsOwn proves the rule of the cleanup: only a branch that a
+// push of Argus created, under the exact stored name, that is no default and no protected
+// name, is deleted. Everything else is refused and nothing is touched at GitHub.
+func TestCleanupTouchesOnlyABranchOfItsOwn(t *testing.T) {
+	const id = "$ID"
+	for _, tc := range []struct {
+		name, branch string
+		created      bool
+		defaultName  string // when set, the default branch of the repository
+		deleted      bool
+		refused      string // part of the reason in the timeline, empty when nothing is refused
+	}{
+		{"default branch", "main", true, "", false, "default branch or a protected name"},
+		{"default branch of another name", "feat/the-default", true, "feat/the-default", false, "default branch or a protected name"},
+		{"master", "master", true, "", false, "protected name"},
+		{"develop", "develop", true, "", false, "protected name"},
+		{"release branch", "release/1.0", true, "", false, "protected name"},
+		{"not of the shape of a created branch", "cleanup-me", true, "", false, "not a branch name the work item gets"},
+		{"upper case slug", "feat/Cleanup-Me", true, "", false, "not a branch name the work item gets"},
+		{"legacy name of another item", "argus/other-item", true, "", false, "not a branch name the work item gets"},
+		{"a branch no push created", "feat/cleanup-me", false, "", false, ""},
+		{"a default branch no push created", "main", false, "", false, ""},
+		{"a branch of its own", "feat/cleanup-me", true, "", true, ""},
+		{"a legacy branch of its own", "argus/" + id, true, "", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			item := e.newItem("Foreign branch")
+			branch := strings.ReplaceAll(tc.branch, id, item.ID)
+			e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items/"+item.ID+"/cancel", nil, nil)
+			if _, err := e.pool.Exec(context.Background(), `UPDATE work_item SET branch = $2, branch_created = $3 WHERE id = $1`,
+				item.ID, branch, tc.created); err != nil {
+				t.Fatal(err)
+			}
+			if tc.defaultName != "" {
+				if _, err := e.pool.Exec(context.Background(), `UPDATE repository SET default_branch = $1`, tc.defaultName); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.gh.pushed(branch, sha1)
+			e.ticks(2)
+			e.clock.Add(time.Minute)
+			e.ticks(2)
+			d := e.detail(item.ID)
+			if got := slices.Contains(e.gh.deleted, branch); got != tc.deleted {
+				t.Fatalf("deleted = %v, want the branch deleted: %v, audit = %+v", e.gh.deleted, tc.deleted, d.Audit)
+			}
+			if tc.refused != "" {
+				if audited(d, "cleanup_failed", tc.refused) < 2 || len(e.gh.deleted) != 0 {
+					t.Fatalf("deleted = %v, audit = %+v", e.gh.deleted, d.Audit)
+				}
+				return
+			}
+			if audited(d, "cleanup_failed", "") != 0 || d.CleanupFailed {
+				t.Fatalf("the cleanup failed: %+v", d.Audit)
+			}
+			if !tc.deleted && len(e.gh.deleted) != 0 {
+				t.Fatalf("deleted = %v", e.gh.deleted)
+			}
+		})
+	}
+}
+
+// A cancelled item frees its name only once its cleanup is over. Until then no new item gets it.
+func TestNameStaysReservedWhileTheCleanupIsPending(t *testing.T) {
 	e := newEnv(t)
-	item := e.newItem("Foreign branch")
+	dev := e.enrol("mac")
+	first, job := e.toWaitingCI(dev, "Reserved name")
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items/"+first.ID+"/cancel", nil, nil)
+	// The branch is gone at GitHub already (someone deleted it), the cleanup is still open.
+	e.gh.set(func(f *fakeGitHub) { delete(f.heads, job.Branch) })
+	used, err := e.store.BranchInUse(context.Background(), first.RepositoryID, job.Branch)
+	if err != nil || !used {
+		t.Fatalf("a name with a pending cleanup is in use: %v, %v", used, err)
+	}
+	second := e.slice("Reserved name", "feat", "internal/other")
+	if got := e.job(dev).Branch; got != job.Branch+"-2" || got == "" {
+		t.Fatalf("branch of the second item = %q, want the numbered name", got)
+	}
+	e.ticks(3)
+	if used, err := e.store.BranchInUse(context.Background(), first.RepositoryID, job.Branch); err != nil || used {
+		t.Fatalf("a name after its cleanup is free: %v, %v", used, err)
+	}
+	_ = second
+}
+
+// The cleanup and its second look leave a branch alone when another open item holds the name.
+func TestCleanupLeavesABranchThatAnotherOpenItemHolds(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	item, job := e.toWaitingCI(dev, "Contested name")
 	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items/"+item.ID+"/cancel", nil, nil)
-	// The stored branch is the default branch, which must never be deleted.
-	if _, err := e.pool.Exec(context.Background(), `UPDATE work_item SET branch = 'main' WHERE id = $1`, item.ID); err != nil {
+	// Another open item holds the name, as it could after a cleanup that came too late.
+	other := e.slice("Other thing", "feat", "internal/other")
+	if _, err := e.pool.Exec(context.Background(), `UPDATE work_item SET branch = $2 WHERE id = $1`, other.ID, job.Branch); err != nil {
+		t.Fatal(err)
+	}
+	e.ticks(2)
+	d := e.detail(item.ID)
+	if len(e.gh.deleted) != 0 || e.gh.pr(1).State != "open" || audited(d, "cleanup_failed", "another open work item") != 1 {
+		t.Fatalf("deleted = %v, pr = %+v, audit = %+v", e.gh.deleted, e.gh.pr(1), d.Audit)
+	}
+	// The second look refuses as well. Make it reach that pass: the first pass ended, the name changed hands.
+	if _, err := e.pool.Exec(context.Background(), `UPDATE work_item SET cleanup_state = 'verify', cleanup_next_at = NULL WHERE id = $1`, item.ID); err != nil {
 		t.Fatal(err)
 	}
 	e.tick()
-	e.clock.Add(time.Minute)
-	e.tick()
-	d := e.detail(item.ID)
-	if len(e.gh.deleted) != 0 || audited(d, "cleanup_failed", "is not the branch of the work item") != 2 {
+	d = e.detail(item.ID)
+	if len(e.gh.deleted) != 0 || audited(d, "cleanup_verify_failed", "another open work item") != 1 {
 		t.Fatalf("deleted = %v, audit = %+v", e.gh.deleted, d.Audit)
+	}
+}
+
+func TestCleanupDoesNotDeleteABranchThatReturnsWithoutARecord(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	item, job := e.toWaitingCI(dev, "Late push")
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items/"+item.ID+"/cancel", nil, nil)
+	e.tick()
+	// The record goes away: the second look must not delete a branch it cannot attribute.
+	if _, err := e.pool.Exec(context.Background(), `UPDATE work_item SET branch_created = false WHERE id = $1`, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.gh.pushed(job.Branch, sha2)
+	e.tick()
+	if !reflect.DeepEqual(e.gh.deleted, []string{job.Branch}) {
+		t.Fatalf("deleted = %v, want the one delete of the first pass", e.gh.deleted)
 	}
 }
 
@@ -406,7 +520,9 @@ func TestCancelAndDeleteWaitsForTheCleanup(t *testing.T) {
 	if e.deletedAt(item.ID) || len(e.gh.deleted) != 0 {
 		t.Fatal("deleted while the run is open")
 	}
-	e.finish(dev, job, api.FinishRequest{Outcome: api.OutcomeCancelled, Usage: api.Usage{InputTokens: 7}})
+	// The push of the runner won the race against the cancel and created the branch.
+	e.gh.pushed(job.Branch, sha1)
+	e.finish(dev, job, api.FinishRequest{Outcome: api.OutcomeSucceeded, HeadSHA: sha1, BranchCreated: true, Usage: api.Usage{InputTokens: 7}})
 	e.tick()
 	// The branch is gone. One more look follows before the delete.
 	if e.deletedAt(item.ID) || !reflect.DeepEqual(e.gh.deleted, []string{job.Branch}) {
@@ -450,7 +566,8 @@ func TestDeleteAParentDeletesItsSlices(t *testing.T) {
 	if !e.detail(item.ID).DeleteRequested {
 		t.Fatal("the parent was deleted while a run of a slice is open")
 	}
-	e.finish(dev, ja, api.FinishRequest{Outcome: api.OutcomeCancelled})
+	e.gh.pushed(ja.Branch, sha1)
+	e.finish(dev, ja, api.FinishRequest{Outcome: api.OutcomeSucceeded, HeadSHA: sha1, BranchCreated: true})
 	e.ticks(2)
 	for _, id := range []string{item.ID, a.ID, b.ID} {
 		e.must(http.StatusNotFound, http.MethodGet, "/api/v1/work-items/"+id, nil, nil)

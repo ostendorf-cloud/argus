@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/commitrules"
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
 )
@@ -38,32 +39,100 @@ func TestValidGitIdentity(t *testing.T) {
 }
 
 func TestPullRequestTitleAndSquashCommit(t *testing.T) {
-	for in, want := range map[string]string{
-		"feat: add the named sum":           "feat: add the named sum",
-		"  Named   sum \t now  ":            "Named sum now",
-		"first line\nsecond line":           "first line",
-		strings.Repeat("a", 63):             strings.Repeat("a", 63),
-		strings.Repeat("a", 64):             strings.Repeat("a", 60) + "...",
-		strings.Repeat("ü", 100) + "\nrest": strings.Repeat("ü", 60) + "...",
+	for _, tc := range []struct{ typ, title, want string }{
+		{"feat", "Add the named sum", "feat: add the named sum"},
+		{"fix", "  Named   sum \t now  ", "fix: named sum now"},
+		{"docs", "first line\nsecond line", "docs: first line"},
+		{"feat", "Add the named sum.", "feat: add the named sum"},
+		{"refactor", "API gateway for the sum", "refactor: API gateway for the sum"},
+		{"fix", "feat(scope)!: the title already has a type", "fix: the title already has a type"},
+		{"", "Old item without a type", "chore: old item without a type"},
+		{"nonsense", "Unknown type", "chore: unknown type"},
+		{"feat", "...", "feat: update"},
+		{"perf", strings.Repeat("a", 200), "perf: " + strings.Repeat("a", 57)},
+		{"chore", strings.Repeat("ü", 100) + "\nrest", "chore: " + strings.Repeat("ü", 56)},
 	} {
-		got := prTitle(in)
-		if got != want {
-			t.Errorf("prTitle(%q) = %q, want %q", in, got, want)
+		got := prTitle(tc.typ, tc.title)
+		if got != tc.want {
+			t.Errorf("prTitle(%q, %q) = %q, want %q", tc.typ, tc.title, got, tc.want)
 		}
-		// With the number GitHub appends, the subject fits the usual 72 characters.
+		// With the number GitHub appends, the subject is a Conventional Commit of at most 72 characters.
+		if err := commitrules.CheckSubject(got + " (#12345)"); err != nil {
+			t.Errorf("prTitle(%q, %q) = %q: %v", tc.typ, tc.title, got, err)
+		}
 		if n := utf8.RuneCountInString(got + " (#12345)"); n > 72 {
-			t.Errorf("prTitle(%q) leaves a subject of %d characters", in, n)
+			t.Errorf("prTitle(%q, %q) leaves a subject of %d characters", tc.typ, tc.title, n)
 		}
 	}
 
-	title, message := squashCommit("feat: add the named sum", 12, "item-1", testIdentity)
-	if title != "feat: add the named sum (#12)" || message != "Argus work item item-1\n\nSigned-off-by: Ada Owner <ada@example.com>" {
+	const body = "Make Add return a named sum.\nSecond line of the first paragraph.\n\nSecond paragraph.\n\n## Acceptance criteria\n\n- It works."
+	title, message := squashCommit("feat: add the named sum", "fix", "Other title", body, 12, testIdentity)
+	if title != "feat: add the named sum (#12)" ||
+		message != "Make Add return a named sum.\nSecond line of the first paragraph.\n\nSigned-off-by: Ada Owner <ada@example.com>" {
 		t.Errorf("squash commit = %q, %q", title, message)
 	}
-	// A title the owner changed on GitHub to something unusable is still one bounded line.
-	title, _ = squashCommit(strings.Repeat("x", 200)+"\nbody", 7, "item-1", testIdentity)
-	if title != strings.Repeat("x", 60)+"... (#7)" {
-		t.Errorf("long title = %q", title)
+	// A title the owner changed on GitHub to something that is no Conventional Commit is replaced.
+	for _, bad := range []string{strings.Repeat("x", 200) + "\nbody", "just words", "feat: ends with a period.", "", "feat: " + strings.Repeat("a", 66)} {
+		title, _ = squashCommit(bad, "fix", "Fix the cache", body, 7, testIdentity)
+		if title != "fix: fix the cache (#7)" {
+			t.Errorf("title %q gives %q", bad, title)
+		}
+	}
+	// An item without a description gets the sign-off only.
+	if _, message = squashCommit("", "feat", "T", "", 1, testIdentity); message != "Signed-off-by: Ada Owner <ada@example.com>" {
+		t.Errorf("message without a description = %q", message)
+	}
+}
+
+func TestDescriptionAndBodies(t *testing.T) {
+	const planBody = "Build the sum.\n\nIt adds a function.\n\n## Acceptance criteria\n\n- It works.\n- It is tested.\n\n" +
+		"## Context\n\nThis is slice 2 of 3 of \"Parent\".\nThe other slices are built by other work items. Do not build them:\n\n- Other\n"
+	if got := prBody(planBody, "T"); got != "Build the sum.\n\nIt adds a function.\n\n## Acceptance criteria\n\n- It works.\n- It is tested." {
+		t.Errorf("prBody = %q", got)
+	}
+	if got := prBody("Idea.\n\n## Original request\n\nthe request", "T"); got != "Idea." {
+		t.Errorf("prBody with the original request = %q", got)
+	}
+	if got := prBody("  ", "The title"); got != "The title" {
+		t.Errorf("prBody without a description = %q", got)
+	}
+	if got := prBody(strings.Repeat("word ", 3000), "T"); len([]rune(got)) > maxPRBody+3 || !strings.HasSuffix(got, "...") {
+		t.Errorf("prBody is not bounded: %d characters", len([]rune(got)))
+	}
+	for in, want := range map[string]string{
+		planBody:                             "Build the sum.",
+		"# Heading\n\nFirst real paragraph.": "First real paragraph.",
+		"":                                   "",
+		strings.Repeat("word ", 300):         strings.TrimSpace(strings.Repeat("word ", 120)) + "...",
+	} {
+		if got := firstParagraph(in, maxSquashBody); got != want {
+			t.Errorf("firstParagraph(%.30q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestNothingTheServerWritesNamesTheTool checks every text the server generates for GitHub
+// from neutral input: the branch, the pull request title and body, the squash commit and
+// the comment. The tool is no subject of these texts. Text a session writes is not covered.
+func TestNothingTheServerWritesNamesTheTool(t *testing.T) {
+	var texts []string
+	for _, typ := range append([]string{""}, commitrules.Types...) {
+		texts = append(texts, prTitle(typ, "Add the named sum"), commitrules.BranchName(commitType(typ), numberedSlug(commitrules.Slugify("Add the named sum"), 3)))
+		title, message := squashCommit("", typ, "Add the named sum", "Make Add return a named sum.\n\n## Context\n\nslice 1 of 2", 42, testIdentity)
+		texts = append(texts, title, message)
+	}
+	texts = append(texts, prBody("Make Add return a named sum.\n\n## Acceptance criteria\n\n- It works.\n\n## Context\n\nslice 1 of 2", "Add the named sum"),
+		prBody("", "Add the named sum"), closedComment)
+	for _, text := range texts {
+		if commitrules.MentionsTool(text) {
+			t.Errorf("generated text names the tool: %q", text)
+		}
+	}
+	// The generators never add the id of a work item.
+	const id = "0d3f6c2a-9a2b-4c1e-8f40-5b7c1a2e9d10"
+	_, message := squashCommit("", "feat", "Add the named sum", "Make Add return a named sum.", 42, testIdentity)
+	if strings.Contains(message, id) || strings.Contains(prBody("Make Add return a named sum.", "T"), id) {
+		t.Error("a generated text holds the id of a work item")
 	}
 }
 
@@ -107,7 +176,28 @@ func TestCommitFindings(t *testing.T) {
 		"email in another case is the same": {change(func(c *github.Commit) { c.AuthorEmail = "Ada@Example.com" }), nil, 0},
 		"everything at once": {change(func(c *github.Commit) {
 			*c = github.Commit{SHA: sha, Message: "wip\n\nCo-authored-by: X <x@example.com>", AuthorEmail: "a@x", CommitterEmail: "b@x", Reason: "unsigned"}
-		}), []string{"no signature", "lacks the line", "Co-authored-by", "author email", "committer email"}, 0},
+		}), []string{"no signature", "no Conventional Commit", "lacks the line", "Co-authored-by", "author email", "committer email"}, 0},
+		"subject without a type": {change(func(c *github.Commit) {
+			c.Message = "add a named sum\n\nSigned-off-by: Ada Owner <ada@example.com>"
+		}), []string{"no Conventional Commit"}, 0},
+		"subject with an unknown type": {change(func(c *github.Commit) {
+			c.Message = "feature: add a named sum\n\nSigned-off-by: Ada Owner <ada@example.com>"
+		}), []string{"no Conventional Commit"}, 0},
+		"subject with a final period": {change(func(c *github.Commit) {
+			c.Message = "feat: add a named sum.\n\nSigned-off-by: Ada Owner <ada@example.com>"
+		}), []string{"must not end with a period"}, 0},
+		"subject above 72 characters": {change(func(c *github.Commit) {
+			c.Message = "feat: " + strings.Repeat("a", 67) + "\n\nSigned-off-by: Ada Owner <ada@example.com>"
+		}), []string{"the limit is 72"}, 0},
+		"merge commit with its own subject": {change(func(c *github.Commit) {
+			c.Message, c.Parents = "Merge branch 'main' into feat/x\n\nSigned-off-by: Ada Owner <ada@example.com>", 2
+		}), nil, 0},
+		"merge commit still needs its sign-off": {change(func(c *github.Commit) {
+			c.Message, c.Parents = "Merge branch 'main' into feat/x", 2
+		}), []string{"lacks the line"}, 0},
+		"subject with scope and breaking mark": {change(func(c *github.Commit) {
+			c.Message = "refactor(server)!: split the loop\n\nSigned-off-by: Ada Owner <ada@example.com>"
+		}), nil, 0},
 		"co-author with space before the colon": {change(func(c *github.Commit) { c.Message += "\nCo-authored-by : Bot <bot@example.com>" }),
 			[]string{"has a Co-authored-by line"}, 0},
 		"robot emoji in ordinary prose": {change(func(c *github.Commit) {
@@ -205,20 +295,26 @@ func TestTooManyCommitsAreUnavailable(t *testing.T) {
 func TestSquashMergeCarriesTitleAndSignOff(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("mac")
-	long := "feat: " + strings.Repeat("a very long title ", 6)
+	long := strings.Repeat("a very long title ", 6)
 	var repo api.Repository
 	e.must(http.StatusOK, http.MethodPost, "/api/v1/repositories", api.NewRepository{Name: "acme/app"}, &repo)
 	var item api.WorkItem
-	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: repo.ID, Title: long,
-		Body: "The plan, which must not end up in the commit.", ReadySlice: true, PlannedPaths: []string{"internal/foo"}}, &item)
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: repo.ID, Title: long, CommitType: "fix",
+		Body: "Fix the cache.\n\nIt was wrong.\n\n## Acceptance criteria\n\n- It is right.", ReadySlice: true, PlannedPaths: []string{"internal/foo"}}, &item)
 
 	e.implemented(dev, e.job(dev), sha1)
 	e.gh.setCI(sha1, github.CIResult{State: github.CIGreen})
 	e.ticks(2)
-	// The draft pull request gets a title that works as the subject of the squash commit.
+	// The draft pull request gets a Conventional Commit title that works as the subject of
+	// the squash commit, and a body that holds the plan but no id and no product name.
 	opened := e.gh.titles[1]
-	if opened != prTitle(long) || utf8.RuneCountInString(opened) > 63 || strings.Contains(opened, "\n") {
+	if opened != prTitle("fix", long) || !strings.HasPrefix(opened, "fix: a very long title") || utf8.RuneCountInString(opened) > 63 ||
+		strings.Contains(opened, "\n") || commitrules.CheckSubject(opened) != nil {
 		t.Fatalf("pull request title = %q", opened)
+	}
+	if body := e.gh.bodies[1]; body != "Fix the cache.\n\nIt was wrong.\n\n## Acceptance criteria\n\n- It is right." ||
+		strings.Contains(body, item.ID) || commitrules.MentionsTool(body) {
+		t.Fatalf("pull request body = %q", body)
 	}
 	e.finish(dev, e.job(dev), api.FinishRequest{Outcome: api.OutcomeSucceeded, HeadSHA: sha1, Result: api.RunResult{Verdict: "approve"}})
 	// The owner renames the pull request before the merge. The new title is the subject.
@@ -229,8 +325,25 @@ func TestSquashMergeCarriesTitleAndSignOff(t *testing.T) {
 	if title != "fix: the owner knows better (#1)" {
 		t.Errorf("squash title = %q", title)
 	}
-	if message != "Argus work item "+item.ID+"\n\nSigned-off-by: Ada Owner <ada@example.com>" || strings.Contains(message, "plan") {
+	if message != "Fix the cache.\n\nSigned-off-by: Ada Owner <ada@example.com>" ||
+		strings.Contains(message, item.ID) || commitrules.MentionsTool(message) || strings.Contains(message, "Acceptance") {
 		t.Errorf("squash message = %q", message)
+	}
+}
+
+func TestSquashTitleOfAPullRequestRenamedToNonsenseIsBuiltFromTheItem(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	item := e.newItem("Name the sum")
+	e.implemented(dev, e.job(dev), sha1)
+	e.gh.setCI(sha1, github.CIResult{State: github.CIGreen})
+	e.ticks(2)
+	e.finish(dev, e.job(dev), api.FinishRequest{Outcome: api.OutcomeSucceeded, HeadSHA: sha1, Result: api.RunResult{Verdict: "approve"}})
+	e.gh.set(func(f *fakeGitHub) { f.prs[1].Title = "WIP stuff" })
+	e.ticks(4)
+	e.state(item.ID, "done", "merge")
+	if title := e.gh.squash[0]; title != "feat: name the sum (#1)" {
+		t.Errorf("squash title = %q", title)
 	}
 }
 

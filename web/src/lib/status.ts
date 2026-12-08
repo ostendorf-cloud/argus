@@ -28,6 +28,7 @@ const reasonKeys: Record<string, MessageKey> = {
   unavailable: 'reason.unavailable',
   plan_gate: 'reason.plan_gate',
   commit_signature: 'reason.commit_signature',
+  commit_subject: 'reason.commit_subject',
 }
 
 export function reasonLabel(reason: string): string {

@@ -746,7 +746,12 @@ func TestMerge(t *testing.T) {
 
 func TestCommits(t *testing.T) {
 	commit := func(i int, verified bool, reason string) map[string]any {
-		return map[string]any{"sha": fmt.Sprintf("sha%03d", i), "commit": map[string]any{
+		parents := []any{map[string]any{"sha": "parent"}}
+		if i == 3 {
+			// A merge commit has two parents.
+			parents = append(parents, map[string]any{"sha": "other"})
+		}
+		return map[string]any{"sha": fmt.Sprintf("sha%03d", i), "parents": parents, "commit": map[string]any{
 			"message":      fmt.Sprintf("feat: change %d\n\nSigned-off-by: A <a@example.com>", i),
 			"author":       map[string]any{"name": "A", "email": "a@example.com"},
 			"committer":    map[string]any{"name": "C", "email": "c@example.com"},
@@ -791,7 +796,10 @@ func TestCommits(t *testing.T) {
 		t.Fatalf("Commits = %+v, %v", got, err)
 	}
 	want := Commit{SHA: "sha002", Message: "feat: change 2\n\nSigned-off-by: A <a@example.com>", AuthorName: "A",
-		AuthorEmail: "a@example.com", CommitterName: "C", CommitterEmail: "c@example.com", Reason: "unsigned"}
+		AuthorEmail: "a@example.com", CommitterName: "C", CommitterEmail: "c@example.com", Reason: "unsigned", Parents: 1}
+	if got[2].Parents != 2 {
+		t.Errorf("a merge commit has %d parents", got[2].Parents)
+	}
 	if got[1] != want || !got[0].Verified || got[0].Reason != "valid" {
 		t.Errorf("commits = %+v", got)
 	}

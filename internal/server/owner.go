@@ -21,6 +21,7 @@ import (
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/auth"
+	"github.com/ostendorf-cloud/argus/internal/commitrules"
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/scheduler"
 	"github.com/ostendorf-cloud/argus/internal/store"
@@ -120,7 +121,7 @@ func toWorkItem(i store.WorkItemInfo) api.WorkItem {
 		ID: i.ID, RepositoryID: i.RepositoryID, RepositoryName: i.RepositoryName, Title: i.Title,
 		Priority: int(i.Priority), Phase: string(i.Phase), NextStep: string(i.Next),
 		ReworkRounds: i.ReworkRounds, Attempts: i.Attempts, Paused: i.Paused, HeadSHA: i.HeadSHA,
-		Branch: i.Branch, PRNumber: i.PRNumber, CardReason: string(i.CardReason),
+		Branch: i.Branch, CommitType: i.CommitType, BranchSlug: i.BranchSlug, PRNumber: i.PRNumber, CardReason: string(i.CardReason),
 		CreatedAt: i.CreatedAt, StartedAt: i.StartedAt, Usage: api.Usage(i.Usage),
 		ParentID: i.ParentID, PlanRounds: i.PlanRounds, WaitsFor: append([]string{}, i.WaitsFor...),
 		ChildrenTotal: i.ChildrenTotal, ChildrenDone: i.ChildrenDone,
@@ -471,13 +472,30 @@ func (s *Server) createWorkItem(w http.ResponseWriter, r *http.Request) {
 	// A finished plan implements at once. An idea goes through the plan step first, and the
 	// paths of the owner are ignored: the plan names them.
 	next, paths, generated := core.StepPlan, []string{}, []string{}
+	var naming store.Naming
 	if req.ReadySlice {
 		next, paths, generated = core.StepImplement, cleanPaths(req.PlannedPaths), cleanPaths(req.GeneratedPaths)
+		// Without a plan the owner names the change: the type, and the slug of the branch,
+		// which the title gives when the owner leaves it out.
+		if !commitrules.ValidType(req.CommitType) {
+			writeError(w, http.StatusBadRequest, "commit_type must be one of "+commitrules.TypeList())
+			return
+		}
+		slug := strings.TrimSpace(req.Branch)
+		if slug == "" {
+			slug = commitrules.Slugify(req.Title)
+		}
+		if !commitrules.ValidSlug(slug) {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("branch must be %d to %d characters of a-z, 0-9 and \"-\" without a leading, trailing or doubled \"-\", the title gives %q",
+				commitrules.MinSlug, commitrules.MaxSlug, slug))
+			return
+		}
+		naming = store.Naming{CommitType: req.CommitType, BranchSlug: slug}
 	}
 	item, err := s.store.CreatePlannedWorkItem(r.Context(), core.WorkItem{
 		RepositoryID: req.RepositoryID, Title: req.Title, Priority: core.Priority(priority),
 		Phase: core.PhaseReady, Next: next, PlannedPaths: paths, Limits: limits,
-	}, req.Body, generated)
+	}, req.Body, generated, naming)
 	if err != nil {
 		s.fail(w, r, err)
 		return

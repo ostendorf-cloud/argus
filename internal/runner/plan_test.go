@@ -117,7 +117,7 @@ func TestAgentCLIReportsAPlan(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		return AgentCLI(args, &stdout, &stderr), stderr.String()
 	}
-	good := `{"plan":"Text.","slices":[{"key":"a","title":"A","description":"Do.","acceptance":["ok"],"depends_on":[],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]}]}`
+	good := `{"plan":"Text.","slices":[{"key":"a","type":"feat","branch":"slice-a","title":"A","description":"Do.","acceptance":["ok"],"depends_on":[],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]}]}`
 	write := func(name, content string) string {
 		path := filepath.Join(t.TempDir(), name)
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {

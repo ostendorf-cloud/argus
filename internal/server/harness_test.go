@@ -102,6 +102,7 @@ type fakeGitHub struct {
 	// titles holds the title each pull request was opened with, squash the title and the
 	// message of the last merge.
 	titles map[int]string
+	bodies map[int]string
 	squash [2]string
 
 	// closeErr and branchErr fail ClosePR and DeleteBranch. comments holds what each pull
@@ -147,7 +148,7 @@ func (f *fakeGitHub) Commits(_ context.Context, _ string, number int) ([]github.
 
 func newFakeGitHub() *fakeGitHub {
 	return &fakeGitHub{prs: map[int]*github.PR{}, heads: map[string]string{}, ci: map[string]github.CIResult{}, diff: greenDiff,
-		titles: map[int]string{}, comments: map[int][]string{}}
+		titles: map[int]string{}, bodies: map[int]string{}, comments: map[int][]string{}}
 }
 
 func (f *fakeGitHub) ClosePR(_ context.Context, _ string, number int) error {
@@ -248,12 +249,13 @@ func (f *fakeGitHub) FindPR(_ context.Context, _, branch string) (github.PR, boo
 	return github.PR{}, false, nil
 }
 
-func (f *fakeGitHub) CreateDraftPR(_ context.Context, repo, head, base, title, _ string) (github.PR, error) {
+func (f *fakeGitHub) CreateDraftPR(_ context.Context, repo, head, base, title, body string) (github.PR, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	pr := &github.PR{Number: len(f.prs) + 1, Title: title, Head: head, HeadRepo: repo, Base: base, HeadSHA: f.heads[head], Draft: true, State: "open"}
 	f.prs[pr.Number] = pr
 	f.titles[pr.Number] = title
+	f.bodies[pr.Number] = body
 	return *pr, nil
 }
 
@@ -538,7 +540,7 @@ func (e *env) newItem(title string) api.WorkItem {
 	e.t.Helper()
 	var item api.WorkItem
 	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: e.repo().ID, Title: title,
-		Body: "Make Add return a named sum.", ReadySlice: true, PlannedPaths: []string{"internal/foo"}}, &item)
+		Body: "Make Add return a named sum.", ReadySlice: true, CommitType: "feat", PlannedPaths: []string{"internal/foo"}}, &item)
 	return item
 }
 
@@ -589,6 +591,8 @@ func (e *env) implemented(d device, j api.Job, sha string) {
 	e.t.Helper()
 	e.gh.pushed(j.Branch, sha)
 	e.finish(d, j, api.FinishRequest{Outcome: api.OutcomeSucceeded, HeadSHA: sha, SessionID: "sess-" + sha,
+		// The runner reports a push that created the branch.
+		BranchCreated: j.CreateBranch,
 		Usage:         api.Usage{InputTokens: 100, OutputTokens: 50, EstimatedCostUSD: 0.5, WallSeconds: 60, CostKind: api.CostReported},
 		ContextTokens: 40000, Result: api.RunResult{Summary: "done"}})
 }

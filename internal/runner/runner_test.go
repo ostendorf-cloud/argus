@@ -96,28 +96,28 @@ case "$mode" in
     argus report --summary "committed" --verdict approve || exit 8 ;;
   no-verdict) argus report --summary "no opinion" || exit 8 ;;
   plan)
-    printf '%s' '{"plan":"Plan text.","slices":[{"key":"a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":[],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]},{"key":"b","title":"Slice b","description":"Do b.","acceptance":["works"],"depends_on":["a"],"estimated_lines":50,"planned_paths":["web"],"generated_paths":[]}]}' > "$ARGUS_OUT/plan.json"
+    printf '%s' '{"plan":"Plan text.","slices":[{"key":"a","type":"feat","branch":"slice-a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":[],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]},{"key":"b","type":"feat","branch":"slice-b","title":"Slice b","description":"Do b.","acceptance":["works"],"depends_on":["a"],"estimated_lines":50,"planned_paths":["web"],"generated_paths":[]}]}' > "$ARGUS_OUT/plan.json"
     argus report --summary "two slices" --plan "$ARGUS_OUT/plan.json" || exit 8 ;;
   plan-concept)
-    printf '%s' '{"plan":"Plan text.","concept_change":{"reason":"New part.","text":"# Concept\n\nNew part.\n"},"slices":[{"key":"a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":[],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]}]}' > "$ARGUS_OUT/plan.json"
+    printf '%s' '{"plan":"Plan text.","concept_change":{"reason":"New part.","text":"# Concept\n\nNew part.\n"},"slices":[{"key":"a","type":"feat","branch":"slice-a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":[],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]}]}' > "$ARGUS_OUT/plan.json"
     argus report --summary "with a concept change" --plan "$ARGUS_OUT/plan.json" || exit 8 ;;
   plan-commit)
     echo x >> README.md
     git commit -q -a -m "fix: sneaky" || exit 8
-    printf '%s' '{"plan":"Plan text.","slices":[{"key":"a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":[],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]}]}' > "$ARGUS_OUT/plan.json"
+    printf '%s' '{"plan":"Plan text.","slices":[{"key":"a","type":"feat","branch":"slice-a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":[],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]}]}' > "$ARGUS_OUT/plan.json"
     argus report --summary "committed" --plan "$ARGUS_OUT/plan.json" || exit 8 ;;
   plan-edit)
     echo x >> README.md
-    printf '%s' '{"plan":"Plan text.","slices":[{"key":"a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":[],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]}]}' > "$ARGUS_OUT/plan.json"
+    printf '%s' '{"plan":"Plan text.","slices":[{"key":"a","type":"feat","branch":"slice-a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":[],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]}]}' > "$ARGUS_OUT/plan.json"
     argus report --summary "edited" --plan "$ARGUS_OUT/plan.json" || exit 8 ;;
   plan-none) argus report --summary "no plan" || exit 8 ;;
   plan-rejected-by-cli)
     # The CLI refuses a cycle, so the session ends without a report.
-    printf '%s' '{"plan":"Plan text.","slices":[{"key":"a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":["a"],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]}]}' > "$ARGUS_OUT/plan.json"
+    printf '%s' '{"plan":"Plan text.","slices":[{"key":"a","type":"feat","branch":"slice-a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":["a"],"estimated_lines":100,"planned_paths":["src"],"generated_paths":[]}]}' > "$ARGUS_OUT/plan.json"
     argus report --summary "bad" --plan "$ARGUS_OUT/plan.json" 2> "$FAKE_DIR/cli-error" ;;
   plan-bypass)
     # A session that writes the report file itself, around the CLI, with a plan that is too large.
-    printf '%s' '{"summary":"bypass","plan":{"plan":"Plan text.","slices":[{"key":"a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":[],"estimated_lines":900000,"planned_paths":["src"],"generated_paths":[]}]}}' > "$ARGUS_OUT/report.json" ;;
+    printf '%s' '{"summary":"bypass","plan":{"plan":"Plan text.","slices":[{"key":"a","type":"feat","branch":"slice-a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":[],"estimated_lines":900000,"planned_paths":["src"],"generated_paths":[]}]}}' > "$ARGUS_OUT/report.json" ;;
   commit-attrs)
     # The commit names a filter. Whether a driver exists is a matter of configuration.
     printf '* filter=evil\n' > .gitattributes
@@ -135,6 +135,23 @@ case "$mode" in
   rewrite)
     echo change >> file.txt
     git add -A && git commit -q --amend -m "chore: rewritten" || exit 8 ;;
+  race)
+    # A commit as usual. Meanwhile someone else makes, or moves, the branch of the job at the
+    # remote: at the base commit, which is an ancestor of the commit of the session, or at an
+    # unrelated commit.
+    echo change >> file.txt
+    git add -A && git commit -q -m "feat: change" || exit 8
+    case "$FAKE_RACE" in
+      ancestor) git push -q -f "$FAKE_REMOTE" "HEAD~1:refs/heads/$FAKE_RACE_BRANCH" || exit 8 ;;
+      unrelated)
+        other=$(git commit-tree -m "feat: other" "$(git hash-object -t tree /dev/null)") || exit 8
+        git push -q -f "$FAKE_REMOTE" "$other:refs/heads/$FAKE_RACE_BRANCH" || exit 8 ;;
+    esac ;;
+  bad-subject)
+    echo one >> file.txt
+    git add -A && git commit -q -m "feat: a fine first commit" || exit 8
+    echo two >> file.txt
+    git commit -q -a -m "add a thing." || exit 8 ;;
   commit-output)
     argus report --summary "did it" || exit 8
     echo change >> file.txt
@@ -353,6 +370,11 @@ func newEnv(t *testing.T, mode string) *env {
 	// configuration of the machine.
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	// No git call of a test needs an identity from the machine: a CI runner has none.
+	t.Setenv("GIT_AUTHOR_NAME", "Test Author")
+	t.Setenv("GIT_AUTHOR_EMAIL", "author@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "Test Committer")
+	t.Setenv("GIT_COMMITTER_EMAIL", "committer@example.com")
 	t.Setenv("ARGUS_OUT", "")
 
 	root := t.TempDir()
@@ -416,7 +438,7 @@ func newEnv(t *testing.T, mode string) *env {
 	if _, err := EnsureSigningKey(context.Background(), e.state); err != nil {
 		t.Fatal(err)
 	}
-	e.runner.passEnv = []string{"FAKE_DIR", "FAKE_MODE", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"}
+	e.runner.passEnv = []string{"FAKE_DIR", "FAKE_MODE", "FAKE_REMOTE", "FAKE_RACE", "FAKE_RACE_BRANCH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"}
 	// What a device may hold and no session may see.
 	for _, name := range []string{"GH_TOKEN", "SSH_AUTH_SOCK", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "AWS_SECRET_ACCESS_KEY", "MISE_GITHUB_TOKEN"} {
 		t.Setenv(name, "device-secret")

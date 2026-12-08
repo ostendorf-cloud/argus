@@ -242,6 +242,10 @@ func (r *Runner) prepare(ctx context.Context, job api.Job) (string, error) {
 		start = "refs/remotes/origin/" + job.Branch
 		if _, err := r.git(ctx, inCache, "show-ref", "--verify", "--quiet", start); err != nil {
 			start = "refs/remotes/origin/" + job.BaseBranch
+		} else if job.CreateBranch {
+			// The server checked that the name is free and no push of ours created it. A
+			// branch that exists is somebody else's: it is never adopted.
+			return "", fmt.Errorf("branch %q exists on the remote %s, so it is not reused", job.Branch, api.BranchExistsMarker)
 		}
 	}
 	startSHA, err := r.git(ctx, inCache, "rev-parse", "--verify", start+"^{commit}")
@@ -407,4 +411,44 @@ func (r *Runner) cleanStart(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// push sends head to the branch of the job under a lease and reports whether the push
+// created the branch.
+//
+//   - With CreateBranch the lease expects no ref. The push is refused when the branch exists
+//     at any commit, an ancestor of head included. A branch at head itself is no refusal
+//     for git, the push is then a no-op, so the porcelain output must show a new ref.
+//   - Otherwise the lease expects the head the server stored, when there is one, so a push of
+//     someone else onto the branch in between fails the push as well.
+func (r *Runner) push(ctx context.Context, job api.Job, cache, remote, token, head string) (created bool, err error) {
+	ref := "refs/heads/" + job.Branch
+	lease := ""
+	switch {
+	case job.CreateBranch:
+		lease = "--force-with-lease=" + ref + ":"
+	case fullSHARE.MatchString(job.HeadSHA):
+		lease = "--force-with-lease=" + ref + ":" + job.HeadSHA
+	}
+	args := []string{"push", "--porcelain"}
+	if lease != "" {
+		args = append(args, lease)
+	}
+	args = append(args, "--", remote, head+":"+ref)
+	out, err := r.git(ctx, gitCall{dir: cache, token: token}, args...)
+	if err != nil {
+		if job.CreateBranch {
+			return false, fmt.Errorf("push failed, the branch %q %s: %w", job.Branch, api.BranchExistsMarker, err)
+		}
+		return false, fmt.Errorf("push failed: %w", err)
+	}
+	if !job.CreateBranch {
+		return false, nil
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		if strings.HasPrefix(line, "*\t") {
+			return true, nil
+		}
+	}
+	return false, fmt.Errorf("the branch %q %s: the push made no new ref", job.Branch, api.BranchExistsMarker)
 }

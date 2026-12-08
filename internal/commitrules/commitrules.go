@@ -91,14 +91,19 @@ type Problems struct {
 	NoSignOff bool
 	CoAuthor  bool
 	Credit    bool
+	// Subject says why the subject line is no Conventional Commit. Empty when it is one.
+	Subject string
 }
 
 // Any reports whether a rule is broken.
-func (p Problems) Any() bool { return p.NoSignOff || p.CoAuthor || p.Credit }
+func (p Problems) Any() bool { return p.NoSignOff || p.CoAuthor || p.Credit || p.Subject != "" }
 
 // String names the broken rules.
 func (p Problems) String() string {
 	var out []string
+	if p.Subject != "" {
+		out = append(out, p.Subject)
+	}
 	if p.NoSignOff {
 		out = append(out, "no sign-off trailer of the identity")
 	}
@@ -114,6 +119,9 @@ func (p Problems) String() string {
 // Check applies the message rules of the owner to a commit message.
 func Check(message, name, email string) Problems {
 	p := Problems{NoSignOff: !HasSignOffTrailer(message, name, email)}
+	if err := CheckSubject(FirstLine(message)); err != nil {
+		p.Subject = err.Error()
+	}
 	for line := range strings.SplitSeq(message, "\n") {
 		p.CoAuthor = p.CoAuthor || IsCoAuthor(line)
 		p.Credit = p.Credit || IsCredit(line)

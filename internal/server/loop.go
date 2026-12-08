@@ -269,7 +269,8 @@ func (s *Server) observe(ctx context.Context, item *store.WorkItemInfo, repo sto
 			return nil, fmt.Errorf("find pull request: %w", err)
 		}
 		if !found {
-			if pr, err = s.gh.CreateDraftPR(ctx, repo.Name, item.Branch, repo.DefaultBranch, prTitle(item.Title), item.Body); err != nil {
+			if pr, err = s.gh.CreateDraftPR(ctx, repo.Name, item.Branch, repo.DefaultBranch,
+				prTitle(item.CommitType, item.Title), prBody(item.Body, item.Title)); err != nil {
 				return nil, fmt.Errorf("create pull request: %w", err)
 			}
 		}
@@ -432,6 +433,14 @@ func (s *Server) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo
 			s.actionFailed(ctx, item.ID, action, err)
 			return nil
 		}
+		red, pending := commitFindings(commits, s.cfg.GitIdentity)
+		if text := subjectCardText(red); text != "" {
+			// The commits of the pull request are pushed. No session can rewrite them, and the
+			// runner refuses to push such a subject, so this is the owner's to fix. A rework
+			// loop would only repeat it.
+			_, err := s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventSubjectFailed, SHA: item.HeadSHA, Reason: text})
+			return err
+		}
 		if bad := unverifiedCommits(commits); len(bad) > 0 {
 			// Only the owner can fix a signature GitHub does not verify.
 			device, key := s.deviceSigningKey(ctx, item.ID)
@@ -439,7 +448,6 @@ func (s *Server) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo
 				Reason: signatureCardText(bad, device, key)})
 			return err
 		}
-		red, pending := commitFindings(commits, s.cfg.GitIdentity)
 		switch {
 		case len(red) > 0:
 			report.Findings = append(report.Findings, red...)
@@ -492,8 +500,9 @@ func (s *Server) merge(ctx context.Context, item store.WorkItemInfo, repo store.
 		return nil
 	}
 	if !pr.Merged {
-		// The owner may have changed the title of the pull request. It still is the subject.
-		title, message := squashCommit(orDefault(pr.Title, item.Title), item.PRNumber, item.ID, s.cfg.GitIdentity)
+		// The owner may have changed the title of the pull request. It still is the subject
+		// as long as it is a Conventional Commit.
+		title, message := squashCommit(pr.Title, item.CommitType, item.Title, item.Body, item.PRNumber, s.cfg.GitIdentity)
 		err = s.gh.Merge(ctx, repo.Name, item.PRNumber, item.HeadSHA, title, message)
 		if errors.Is(err, github.ErrMergeBlocked) {
 			_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventMergeBlocked, SHA: item.HeadSHA, Reason: err.Error()})

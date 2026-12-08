@@ -278,6 +278,8 @@ function makeItem(fields: Partial<Stored> & Pick<Stored, 'id' | 'repository_id' 
     paused: false,
     head_sha: '',
     branch: '',
+    commit_type: '',
+    branch_slug: '',
     pr_number: 0,
     pr_url: '',
     card_reason: '',
@@ -313,7 +315,7 @@ const sha = (): string => Array.from({ length: 40 }, () => '0123456789abcdef'[be
 const items: Stored[] = [
   makeItem({
     id: 'wi_push', repository_id: 'repo_argus', title: 'Send a web push when a card opens', phase: 'running', next_step: 'review',
-    rework_rounds: 1, branch: 'argus/wi-push', head_sha: sha(), pr_number: 12, pr_url: 'https://github.com/acme/argus/pull/12',
+    rework_rounds: 1, branch: 'feat/send-web-push', commit_type: 'feat', branch_slug: 'send-web-push', head_sha: sha(), pr_number: 12, pr_url: 'https://github.com/acme/argus/pull/12',
     created_at: ago(9 * HOUR), started_at: ago(8 * HOUR), priority: 2,
     body: '## Goal\n\nThe owner gets a **web push** when a card opens.\n\n## Steps\n\n1. Store subscriptions per browser.\n2. Sign the push with the VAPID key.\n3. Send `api.PushMessage` as JSON.\n\n## Not in scope\n\n- No e-mail fallback.\n- No grouping of notifications.\n\n```go\ntype PushMessage struct {\n    Title string `json:"title"`\n}\n```\n\n<script>alert("this must not run")</script>\n',
     planned_paths: ['internal/push/', 'internal/server/push.go', 'db/migrations/'],
@@ -322,7 +324,7 @@ const items: Stored[] = [
   }),
   makeItem({
     id: 'wi_budget', repository_id: 'repo_argus', title: 'Spread the weekly limit over the week', phase: 'waiting_owner', next_step: 'implement',
-    card_reason: 'budget', attempts: 2, branch: 'argus/wi-budget', created_at: ago(2 * DAY), started_at: ago(30 * HOUR),
+    card_reason: 'budget', attempts: 2, branch: 'perf/spread-weekly-limit', commit_type: 'perf', branch_slug: 'spread-weekly-limit', created_at: ago(2 * DAY), started_at: ago(30 * HOUR),
     planned_paths: ['internal/scheduler/'],
   }),
   makeItem({
@@ -331,26 +333,26 @@ const items: Stored[] = [
   }),
   makeItem({
     id: 'wi_ci', repository_id: 'repo_argus', title: 'Pre-check: the diff stays inside the planned paths', phase: 'waiting_ci', next_step: 'precheck',
-    branch: 'argus/wi-paths', head_sha: sha(), pr_number: 11, pr_url: 'https://github.com/acme/argus/pull/11',
+    branch: 'feat/precheck-planned-paths', commit_type: 'feat', branch_slug: 'precheck-planned-paths', head_sha: sha(), pr_number: 11, pr_url: 'https://github.com/acme/argus/pull/11',
     created_at: ago(5 * HOUR), started_at: ago(4 * HOUR),
   }),
   makeItem({
     id: 'wi_rework', repository_id: 'repo_argus', title: 'Runner: resume a lost session from the database', phase: 'waiting_owner', next_step: 'rework',
-    card_reason: 'rework_cap', rework_rounds: 5, attempts: 1, branch: 'argus/wi-resume', head_sha: sha(), pr_number: 9,
+    card_reason: 'rework_cap', rework_rounds: 5, attempts: 1, branch: 'fix/resume-lost-session', commit_type: 'fix', branch_slug: 'resume-lost-session', head_sha: sha(), pr_number: 9,
     pr_url: 'https://github.com/acme/argus/pull/9', created_at: ago(3 * DAY), started_at: ago(3 * DAY - HOUR),
   }),
   makeItem({
     id: 'wi_ready', repository_id: 'repo_infra', title: 'Add the ruleset for release branches', phase: 'ready', next_step: 'implement',
-    paused: true, created_at: ago(40 * MINUTE), attempts: 0,
+    paused: true, created_at: ago(40 * MINUTE), attempts: 0, commit_type: 'ci', branch_slug: 'ruleset-release-branches',
   }),
   makeItem({
     id: 'wi_unavail', repository_id: 'repo_site', title: 'Update the build image to node 24', phase: 'waiting_owner', next_step: 'precheck',
-    card_reason: 'unavailable', branch: 'argus/wi-node24', head_sha: sha(), pr_number: 31, pr_url: 'https://github.com/example-org/website/pull/31',
+    card_reason: 'unavailable', branch: 'build/node-24-image', commit_type: 'build', branch_slug: 'node-24-image', head_sha: sha(), pr_number: 31, pr_url: 'https://github.com/example-org/website/pull/31',
     created_at: ago(7 * HOUR), started_at: ago(6 * HOUR),
   }),
   makeItem({
     id: 'wi_done', repository_id: 'repo_argus', title: 'Add the PostgreSQL store', phase: 'done', next_step: 'merge',
-    rework_rounds: 2, branch: 'argus/wi-store', head_sha: sha(), pr_number: 5, pr_url: 'https://github.com/acme/argus/pull/5',
+    rework_rounds: 2, branch: 'feat/postgresql-store', commit_type: 'feat', branch_slug: 'postgresql-store', head_sha: sha(), pr_number: 5, pr_url: 'https://github.com/acme/argus/pull/5',
     created_at: ago(4 * DAY), started_at: ago(4 * DAY - HOUR),
   }),
   makeItem({
@@ -371,7 +373,7 @@ const items: Stored[] = [
   }),
   makeItem({
     id: 'wi_slice_1', repository_id: 'repo_argus', title: 'Group the usage report by step type', phase: 'done', next_step: 'merge',
-    parent_id: 'wi_parent', created_at: ago(DAY + 20 * HOUR), started_at: ago(DAY + 19 * HOUR), branch: 'argus/wi-slice-1', head_sha: sha(),
+    parent_id: 'wi_parent', created_at: ago(DAY + 20 * HOUR), started_at: ago(DAY + 19 * HOUR), branch: 'feat/usage-by-step-type', commit_type: 'feat', branch_slug: 'usage-by-step-type', head_sha: sha(),
     pr_number: 14, pr_url: 'https://github.com/acme/argus/pull/14', planned_paths: ['internal/server/'],
   }),
   makeItem({
@@ -383,6 +385,8 @@ const items: Stored[] = [
 function slice(key: string, title: string, lines: number, depends: string[], paths: string[]): Slice {
   return {
     key,
+    type: 'feat',
+    branch: `plan-gate-${key}`,
     title,
     description: `Build **${title.toLowerCase()}**.\n\nKeep the change small and covered by tests.`,
     acceptance: [`${title} works`, 'The tests pass'],
@@ -786,6 +790,12 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       // A finished plan needs its text. An idea may be empty.
       const ready = body.ready_slice === true
       if (!body.title || (ready && !body.body)) return fail(400, ready ? 'title and body are required' : 'title is required')
+      // A finished plan names its change: a type from the list and a slug for the branch.
+      const types = ['feat', 'fix', 'docs', 'refactor', 'test', 'chore', 'ci', 'build', 'perf', 'style']
+      const slug = String(body.branch ?? '').trim()
+      if (ready && !types.includes(String(body.commit_type ?? ''))) return fail(400, `commit_type must be one of ${types.join(', ')}`)
+      if (ready && !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) return fail(400, 'branch must be 3 to 50 characters of a-z, 0-9 and "-"')
+      if (ready && (slug.length < 3 || slug.length > 50)) return fail(400, 'branch must be 3 to 50 characters of a-z, 0-9 and "-"')
       const limits = { ...defaultLimits }
       for (const [key, value] of Object.entries((body.limits as Body | undefined) ?? {})) {
         if (key in limits && typeof value === 'number' && value > 0) limits[key as keyof Limits] = value
@@ -793,6 +803,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       const item = makeItem({
         id: nextId('wi'), repository_id: repository.id, title: String(body.title), body: String(body.body ?? ''), phase: 'ready',
         next_step: ready ? 'implement' : 'plan',
+        commit_type: ready ? String(body.commit_type) : '', branch_slug: ready ? slug : '',
         priority: typeof body.priority === 'number' ? body.priority : 1, attempts: 0, created_at: new Date().toISOString(),
         planned_paths: ready && Array.isArray(body.planned_paths) ? (body.planned_paths as string[]) : [],
         generated_paths: ready && Array.isArray(body.generated_paths) ? (body.generated_paths as string[]) : [],

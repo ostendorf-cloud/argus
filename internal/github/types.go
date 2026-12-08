@@ -116,6 +116,8 @@ type Commit struct {
 	// Reason is GitHub's reason for Verified: "valid", "unsigned", "unknown_key",
 	// "unverified_email" and so on.
 	Reason string
+	// Parents is the number of parents. Two or more make a merge commit.
+	Parents int
 }
 
 // VerificationPending reports whether GitHub could not check the signature yet: its

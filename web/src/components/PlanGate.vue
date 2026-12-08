@@ -3,6 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
 import type { Plan, PlanApproval, Slice, WorkItemDetail } from '../api/types'
 import { t, tn } from '../i18n'
+import { branchName, commitTypes } from '../lib/branch'
 import { diffLines, diffStats, foldDiff } from '../lib/diff'
 import { formatInt, splitLines } from '../lib/format'
 import { reportError } from '../state'
@@ -27,6 +28,8 @@ const busy = ref(false)
 
 interface DraftSlice {
   key: string
+  type: string
+  branch: string
   title: string
   description: string
   acceptance: string
@@ -42,6 +45,8 @@ const draft = reactive<{ text: string; slices: DraftSlice[] }>({ text: '', slice
 function toDraft(slice: Slice): DraftSlice {
   return {
     key: slice.key,
+    type: slice.type,
+    branch: slice.branch,
     title: slice.title,
     description: slice.description,
     acceptance: slice.acceptance.join('\n'),
@@ -65,6 +70,8 @@ function toPlan(): Plan {
     plan: draft.text,
     slices: draft.slices.map((slice) => ({
       key: slice.key,
+      type: slice.type,
+      branch: slice.branch.trim(),
       title: slice.title.trim(),
       description: slice.description,
       acceptance: splitLines(slice.acceptance),
@@ -81,6 +88,8 @@ function addSlice(): void {
   while (draft.slices.some((slice) => slice.key === `slice-${n}`)) n++
   draft.slices.push({
     key: `slice-${n}`,
+    type: 'feat',
+    branch: '',
     title: '',
     description: '',
     acceptance: '',
@@ -268,6 +277,8 @@ function keyFor(index: number, name: string): string {
           <p class="muted small">
             <code>{{ slice.key }}</code>
             ·
+            {{ t('plan.branch') }}: <code data-test="slice-branch">{{ branchName(slice.type, slice.branch) }}</code>
+            ·
             <template v-if="slice.depends_on.length > 0"
               >{{ t('plan.dependsOn') }}: <code>{{ slice.depends_on.join(', ') }}</code></template
             >
@@ -300,6 +311,26 @@ function keyFor(index: number, name: string): string {
           <div class="field">
             <label :for="keyFor(index, 'title')">{{ t('plan.sliceTitle') }}</label>
             <input :id="keyFor(index, 'title')" v-model="slice.title" type="text" />
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label :for="keyFor(index, 'type')">{{ t('plan.sliceType') }}</label>
+              <select :id="keyFor(index, 'type')" v-model="slice.type">
+                <option v-for="type in commitTypes" :key="type" :value="type">{{ type }}</option>
+              </select>
+            </div>
+            <div class="field">
+              <label :for="keyFor(index, 'branch')">{{ t('plan.sliceBranch') }}</label>
+              <input
+                :id="keyFor(index, 'branch')"
+                v-model="slice.branch"
+                type="text"
+                class="mono"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <span class="hint">{{ t('plan.sliceBranchHint', { name: branchName(slice.type, slice.branch.trim()) }) }}</span>
+            </div>
           </div>
           <div class="field">
             <label :for="keyFor(index, 'description')">{{ t('plan.sliceDescription') }}</label>

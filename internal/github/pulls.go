@@ -178,8 +178,9 @@ func (c *Client) MarkReady(ctx context.Context, repo string, number int) error {
 
 // commitJSON is the part of a commit of a pull request this package reads.
 type commitJSON struct {
-	SHA    string `json:"sha"`
-	Commit struct {
+	SHA     string            `json:"sha"`
+	Parents []json.RawMessage `json:"parents"`
+	Commit  struct {
 		Message   string `json:"message"`
 		Author    person `json:"author"`
 		Committer person `json:"committer"`
@@ -218,6 +219,7 @@ func (c *Client) Commits(ctx context.Context, repo string, number int) ([]Commit
 				AuthorName: x.Commit.Author.Name, AuthorEmail: x.Commit.Author.Email,
 				CommitterName: x.Commit.Committer.Name, CommitterEmail: x.Commit.Committer.Email,
 				Verified: x.Commit.Verification.Verified, Reason: x.Commit.Verification.Reason,
+				Parents: len(x.Parents),
 			})
 		}
 		if len(list) < perPage && len(all) < maxPRCommits {

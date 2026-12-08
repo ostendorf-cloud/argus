@@ -21,7 +21,7 @@ const (
 )
 
 func testSlice(key string, deps ...string) api.Slice {
-	return api.Slice{Key: key, Title: "Slice " + key, Description: "Build " + key + ".", Acceptance: []string{key + " works"},
+	return api.Slice{Key: key, Type: "feat", Branch: "slice-" + key, Title: "Slice " + key, Description: "Build " + key + ".", Acceptance: []string{key + " works"},
 		DependsOn: deps, EstimatedLines: 100, PlannedPaths: []string{"internal/foo"}}
 }
 
@@ -182,7 +182,7 @@ func TestApproveWithOneSliceImplementsTheItemItself(t *testing.T) {
 		t.Fatalf("detail = %+v", d)
 	}
 	j := e.job(dev)
-	if j.Step != "implement" || j.WorkItemID != item.ID || j.Branch != "argus/"+item.ID || !strings.Contains(j.Prompt, "Build only.") {
+	if j.Step != "implement" || j.WorkItemID != item.ID || j.Branch != "feat/slice-only" || j.CommitType != "feat" || !j.CreateBranch || !strings.Contains(j.Prompt, "Build only.") {
 		t.Fatalf("job = %+v", j)
 	}
 	e.merge(dev, item.ID, j, sha1)

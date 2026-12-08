@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { api } from '../api/client'
 import type { Limits, NewWorkItem, Repository, WorkItem } from '../api/types'
 import { t, type MessageKey } from '../i18n'
+import { branchName, commitTypes, maxSlug, minSlug, slugify, validSlug } from '../lib/branch'
 import { splitLines } from '../lib/format'
 import { reportError } from '../state'
 import DictateButton from './DictateButton.vue'
@@ -40,12 +41,26 @@ const form = reactive({
   body: '',
   priority: 1,
   readySlice: false,
+  // The type and the branch slug of a ready slice. An idea gets both from its plan.
+  commitType: 'feat',
+  branch: '',
   planned: '',
   generated: '',
   limits: emptyLimits(),
 })
 const busy = ref(false)
 const problem = ref('')
+
+// The slug follows the title until the owner edits it.
+const branchEdited = ref(false)
+const derivedBranch = computed(() => slugify(form.title))
+const branchSlug = computed(() => (branchEdited.value ? form.branch.trim() : derivedBranch.value))
+const branchPreview = computed(() => (validSlug(branchSlug.value) ? branchName(form.commitType, branchSlug.value) : ''))
+
+function editBranch(event: Event): void {
+  form.branch = (event.target as HTMLInputElement).value
+  branchEdited.value = true
+}
 
 // An empty limit field means zero, and zero means the default of the server.
 function limitValue(key: LimitKey): number {
@@ -59,6 +74,9 @@ function reset(): void {
   form.body = ''
   form.priority = 1
   form.readySlice = false
+  form.commitType = 'feat'
+  form.branch = ''
+  branchEdited.value = false
   form.planned = ''
   form.generated = ''
   form.limits = emptyLimits()
@@ -78,12 +96,19 @@ async function submit(): Promise<void> {
     problem.value = t('workForm.needTitleAndPlan')
     return
   }
+  if (form.readySlice && !validSlug(branchSlug.value)) {
+    problem.value = t('workForm.needBranch', { min: minSlug, max: maxSlug })
+    return
+  }
   const body: NewWorkItem = {
     repository_id: form.repository_id,
     title: form.title.trim(),
     body: form.body,
     priority: form.priority,
     ready_slice: form.readySlice,
+    // An idea gets the type and the branch from its plan.
+    commit_type: form.readySlice ? form.commitType : '',
+    branch: form.readySlice ? branchSlug.value : '',
     // An idea names no paths: the plan does.
     planned_paths: form.readySlice ? splitLines(form.planned) : [],
     generated_paths: form.readySlice ? splitLines(form.generated) : [],
@@ -156,6 +181,32 @@ async function submit(): Promise<void> {
       ></textarea>
       <span class="hint">{{ form.readySlice ? t('workForm.planHint') : t('workForm.ideaHint') }}</span>
       <DictateButton v-model="form.body" :disabled="busy" />
+    </div>
+
+    <div v-if="form.readySlice" class="form-grid">
+      <div class="field">
+        <label for="wi-commit-type">{{ t('workForm.commitType') }}</label>
+        <select id="wi-commit-type" v-model="form.commitType" :disabled="busy">
+          <option v-for="type in commitTypes" :key="type" :value="type">{{ type }}</option>
+        </select>
+        <span class="hint">{{ t('workForm.commitTypeHint') }}</span>
+      </div>
+      <div class="field">
+        <label for="wi-branch">{{ t('workForm.branch') }}</label>
+        <input
+          id="wi-branch"
+          type="text"
+          class="mono"
+          autocomplete="off"
+          spellcheck="false"
+          :value="branchEdited ? form.branch : derivedBranch"
+          :disabled="busy"
+          @input="editBranch"
+        />
+        <span class="hint" data-test="branch-preview">
+          {{ branchPreview !== '' ? t('workForm.branchPreview', { name: branchPreview }) : t('workForm.branchHint', { min: minSlug, max: maxSlug }) }}
+        </span>
+      </div>
     </div>
 
     <div v-if="form.readySlice" class="form-grid">

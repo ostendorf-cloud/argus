@@ -7,7 +7,7 @@ import (
 
 func okSlice(key string, deps ...string) Slice {
 	return Slice{
-		Key: key, Title: "Title " + key, Description: "Do the work of " + key + ".",
+		Key: key, Type: "feat", Branch: "work-" + key, Title: "Title " + key, Description: "Do the work of " + key + ".",
 		Acceptance: []string{"It works."}, DependsOn: deps, EstimatedLines: 100,
 		PlannedPaths: []string{"internal/" + key}, GeneratedPaths: nil,
 	}
@@ -48,6 +48,22 @@ func TestValidateRejects(t *testing.T) {
 		{"too many slices", okPlan(manySlices(MaxSlices + 1)...), "13 slices"},
 		{"bad key", with(func(s *Slice) { s.Key = "Bad Key" }), "key"},
 		{"key too long", with(func(s *Slice) { s.Key = long(33) }), "key"},
+		{"no type", with(func(s *Slice) { s.Type = "" }), "has the type"},
+		{"unknown type", with(func(s *Slice) { s.Type = "feature" }), "has the type"},
+		{"upper case type", with(func(s *Slice) { s.Type = "Fix" }), "has the type"},
+		{"type with a slash", with(func(s *Slice) { s.Type = "feat/x" }), "has the type"},
+		{"no branch", with(func(s *Slice) { s.Branch = "" }), "has the branch"},
+		{"short branch", with(func(s *Slice) { s.Branch = "ab" }), "has the branch"},
+		{"long branch", with(func(s *Slice) { s.Branch = long(51) }), "has the branch"},
+		{"upper case branch", with(func(s *Slice) { s.Branch = "Add-It" }), "has the branch"},
+		{"branch with a slash", with(func(s *Slice) { s.Branch = "feat/add-it" }), "has the branch"},
+		{"branch with a space", with(func(s *Slice) { s.Branch = "add it" }), "has the branch"},
+		{"branch with a leading dash", with(func(s *Slice) { s.Branch = "-add-it" }), "has the branch"},
+		{"branch with a trailing dash", with(func(s *Slice) { s.Branch = "add-it-" }), "has the branch"},
+		{"branch with a doubled dash", with(func(s *Slice) { s.Branch = "add--it" }), "has the branch"},
+		{"branch with a dot", with(func(s *Slice) { s.Branch = "add.it" }), "has the branch"},
+		{"branch with a line break", with(func(s *Slice) { s.Branch = "add-it\nx" }), "has the branch"},
+		{"duplicate branch", okPlan(withBranch(okSlice("a"), "same-name"), withBranch(okSlice("b"), "same-name")), "which slice \"a\" has too"},
 		{"empty title", with(func(s *Slice) { s.Title = "" }), "title must not be empty"},
 		{"title above limit", with(func(s *Slice) { s.Title = long(121) }), "title has 121"},
 		{"title with newline", with(func(s *Slice) { s.Title = "a\nb" }), "control character"},
@@ -83,6 +99,19 @@ func TestValidateRejects(t *testing.T) {
 				t.Fatalf("got %v, want an error with %q", err, c.want)
 			}
 		})
+	}
+}
+
+func withBranch(s Slice, branch string) Slice {
+	s.Branch = branch
+	return s
+}
+
+func TestSameSlugWithAnotherTypeIsAnotherBranch(t *testing.T) {
+	a, b := withBranch(okSlice("a"), "same-name"), withBranch(okSlice("b"), "same-name")
+	b.Type = "fix"
+	if err := okPlan(a, b).Validate(5000); err != nil {
+		t.Fatal(err)
 	}
 }
 
