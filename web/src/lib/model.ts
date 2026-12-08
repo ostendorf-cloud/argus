@@ -21,8 +21,8 @@ export const MODEL_SUGGESTIONS = [
   'sonnet[1m]',
 ] as const
 
-/** The rule of the server: 1 to 64 letters, digits, '-', '.', '_', '[' and ']'. */
-const MODEL_PATTERN = /^[A-Za-z0-9._[\]-]{1,64}$/
+/** The rule of the server: 1 to 64 letters, digits, '-', '.', '_', '[' and ']', starting with a letter or digit. */
+const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,63}$/
 
 export function validModel(model: string): boolean {
   return MODEL_PATTERN.test(model)

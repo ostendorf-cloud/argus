@@ -42,6 +42,8 @@ func TestStepSettingsAreRefusedWhenInvalid(t *testing.T) {
 	for name, in := range map[string][]api.StepSetting{
 		"empty model":    {{Step: "plan", Model: "", Effort: "high"}},
 		"model chars":    {{Step: "plan", Model: "opus --x", Effort: "high"}},
+		"model dash":     {{Step: "plan", Model: "-x", Effort: "high"}},
+		"model flag":     {{Step: "plan", Model: "--help", Effort: "high"}},
 		"model slash":    {{Step: "plan", Model: "a/b", Effort: "high"}},
 		"model length":   {{Step: "plan", Model: long, Effort: "high"}},
 		"empty effort":   {{Step: "plan", Model: "opus", Effort: ""}},

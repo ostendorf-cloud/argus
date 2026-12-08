@@ -41,7 +41,7 @@ func TestValidModel(t *testing.T) {
 			t.Fatalf("%q: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"", " ", "a b", "a;b", "a/b", "a\nb", "ä", "$(x)", strings.Repeat("a", 65)} {
+	for _, bad := range []string{"", " ", "a b", "a;b", "a/b", "a\nb", "ä", "$(x)", "-x", "--help", ".x", "_x", "[x", strings.Repeat("a", 65)} {
 		if ValidModel(bad) == nil {
 			t.Fatalf("%q accepted", bad)
 		}

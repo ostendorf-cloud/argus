@@ -121,7 +121,7 @@ type Settings struct {
 type StepSetting struct {
 	// Step is plan, implement, rework or review.
 	Step string `json:"step"`
-	// Model is an alias or a model id: 1 to 64 letters, digits, '-', '.', '_', '[' and ']'.
+	// Model is an alias or a model id: 1 to 64 letters, digits, '-', '.', '_', '[' and ']', starting with a letter or digit.
 	Model string `json:"model"`
 	// Effort is low, medium, high, xhigh or max.
 	Effort string `json:"effort"`

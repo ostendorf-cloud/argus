@@ -38,13 +38,13 @@ func DefaultStepSettings() map[StepType]StepSetting {
 	}
 }
 
-var modelRE = regexp.MustCompile(`^[A-Za-z0-9._\[\]-]{1,64}$`)
+var modelRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,63}$`)
 
 // ValidModel accepts an alias (sonnet, opus[1m]) or a full model id. The CLI does not check
 // the name up front, so this only keeps odd characters out of the command line.
 func ValidModel(model string) error {
 	if !modelRE.MatchString(model) {
-		return fmt.Errorf("model %q must be 1 to 64 letters, digits, '-', '.', '_', '[' or ']'", model)
+		return fmt.Errorf("model %q must be 1 to 64 letters, digits, '-', '.', '_', '[' or ']' and start with a letter or digit", model)
 	}
 	return nil
 }

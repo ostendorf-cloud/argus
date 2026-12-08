@@ -92,7 +92,7 @@ export default {
   'pipeline.model': 'Model',
   'pipeline.effort': 'Effort',
   'pipeline.invalidModel':
-    'A model is 1 to 64 letters, digits and the characters - . _ [ ].',
+    'A model is 1 to 64 letters, digits and the characters - . _ [ ]. It starts with a letter or digit.',
   'pipeline.footnote':
     'Use an alias such as opus or sonnet, or a full model id. The CLI does not check the name up front, so a typo fails the first request of the step. A runner older than this setting ignores the effort.',
   'pipeline.help.plan': 'Reads the idea and the concept and proposes slices. It decides what gets built, so a stronger model pays off.',

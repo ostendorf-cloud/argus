@@ -1386,6 +1386,8 @@ func TestInvalidJob(t *testing.T) {
 		"branch":     func(j *api.Job) { j.Branch = "--upload-pack=x" },
 		"step":       func(j *api.Job) { j.Step = "merge" },
 		"model":      func(j *api.Job) { j.Model = "opus --dangerously-skip-permissions" },
+		"model dash": func(j *api.Job) { j.Model = "-x" },
+		"model flag": func(j *api.Job) { j.Model = "--help" },
 		"effort":     func(j *api.Job) { j.Effort = "ultracode" },
 	} {
 		t.Run(name, func(t *testing.T) {

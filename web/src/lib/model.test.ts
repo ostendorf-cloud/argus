@@ -9,7 +9,7 @@ describe('validModel', () => {
   })
 
   it('refuses what the server refuses', () => {
-    for (const bad of ['', 'a b', 'a;b', 'a/b', 'ä', 'a'.repeat(65)]) {
+    for (const bad of ['', 'a b', 'a;b', 'a/b', 'ä', '-x', '--help', '.x','a'.repeat(65)]) {
       expect(validModel(bad)).toBe(false)
     }
   })

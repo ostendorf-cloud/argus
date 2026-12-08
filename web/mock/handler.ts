@@ -710,7 +710,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       const incoming = Array.isArray(body.steps) ? (body.steps as Array<Record<string, string>>) : []
       for (const entry of incoming) {
         if (!stepSettings.some((s) => s.step === entry.step)) return fail(400, `step "${entry.step}" runs no session`)
-        if (!/^[A-Za-z0-9._[\]-]{1,64}$/.test(entry.model ?? '')) return fail(400, `step ${entry.step}: model is not valid`)
+        if (!/^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,63}$/.test(entry.model ?? '')) return fail(400, `step ${entry.step}: model is not valid`)
         if (!efforts.includes(entry.effort ?? '')) return fail(400, `step ${entry.step}: effort must be one of ${efforts.join(', ')}`)
       }
       for (const entry of incoming) {

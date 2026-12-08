@@ -77,6 +77,8 @@ func TestTheDatabaseRefusesAValueTheCodeWouldRefuse(t *testing.T) {
 	s := newTestStore(t)
 	for _, q := range []string{
 		`INSERT INTO step_setting (workspace_id, step_type, model, effort) VALUES ('default', 'plan', 'a b', 'low')`,
+		`INSERT INTO step_setting (workspace_id, step_type, model, effort) VALUES ('default', 'plan', '-x', 'low')`,
+		`INSERT INTO step_setting (workspace_id, step_type, model, effort) VALUES ('default', 'plan', '--help', 'low')`,
 		`INSERT INTO step_setting (workspace_id, step_type, model, effort) VALUES ('default', 'plan', 'opus', 'default')`,
 		`INSERT INTO step_setting (workspace_id, step_type, model, effort) VALUES ('default', 'merge', 'opus', 'low')`,
 	} {

@@ -8,7 +8,7 @@
 CREATE TABLE step_setting (
     workspace_id text NOT NULL REFERENCES workspace (id),
     step_type    text NOT NULL CHECK (step_type IN ('plan', 'implement', 'rework', 'review')),
-    model        text NOT NULL CHECK (model ~ '^[A-Za-z0-9._\[\]-]{1,64}$'),
+    model        text NOT NULL CHECK (model ~ '^[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,63}$'),
     effort       text NOT NULL CHECK (effort IN ('low', 'medium', 'high', 'xhigh', 'max')),
     updated_at   timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (workspace_id, step_type)
