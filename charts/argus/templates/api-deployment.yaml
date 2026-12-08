@@ -2,6 +2,12 @@
 {{- if and (or .Values.oidc.requiredGroup .Values.oidc.groupsClaim) (not .Values.oidc.issuer) }}
 {{- fail "oidc.issuer is required with oidc.requiredGroup and oidc.groupsClaim" }}
 {{- end }}
+{{- if and .Values.github.clientID .Values.oidc.issuer }}
+{{- fail "github.clientID and oidc.issuer are both set: an installation has exactly one way to sign in" }}
+{{- end }}
+{{- if and (or .Values.github.allowedUsers .Values.github.allowedOrgs) (not .Values.github.clientID) }}
+{{- fail "github.clientID is required with github.allowedUsers and github.allowedOrgs" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -62,6 +68,18 @@ spec:
             - name: ARGUS_DEFAULT_LOCALE
               value: {{ . | quote }}
             {{- end }}
+            {{- if .Values.github.clientID }}
+            - name: ARGUS_GITHUB_CLIENT_ID
+              value: {{ .Values.github.clientID | quote }}
+            {{- with .Values.github.allowedUsers }}
+            - name: ARGUS_GITHUB_ALLOWED_USERS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.github.allowedOrgs }}
+            - name: ARGUS_GITHUB_ALLOWED_ORGS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.oidc.issuer }}
             - name: ARGUS_OIDC_ISSUER
               value: {{ .Values.oidc.issuer | quote }}
@@ -81,7 +99,7 @@ spec:
               value: {{ $value | quote }}
             {{- end }}
             # Listed one by one, so no other key of the Secret becomes a variable.
-            {{- range list "ARGUS_DATABASE_URL" "ARGUS_TOKEN_KEY" "ARGUS_TOKEN_KEY_OLD" "ARGUS_OIDC_CLIENT_SECRET" "ARGUS_OWNER_TOKEN" }}
+            {{- range list "ARGUS_DATABASE_URL" "ARGUS_TOKEN_KEY" "ARGUS_TOKEN_KEY_OLD" "ARGUS_GITHUB_CLIENT_SECRET" "ARGUS_OIDC_CLIENT_SECRET" "ARGUS_OWNER_TOKEN" }}
             - name: {{ . }}
               valueFrom:
                 secretKeyRef:

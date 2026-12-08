@@ -11,10 +11,23 @@ publicURL: ""
 # The fallback locale of the web app, language and region. Empty means en-US.
 defaultLocale: ""
 
-# Login. An installation has one way to sign in. With an issuer it is OIDC, and the provider
-# decides who may sign in. Without one it is the owner token from the secret.
-# Every user works in an own workspace, with the name, the email and the GitHub token of the
-# profile. None of them is configured here.
+# Login. An installation has exactly one way to sign in:
+#   - Sign in with GitHub, an OAuth app. Set github.clientID and the client secret in the Secret.
+#   - OIDC, when oidc.issuer is set. The provider decides who may sign in.
+#   - The owner token from the Secret, when neither of the two is set.
+# Setting github.clientID and oidc.issuer together fails the install.
+# Every user works in an own workspace. With OIDC and the owner token the name, the email and the
+# GitHub token come from the profile. With GitHub they come from the account and the login.
+
+# Sign in with GitHub. The callback URL of the OAuth app is <publicURL>/auth/github/callback.
+# The allowlists are comma lists of numeric GitHub ids. An id may carry a label after a colon,
+# for example "70595012:some-name". With both lists empty nobody can sign in.
+# Find an id with: gh api users/<login> --jq .id   (for an organization: gh api orgs/<login> --jq .id)
+github:
+  clientID: ""
+  allowedUsers: ""
+  allowedOrgs: ""
+
 oidc:
   issuer: ""
   clientID: ""
@@ -32,8 +45,9 @@ settings: {}
 #   ARGUS_TOKEN_KEY               required, 32 random bytes in base64: openssl rand -base64 32
 #                                 It seals the GitHub tokens of the users in the database.
 #   ARGUS_TOKEN_KEY_OLD           optional, the previous key while ARGUS_TOKEN_KEY is rotated
+#   ARGUS_GITHUB_CLIENT_SECRET    with Sign in with GitHub, the client secret of the OAuth app
 #   ARGUS_OIDC_CLIENT_SECRET      with OIDC and a confidential client
-#   ARGUS_OWNER_TOKEN             the owner token login, used only without OIDC
+#   ARGUS_OWNER_TOKEN             the owner token login, used only without GitHub and OIDC
 existingSecret: ""
 
 # The Argus API: one replica, the owner API, the runner protocol and the scheduler.

@@ -24,6 +24,9 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # .env also carries the login: ARGUS_GITHUB_CLIENT_ID, ARGUS_GITHUB_CLIENT_SECRET and the
+    # allowlists for Sign in with GitHub, or the OIDC settings, or ARGUS_OWNER_TOKEN.
+    # The callback URL of an OAuth app for this trial is http://localhost:8080/auth/github/callback.
     env_file: .env
     environment:
       ARGUS_DATABASE_URL: postgres://argus:argus-local@postgres:5432/argus?sslmode=disable

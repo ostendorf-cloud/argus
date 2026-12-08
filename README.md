@@ -40,7 +40,9 @@ docker compose up --build    # PostgreSQL, API and web app at http://localhost:8
 scripts/dev-runner.sh        # enrols this machine as a device, signs in, runs the runner
 ```
 
-Log in with the owner token. The web app then asks for the name and the email of your commits and for a GitHub personal access token.
+An installation has one way to sign in: Sign in with GitHub (an OAuth app), OIDC, or the owner token. The trial uses the owner token.
+Log in with it. The web app then asks for the name and the email of your commits and for a GitHub personal access token.
+With Sign in with GitHub the identity and the token come from the login, see the [GitHub guide](docs/user/2.guides/3.github.md).
 Add a repository and a work item, and watch the pipeline run.
 The full walk through is in [docs/user/1.getting-started/1.local-trial.md](docs/user/1.getting-started/1.local-trial.md).
 
