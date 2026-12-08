@@ -35,12 +35,13 @@ The local trial needs Docker with compose, Go (from `mise install`) and the `cla
 The runner signs in to it once for its sessions, which use a configuration directory of their own.
 
 ```sh
-cp .env.example .env         # set the owner token, a GitHub token and the git identity
+cp .env.example .env         # set the owner token and the token key, see the comments in the file
 docker compose up --build    # PostgreSQL, API and web app at http://localhost:8080
 scripts/dev-runner.sh        # enrols this machine as a device, signs in, runs the runner
 ```
 
-Log in with the owner token, add a repository and a work item, and watch the pipeline run.
+Log in with the owner token. The web app then asks for the name and the email of your commits and for a GitHub personal access token.
+Add a repository and a work item, and watch the pipeline run.
 The full walk through is in [docs/user/1.getting-started/1.local-trial.md](docs/user/1.getting-started/1.local-trial.md).
 
 ## ✨ Features
@@ -66,8 +67,8 @@ That GitHub shows the signed commits of the runner as verified is not verified y
 - [Local trial](docs/user/1.getting-started/1.local-trial.md): compose, first login, dev runner, first work item.
 - [Concepts](docs/user/1.getting-started/2.concepts.md): runner, session, work item, step, card, pipeline.
 - [Devices](docs/user/2.guides/1.devices.md): install, enrol, doctor, autostart, revoke.
-- [Kubernetes](docs/user/2.guides/2.kubernetes.md): the chart, the Secret, Ingress, the GitHub App key.
-- [GitHub](docs/user/2.guides/3.github.md): App or token, pull requests, CI, commit rules.
+- [Kubernetes](docs/user/2.guides/2.kubernetes.md): the chart, the Secret, Ingress, the token key.
+- [GitHub](docs/user/2.guides/3.github.md): your token, pull requests, CI, commit rules.
 - [Configuration](docs/user/3.reference/1.configuration.md): every environment variable of the server.
 - [Runner CLI](docs/user/3.reference/2.runner-cli.md): every command of `argus-runner` and `argus`.
 - [Security](docs/user/3.reference/3.security.md): what a session can reach and what is verified.
