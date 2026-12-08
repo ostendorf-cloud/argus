@@ -23,7 +23,9 @@
 //	POST   /api/v1/work-items                  NewWorkItem -> WorkItem
 //	GET    /api/v1/work-items/{id}             -> WorkItemDetail
 //	POST   /api/v1/work-items/{id}/pause       PauseRequest -> WorkItem
-//	POST   /api/v1/work-items/{id}/cancel      -> WorkItem
+//	POST   /api/v1/work-items/{id}/cancel      -> WorkItem   (also cancels the open slices)
+//	POST   /api/v1/work-items/{id}/plan/approve  PlanApproval -> WorkItem
+//	POST   /api/v1/work-items/{id}/plan/reject   PlanRejection -> WorkItem
 //	GET    /api/v1/cards?state=open|all        -> []Card       (default open, oldest first)
 //	POST   /api/v1/cards/{id}/answer           Answer -> Card
 //	GET    /api/v1/decisions?q=<text>          -> []Decision   (newest first, capped at 100)
@@ -65,8 +67,9 @@
 //
 //	argus ask "<question>"
 //	    Stores a question for the owner. The agent must stop working after it.
-//	argus report --summary "<text>" [--verdict approve|rework] [--finding "<text>"]...
-//	    Stores the result of the step. A review step must give a verdict.
+//	argus report --summary "<text>" [--verdict approve|rework] [--finding "<text>"]... [--plan <file>]
+//	    Stores the result of the step. A review step must give a verdict. A plan step must
+//	    give a plan file, which the command checks with Plan.Validate.
 //
 // The brief the server writes into Job.Prompt explains these commands to the agent.
 package api
@@ -170,6 +173,7 @@ type Limits struct {
 	MaxReworkRounds  int `json:"max_rework_rounds"`
 	MaxAttempts      int `json:"max_attempts"`
 	MaxCIReruns      int `json:"max_ci_reruns"`
+	MaxPlanRounds    int `json:"max_plan_rounds"`
 }
 
 // WorkItem is one unit of work in a list.
@@ -180,9 +184,10 @@ type WorkItem struct {
 	Title          string `json:"title"`
 	// Priority is 0 low, 1 normal, 2 high.
 	Priority int `json:"priority"`
-	// Phase is triage, ready, running, waiting_ci, waiting_owner, done or cancelled.
+	// Phase is triage, ready, running, waiting_ci, waiting_owner, waiting_children, done or
+	// cancelled.
 	Phase string `json:"phase"`
-	// NextStep is implement, precheck, review, rework or merge.
+	// NextStep is plan, implement, precheck, review, rework or merge.
 	NextStep     string     `json:"next_step"`
 	ReworkRounds int        `json:"rework_rounds"`
 	Attempts     int        `json:"attempts"`
@@ -194,16 +199,31 @@ type WorkItem struct {
 	CardReason   string     `json:"card_reason"`
 	CreatedAt    time.Time  `json:"created_at"`
 	StartedAt    *time.Time `json:"started_at"`
+	// ParentID is the work item this one is a slice of. Empty for a top level item.
+	ParentID string `json:"parent_id"`
+	// PlanRounds counts the plans proposed so far.
+	PlanRounds int `json:"plan_rounds"`
+	// WaitsFor lists the ids of the slices this item waits for until they are merged.
+	WaitsFor []string `json:"waits_for"`
+	// ChildrenTotal and ChildrenDone count the slices of a parent.
+	ChildrenTotal int `json:"children_total"`
+	ChildrenDone  int `json:"children_done"`
 	// Usage is the sum over all runs of the item.
 	Usage Usage `json:"usage"`
 }
 
-// NewWorkItem is the body of POST /work-items. Body is the plan, Markdown.
+// NewWorkItem is the body of POST /work-items. Body is the idea, or with ReadySlice the
+// plan, Markdown.
 type NewWorkItem struct {
-	RepositoryID   string   `json:"repository_id"`
-	Title          string   `json:"title"`
-	Body           string   `json:"body"`
-	Priority       *int     `json:"priority"`
+	RepositoryID string `json:"repository_id"`
+	Title        string `json:"title"`
+	Body         string `json:"body"`
+	Priority     *int   `json:"priority"`
+	// ReadySlice true says the body is a finished plan: the work item skips the plan step
+	// and implements at once, with PlannedPaths and GeneratedPaths. False, the default, says
+	// the body is an idea, which may be empty. A plan step works it out, and the paths are
+	// ignored.
+	ReadySlice     bool     `json:"ready_slice"`
 	PlannedPaths   []string `json:"planned_paths"`
 	GeneratedPaths []string `json:"generated_paths"`
 	Limits         Limits   `json:"limits"`
@@ -220,6 +240,14 @@ type WorkItemDetail struct {
 	Runs           []Run        `json:"runs"`
 	Cards          []Card       `json:"cards"`
 	Audit          []AuditEntry `json:"audit"`
+	// Plan is the latest round of the plan. Nil until a plan step gave one.
+	Plan *PlanInfo `json:"plan"`
+	// Children are the slices of a parent.
+	Children []WorkItem `json:"children"`
+	// Parent is set on a slice.
+	Parent *WorkItemRef `json:"parent"`
+	// DependsOn lists the slices this item waits for, merged or not.
+	DependsOn []WorkItemRef `json:"depends_on"`
 }
 
 // PauseRequest is the body of POST /work-items/{id}/pause.
@@ -262,6 +290,8 @@ type RunResult struct {
 	Verdict  string   `json:"verdict,omitempty"`
 	Findings []string `json:"findings,omitempty"`
 	Question string   `json:"question,omitempty"`
+	// Plan is the plan of a plan step.
+	Plan *Plan `json:"plan,omitempty"`
 }
 
 // Card is a question or notice for the owner.
@@ -443,7 +473,7 @@ type Job struct {
 	RunID      string      `json:"run_id"`
 	WorkItemID string      `json:"work_item_id"`
 	Title      string      `json:"title"`
-	// Step is implement, rework or review.
+	// Step is plan, implement, rework or review.
 	Step string `json:"step"`
 	// Repository is "owner/repo". CloneURL is its https URL without a credential.
 	Repository string `json:"repository"`
@@ -451,10 +481,13 @@ type Job struct {
 	BaseBranch string `json:"base_branch"`
 	// Branch is the branch of the pull request. For implement it may not exist on the remote
 	// yet: the runner then creates it from BaseBranch. Otherwise the runner starts from the
-	// remote branch.
+	// remote branch. Empty for plan.
 	Branch string `json:"branch"`
-	// HeadSHA is the commit a review looks at. Empty for the first implement.
+	// HeadSHA is the commit a review looks at. Empty for the first implement and for plan.
 	HeadSHA string `json:"head_sha"`
+	// MaxChangedLines is the largest slice a plan may ask for. The runner passes it to the
+	// session as ARGUS_MAX_CHANGED_LINES.
+	MaxChangedLines int `json:"max_changed_lines"`
 	// Prompt is the complete brief.
 	Prompt string `json:"prompt"`
 	// Model is passed to the session. Empty means the default of the CLI.
@@ -489,6 +522,7 @@ type HeartbeatResponse struct {
 // Outcome of a finished run.
 const (
 	// OutcomeSucceeded: implement and rework pushed HeadSHA to Branch. Review gave a verdict.
+	// Plan gave a valid plan, and HeadSHA is the base commit it read.
 	OutcomeSucceeded = "succeeded"
 	// OutcomeFailed: the session failed, produced no commit, or the push failed. Error says why.
 	OutcomeFailed = "failed"

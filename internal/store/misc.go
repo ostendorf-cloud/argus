@@ -195,15 +195,24 @@ func (s *Store) SetRepositoryPause(ctx context.Context, repositoryID string, pau
 	return nil
 }
 
-// SetWorkItemPause switches the pause of one work item.
+// SetWorkItemPause switches the pause of one work item and of its open slices.
 func (s *Store) SetWorkItemPause(ctx context.Context, workItemID string, paused bool) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE work_item SET paused = $3 WHERE id = $1 AND workspace_id = $2`,
-		workItemID, s.workspaceID, paused)
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE work_item SET paused = $3 WHERE id = $1 AND workspace_id = $2`,
+			workItemID, s.workspaceID, paused)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		_, err = tx.Exec(ctx, `UPDATE work_item SET paused = $3
+			WHERE parent_id = $1 AND workspace_id = $2 AND phase NOT IN ('done', 'cancelled')`,
+			workItemID, s.workspaceID, paused)
+		return err
+	})
 	if err != nil {
-		return fmt.Errorf("set work item pause: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("set work item pause %s: %w", workItemID, ErrNotFound)
+		return fmt.Errorf("set work item pause %s: %w", workItemID, err)
 	}
 	return nil
 }

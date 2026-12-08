@@ -16,6 +16,7 @@ const (
 type StepType string
 
 const (
+	StepPlan      StepType = "plan"
 	StepImplement StepType = "implement"
 	StepPrecheck  StepType = "precheck"
 	StepReview    StepType = "review"
@@ -26,7 +27,13 @@ const (
 // NeedsSession reports whether a step runs as an agent session on a device.
 // Precheck and merge are done by the scheduler itself.
 func (t StepType) NeedsSession() bool {
-	return t == StepImplement || t == StepReview || t == StepRework
+	return t == StepPlan || t == StepImplement || t == StepReview || t == StepRework
+}
+
+// Pushes reports whether a step pushes commits. Only such a step gets a git token that can
+// write. Plan and review only read.
+func (t StepType) Pushes() bool {
+	return t == StepImplement || t == StepRework
 }
 
 // Phase is the state of a work item.
@@ -43,6 +50,9 @@ const (
 	PhaseWaitingCI Phase = "waiting_ci"
 	// PhaseWaitingOwner means an inbox card is open.
 	PhaseWaitingOwner Phase = "waiting_owner"
+	// PhaseWaitingChildren means the slices of the work item are in work. The item is done
+	// when they are finished.
+	PhaseWaitingChildren Phase = "waiting_children"
 	// PhaseDone means the change is merged.
 	PhaseDone Phase = "done"
 	// PhaseCancelled means the owner stopped the work item.
@@ -70,6 +80,9 @@ type Limits struct {
 	MaxAttempts int
 	// MaxCIReruns is how often a failed CI run is started again before an agent fixes the code.
 	MaxCIReruns int
+	// MaxPlanRounds is how often the owner may send a plan back before only approve, edit
+	// or cancel are left.
+	MaxPlanRounds int
 }
 
 // DefaultLimits are the start values the owner chose on 2026-12-07.
@@ -80,6 +93,7 @@ func DefaultLimits() Limits {
 		MaxReworkRounds:  5,
 		MaxAttempts:      3,
 		MaxCIReruns:      1,
+		MaxPlanRounds:    3,
 	}
 }
 
@@ -113,7 +127,14 @@ type WorkItem struct {
 	// CardReason is why the open card was opened. It is empty when no card is open.
 	CardReason CardReason
 	Paused     bool
-	CreatedAt  time.Time
+	// ParentID is the work item this one is a slice of. Empty for a top level item.
+	ParentID string
+	// PlanRounds counts the plans the planning session has proposed so far.
+	PlanRounds int
+	// WaitsFor lists the ids of the dependencies that are not done. The store fills it and
+	// the scheduler only reads it.
+	WaitsFor  []string
+	CreatedAt time.Time
 	// StartedAt is set when the first step started.
 	StartedAt *time.Time
 	Limits    Limits
@@ -128,6 +149,8 @@ const (
 	CardAttempts    CardReason = "attempts"
 	CardReworkCap   CardReason = "rework_cap"
 	CardUnavailable CardReason = "unavailable"
+	// CardPlanGate asks the owner to approve, edit or send back a plan.
+	CardPlanGate CardReason = "plan_gate"
 )
 
 // Started reports whether any step of the work item has run.

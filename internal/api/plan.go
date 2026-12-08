@@ -1,0 +1,349 @@
+package api
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Limits of a plan. The agent CLI, the runner, the server and the owner edit all check them
+// with Plan.Validate.
+const (
+	// MaxPlanBytes is the largest plan file and the largest plan JSON.
+	MaxPlanBytes = 256 << 10
+	// MaxPlanText is the longest plan text in characters.
+	MaxPlanText = 20000
+	// MaxSlices is the largest number of slices of one plan.
+	MaxSlices = 12
+	// MaxConceptBytes is the largest concept document of a repository, and so the largest
+	// text of a concept change.
+	MaxConceptBytes = 200000
+	// MaxConceptReason is the longest reason of a concept change in characters.
+	MaxConceptReason = 2000
+	// MaxPlanComment is the longest comment of a rejected plan in characters.
+	MaxPlanComment = 4000
+
+	maxSliceTitle       = 120
+	maxSliceDescription = 8000
+	maxAcceptance       = 20
+	maxAcceptanceText   = 500
+	maxPaths            = 50
+	maxPathBytes        = 300
+)
+
+// Plan is the result of a plan step. A work item with one slice goes on to implement. One
+// with several becomes a parent and one child work item per slice.
+type Plan struct {
+	// Text is the plan as Markdown: what will change and why.
+	Text   string  `json:"plan"`
+	Slices []Slice `json:"slices"`
+	// ConceptChange proposes a new concept document for the repository. The owner decides
+	// on it at the plan gate. Nil means the concept stays as it is.
+	ConceptChange *ConceptChange `json:"concept_change,omitempty"`
+}
+
+// Slice is one planned pull request.
+type Slice struct {
+	// Key names the slice inside the plan: lowercase letters, digits and "-".
+	Key         string   `json:"key"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Acceptance  []string `json:"acceptance"`
+	// DependsOn lists the keys of the slices whose merged code this one needs.
+	DependsOn      []string `json:"depends_on"`
+	EstimatedLines int      `json:"estimated_lines"`
+	PlannedPaths   []string `json:"planned_paths"`
+	GeneratedPaths []string `json:"generated_paths"`
+}
+
+// ConceptChange is a proposal for a new concept document.
+type ConceptChange struct {
+	// Reason says why the concept has to change.
+	Reason string `json:"reason"`
+	// Text is the full new concept document, Markdown.
+	Text string `json:"text"`
+}
+
+// Concept states of a plan.
+const (
+	ConceptNone     = "none"
+	ConceptProposed = "proposed"
+	ConceptAccepted = "accepted"
+	ConceptRejected = "rejected"
+)
+
+// Decisions of the owner on a concept change.
+const (
+	ConceptAccept = "accept"
+	ConceptReject = "reject"
+)
+
+// PlanInfo is one round of the plan of a work item.
+type PlanInfo struct {
+	Round int `json:"round"`
+	// State is proposed, approved or rejected.
+	State     string     `json:"state"`
+	Summary   string     `json:"summary"`
+	BaseSHA   string     `json:"base_sha"`
+	Edited    bool       `json:"edited"`
+	Comment   string     `json:"comment"`
+	CreatedAt time.Time  `json:"created_at"`
+	DecidedAt *time.Time `json:"decided_at"`
+	Plan
+	// ConceptState is none, proposed, accepted or rejected. The proposal itself is
+	// Plan.ConceptChange.
+	ConceptState string `json:"concept_state"`
+	// ConceptStale is true while the proposal is open and the concept of the repository is
+	// no longer the one the plan session read.
+	ConceptStale bool `json:"concept_stale"`
+}
+
+// PlanApproval is the body of POST /work-items/{id}/plan/approve.
+type PlanApproval struct {
+	// Round is the round the owner looked at. Another round answers 409.
+	Round int `json:"round"`
+	// Plan is the plan as the owner edited it. Nil means the plan as proposed.
+	Plan *Plan `json:"plan"`
+	// Concept is accept or reject. It is required when the plan proposes a concept change
+	// and refused otherwise.
+	Concept string `json:"concept"`
+	// ConceptText is the concept the owner edited before accepting. Empty means the text
+	// as proposed.
+	ConceptText string `json:"concept_text"`
+}
+
+// PlanRejection is the body of POST /work-items/{id}/plan/reject. The plan goes back to the
+// planning session. A concept change of the round is discarded with it.
+type PlanRejection struct {
+	Round   int    `json:"round"`
+	Comment string `json:"comment"`
+}
+
+// WorkItemRef points to another work item.
+type WorkItemRef struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Phase string `json:"phase"`
+}
+
+var sliceKeyRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// Validate checks a plan against every limit. It returns the first problem as one sentence.
+// maxChangedLines is the largest slice the work item allows.
+func (p Plan) Validate(maxChangedLines int) error {
+	if err := text("the plan text", p.Text, 1, MaxPlanText, true); err != nil {
+		return err
+	}
+	if len(p.Slices) < 1 {
+		return errors.New("the plan needs at least one slice")
+	}
+	if len(p.Slices) > MaxSlices {
+		return fmt.Errorf("the plan has %d slices, the limit is %d", len(p.Slices), MaxSlices)
+	}
+	keys := make(map[string]bool, len(p.Slices))
+	for i, s := range p.Slices {
+		if err := s.validate(i+1, maxChangedLines, keys); err != nil {
+			return err
+		}
+	}
+	for _, s := range p.Slices {
+		if len(s.DependsOn) > MaxSlices-1 {
+			return fmt.Errorf("slice %q depends on %d slices, the limit is %d", s.Key, len(s.DependsOn), MaxSlices-1)
+		}
+		seen := map[string]bool{}
+		for _, d := range s.DependsOn {
+			switch {
+			case d == s.Key:
+				return fmt.Errorf("slice %q depends on itself", s.Key)
+			case !keys[d]:
+				return fmt.Errorf("slice %q depends on %q, which is no slice of the plan", s.Key, d)
+			case seen[d]:
+				return fmt.Errorf("slice %q names the dependency %q twice", s.Key, d)
+			}
+			seen[d] = true
+		}
+	}
+	if cycle := dependencyCycle(p.Slices); len(cycle) > 0 {
+		return fmt.Errorf("the slices depend on each other in a cycle: %s", strings.Join(cycle, " -> "))
+	}
+	if c := p.ConceptChange; c != nil {
+		if err := c.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Validate checks the reason and the text of a concept change.
+func (c ConceptChange) Validate() error {
+	if err := text("the reason of the concept change", c.Reason, 1, MaxConceptReason, true); err != nil {
+		return err
+	}
+	return ValidateConceptText(c.Text)
+}
+
+// ValidateConceptText checks a concept document: 1 byte up to MaxConceptBytes, valid UTF-8,
+// no NUL and no control character except newline and tab.
+func ValidateConceptText(s string) error {
+	if strings.TrimSpace(s) == "" {
+		return errors.New("the concept text must not be empty")
+	}
+	if len(s) > MaxConceptBytes {
+		return fmt.Errorf("the concept text has %d bytes, the limit is %d", len(s), MaxConceptBytes)
+	}
+	return characters("the concept text", s, true)
+}
+
+func (s Slice) validate(n, maxChangedLines int, keys map[string]bool) error {
+	where := fmt.Sprintf("slice %d", n)
+	if !sliceKeyRE.MatchString(s.Key) {
+		return fmt.Errorf("%s has the key %q, which is not 1 to 32 characters of a-z, 0-9 and \"-\" starting with a letter or digit", where, s.Key)
+	}
+	if keys[s.Key] {
+		return fmt.Errorf("the key %q is used by more than one slice", s.Key)
+	}
+	keys[s.Key] = true
+	where = fmt.Sprintf("slice %q", s.Key)
+	if err := text(where+" title", s.Title, 1, maxSliceTitle, false); err != nil {
+		return err
+	}
+	if err := text(where+" description", s.Description, 1, maxSliceDescription, true); err != nil {
+		return err
+	}
+	if len(s.Acceptance) < 1 || len(s.Acceptance) > maxAcceptance {
+		return fmt.Errorf("%s needs 1 to %d acceptance criteria, it has %d", where, maxAcceptance, len(s.Acceptance))
+	}
+	for _, a := range s.Acceptance {
+		if err := text(where+" acceptance criterion", a, 1, maxAcceptanceText, false); err != nil {
+			return err
+		}
+	}
+	if s.EstimatedLines < 1 || s.EstimatedLines > maxChangedLines {
+		return fmt.Errorf("%s estimates %d changed lines, it must be between 1 and %d", where, s.EstimatedLines, maxChangedLines)
+	}
+	if len(s.PlannedPaths) < 1 || len(s.PlannedPaths) > maxPaths {
+		return fmt.Errorf("%s needs 1 to %d planned paths, it has %d", where, maxPaths, len(s.PlannedPaths))
+	}
+	if len(s.GeneratedPaths) > maxPaths {
+		return fmt.Errorf("%s has %d generated paths, the limit is %d", where, len(s.GeneratedPaths), maxPaths)
+	}
+	for _, list := range [][]string{s.PlannedPaths, s.GeneratedPaths} {
+		for _, p := range list {
+			if err := validPath(where, p); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// validPath accepts a path relative to the repository root.
+func validPath(where, p string) error {
+	switch {
+	case strings.TrimSpace(p) == "" || len(p) > maxPathBytes:
+		return fmt.Errorf("%s has a path that is empty or longer than %d bytes", where, maxPathBytes)
+	case strings.HasPrefix(p, "/") || strings.HasPrefix(p, "\\"):
+		return fmt.Errorf("%s has the path %q, which is not relative to the repository root", where, p)
+	case slices.Contains(strings.Split(p, "/"), ".."):
+		return fmt.Errorf("%s has the path %q, which leaves the repository", where, p)
+	}
+	return characters(where+" path", p, false)
+}
+
+// text checks the length in characters and the character rules of one string.
+func text(what, s string, lo, hi int, multiline bool) error {
+	if n := utf8.RuneCountInString(s); n < lo || n > hi {
+		if strings.TrimSpace(s) == "" {
+			return fmt.Errorf("%s must not be empty", what)
+		}
+		return fmt.Errorf("%s has %d characters, it must have %d to %d", what, n, lo, hi)
+	}
+	if strings.TrimSpace(s) == "" {
+		return fmt.Errorf("%s must not be blank", what)
+	}
+	return characters(what, s, multiline)
+}
+
+// characters allows valid UTF-8 without NUL and without control characters. A multiline
+// string may hold newlines, and every string may hold tabs.
+func characters(what, s string, multiline bool) error {
+	if !utf8.ValidString(s) {
+		return fmt.Errorf("%s is not valid UTF-8", what)
+	}
+	for _, r := range s {
+		switch {
+		case r == '\n' && multiline, r == '\t':
+		case r == 0 || unicode.IsControl(r):
+			return fmt.Errorf("%s holds a control character", what)
+		}
+	}
+	return nil
+}
+
+// dependencyCycle returns the keys of one cycle in the order of the dependencies, the first
+// key repeated at the end, or nil. It runs Kahn's algorithm and then follows the edges of
+// what is left.
+func dependencyCycle(ss []Slice) []string {
+	deps := make(map[string][]string, len(ss))
+	open := make(map[string]int, len(ss))
+	for _, s := range ss {
+		deps[s.Key] = s.DependsOn
+		open[s.Key] = len(s.DependsOn)
+	}
+	users := map[string][]string{}
+	for _, s := range ss {
+		for _, d := range s.DependsOn {
+			users[d] = append(users[d], s.Key)
+		}
+	}
+	var queue []string
+	for _, s := range ss {
+		if open[s.Key] == 0 {
+			queue = append(queue, s.Key)
+		}
+	}
+	done := map[string]bool{}
+	for len(queue) > 0 {
+		k := queue[0]
+		queue = queue[1:]
+		done[k] = true
+		for _, u := range users[k] {
+			if open[u]--; open[u] == 0 {
+				queue = append(queue, u)
+			}
+		}
+	}
+	// Every slice that is left depends on another slice that is left. Walk until a key repeats.
+	var start string
+	for _, s := range ss {
+		if !done[s.Key] {
+			start = s.Key
+			break
+		}
+	}
+	if start == "" {
+		return nil
+	}
+	var walk []string
+	index := map[string]int{}
+	for k := start; ; {
+		if i, ok := index[k]; ok {
+			return append(walk[i:], k)
+		}
+		index[k] = len(walk)
+		walk = append(walk, k)
+		next := ""
+		for _, d := range deps[k] {
+			if !done[d] {
+				next = d
+				break
+			}
+		}
+		k = next
+	}
+}

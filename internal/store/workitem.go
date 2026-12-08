@@ -15,7 +15,11 @@ import (
 const workItemColumns = `id, workspace_id, repository_id, title, priority, phase, next_step,
 	planned_paths, rework_rounds, attempts, ci_reruns, ci_unavailable, ready, head_sha, approved_sha,
 	card_reason, paused, created_at, started_at,
-	max_changed_lines, max_context_tokens, max_rework_rounds, max_attempts, max_ci_reruns`
+	max_changed_lines, max_context_tokens, max_rework_rounds, max_attempts, max_ci_reruns,
+	COALESCE(parent_id, ''), plan_rounds, max_plan_rounds,
+	(SELECT COALESCE(array_agg(d.depends_on_id ORDER BY d.depends_on_id), '{}') FROM work_item_dependency d
+		JOIN work_item x ON x.id = d.depends_on_id
+		WHERE d.work_item_id = work_item.id AND x.phase <> 'done')`
 
 // workItemScan holds the scan targets of workItemColumns that need a conversion.
 type workItemScan struct {
@@ -31,7 +35,8 @@ func (x *workItemScan) dest() []any {
 		&w.PlannedPaths, &w.ReworkRounds, &w.Attempts, &w.CIReruns, &w.CIUnavailable, &w.Ready,
 		&w.HeadSHA, &w.ApprovedSHA, &x.cardReason, &w.Paused, &w.CreatedAt, &w.StartedAt,
 		&w.Limits.MaxChangedLines, &w.Limits.MaxContextTokens, &w.Limits.MaxReworkRounds,
-		&w.Limits.MaxAttempts, &w.Limits.MaxCIReruns}
+		&w.Limits.MaxAttempts, &w.Limits.MaxCIReruns,
+		&w.ParentID, &w.PlanRounds, &w.Limits.MaxPlanRounds, &w.WaitsFor}
 }
 
 // item returns the scanned work item.
@@ -76,6 +81,10 @@ func (s *Store) createWorkItem(ctx context.Context, q querier, w core.WorkItem) 
 	if w.Limits == (core.Limits{}) {
 		w.Limits = core.DefaultLimits()
 	}
+	var parent any
+	if w.ParentID != "" {
+		parent = w.ParentID
+	}
 	if w.Phase == "" {
 		w.Phase = core.PhaseReady
 	}
@@ -98,15 +107,16 @@ func (s *Store) createWorkItem(ctx context.Context, q querier, w core.WorkItem) 
 		INSERT INTO work_item (id, workspace_id, repository_id, title, priority, phase, next_step,
 			planned_paths, rework_rounds, attempts, ci_reruns, ci_unavailable, ready, head_sha, approved_sha,
 			card_reason, paused, created_at, started_at,
-			max_changed_lines, max_context_tokens, max_rework_rounds, max_attempts, max_ci_reruns)
+			max_changed_lines, max_context_tokens, max_rework_rounds, max_attempts, max_ci_reruns,
+			parent_id, plan_rounds, max_plan_rounds)
 		VALUES (COALESCE($1, gen_random_uuid()::text), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-			$13, $14, $15, $16, $17, COALESCE($18, now()), $19, $20, $21, $22, $23, $24)
+			$13, $14, $15, $16, $17, COALESCE($18, now()), $19, $20, $21, $22, $23, $24, $25, $26, $27)
 		RETURNING `+workItemColumns,
 		id, s.workspaceID, w.RepositoryID, w.Title, int(w.Priority), string(w.Phase), string(w.Next),
 		paths, w.ReworkRounds, w.Attempts, w.CIReruns, w.CIUnavailable, w.Ready, w.HeadSHA, w.ApprovedSHA,
 		string(w.CardReason), w.Paused, created, w.StartedAt,
 		w.Limits.MaxChangedLines, w.Limits.MaxContextTokens, w.Limits.MaxReworkRounds,
-		w.Limits.MaxAttempts, w.Limits.MaxCIReruns)
+		w.Limits.MaxAttempts, w.Limits.MaxCIReruns, parent, w.PlanRounds, w.Limits.MaxPlanRounds)
 	out, err := scanWorkItem(row)
 	if err != nil {
 		return core.WorkItem{}, fmt.Errorf("create work item: %w", err)
@@ -209,13 +219,15 @@ func (s *Store) saveDecision(ctx context.Context, tx pgx.Tx, e scheduler.Event, 
 				started_at = COALESCE($11, started_at),
 				max_changed_lines = $12, max_context_tokens = $13, max_rework_rounds = $14,
 				max_attempts = $15, max_ci_reruns = $16,
-				ci_unavailable = $17, ready = $18, head_sha = $19, approved_sha = $20, card_reason = $21
+				ci_unavailable = $17, ready = $18, head_sha = $19, approved_sha = $20, card_reason = $21,
+				plan_rounds = $22, max_plan_rounds = $23
 			WHERE id = $1`,
 		w.ID, w.Title, int(w.Priority), string(w.Phase), string(w.Next), paths,
 		w.ReworkRounds, w.Attempts, w.CIReruns, w.Paused, w.StartedAt,
 		w.Limits.MaxChangedLines, w.Limits.MaxContextTokens, w.Limits.MaxReworkRounds,
 		w.Limits.MaxAttempts, w.Limits.MaxCIReruns,
-		w.CIUnavailable, w.Ready, w.HeadSHA, w.ApprovedSHA, string(w.CardReason)); err != nil {
+		w.CIUnavailable, w.Ready, w.HeadSHA, w.ApprovedSHA, string(w.CardReason),
+		w.PlanRounds, w.Limits.MaxPlanRounds); err != nil {
 		return err
 	}
 	var at any
@@ -248,9 +260,16 @@ func (s *Store) saveDecision(ctx context.Context, tx pgx.Tx, e scheduler.Event, 
 	return nil
 }
 
+// answersCard reports whether an event is a decision of the owner on the open card. A plan
+// gate is answered by approving or sending the plan back.
+func answersCard(k scheduler.EventKind) bool {
+	return k == scheduler.EventOwnerAnswered || k == scheduler.EventPlanApproved || k == scheduler.EventPlanRejected
+}
+
 // closeCards closes every open card of a work item that left waiting_owner. The caller holds
-// the work item lock. An owner answer stores e.Reason as the answer and writes the decision,
-// every other event withdraws the card. A nil at means the database time.
+// the work item lock. An owner answer, an approved plan or a plan sent back stores e.Reason
+// as the answer and writes the decision, every other event withdraws the card. A nil at
+// means the database time.
 func closeCards(ctx context.Context, tx pgx.Tx, workspaceID string, w core.WorkItem, e scheduler.Event, at any) error {
 	rows, err := tx.Query(ctx, `SELECT id, question FROM card
 		WHERE work_item_id = $1 AND answered_at IS NULL AND withdrawn_at IS NULL
@@ -273,7 +292,7 @@ func closeCards(ctx context.Context, tx pgx.Tx, workspaceID string, w core.WorkI
 		return err
 	}
 	for _, c := range open {
-		if e.Kind != scheduler.EventOwnerAnswered {
+		if !answersCard(e.Kind) {
 			if _, err := tx.Exec(ctx, `UPDATE card SET withdrawn_at = COALESCE($2, now()) WHERE id = $1`, c.id, at); err != nil {
 				return err
 			}
