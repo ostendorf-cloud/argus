@@ -18,11 +18,12 @@ const fakeLoginCLI = `case "$1" in
   auth)
     case "$2" in
       status)
-        set > "$0.status-env"
+        printf '%s\n' "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR" > "$0.status-env"
         if [ -f "$CLAUDE_CONFIG_DIR/logged-in" ]; then echo '{"loggedIn":true}'; exit 0; fi
         echo '{"loggedIn":false}'; exit 1 ;;
       login)
-        set > "$0.login-env"
+        printf '%s\n' "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR" "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY" \
+          "CLAUDE_CODE_OAUTH_TOKEN=$CLAUDE_CODE_OAUTH_TOKEN" "DISPLAY=$DISPLAY" > "$0.login-env"
         printf '%s\n' "$@" > "$0.login-args"
         : > "$CLAUDE_CONFIG_DIR/logged-in" ;;
     esac ;;
