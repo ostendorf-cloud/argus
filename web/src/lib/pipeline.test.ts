@@ -152,6 +152,34 @@ describe('pipeline card reasons', () => {
   })
 })
 
+describe('pipeline cancelled', () => {
+  const cancelled = (fields: Partial<PipelineInput>): PipelineInput => input({ phase: 'cancelled', ...fields })
+
+  it('stops the plan approval when the cancel came at the plan gate', () => {
+    // The card is cleared by the cancel: the proposed plan tells.
+    expect(states(cancelled({ next_step: 'plan', ...planned, plan: { state: 'proposed' } }))).toBe(`plan:done approval:failed ${tail}`)
+    // A card that is still there tells as well.
+    expect(states(cancelled({ next_step: 'plan', ...planned, card_reason: 'plan_gate' }))).toBe(`plan:done approval:failed ${tail}`)
+  })
+
+  it('stops the plan when the cancel came while the plan was written', () => {
+    expect(states(cancelled({ next_step: 'plan', ...planned }))).toBe(`plan:failed approval:pending ${tail}`)
+    expect(states(cancelled({ next_step: 'plan', ...planned, plan: { state: 'rejected' } }))).toBe(`plan:failed approval:pending ${tail}`)
+  })
+
+  it('stops the slices of a parent', () => {
+    expect(states(cancelled({ next_step: 'plan', ...planned, children_total: 2, children_done: 1, plan: { state: 'approved' } }))).toBe(
+      'plan:done approval:done slices:failed',
+    )
+  })
+
+  it('stops the station of the next step in every later phase', () => {
+    expect(states(cancelled({ next_step: 'rework' }))).toBe('implement:failed checks:pending review:pending merge:pending')
+    expect(states(cancelled({ next_step: 'merge' }))).toBe('implement:done checks:done review:done merge:failed')
+    expect(states(cancelled({ next_step: 'merge', card_reason: 'unavailable' }))).toBe('implement:done checks:done review:done merge:failed')
+  })
+})
+
 describe('pipeline checks and rework', () => {
   it('marks the checks failed when a red check sent the item back to rework', () => {
     const item = input({ phase: 'ready', next_step: 'rework', rework_rounds: 1 })
@@ -213,7 +241,7 @@ describe('pipeline numbers', () => {
   it('finds the plan stage from a plan run or a plan', () => {
     const keys = (item: PipelineInput, runs?: Run[]): StationKey[] => pipeline(item, runs).map((s) => s.key)
     expect(keys(input({ phase: 'ready' }), [run('plan')])).toContain('plan')
-    expect(keys({ ...input(), plan: { round: 1 } })).toContain('approval')
+    expect(keys({ ...input(), plan: { state: 'approved' } })).toContain('approval')
   })
 
   it('names only the five states', () => {

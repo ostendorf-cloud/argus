@@ -32,7 +32,7 @@ export interface Station {
 export type PipelineInput = Pick<
   WorkItem,
   'phase' | 'next_step' | 'card_reason' | 'rework_rounds' | 'plan_rounds' | 'parent_id' | 'children_total' | 'children_done'
-> & { plan?: unknown }
+> & { plan?: { state: string } | null }
 
 /** The steps of a run, by the station they belong to. A rework is the implement step again. */
 const stationSteps: Partial<Record<StationKey, string[]>> = {
@@ -138,8 +138,21 @@ export function pipeline(item: PipelineInput, runs?: Run[] | null): Station[] {
   ]
 
   const at = item.phase === 'done' || item.phase === 'cancelled' ? null : cursor(item, keys)
-  // A cancelled item stopped where its next step was.
-  const stopped = item.phase === 'cancelled' ? { ...cursor({ ...item, phase: 'running', card_reason: '' }, keys), state: 'failed' as const } : null
+  // A cancelled item stopped where its next step was. A cancel clears the card, so the plan tells
+  // whether it stood at the plan gate: a plan that waits for the decision, or a plan gate card.
+  const atGate = item.card_reason === 'plan_gate' || item.plan?.state === 'proposed'
+  const stopped =
+    item.phase === 'cancelled'
+      ? {
+          ...cursor(
+            atGate && item.next_step === 'plan'
+              ? { ...item, phase: 'waiting_owner', card_reason: 'plan_gate' }
+              : { ...item, phase: 'running', card_reason: '' },
+            keys,
+          ),
+          state: 'failed' as const,
+        }
+      : null
   const mark = at ?? stopped
   const markIndex = mark ? keys.indexOf(mark.key) : keys.length
 

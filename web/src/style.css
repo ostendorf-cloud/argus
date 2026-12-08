@@ -703,7 +703,12 @@ textarea {
   /* Buttons and links side by side in a line sit on the same middle, with or without icon. */
   vertical-align: middle;
   box-sizing: border-box;
-  height: var(--target);
+}
+
+/* An icon never makes a button taller than its text: the box of the icon is not above one line. */
+.btn > .icon {
+  height: 1.3em;
+  max-height: 1.3em;
 }
 
 /* Buttons side by side, for example in a table cell. Whitespace between tags is not a gap. */
@@ -747,8 +752,7 @@ textarea {
 
 /* Smaller in type and padding, not in height below the least target. */
 .btn.small {
-  height: max(36px, var(--target) - 4px);
-  min-height: 0;
+  min-height: max(36px, var(--target) - 4px);
   padding: var(--s1) var(--s3);
   font-size: 0.9rem;
 }

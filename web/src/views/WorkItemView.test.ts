@@ -307,6 +307,44 @@ describe('WorkItemView tabs', () => {
     expect(view.find('[data-test="plan-call"]').exists()).toBe(true)
   })
 
+  it('keeps the edit of a plan across a tab switch and a refresh', async () => {
+    const { requests } = server(item({ phase: 'waiting_owner', next_step: 'plan', card_reason: 'plan_gate', plan: planInfo, cards: [gateCard] }))
+    const view = mountView()
+    await flushPromises()
+    await view.get('[data-test="plan-edit"]').trigger('click')
+    await view.get('#plan-text').setValue('My edited plan')
+    await view.get('[data-test="plan-send-back"]').trigger('click')
+    await view.get('#plan-comment').setValue('Please split it')
+
+    await view.get('[data-tab="overview"]').trigger('click')
+    await flushPromises()
+    expect(selected(view)).toBe('overview')
+    await view.get('[data-tab="plan"]').trigger('click')
+    await flushPromises()
+    expect(selected(view)).toBe('plan')
+    expect((view.get('#plan-text').element as HTMLTextAreaElement).value).toBe('My edited plan')
+    expect((view.get('#plan-comment').element as HTMLTextAreaElement).value).toBe('Please split it')
+
+    // The poll replaces the item with the same round. The draft stays.
+    const loads = requests.filter((r) => r.method === 'GET').length
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(requests.filter((r) => r.method === 'GET').length).toBeGreaterThan(loads)
+    expect((view.get('#plan-text').element as HTMLTextAreaElement).value).toBe('My edited plan')
+    expect((view.get('#plan-comment').element as HTMLTextAreaElement).value).toBe('Please split it')
+  })
+
+  it('shows the card text and a note when a plan gate card has no plan', async () => {
+    server(item({ phase: 'waiting_owner', next_step: 'plan', card_reason: 'plan_gate', plan: null, cards: [gateCard] }))
+    const view = mountView()
+    await flushPromises()
+    const note = view.get('[data-test="plan-missing"]')
+    expect(note.text()).toContain('the plan is missing')
+    expect(note.text()).toContain('round 1')
+    expect(view.find('[data-test="open-plan"]').exists()).toBe(false)
+    expect(selected(view)).toBe('overview')
+  })
+
   it('reads the tab from the URL and writes it back on a click', async () => {
     server(item({ runs: [someRun] }))
     const view = mountView()

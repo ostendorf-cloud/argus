@@ -295,6 +295,7 @@ export default {
     'workItem.tabHistory': 'Verlauf',
     'workItem.waitingForYou': 'Wartet auf deine Entscheidung',
     'workItem.openPlan': 'Plan prüfen',
+    'workItem.planMissing': 'Diese Karte fragt nach einer Entscheidung zu einem Plan, aber der Plan fehlt. Es folgt der Text der Karte.',
     'workItem.repository': 'Repository',
     'workItem.noRuns': 'Noch kein Lauf.',
     'workItem.runsTotal': 'Alle Läufe',

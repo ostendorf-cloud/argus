@@ -292,6 +292,7 @@ export default {
   'workItem.tabHistory': 'History',
   'workItem.waitingForYou': 'Waiting for your decision',
   'workItem.openPlan': 'Review the plan',
+  'workItem.planMissing': 'This card asks for a decision on a plan, but the plan is missing. The text of the card follows.',
   'workItem.repository': 'Repository',
   'workItem.noRuns': 'No run yet.',
   'workItem.runsTotal': 'All runs',

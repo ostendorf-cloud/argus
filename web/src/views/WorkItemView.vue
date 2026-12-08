@@ -114,6 +114,7 @@ const deleteQuestion = computed(() =>
 const openCards = computed(() => cards.value.filter((card) => card.answered_at === null && card.withdrawn_at === null))
 // The plan gate is decided in the plan tab. Every other open card is answered in the header.
 const gateOpen = computed(() => openCards.value.some((card) => card.reason === 'plan_gate'))
+const gateCards = computed(() => openCards.value.filter((card) => card.reason === 'plan_gate'))
 const answerCards = computed(() => openCards.value.filter((card) => card.reason !== 'plan_gate'))
 const closedCards = computed(() => cards.value.filter((card) => !openCards.value.includes(card)))
 const runs = computed(() => item.value?.runs ?? [])
@@ -317,6 +318,12 @@ async function retryCleanup(): Promise<void> {
             {{ t('workItem.openPlan') }}
           </button>
         </div>
+        <!-- A plan gate card without a plan: the owner still sees what the card says. -->
+        <div v-else-if="gateOpen" class="stack call" role="alert" data-test="plan-missing">
+          <strong>{{ t('workItem.waitingForYou') }}</strong>
+          <p>{{ t('workItem.planMissing') }}</p>
+          <p v-for="card in gateCards" :key="card.id" class="prewrap">{{ card.question }}</p>
+        </div>
       </section>
 
       <InboxCard v-for="card in answerCards" :key="card.id" :card="card" :link-work-item="false" @answered="refresh" />
@@ -477,9 +484,10 @@ async function retryCleanup(): Promise<void> {
       </section>
       </template>
 
-      <PlanGate v-else-if="activeTab === 'plan' && item.plan" :item="item" @changed="refresh" />
+      <!-- Hidden, not removed, so that an edit of the plan survives a switch of the tab. -->
+      <PlanGate v-if="item.plan" v-show="activeTab === 'plan'" :item="item" @changed="refresh" />
 
-      <section v-else-if="activeTab === 'runs'" class="card stack" aria-labelledby="runs-heading" data-test="runs">
+      <section v-if="activeTab === 'runs'" class="card stack" aria-labelledby="runs-heading" data-test="runs">
         <h2 id="runs-heading">{{ t('workItem.tabRuns') }}</h2>
         <div class="scroll">
           <table class="data">

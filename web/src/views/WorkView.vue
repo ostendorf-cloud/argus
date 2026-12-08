@@ -114,7 +114,7 @@ function onCreated(): void {
                 <span class="badge" :class="phaseTone(item.phase)">{{ statusText(item) }}</span>
                 <span v-if="item.paused" class="badge warn">{{ t('state.paused') }}</span>
               </span>
-              <PipelineLine class="steps":item="item" compact />
+              <PipelineLine class="steps" :item="item" compact />
             </td>
             <td :data-label="t('work.colReworkLong')" class="right num">{{ item.rework_rounds }}</td>
             <!-- The tokens stand on the page of the item. Here they are the tooltip of the cost. -->

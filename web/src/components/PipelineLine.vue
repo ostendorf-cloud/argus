@@ -49,7 +49,7 @@ function notes(station: Station): string[] {
   const result: string[] = []
   if (station.key === 'slices') result.push(t('work.sliceCount', { done: station.merged, total: station.total }))
   if (station.waitingCi) result.push(t('phase.waitingCi'))
-  if (station.rework > 0)result.push(t('pipeline.rework', { count: station.rework }))
+  if (station.rework > 0) result.push(t('pipeline.rework', { count: station.rework }))
   if (station.runs > 0 && station.usage) {
     result.push(
       t('pipeline.runUsage', {
