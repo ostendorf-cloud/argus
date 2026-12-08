@@ -1,0 +1,339 @@
+package knowledge
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+)
+
+// ErrLimit is wrapped by every error that stops a read because a cap was reached.
+var ErrLimit = errors.New("a limit was reached")
+
+// MaxOtherToolFiles is the largest number of files below tools/ outside tools/claude that
+// Argus stores for the diff view without reading them.
+const MaxOtherToolFiles = 20
+
+// Tree holds the files of one commit that Argus reads. Paths are relative to the repository
+// root with forward slashes. Only the areas that Argus uses are kept: argus.yaml, AGENTS.md,
+// skills/, tools/ and decisions/.
+type Tree struct {
+	// Commit is the SHA of the commit. The caller sets it, the archive does not say.
+	Commit string
+	Files  map[string][]byte
+	// Exec marks the files that carry an executable bit.
+	Exec map[string]bool
+}
+
+// capReader reads from r and fails with ErrLimit when more than left bytes are there. Unlike
+// io.LimitReader it does not turn an excess into a clean end of file.
+type capReader struct {
+	r    io.Reader
+	left int64
+	what string
+}
+
+func (c *capReader) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		var one [1]byte
+		n, err := c.r.Read(one[:])
+		if n > 0 {
+			return 0, fmt.Errorf("%w: %s", ErrLimit, c.what)
+		}
+		return 0, err
+	}
+	if int64(len(p)) > c.left {
+		p = p[:c.left]
+	}
+	n, err := c.r.Read(p)
+	c.left -= int64(n)
+	return n, err
+}
+
+// ReadTarball reads the gzip compressed tar archive of one commit, as GitHub serves it. The
+// first path component, the directory that wraps the commit, is stripped.
+//
+// A broken archive and a reached cap on the whole archive are errors, and the cap errors
+// wrap ErrLimit. A rule violation of a single entry is a Problem and the entry is left
+// out, so the caller sees all of them: unsafe paths, two paths that differ only in case,
+// a symlink, hard link or device where only files and directories are valid, and a file
+// over its cap. Any problem makes the state invalid. The Tree holds the entries that passed.
+//
+// Nothing is written to disk. Every file is read into memory only after its size from the
+// header passed its cap, and the archive is read through limits on the compressed and the
+// decompressed size and on the number of entries.
+func ReadTarball(r io.Reader) (Tree, []Problem, error) {
+	gz, err := gzip.NewReader(&capReader{r: r, left: MaxTarballCompressed, what: "the archive is larger than 5 MiB"})
+	if err != nil {
+		if errors.Is(err, ErrLimit) {
+			return Tree{}, nil, err
+		}
+		return Tree{}, nil, errors.New("the archive is not gzip compressed")
+	}
+	defer func() { _ = gz.Close() }()
+	tr := tar.NewReader(&capReader{r: gz, left: MaxTarballExtracted, what: "the archive is larger than 20 MiB when unpacked"})
+
+	rd := &tarReader{
+		tree:   Tree{Files: map[string][]byte{}, Exec: map[string]bool{}},
+		folded: map[string]string{},
+		seen:   map[string]bool{},
+		skills: map[string]*dirStat{},
+	}
+	entries := 0
+	for len(rd.problems) < MaxProblems {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return rd.tree, rd.problems, nil
+		}
+		if err != nil {
+			if errors.Is(err, ErrLimit) {
+				return Tree{}, nil, err
+			}
+			return Tree{}, nil, errors.New("the archive is not a valid tar file")
+		}
+		entries++
+		if entries > MaxTarballEntries {
+			return Tree{}, nil, fmt.Errorf("%w: the archive has more than %d entries", ErrLimit, MaxTarballEntries)
+		}
+		if err := rd.entry(tr, hdr, entries); err != nil {
+			return Tree{}, nil, err
+		}
+	}
+	rd.problems = append(rd.problems, Problem{Message: "the archive has more problems, the list stops here"})
+	return rd.tree, rd.problems, nil
+}
+
+type dirStat struct {
+	files int
+	bytes int64
+}
+
+type tarReader struct {
+	tree     Tree
+	problems []Problem
+	folded   map[string]string
+	seen     map[string]bool
+	skills   map[string]*dirStat
+	other    int
+	hooks    int
+	records  int
+}
+
+func (t *tarReader) add(rel string, warning bool, format string, args ...any) {
+	t.problems = append(t.problems, Problem{Path: rel, Message: fmt.Sprintf(format, args...), Warning: warning})
+}
+
+var unsafePathReason = []string{
+	"the path is empty or too long",
+	"the path is not valid UTF-8",
+	"the path holds a NUL byte or a backslash",
+	"the path is absolute",
+	"the path holds an empty, . or .. segment",
+	"a path component is longer than 255 bytes",
+}
+
+// splitArchivePath checks a path of the archive and returns its segments, or the index of the
+// violated rule in unsafePathReason.
+func splitArchivePath(name string) ([]string, int) {
+	name = strings.TrimSuffix(name, "/")
+	switch {
+	case name == "" || len(name) > MaxPathBytes:
+		return nil, 0
+	case !utf8.ValidString(name):
+		return nil, 1
+	case strings.ContainsAny(name, "\x00\\"):
+		return nil, 2
+	case strings.HasPrefix(name, "/"):
+		return nil, 3
+	}
+	segs := strings.Split(name, "/")
+	for _, s := range segs {
+		if s == "" || s == "." || s == ".." {
+			return nil, 4
+		}
+		if len(s) > MaxPathComponent {
+			return nil, 5
+		}
+	}
+	return segs, -1
+}
+
+func (t *tarReader) entry(tr *tar.Reader, hdr *tar.Header, n int) error {
+	if hdr.Typeflag == tar.TypeXGlobalHeader {
+		return nil
+	}
+	segs, bad := splitArchivePath(hdr.Name)
+	if bad >= 0 {
+		t.add("", false, "entry %d of the archive has an unsafe path: %s", n, unsafePathReason[bad])
+		return nil
+	}
+	if len(segs) < 2 {
+		// The directory that wraps the commit, or a file outside of it.
+		return nil
+	}
+	rel := strings.Join(segs[1:], "/")
+	// A case insensitive file system, as on a macOS runner, would merge two paths that
+	// differ only in case. The same goes for the directories above a path.
+	for i := 2; i < len(segs); i++ {
+		anc := strings.Join(segs[1:i], "/")
+		if prev, ok := t.folded[strings.ToLower(anc)]; ok && prev != anc {
+			t.add(rel, false, "the path differs from another path only in case")
+			return nil
+		}
+		t.folded[strings.ToLower(anc)] = anc
+	}
+	key := strings.ToLower(rel)
+	if prev, ok := t.folded[key]; ok && prev != rel {
+		t.add(rel, false, "the path differs from another path only in case")
+		return nil
+	}
+	if t.seen[rel] {
+		t.add(rel, false, "the path appears twice in the archive")
+		return nil
+	}
+	t.seen[rel] = true
+	t.folded[key] = rel
+
+	top := segs[1]
+	if !relevantTop(top) {
+		return nil
+	}
+	// The reader turns the old regular file flag into TypeReg or TypeDir.
+	isFile := hdr.Typeflag == tar.TypeReg
+	isDir := hdr.Typeflag == tar.TypeDir
+	if !isFile && !isDir {
+		t.add(rel, false, "only files and directories are allowed here, not a symbolic link, hard link or device")
+		return nil
+	}
+	single := len(segs) == 2
+	switch top {
+	case ManifestFile, "AGENTS.md":
+		if !single || !isFile {
+			t.add(rel, false, "%s must be a regular file", top)
+			return nil
+		}
+	default:
+		if single {
+			if !isDir {
+				t.add(rel, false, "%s must be a directory", top)
+			}
+			return nil
+		}
+	}
+	if isDir {
+		return nil
+	}
+	limit, ok := t.limitFor(rel, segs[1:])
+	if !ok {
+		return nil
+	}
+	if hdr.Size < 0 || hdr.Size > limit {
+		t.add(rel, false, "the file is larger than %d KiB", limit>>10)
+		return nil
+	}
+	buf := make([]byte, hdr.Size)
+	if _, err := io.ReadFull(tr, buf); err != nil {
+		if errors.Is(err, ErrLimit) {
+			return err
+		}
+		return errors.New("the archive is not a valid tar file")
+	}
+	t.tree.Files[rel] = buf
+	if top == "skills" {
+		t.skills[segs[2]].bytes += hdr.Size
+	}
+	if hdr.Mode&0o111 != 0 {
+		t.tree.Exec[rel] = true
+	}
+	return nil
+}
+
+func relevantTop(top string) bool {
+	switch top {
+	case ManifestFile, "AGENTS.md", "skills", "tools", "decisions":
+		return true
+	}
+	return false
+}
+
+var recordFilePattern = regexp.MustCompile(`^\d{4}-[a-z0-9]+(-[a-z0-9]+)*\.md$`)
+
+// limitFor returns the size cap of a regular file, and false when the file is left out. It
+// counts the files per area, so a cap on a count is enforced before the file is read.
+func (t *tarReader) limitFor(rel string, segs []string) (int64, bool) {
+	switch segs[0] {
+	case ManifestFile:
+		return MaxManifest, true
+	case "AGENTS.md":
+		return MaxInstructions, true
+	case "skills":
+		if len(segs) == 2 {
+			t.add(rel, true, "the file is ignored, the skills directory holds only skill directories")
+			return 0, false
+		}
+		st := t.skills[segs[1]]
+		if st == nil {
+			if len(t.skills) >= MaxSkillsPerState {
+				t.add(rel, false, "the repository has more than %d skills", MaxSkillsPerState)
+				return 0, false
+			}
+			st = &dirStat{}
+			t.skills[segs[1]] = st
+		}
+		if len(segs)-2 > MaxSkillDepth {
+			t.add(rel, false, "the file is nested deeper than %d levels in its skill", MaxSkillDepth)
+			return 0, false
+		}
+		if st.files >= MaxSkillDirFiles {
+			t.add(rel, false, "the skill has more than %d files", MaxSkillDirFiles)
+			return 0, false
+		}
+		st.files++
+		limit := int64(MaxSkillDirBytes) - st.bytes
+		if len(segs) == 3 && segs[2] == SkillFile {
+			limit = min(limit, MaxSkillFile)
+		}
+		if limit < 0 {
+			limit = 0
+		}
+		return limit, true
+	case "tools":
+		switch {
+		case rel == SettingsFile:
+			return MaxSettingsFile, true
+		case path.Dir(rel) == HooksDir:
+			if t.hooks >= MaxHookFiles {
+				t.add(rel, false, "there are more than %d hook files", MaxHookFiles)
+				return 0, false
+			}
+			t.hooks++
+			return MaxHookFile, true
+		case strings.HasPrefix(rel, HooksDir+"/"):
+			t.add(rel, false, "a hook file must lie directly in %s", HooksDir)
+			return 0, false
+		}
+		if t.other >= MaxOtherToolFiles {
+			t.add(rel, false, "there are more than %d other files below tools", MaxOtherToolFiles)
+			return 0, false
+		}
+		t.other++
+		return MaxOtherToolFile, true
+	case "decisions":
+		if len(segs) != 2 || !recordFilePattern.MatchString(segs[1]) {
+			t.add(rel, true, "the file is ignored, a record is decisions/NNNN-slug.md")
+			return 0, false
+		}
+		if t.records >= MaxRecordFiles {
+			t.add(rel, false, "there are more than %d decision records", MaxRecordFiles)
+			return 0, false
+		}
+		t.records++
+		return MaxRecordFile, true
+	}
+	return 0, false
+}
