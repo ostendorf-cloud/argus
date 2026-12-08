@@ -186,7 +186,7 @@ func TestDoctorLogin(t *testing.T) {
 		detail             string
 	}{
 		{"logged in", `{"loggedIn":true}`, "0", true, ""},
-		{"logged out", `{"loggedIn":false,"authMethod":"none"}`, "1", false, "claude auth login"},
+		{"logged out", `{"loggedIn":false,"authMethod":"none"}`, "1", false, "`argus-runner login`"},
 		{"no such command", `error: unknown command`, "1", true, "could not be checked"},
 		{"other json", `{"authMethod":"claude.ai"}`, "0", true, "could not be checked"},
 	}

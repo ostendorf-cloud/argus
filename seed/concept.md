@@ -403,6 +403,16 @@ The plan step may propose a change to the concept document of a repository, and 
 - No session writes the concept. The write happens in the same transaction as the owner's decision, with an audit entry.
 - Open: where a proposal of a step without a gate shows, and how several open proposals for one concept are merged or ordered.
 
+### Managed session configuration
+
+Follows the change that gives sessions a configuration directory of their own. Not built yet.
+
+- Today the directory holds only what Claude Code writes there. Argus puts nothing into it.
+- Later its content comes from the configuration repository: skills, hooks, rules and settings.
+- The runner fetches that content per release of the configuration, the way the pipeline definition is loaded.
+- The app shows the active version per device, so a device on an old version is visible.
+- Open: how the runner replaces the content without touching the login and the history in the same directory.
+
 ### Linked GitHub account
 
 Idea of the owner from 2026-12-07. Last in the backlog, concept only.

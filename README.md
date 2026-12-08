@@ -31,12 +31,13 @@ The pipeline of a work item: implement, pre-checks, review, rework, merge.
 
 ## 🚀 Quick start
 
-The local trial needs Docker with compose, Go (from `mise install`) and a logged in `claude` CLI.
+The local trial needs Docker with compose, Go (from `mise install`) and the `claude` CLI.
+The runner signs in to it once for its sessions, which use a configuration directory of their own.
 
 ```sh
 cp .env.example .env         # set the owner token, a GitHub token and the git identity
 docker compose up --build    # PostgreSQL, API and web app at http://localhost:8080
-scripts/dev-runner.sh        # enrols this machine as a device and runs the runner
+scripts/dev-runner.sh        # enrols this machine as a device, signs in, runs the runner
 ```
 
 Log in with the owner token, add a repository and a work item, and watch the pipeline run.

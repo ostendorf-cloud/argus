@@ -31,6 +31,10 @@ const usage = `usage:
       Registers this device. Without --token the token is read from $ARGUS_ENROL_TOKEN.
   argus-runner run [--skip-checks]
       Polls the server and runs sessions. Refuses to start when a required check fails.
+  argus-runner login [--check | claude auth login flags]
+      Signs in to Claude Code for the sessions. They use a configuration directory of their
+      own, not ~/.claude, and it needs its own login. Needs a terminal. --check only
+      tests and fails when the login is missing.
   argus-runner doctor
       Checks what the device needs: git, claude and its login, the sandbox, mise, containers.
   argus-runner service install|uninstall|status [--no-start]
@@ -44,7 +48,9 @@ const usage = `usage:
   argus-runner agent ask|report ...
       The agent CLI of a session, also reachable as ` + "`argus`" + `.
 
-The state directory is $ARGUS_HOME, or "argus" in the configuration directory of the user.`
+The state directory is $ARGUS_HOME, or "argus" in the configuration directory of the user.
+The sessions use "claude" in the state directory as their Claude Code configuration
+directory, or $ARGUS_CLAUDE_CONFIG_DIR (an absolute path) when set.`
 
 func main() {
 	os.Exit(run(os.Args, os.Stdout, os.Stderr))
@@ -71,6 +77,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = enrol(ctx, args[1:], stdout)
 	case "run":
 		err = serve(ctx, args[1:], stderr)
+	case "login":
+		err = login(ctx, args[1:], stdout, stderr)
 	case "doctor":
 		err = doctor(ctx, stdout)
 	case "service":
@@ -124,7 +132,26 @@ func enrol(ctx context.Context, args []string, stdout io.Writer) error {
 	if pub, err := runner.SigningKey(dir); err == nil {
 		printSigningKey(stdout, pub)
 	}
+	if runner.LoginMissing(ctx, "", dir) {
+		_, _ = fmt.Fprintln(stdout, "\n"+runner.LoginHint)
+	}
 	return nil
+}
+
+// login signs in to Claude Code for the configuration directory of the sessions.
+func login(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	dir, err := runner.StateDir()
+	if err != nil {
+		return err
+	}
+	// The install script asks this before it signs in.
+	if len(args) == 1 && args[0] == "--check" {
+		if runner.LoginMissing(ctx, "", dir) {
+			return errors.New("the sessions have no login yet, run `argus-runner login`")
+		}
+		return nil
+	}
+	return runner.Login(ctx,runner.LoginOptions{Dir: dir, Args: args, Stdin: os.Stdin, Stdout: stdout, Stderr: stderr})
 }
 
 // signingKey creates the signing key of the device when it is missing and prints the
@@ -167,10 +194,17 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	if !*skipChecks {
 		checks := runner.Doctor(ctx, "", dir)
-		if len(runner.RequiredFailures(checks)) > 0 {
+		if failed := runner.RequiredFailures(checks); len(failed) > 0 {
 			printChecks(stderr, checks)
+			for _, c := range failed {
+				if c.ID == "claude_login" {
+					_, _ = fmt.Fprintln(stderr, "\n"+runner.LoginHint)
+				}
+			}
 			return errors.New("a required check failed, so sessions would fail too. Fix it, or start with --skip-checks")
 		}
+	} else if runner.LoginMissing(ctx, "", dir) {
+		_, _ = fmt.Fprintln(stderr, runner.LoginHint)
 	}
 	r, err := runner.New(runner.Options{
 		Dir:     dir,

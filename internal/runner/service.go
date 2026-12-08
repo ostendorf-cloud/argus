@@ -41,12 +41,16 @@ type ServiceSpec struct {
 	// means the runner creates its own key. The paths must stay stable: the service keeps the
 	// values it was installed with.
 	SigningKeyFile, AgentSocket, SigningKey string
+	// ClaudeConfigDir is passed as ARGUS_CLAUDE_CONFIG_DIR when the owner sets it. Empty means
+	// the sessions use "claude" in the state directory.
+	ClaudeConfigDir string
 }
 
-// signingVars lists the signing settings that are set, in a fixed order.
+// signingVars lists the optional settings that are set, in a fixed order: the signing
+// settings, then the configuration directory.
 func (s ServiceSpec) signingVars() [][2]string {
 	var vars [][2]string
-	for _, v := range [][2]string{{SigningKeyFileEnv, s.SigningKeyFile}, {AgentSocketEnv, s.AgentSocket}, {SigningKeyEnv, s.SigningKey}} {
+	for _, v := range [][2]string{{SigningKeyFileEnv, s.SigningKeyFile}, {AgentSocketEnv, s.AgentSocket}, {SigningKeyEnv, s.SigningKey}, {ClaudeConfigDirEnv, s.ClaudeConfigDir}} {
 		if v[1] != "" {
 			vars = append(vars, v)
 		}
@@ -205,7 +209,7 @@ func NewService(stateDir string, stdout io.Writer) (Service, error) {
 		return Service{}, err
 	}
 	spec := ServiceSpec{Binary: bin, StateDir: stateDir, Path: ServicePath(exec.LookPath, bin, home), SigningKeyFile: ProvidedSigningKeyFile(),
-		AgentSocket: ProvidedAgentSocket(), SigningKey: ProvidedAgentKey()}
+		AgentSocket: ProvidedAgentSocket(), SigningKey: ProvidedAgentKey(), ClaudeConfigDir: ProvidedClaudeConfigDir()}
 	return Service{
 		GOOS:   runtime.GOOS,
 		Home:   home,

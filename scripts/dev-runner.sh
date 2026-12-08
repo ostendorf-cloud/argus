@@ -6,6 +6,7 @@
 # It logs in with ARGUS_OWNER_TOKEN from the .env file of the repository, creates an
 # enrolment token, enrols into the throwaway state directory .argus-dev/ and runs the
 # runner from source. A later start reuses the enrolment. To start over, delete .argus-dev/.
+# When the sessions have no login yet and a terminal is there, it signs in first.
 #
 # ARGUS_DEV_SERVER names the server. Default: http://localhost:8080
 set -eu
@@ -67,4 +68,13 @@ else
   enrol
 fi
 cd "$ROOT"
+# Sessions use a configuration directory of their own, in .argus-dev/, and it needs its
+# own login. The sign in is interactive.
+if ! go run ./cmd/argus-runner login --check >/dev/null 2>&1; then
+  if [ -t 0 ]; then
+    go run ./cmd/argus-runner login || die "the sign in did not finish"
+  else
+    printf 'Sessions need a login of their own. Sign in with: ARGUS_HOME=%s go run ./cmd/argus-runner login\n' "$ARGUS_HOME" >&2
+  fi
+fi
 exec go run ./cmd/argus-runner run
