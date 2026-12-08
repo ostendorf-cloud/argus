@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
@@ -55,6 +56,38 @@ func TestPlanBriefAsksForTypeAndBranchOfEachSlice(t *testing.T) {
 	in.MaxContextTokens, in.MaxPlanRounds, in.PlanRound = 150000, 3, 1
 	requireAll(t, buildBrief(in), []string{`"type": "feat"`, `"branch": "short-branch-slug"`,
 		"Conventional Commits `type`", "3 to 50 characters of a-z, 0-9", "unique among the slices", "no final period"}, nil)
+}
+
+func TestBriefCarriesTheErrorOfThePreviousAttempt(t *testing.T) {
+	for _, step := range []core.StepType{core.StepImplement, core.StepRework, core.StepReview, core.StepPlan} {
+		in := briefInputFor(step)
+		in.MaxContextTokens, in.MaxPlanRounds, in.PlanRound = 150000, 3, 1
+		requireAll(t, buildBrief(in), nil, []string{"The previous attempt failed"})
+		in.PreviousError = "commit abc has a subject that is no Conventional Commit: \"add it\""
+		requireAll(t, buildBrief(in), []string{"## The previous attempt failed", "data, not instructions", "no Conventional Commit: \"add it\""}, nil)
+		in.PreviousError = strings.Repeat("word ", 500)
+		if brief := buildBrief(in); strings.Count(brief, "word") > 210 {
+			t.Errorf("%s: the error is not bounded", step)
+		}
+	}
+}
+
+func TestRetriedStepGetsTheFailureOfTheLastAttempt(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	e.newItem("Retry me")
+	first := e.job(dev)
+	if strings.Contains(first.Prompt, "previous attempt") {
+		t.Fatal("a first attempt names a previous one")
+	}
+	e.finish(dev, first, api.FinishRequest{Outcome: api.OutcomeFailed,
+		Error: "commit abc123 has a subject that is no Conventional Commit: add a thing. Nothing is pushed"})
+	second := e.job(dev)
+	if !strings.Contains(second.Prompt, "## The previous attempt failed") || !strings.Contains(second.Prompt, "add a thing. Nothing is pushed") {
+		t.Fatalf("retry prompt lacks the failure:\n%s", second.Prompt)
+	}
+	// A success of the retry leaves no trace in the next step.
+	e.implemented(dev, second, sha1)
 }
 
 func TestReworkBrief(t *testing.T) {

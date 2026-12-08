@@ -293,6 +293,23 @@ func (s *Server) buildJob(ctx context.Context, run store.Run, item store.WorkIte
 		return nil, err
 	}
 	in := briefFor(run.Step, item, repo.DefaultBranch, cards)
+	if item.Attempts > 0 {
+		runs, err := s.store.ListRuns(ctx, item.ID)
+		if err != nil {
+			return nil, err
+		}
+		// The newest earlier run of this step that failed tells the session what went wrong.
+		for i := len(runs) - 1; i >= 0; i-- {
+			r := runs[i]
+			if r.ID != run.ID && r.Step == run.Step && r.Status == store.RunFailed && strings.TrimSpace(r.Error) != "" {
+				in.PreviousError = r.Error
+				break
+			}
+			if r.ID != run.ID && r.Step == run.Step {
+				break
+			}
+		}
+	}
 	if run.Step == core.StepPlan {
 		if err := s.planBriefInput(ctx, &in, run, item); err != nil {
 			return nil, err
