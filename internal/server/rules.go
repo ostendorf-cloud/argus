@@ -6,6 +6,7 @@ import (
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/commitrules"
+	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/precheck"
 )
@@ -152,6 +153,19 @@ func subjectCardText(red []precheck.Finding) string {
 	return "A commit of the pull request has a subject that breaks the Conventional Commits rule:\n" + strings.Join(lines, "\n") +
 		"\n\nNo session can rewrite a pushed commit. Rewrite the history of the branch so every subject follows `type(scope): subject` " +
 		"and push it, then choose \"I rewrote the history, check again\". Or cancel the work item."
+}
+
+// subjectCardMsg is the card of subjectCardText as a message for the web app: the same
+// commits, found with the same rule.
+func subjectCardMsg(commits []github.Commit, id api.GitIdentity) core.Msg {
+	var lines []any
+	for _, c := range commits {
+		p := commitrules.Check(c.Message, id.Name, id.Email)
+		if p.Subject != "" && c.Parents < 2 {
+			lines = append(lines, core.NewMsg("finding.commitSubject", "sha", shortSHA(c.SHA), "subject", p.Subject))
+		}
+	}
+	return core.NewMsg("card.subject", "commits", lines)
 }
 
 // commitFindings checks the commits of a pull request against the rules of the owner.

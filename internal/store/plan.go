@@ -205,7 +205,7 @@ func (s *Store) RejectPlan(ctx context.Context, itemID string, round int, commen
 		if state == api.ConceptProposed {
 			state = api.ConceptRejected
 			if err := appendAudit(ctx, tx, s.workspaceID, itemID, "concept_rejected", "",
-				"concept change discarded with the plan sent back", nil); err != nil {
+				"concept change discarded with the plan sent back", core.NewMsg("audit.conceptDiscarded"), nil); err != nil {
 				return err
 			}
 		}
@@ -241,7 +241,8 @@ func (s *Store) decideConcept(ctx context.Context, tx pgx.Tx, item core.WorkItem
 		if a.ConceptText != "" {
 			return "", ErrConceptDecision
 		}
-		err := appendAudit(ctx, tx, s.workspaceID, item.ID, "concept_rejected", "", "the owner rejected the concept change", nil)
+		err := appendAudit(ctx, tx, s.workspaceID, item.ID, "concept_rejected", "", "the owner rejected the concept change",
+			core.NewMsg("audit.conceptRejected"), nil)
 		return api.ConceptRejected, err
 	case api.ConceptAccept:
 	default:
@@ -262,10 +263,13 @@ func (s *Store) decideConcept(ctx context.Context, tx pgx.Tx, item core.WorkItem
 		return "", err
 	}
 	note := "the owner accepted the concept change: " + stored.Plan.ConceptChange.Reason
+	key := "audit.conceptAccepted"
 	if a.ConceptText != "" && a.ConceptText != stored.Plan.ConceptChange.Text {
 		note = "the owner accepted the concept change with edits: " + stored.Plan.ConceptChange.Reason
+		key = "audit.conceptAcceptedEdited"
 	}
-	err = appendAudit(ctx, tx, s.workspaceID, item.ID, "concept_updated", "", note, nil)
+	err = appendAudit(ctx, tx, s.workspaceID, item.ID, "concept_updated", "", note,
+		core.NewMsg(key, "reason", stored.Plan.ConceptChange.Reason), nil)
 	return api.ConceptAccepted, err
 }
 
@@ -311,7 +315,8 @@ func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkIte
 			return err
 		}
 		if err := appendAudit(ctx, tx, s.workspaceID, child.ID, "sliced", "",
-			fmt.Sprintf("slice %d of %d of %q", i+1, len(plan.Slices), parent.Title), nil); err != nil {
+			fmt.Sprintf("slice %d of %d of %q", i+1, len(plan.Slices), parent.Title),
+			core.NewMsg("audit.sliced", "n", i+1, "total", len(plan.Slices), "title", parent.Title), nil); err != nil {
 			return err
 		}
 	}

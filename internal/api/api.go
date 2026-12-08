@@ -12,6 +12,7 @@
 //	GET    /api/v1/me                          -> Me
 //	GET    /api/v1/settings                    -> Settings
 //	PUT    /api/v1/settings                    Settings -> Settings
+//	PUT    /api/v1/settings/owner-locale       OwnerLocale -> OwnerLocale (400 for a tag that is no language and region)
 //	GET    /api/v1/settings/steps              -> StepSettings
 //	PUT    /api/v1/settings/steps              StepSettings -> StepSettings (400 for an unknown step, a bad model or a bad effort, nothing is stored then)
 //	GET    /api/v1/repositories                -> []Repository
@@ -77,7 +78,11 @@
 // The brief the server writes into Job.Prompt explains these commands to the agent.
 package api
 
-import "time"
+import (
+	"time"
+
+	"github.com/ostendorf-cloud/argus/internal/core"
+)
 
 // ---- owner API ----------------------------------------------------------------------
 
@@ -115,6 +120,16 @@ type Settings struct {
 	// GitIdentity is the name and email every commit of Argus carries. It comes from the
 	// configuration of the server and is read only here: a PUT ignores it.
 	GitIdentity GitIdentity `json:"git_identity"`
+	// OwnerLocale is the language of the texts sessions write to the owner, such as the
+	// summary of a plan or a question: a tag like "de-DE". A GET always names one, the
+	// default locale of the server when the owner chose none. A PUT without it keeps the
+	// stored value.
+	OwnerLocale string `json:"owner_locale"`
+}
+
+// OwnerLocale is the body of PUT /settings/owner-locale and its answer.
+type OwnerLocale struct {
+	OwnerLocale string `json:"owner_locale"`
 }
 
 // StepSetting is the model and the reasoning effort of one step that runs a session.
@@ -379,6 +394,9 @@ type Card struct {
 	// commit_signature or commit_subject.
 	Reason   string `json:"reason"`
 	Question string `json:"question"`
+	// Msg is Question as a message key with parameters, absent for a card without one.
+	// The web app renders it in its language and falls back to Question.
+	Msg *Msg `json:"msg,omitempty"`
 	// Options are the answers the card offers, empty for a free text card. The answer of a
 	// chosen option is its label.
 	Options []CardOption `json:"options"`
@@ -411,7 +429,14 @@ type AuditEntry struct {
 	Event  string    `json:"event"`
 	SHA    string    `json:"sha"`
 	Reason string    `json:"reason"`
+	// Msg is Reason as a message key with parameters. The web app renders it in its language
+	// and falls back to Reason. It is absent for rows without a key.
+	Msg *Msg `json:"msg,omitempty"`
 }
+
+// Msg is a sentence of the server as data: a key and its parameters. A parameter is a
+// string, a number, a Msg or a list of those.
+type Msg = core.Msg
 
 // Device is a registered runner.
 type Device struct {

@@ -473,9 +473,14 @@ func (e *env) call(c *http.Client, method, path string, body, out any, edit func
 		}
 	}
 	if resp.StatusCode >= 400 && (strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/runner/")) {
-		var problem map[string]string
-		if err := json.Unmarshal(data, &problem); err != nil || problem["error"] == "" {
-			e.t.Fatalf("%s %s: error %d has the body %q, want {\"error\": ...}", method, path, resp.StatusCode, data)
+		// The text is always there. An error the web app translates adds a "msg" object.
+		var problem struct {
+			Error string          `json:"error"`
+			Msg   *map[string]any `json:"msg"`
+		}
+		if err := json.Unmarshal(data, &problem); err != nil || problem.Error == "" ||
+			(problem.Msg != nil && (*problem.Msg)["key"] == nil) {
+			e.t.Fatalf("%s %s: error %d has the body %q, want {\"error\": ...} with an optional msg", method, path, resp.StatusCode, data)
 		}
 	}
 	return resp.StatusCode

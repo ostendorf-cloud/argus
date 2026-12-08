@@ -181,6 +181,29 @@ func (s *Store) SetGlobalPause(ctx context.Context, paused bool) error {
 	return nil
 }
 
+// OwnerLocale returns the language of the texts sessions write to the owner, or "" when the
+// owner never chose one.
+func (s *Store) OwnerLocale(ctx context.Context) (string, error) {
+	var tag string
+	err := s.pool.QueryRow(ctx, `SELECT owner_locale FROM settings WHERE workspace_id = $1`, s.workspaceID).Scan(&tag)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("read owner locale: %w", err)
+	}
+	return tag, nil
+}
+
+// SetOwnerLocale stores the language of the texts sessions write to the owner. The caller
+// checks the tag. The database refuses anything that is not a language and a region.
+func (s *Store) SetOwnerLocale(ctx context.Context, tag string) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO settings (workspace_id, owner_locale) VALUES ($1, $2)
+		ON CONFLICT (workspace_id) DO UPDATE SET owner_locale = EXCLUDED.owner_locale, updated_at = now()`,
+		s.workspaceID, tag)
+	if err != nil {
+		return fmt.Errorf("set owner locale: %w", err)
+	}
+	return nil
+}
+
 // SetRepositoryPause switches the pause of one repository.
 func (s *Store) SetRepositoryPause(ctx context.Context, repositoryID string, paused bool) error {
 	tag, err := s.pool.Exec(ctx, `UPDATE repository SET paused = $3

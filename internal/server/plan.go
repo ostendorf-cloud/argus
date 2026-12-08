@@ -80,13 +80,15 @@ func (s *Server) planEnded(ctx context.Context, run store.RunInfo, e scheduler.E
 			p.ConceptChange = nil
 		case utf8.RuneCountInString(strings.TrimSpace(concept)) > briefConceptRunes:
 			p.ConceptChange = nil
+			e.Msg = core.NewMsg("note.conceptDropped", "summary", e.Reason)
 			e.Reason += " (A concept change was dropped: the concept is longer than a brief shows.)"
 		}
 	}
 	d, err := s.store.DecidePlanned(ctx, before.ID, run.ID, e.SHA, e, p)
 	if err != nil {
 		s.log.Warn("plan not stored, step counts as failed", "work_item", before.ID, "error", err)
-		s.stepEnded(ctx, before.ID, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: "the plan could not be stored: " + err.Error()})
+		s.stepEnded(ctx, before.ID, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: "the plan could not be stored: " + err.Error(),
+			Msg: core.NewMsg("reason.planNotStored", "error", err.Error())})
 		return
 	}
 	s.after(ctx, before, e, d)
@@ -105,7 +107,7 @@ func (s *Server) openGate(w http.ResponseWriter, r *http.Request, round int) (co
 	}
 	row, err := s.store.LatestPlan(ctx, item.ID)
 	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusConflict, "the work item has no plan")
+		writeErrorMsg(w, http.StatusConflict, "the work item has no plan", core.NewMsg("err.noPlan"))
 		return item, row, false
 	}
 	if err != nil {
@@ -114,10 +116,11 @@ func (s *Server) openGate(w http.ResponseWriter, r *http.Request, round int) (co
 	}
 	switch {
 	case item.Phase != core.PhaseWaitingOwner || item.CardReason != core.CardPlanGate || row.State != "proposed":
-		writeError(w, http.StatusConflict, "the work item is not waiting at a plan gate")
+		writeErrorMsg(w, http.StatusConflict, "the work item is not waiting at a plan gate", core.NewMsg("err.notAtGate"))
 		return item, row, false
 	case row.Round != round:
-		writeError(w, http.StatusConflict, fmt.Sprintf("the plan is at round %d, not round %d, reload the page", row.Round, round))
+		writeErrorMsg(w, http.StatusConflict, fmt.Sprintf("the plan is at round %d, not round %d, reload the page", row.Round, round),
+			core.NewMsg("err.planRound", "have", row.Round, "asked", round))
 		return item, row, false
 	}
 	return item, row, true
@@ -150,7 +153,8 @@ func (s *Server) approvePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	if row.ConceptState == api.ConceptProposed {
 		if req.Concept != api.ConceptAccept && req.Concept != api.ConceptReject {
-			writeError(w, http.StatusBadRequest, "the plan proposes a concept change, set concept to accept or reject")
+			writeErrorMsg(w, http.StatusBadRequest, "the plan proposes a concept change, set concept to accept or reject",
+				core.NewMsg("err.conceptNeedsDecision"))
 			return
 		}
 		if req.ConceptText != "" {
@@ -164,7 +168,7 @@ func (s *Server) approvePlan(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else if req.Concept != "" || req.ConceptText != "" {
-		writeError(w, http.StatusBadRequest, "the plan proposes no concept change")
+		writeErrorMsg(w, http.StatusBadRequest, "the plan proposes no concept change", core.NewMsg("err.noConceptChange"))
 		return
 	}
 
@@ -179,20 +183,21 @@ func (s *Server) approvePlan(w http.ResponseWriter, r *http.Request) {
 	})
 	switch {
 	case errors.Is(err, store.ErrPlanStale):
-		writeError(w, http.StatusConflict, "the plan was decided in the meantime, reload the page")
+		writeErrorMsg(w, http.StatusConflict, "the plan was decided in the meantime, reload the page", core.NewMsg("err.planDecided"))
 		return
 	case errors.Is(err, store.ErrConceptStale):
-		writeError(w, http.StatusConflict, "the concept of the repository changed after the plan session read it, "+
-			"so the change cannot be applied. Reject the concept change, or send the plan back.")
+		writeErrorMsg(w, http.StatusConflict, "the concept of the repository changed after the plan session read it, "+
+			"so the change cannot be applied. Reject the concept change, or send the plan back.", core.NewMsg("err.conceptStale"))
 		return
 	case errors.Is(err, store.ErrConceptDecision):
-		writeError(w, http.StatusBadRequest, "the concept decision does not fit the plan")
+		writeErrorMsg(w, http.StatusBadRequest, "the concept decision does not fit the plan", core.NewMsg("err.conceptDecision"))
 		return
 	case err != nil:
 		s.fail(w, r, err)
 		return
 	}
-	e := scheduler.Event{Kind: scheduler.EventPlanApproved, Slices: len(plan.Slices), Reason: "Approved"}
+	e := scheduler.Event{Kind: scheduler.EventPlanApproved, Slices: len(plan.Slices), Reason: "Approved",
+		Msg: core.NewMsg("reason.approved")}
 	s.after(ctx, item, e, d)
 	s.writeWorkItem(w, r, item.ID)
 }
@@ -214,13 +219,14 @@ func (s *Server) rejectPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if item.PlanRounds >= item.Limits.MaxPlanRounds {
-		writeError(w, http.StatusConflict, fmt.Sprintf("the plan round limit of %d is reached, approve, edit or cancel instead", item.Limits.MaxPlanRounds))
+		writeErrorMsg(w, http.StatusConflict, fmt.Sprintf("the plan round limit of %d is reached, approve, edit or cancel instead", item.Limits.MaxPlanRounds),
+			core.NewMsg("err.roundLimit", "max", item.Limits.MaxPlanRounds))
 		return
 	}
 	d, err := s.store.RejectPlan(ctx, item.ID, row.Round, comment)
 	switch {
 	case errors.Is(err, store.ErrPlanStale):
-		writeError(w, http.StatusConflict, "the plan was decided in the meantime, reload the page")
+		writeErrorMsg(w, http.StatusConflict, "the plan was decided in the meantime, reload the page", core.NewMsg("err.planDecided"))
 		return
 	case err != nil:
 		s.fail(w, r, err)

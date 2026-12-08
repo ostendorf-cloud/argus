@@ -493,7 +493,8 @@ func outcome(step core.StepType, req api.FinishRequest, maxChangedLines int) (st
 	case api.OutcomeFailed:
 		return store.RunFailed, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: req.Error}, req.Error, true
 	case api.OutcomeCancelled:
-		return store.RunCancelled, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: "run cancelled"}, req.Error, true
+		return store.RunCancelled, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: "run cancelled",
+			Msg: core.NewMsg("reason.runCancelled")}, req.Error, true
 	}
 	return "", scheduler.Event{}, "", false
 }

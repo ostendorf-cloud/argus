@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/store"
 	"github.com/ostendorf-cloud/argus/internal/webpush"
@@ -203,6 +204,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// writeErrorMsg answers with the English text and the same sentence as a message key. The web
+// app shows the message in its language and the text when it does not know the key.
+func writeErrorMsg(w http.ResponseWriter, status int, text string, m core.Msg) {
+	writeJSON(w, status, map[string]any{"error": text, "msg": m})
 }
 
 func notFound(w http.ResponseWriter, _ *http.Request) {
