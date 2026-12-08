@@ -10,20 +10,24 @@
 // Without a valid session every route answers 401.
 //
 //	GET    /api/v1/me                          -> Me
+//	GET    /api/v1/profile                     -> Profile
+//	PUT    /api/v1/profile                     ProfileUpdate -> Profile (400 for a name or email that fails the rules of a commit identity)
+//	PUT    /api/v1/profile/token               TokenUpload -> Profile (422 when GitHub rejects the token, nothing is stored then; 502 when GitHub fails)
+//	DELETE /api/v1/profile/token               -> Profile
 //	GET    /api/v1/settings                    -> Settings
 //	PUT    /api/v1/settings                    Settings -> Settings
 //	PUT    /api/v1/settings/owner-locale       OwnerLocale -> OwnerLocale (400 for a tag that is no language and region)
 //	GET    /api/v1/settings/steps              -> StepSettings
 //	PUT    /api/v1/settings/steps              StepSettings -> StepSettings (400 for an unknown step, a bad model or a bad effort, nothing is stored then)
 //	GET    /api/v1/repositories                -> []Repository
-//	POST   /api/v1/repositories                NewRepository -> Repository
+//	POST   /api/v1/repositories                NewRepository -> Repository (409 with the message key err.setupIncomplete while the profile lacks the name, the email or the token)
 //	GET    /api/v1/github/repositories         -> GitHubRepositories (?refresh=1 skips the cache of one minute, 502 when GitHub fails)
 //	PATCH  /api/v1/repositories/{id}           RepositoryPatch -> Repository
 //	DELETE /api/v1/repositories/{id}           -> 204 (409 while a work item is not done or cancelled)
 //	GET    /api/v1/repositories/{id}/concept   -> Concept
 //	PUT    /api/v1/repositories/{id}/concept   Concept -> Concept
 //	GET    /api/v1/work-items?state=open|all   -> []WorkItem   (default open, newest first, all is capped at 200)
-//	POST   /api/v1/work-items                  NewWorkItem -> WorkItem
+//	POST   /api/v1/work-items                  NewWorkItem -> WorkItem (409 with err.setupIncomplete as above)
 //	GET    /api/v1/work-items/{id}             -> WorkItemDetail
 //	POST   /api/v1/work-items/{id}/pause       PauseRequest -> WorkItem
 //	POST   /api/v1/work-items/{id}/cancel      -> WorkItem   (also cancels the open slices)
@@ -51,8 +55,8 @@
 //
 //	GET  /api/v1/config  -> PublicConfig, public: the one route under /api/v1 without a session
 //	GET  /auth/config    -> AuthConfig, public
-//	GET  /auth/login     redirects to the OIDC provider, then back to /auth/callback, then to /
-//	POST /auth/token     TokenLogin -> 204, sets the session cookie. Only when token login is configured.
+//	GET  /auth/login     redirects to the OIDC provider, then back to /auth/callback, then to /. Only with OIDC.
+//	POST /auth/token     TokenLogin -> 204, sets the session cookie. Only for the owner token login, which is off while OIDC is configured.
 //	POST /auth/logout    -> 204
 //
 // # Runner protocol, prefix /runner/v1
@@ -97,11 +101,55 @@ import (
 
 // ---- owner API ----------------------------------------------------------------------
 
-// Me is the logged in owner.
+// Me is the logged in user and the state of the account. The web app reads it after the login
+// and decides from it whether to show the setup flow or the notice for a broken token.
 type Me struct {
 	Subject string `json:"subject"`
 	Name    string `json:"name"`
-	Email   string `json:"email"`
+	// Kind is the way the user signed in: "oidc" or "owner".
+	Kind string `json:"kind"`
+	// AccountState is the state of the workspace of the user: "active", "reauth" or "suspended".
+	// With "reauth" GitHub rejects the stored token, and the user stores a new one in the profile.
+	AccountState string `json:"account_state"`
+	// SetupComplete is false while the profile lacks the author name, the email or the token.
+	// The server then refuses to create repositories and work items.
+	SetupComplete bool `json:"setup_complete"`
+}
+
+// Profile is the profile of the user: the identity of the commits and the GitHub token.
+type Profile struct {
+	GitName  string `json:"git_name"`
+	GitEmail string `json:"git_email"`
+	// Token says what is known about the stored token. It is null without one. The token
+	// itself never leaves the server.
+	Token *GitHubToken `json:"token"`
+}
+
+// ProfileUpdate is the body of PUT /profile. Both fields are checked like the identity of a
+// commit.
+type ProfileUpdate struct {
+	GitName  string `json:"git_name"`
+	GitEmail string `json:"git_email"`
+}
+
+// GitHubToken is what GitHub reported when the token was stored.
+type GitHubToken struct {
+	// Kind is "classic" or "fine_grained".
+	Kind string `json:"kind"`
+	// Login is the GitHub account the token acts for.
+	Login string `json:"login"`
+	// Scopes are the scopes of a classic token. A fine-grained token has none.
+	Scopes []string `json:"scopes"`
+	// Repositories is the number of repositories the token reaches. RepositoriesTruncated says
+	// there are more than counted.
+	Repositories          int       `json:"repositories"`
+	RepositoriesTruncated bool      `json:"repositories_truncated"`
+	VerifiedAt            time.Time `json:"verified_at"`
+}
+
+// TokenUpload is the body of PUT /profile/token.
+type TokenUpload struct {
+	Token string `json:"token"`
 }
 
 // PublicConfig is what the web app needs before anyone is logged in. It holds nothing
@@ -128,9 +176,6 @@ type TokenLogin struct {
 // Settings are the switches of the workspace.
 type Settings struct {
 	GlobalPause bool `json:"global_pause"`
-	// GitIdentity is the name and email every commit of Argus carries. It comes from the
-	// configuration of the server and is read only here: a PUT ignores it.
-	GitIdentity GitIdentity `json:"git_identity"`
 	// OwnerLocale is the language of the texts sessions write to the owner, such as the
 	// summary of a plan or a question: a tag like "de-DE". A GET always names one, the
 	// default locale of the server when the owner chose none. A PUT without it keeps the

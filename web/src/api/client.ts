@@ -18,6 +18,8 @@ import type {
   PauseRequest,
   PlanApproval,
   PlanRejection,
+  Profile,
+  ProfileUpdate,
   PushKey,
   PushSubscriptionBody,
   RateLimit,
@@ -147,8 +149,13 @@ export const api = {
   logout: () => request<void>('POST', '/auth/logout'),
 
   me: () => request<Me>('GET', `${v1}/me`),
+  profile: () => request<Profile>('GET', `${v1}/profile`),
+  putProfile: (body: ProfileUpdate) => request<Profile>('PUT', `${v1}/profile`, body),
+  /** Stores a personal access token after GitHub accepted it. The answer never holds the token. */
+  putToken: (token: string) => request<Profile>('PUT', `${v1}/profile/token`, { token }),
+  deleteToken: () => request<Profile>('DELETE', `${v1}/profile/token`),
   settings: () => request<Settings>('GET', `${v1}/settings`),
-  // Only the switch is sent. The commit identity is read only.
+  // Only the switch is sent.
   putSettings: (body: Pick<Settings, 'global_pause'>) => request<Settings>('PUT', `${v1}/settings`, body),
 
   /** The language of the texts that sessions write to the owner. */

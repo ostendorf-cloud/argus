@@ -18,7 +18,7 @@ tasks:
       - golangci-lint run
       - shellcheck scripts/*.sh web/nginx/*.sh
       - actionlint
-      - helm lint charts/argus --set publicURL=https://argus.example --set existingSecret=argus --set git.authorName=Argus --set git.authorEmail=argus@example.com
+      - helm lint charts/argus --set publicURL=https://argus.example --set existingSecret=argus
 
   web:install:
     desc: Install the web app dependencies

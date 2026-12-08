@@ -24,6 +24,13 @@ type reachableCache struct {
 	ok   bool
 }
 
+// clear drops the cached list, for example after the token changed.
+func (c *reachableCache) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ok = false
+}
+
 // reachableRepositories returns the cached list, or asks GitHub when the cache is empty,
 // too old, or refresh is set. A failed call is not cached.
 func (s *wsCtx) reachableRepositories(r *http.Request, refresh bool) (github.RepoList, error) {

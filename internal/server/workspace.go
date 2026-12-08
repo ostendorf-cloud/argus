@@ -5,11 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/auth"
+	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
+
+// ErrNoGitHubToken is what a GitHubFor hook returns for a workspace whose user stored no token.
+var ErrNoGitHubToken = errors.New("the workspace has no GitHub token")
 
 // wsCtx is the server bound to one workspace. Everything that reads or writes the state of a
 // workspace is a method of wsCtx, so it can only reach the store, the GitHub client and the
@@ -18,12 +23,18 @@ import (
 type wsCtx struct {
 	*Server
 	*wsMemory
-	id       string
-	store    *store.Store
+	id    string
+	store *store.Store
+	// gh is the GitHub client of the user of the workspace. Every call that GitHub answers
+	// with 401 moves the workspace to the state reauth, see guardedGitHub.
 	gh       GitHub
+	guard    *guardedGitHub
 	identity api.GitIdentity
 	// state is the state of the workspace when the context was made.
 	state string
+	// tokenVersion is the version of the stored token when the client was made. A 401 for a
+	// token that was replaced since then does not count.
+	tokenVersion string
 }
 
 // wsKey is the context key of the wsCtx of a request.
@@ -31,15 +42,171 @@ type wsKey struct{}
 
 // bind makes the context of a workspace. It asks the hooks for the GitHub client and the identity.
 func (s *Server) bind(ctx context.Context, w store.Workspace) (*wsCtx, error) {
+	var inner GitHub
+	// The version is read before the client is made. A token stored in between makes the
+	// client newer than its version, and a rejection is then ignored, which is the safe side.
+	version, err := s.db.Workspace(w.ID).TokenVersion(ctx)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, fmt.Errorf("token version of workspace %s: %w", w.ID, err)
+	}
 	gh, err := s.githubFor(ctx, w.ID)
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrNoGitHubToken):
+		// The user has not stored a token yet. The workspace works for the profile and the
+		// setup, and every call to GitHub fails with ErrNoGitHubToken.
+		inner = missingGitHub{}
+	case err != nil:
 		return nil, fmt.Errorf("github client of workspace %s: %w", w.ID, err)
+	default:
+		inner = gh
 	}
 	identity, err := s.identityFor(ctx, w.ID)
 	if err != nil {
 		return nil, fmt.Errorf("git identity of workspace %s: %w", w.ID, err)
 	}
-	return &wsCtx{Server: s, wsMemory: s.memoryOf(w.ID), id: w.ID, store: s.db.Workspace(w.ID), gh: gh, identity: identity, state: w.State}, nil
+	c := &wsCtx{Server: s, wsMemory: s.memoryOf(w.ID), id: w.ID, store: s.db.Workspace(w.ID), identity: identity, state: w.State}
+	c.tokenVersion = version
+	c.guard = &guardedGitHub{GitHub: inner, onRejected: c.tokenRejected}
+	c.gh = c.guard
+	return c, nil
+}
+
+// tokenRejected moves an active workspace to the state reauth: GitHub does not accept the
+// token of the user any more. The loop and the job hand-out skip the workspace from then on,
+// and the web app shows a notice with a link to the profile. Storing a working token sets it
+// active again.
+func (s *wsCtx) tokenRejected() {
+	ctx := context.Background()
+	changed, err := s.db.MarkTokenRejected(ctx, s.id, s.tokenVersion, "GitHub rejects the token of the user")
+	if err != nil {
+		s.log.Error("mark the workspace for a new token", "workspace", s.id, "error", err)
+		return
+	}
+	if changed {
+		s.log.Warn("GitHub rejects the token of a user, the workspace waits for a new one", "workspace", s.id)
+	}
+}
+
+// guardedGitHub wraps a GitHub client. A call that fails with github.ErrUnauthorized calls
+// onRejected once and is remembered in rejected.
+type guardedGitHub struct {
+	GitHub
+	onRejected func()
+	rejected   atomic.Bool
+}
+
+// check passes the error on and notes a rejected token.
+func (g *guardedGitHub) check(err error) error {
+	if errors.Is(err, github.ErrUnauthorized) && g.rejected.CompareAndSwap(false, true) {
+		g.onRejected()
+	}
+	return err
+}
+
+func (g *guardedGitHub) RepoToken(ctx context.Context, repo string, write bool) (github.Token, error) {
+	t, err := g.GitHub.RepoToken(ctx, repo, write)
+	return t, g.check(err)
+}
+
+func (g *guardedGitHub) FindPR(ctx context.Context, repo, branch string) (github.PR, bool, error) {
+	pr, ok, err := g.GitHub.FindPR(ctx, repo, branch)
+	return pr, ok, g.check(err)
+}
+
+func (g *guardedGitHub) CreateDraftPR(ctx context.Context, repo, head, base, title, body string) (github.PR, error) {
+	pr, err := g.GitHub.CreateDraftPR(ctx, repo, head, base, title, body)
+	return pr, g.check(err)
+}
+
+func (g *guardedGitHub) GetPR(ctx context.Context, repo string, number int) (github.PR, error) {
+	pr, err := g.GitHub.GetPR(ctx, repo, number)
+	return pr, g.check(err)
+}
+
+func (g *guardedGitHub) Diff(ctx context.Context, repo string, number int) (string, error) {
+	d, err := g.GitHub.Diff(ctx, repo, number)
+	return d, g.check(err)
+}
+
+func (g *guardedGitHub) CI(ctx context.Context, repo, sha string) (github.CIResult, error) {
+	r, err := g.GitHub.CI(ctx, repo, sha)
+	return r, g.check(err)
+}
+
+func (g *guardedGitHub) RerunFailed(ctx context.Context, repo, sha string) error {
+	return g.check(g.GitHub.RerunFailed(ctx, repo, sha))
+}
+
+func (g *guardedGitHub) MarkReady(ctx context.Context, repo string, number int) error {
+	return g.check(g.GitHub.MarkReady(ctx, repo, number))
+}
+
+func (g *guardedGitHub) Commits(ctx context.Context, repo string, number int) ([]github.Commit, error) {
+	c, err := g.GitHub.Commits(ctx, repo, number)
+	return c, g.check(err)
+}
+
+func (g *guardedGitHub) Merge(ctx context.Context, repo string, number int, sha, title, message string) error {
+	return g.check(g.GitHub.Merge(ctx, repo, number, sha, title, message))
+}
+
+func (g *guardedGitHub) ListRepositories(ctx context.Context) (github.RepoList, error) {
+	l, err := g.GitHub.ListRepositories(ctx)
+	return l, g.check(err)
+}
+
+func (g *guardedGitHub) ClosePR(ctx context.Context, repo string, number int) error {
+	return g.check(g.GitHub.ClosePR(ctx, repo, number))
+}
+
+func (g *guardedGitHub) CommentPR(ctx context.Context, repo string, number int, body string) error {
+	return g.check(g.GitHub.CommentPR(ctx, repo, number, body))
+}
+
+func (g *guardedGitHub) DeleteBranch(ctx context.Context, repo, branch string) error {
+	return g.check(g.GitHub.DeleteBranch(ctx, repo, branch))
+}
+
+func (g *guardedGitHub) BranchExists(ctx context.Context, repo, branch string) (bool, error) {
+	ok, err := g.GitHub.BranchExists(ctx, repo, branch)
+	return ok, g.check(err)
+}
+
+// missingGitHub is the GitHub client of a workspace without a token.
+type missingGitHub struct{}
+
+func (missingGitHub) RepoToken(context.Context, string, bool) (github.Token, error) {
+	return github.Token{}, ErrNoGitHubToken
+}
+func (missingGitHub) FindPR(context.Context, string, string) (github.PR, bool, error) {
+	return github.PR{}, false, ErrNoGitHubToken
+}
+func (missingGitHub) CreateDraftPR(context.Context, string, string, string, string, string) (github.PR, error) {
+	return github.PR{}, ErrNoGitHubToken
+}
+func (missingGitHub) GetPR(context.Context, string, int) (github.PR, error) {
+	return github.PR{}, ErrNoGitHubToken
+}
+func (missingGitHub) Diff(context.Context, string, int) (string, error) { return "", ErrNoGitHubToken }
+func (missingGitHub) CI(context.Context, string, string) (github.CIResult, error) {
+	return github.CIResult{}, ErrNoGitHubToken
+}
+func (missingGitHub) RerunFailed(context.Context, string, string) error { return ErrNoGitHubToken }
+func (missingGitHub) MarkReady(context.Context, string, int) error      { return ErrNoGitHubToken }
+func (missingGitHub) Commits(context.Context, string, int) ([]github.Commit, error) {
+	return nil, ErrNoGitHubToken
+}
+func (missingGitHub) Merge(context.Context, string, int, string, string, string) error {
+	return ErrNoGitHubToken
+}
+func (missingGitHub) ListRepositories(context.Context) (github.RepoList, error) {
+	return github.RepoList{}, ErrNoGitHubToken
+}
+func (missingGitHub) ClosePR(context.Context, string, int) error           { return ErrNoGitHubToken }
+func (missingGitHub) CommentPR(context.Context, string, int, string) error { return ErrNoGitHubToken }
+func (missingGitHub) DeleteBranch(context.Context, string, string) error   { return ErrNoGitHubToken }
+func (missingGitHub) BranchExists(context.Context, string, string) (bool, error) {
+	return false, ErrNoGitHubToken
 }
 
 // wsOf loads the workspace and makes its context. An unknown workspace gets store.ErrNotFound.
@@ -60,7 +227,7 @@ func (s *Server) inWorkspace(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "not logged in")
 			return
 		}
-		// A user without a workspace gets none. There is no fallback to the default workspace.
+		// A user without a workspace gets none. There is no fallback to another workspace.
 		if u.WorkspaceID == "" {
 			writeError(w, http.StatusForbidden, "the user has no workspace")
 			return

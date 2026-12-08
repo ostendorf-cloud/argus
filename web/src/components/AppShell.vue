@@ -4,7 +4,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api/client'
-import { locale, t } from '../i18n'
+import { locale, lp, t } from '../i18n'
 import { NARROW_QUERY, useMediaQuery } from '../lib/media'
 import { usePolling } from '../lib/poll'
 import { readPref, writePref } from '../lib/prefs'
@@ -12,6 +12,7 @@ import { attempt, ensureOwnerLocale, me, openCardCount, savingPause, setGlobalPa
 import AppIcon from './AppIcon.vue'
 import ErrorBanner from './ErrorBanner.vue'
 import ModalDialog from './ModalDialog.vue'
+import SetupFlow from './SetupFlow.vue'
 import SidebarContent from './SidebarContent.vue'
 
 const SIDEBAR_KEY = 'argus.sidebar'
@@ -25,15 +26,26 @@ const menuButton = ref<HTMLButtonElement | null>(null)
 
 const title = computed(() => (route.meta.titleKey ? t(route.meta.titleKey) : 'Argus'))
 
+// The setup comes first: while the profile lacks the name, the email or the token, the views
+// give way to the setup flow. The devices, the profile and the settings stay open, so a
+// device can be enrolled before or after the setup. A server that says nothing about the
+// setup counts as complete.
+const SETUP_FREE = new Set(['devices', 'profile', 'settings'])
+const needsSetup = computed(() => me.value?.setup_complete === false && !SETUP_FREE.has(String(route.name)))
+// The notice for a rejected token. During the setup the flow itself asks for the token.
+const tokenBroken = computed(() => me.value?.account_state === 'reauth' && me.value.setup_complete)
+
 usePolling(async () => {
-  // Both calls are tried, and each reports its own error.
-  const [cards, current] = await Promise.all([
+  // The calls are tried, and each reports its own error. The user is read every time: the
+  // state of the account changes when GitHub rejects the token.
+  const [cards, current, who] = await Promise.all([
     attempt(() => api.cards('open')),
     attempt(() => api.settings()),
+    attempt(() => api.me()),
   ])
   if (cards) openCardCount.value = cards.length
   if (current && !savingPause.value) settings.value = current
-  if (!me.value) me.value = (await attempt(() => api.me())) ?? null
+  if (who) me.value = who
   await ensureOwnerLocale(locale.value)
 })
 
@@ -120,10 +132,22 @@ watch(narrow, (isNarrow) => {
         </button>
       </div>
 
+      <!-- GitHub rejects the token. Nothing runs for this account until a new one is stored. -->
+      <div v-if="tokenBroken" class="token-banner" role="alert" data-test="token-banner">
+        <AppIcon name="alert" :size="18" />
+        <p>
+          <strong>{{ t('token.brokenTitle') }}</strong> {{ t('token.brokenText') }}
+        </p>
+        <RouterLink class="btn small" :to="lp('/profile')" data-test="token-banner-link">
+          {{ t('token.brokenAction') }}
+        </RouterLink>
+      </div>
+
       <ErrorBanner />
 
       <main id="content" ref="scroller" class="scroller" tabindex="-1">
-        <slot />
+        <SetupFlow v-if="needsSetup" />
+        <slot v-else />
       </main>
     </div>
   </div>
@@ -211,13 +235,26 @@ watch(narrow, (isNarrow) => {
   border-bottom: 1px solid var(--border);
 }
 
-.pause-banner p {
+.pause-banner p,
+.token-banner p {
   flex: 1;
   min-width: 0;
 }
 
-.pause-banner .btn {
+.pause-banner .btn,
+.token-banner .btn {
   flex: none;
+}
+
+.token-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s2) var(--page-x);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border-bottom: 1px solid var(--border);
 }
 
 .skip {

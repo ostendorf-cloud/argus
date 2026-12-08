@@ -22,8 +22,9 @@ const trigger = ref<HTMLButtonElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
 
 const name = computed(() => me.value?.name || me.value?.subject || t('account.fallbackName'))
-const email = computed(() => me.value?.email ?? '')
-const avatar = computed(() => initials(me.value?.name ?? '', email.value))
+// How the user signed in, under the name.
+const email = computed(() => (me.value?.kind === 'oidc' ? t('profile.wayOidc') : me.value ? t('profile.wayOwner') : ''))
+const avatar = computed(() => initials(me.value?.name || me.value?.subject || ''))
 
 async function toggle(): Promise<void> {
   open.value = !open.value
@@ -106,6 +107,10 @@ async function logout(): Promise<void> {
       </section>
 
       <div class="block actions">
+        <RouterLink class="btn ghost item" :to="lp('/profile')" data-test="account-profile">
+          <AppIcon name="user" :size="18" />
+          {{ t('account.profile') }}
+        </RouterLink>
         <RouterLink class="btn ghost item" :to="lp('/settings')">
           <AppIcon name="settings" :size="18" />
           {{ t('nav.settings') }}

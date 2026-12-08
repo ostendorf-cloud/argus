@@ -18,6 +18,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
 const (
@@ -60,6 +62,8 @@ type idClaims struct {
 	EmailVerified any    `json:"email_verified"`
 	Name          string `json:"name"`
 	Username      string `json:"preferred_username"`
+	// raw holds every claim, for the groups claim whose name is configured.
+	raw map[string]json.RawMessage
 }
 
 // audience is the "aud" claim: one string or a list of strings.
@@ -177,14 +181,13 @@ func (a *Auth) handleCallback(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusUnauthorized, "The login failed: the ID token is not valid.\n")
 		return
 	}
-	if !a.isOwner(claims) {
-		slog.Warn("auth: login of an account that is not the owner", "sub", claims.Subject, "email", claims.Email)
-		writeText(w, http.StatusForbidden, fmt.Sprintf(
-			"This account is not the owner of this Argus instance.\n\n"+
-				"sub: %s\nemail: %s\nemail_verified: %t\n\n"+
-				"To make it the owner, configure the owner subject with the sub value,\n"+
-				"or the owner email with the email value. The email needs email_verified true.\n",
-			claims.Subject, claims.Email, claims.EmailVerified == true))
+	// The provider decides who may sign in. The one check of Argus is the optional group.
+	if group := a.cfg.OIDCRequiredGroup; group != "" && !inGroup(claims.groups(a.groupsClaim()), group) {
+		slog.Warn("auth: login of an account outside the required group", "sub", claims.Subject)
+		writeText(w, http.StatusForbidden,
+			"This account may not sign in to this Argus instance.\n\n"+
+				"The login provider did not report the group \""+group+"\" for it.\n"+
+				"Ask the administrator of the provider to add the account to that group, then sign in again.\n")
 		return
 	}
 	name := claims.Name
@@ -194,17 +197,48 @@ func (a *Auth) handleCallback(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = claims.Email
 	}
-	a.setSession(w, User{Subject: claims.Subject, Name: name, Email: claims.Email})
+	if name == "" {
+		name = claims.Subject
+	}
+	// The user is the pair of issuer and subject. The email is a claim of the provider and
+	// never identifies anyone.
+	if !a.startSession(w, r, store.Identity{Kind: store.UserOIDC, Issuer: a.cfg.OIDCIssuer, Subject: claims.Subject, DisplayName: name}) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-// isOwner reports whether the claims belong to the configured owner.
-func (a *Auth) isOwner(c idClaims) bool {
-	if a.cfg.OwnerSubject != "" && c.Subject == a.cfg.OwnerSubject {
-		return true
+// groupsClaim is the name of the claim that lists the groups of the account.
+func (a *Auth) groupsClaim() string {
+	if a.cfg.OIDCGroupsClaim != "" {
+		return a.cfg.OIDCGroupsClaim
 	}
-	return a.cfg.OwnerEmail != "" && c.EmailVerified == true && strings.EqualFold(c.Email, a.cfg.OwnerEmail)
+	return DefaultGroupsClaim
+}
+
+// groups returns the strings of a claim of the ID token. A claim can be one string or a list.
+func (c idClaims) groups(name string) []string {
+	raw, ok := c.raw[name]
+	if !ok {
+		return nil
+	}
+	var list []string
+	if json.Unmarshal(raw, &list) == nil {
+		return list
+	}
+	var one string
+	if json.Unmarshal(raw, &one) == nil && one != "" {
+		return []string{one}
+	}
+	return nil
+}
+
+// inGroup reports whether the group is in the list. A leading slash does not matter, so the
+// path form of Keycloak, "/admins", matches "admins".
+func inGroup(list []string, group string) bool {
+	want := strings.TrimPrefix(group, "/")
+	return slices.ContainsFunc(list, func(g string) bool { return strings.TrimPrefix(g, "/") == want })
 }
 
 // discover returns the discovery document. It fetches it on first use and caches a good one.
@@ -309,6 +343,9 @@ func (a *Auth) verifyIDToken(ctx context.Context, p *provider, raw, nonce string
 		return claims, errors.New("the token signature does not verify")
 	}
 	if err := decodeSegment(parts[1], &claims); err != nil {
+		return claims, fmt.Errorf("token claims: %w", err)
+	}
+	if err := decodeSegment(parts[1], &claims.raw); err != nil {
 		return claims, fmt.Errorf("token claims: %w", err)
 	}
 

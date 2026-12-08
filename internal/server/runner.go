@@ -480,9 +480,19 @@ func (s *wsCtx) ownRun(w http.ResponseWriter, r *http.Request, dev store.DeviceI
 	return run, true
 }
 
-// token hands out a fresh token for the push at the end of a session. A plan and a review
-// never push, so they get none: their job carries a token that can only read.
+// token hands out the GitHub token of the user for the push at the end of a session. A plan
+// and a review never push, so they get none from this route. The token is the personal access
+// token of the user and cannot be narrowed, so it is served only while the workspace is active.
 func (s *wsCtx) token(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo, _ []byte) {
+	switch s.state {
+	case store.WorkspaceActive:
+	case store.WorkspaceReauth:
+		writeError(w, http.StatusConflict, "the workspace waits for a new GitHub token, no push token is given")
+		return
+	default:
+		writeError(w, http.StatusForbidden, "the workspace is "+s.state+", no push token is given")
+		return
+	}
 	run, ok := s.ownRun(w, r, dev)
 	if !ok {
 		return

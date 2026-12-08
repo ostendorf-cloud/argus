@@ -142,7 +142,7 @@ func TestMigrationAppliesOnAStage1Database(t *testing.T) {
 		VALUES ('old', 'default', $1, 'old item', 'ready', 'implement', 5000, 150000, 5, 3, 1)`, repo); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.applyMigrations(ctx, migs); err != nil {
+	if err := d.applyMigrations(ctx, beforeUsers(t, migs)); err != nil {
 		t.Fatalf("plan migration: %v", err)
 	}
 	got, err := s.GetWorkItem(ctx, "old")

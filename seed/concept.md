@@ -80,7 +80,7 @@ A device needs as little as possible. Everything else comes per repository from 
 | Sandbox packages on Linux and WSL | OS package | Session sandbox. Exact package names to verify. |
 | Container runtime | Optional | Only for repositories whose tests need it |
 
-- No GitHub login and no SSH key on a device. The runner gets a short lived token per job from the server, limited to the one repository of the job.
+- No GitHub login and no SSH key on a device. The runner gets the GitHub token of the user per job from the server. A personal access token cannot be narrowed to the repository of the job.
 - The session itself gets no GitHub credential. It commits locally. The runner pushes and opens the pull request.
 - This makes the repository scope a technical limit, not a rule.
 - Enrolment: the web app issues a one time token. `argus-runner enroll <token>` registers the device and installs the service.
@@ -131,7 +131,7 @@ The environment variables `ARGUS_MODEL_*` only seed them. The configuration repo
 
 Built in stage 2. A new work item starts with the plan step. A work item created with `ready_slice` skips it.
 
-- The plan step is a session that reads the repository and changes nothing. It runs detached on the default branch with a read-only token.
+- The plan step is a session that reads the repository and changes nothing. It runs detached on the default branch and never pushes. The runner holds the GitHub token of the user for it, as a personal access token cannot be narrowed to read only.
 - The runner fails the step when the session commits or changes a tracked file.
 - The session gives its result through `argus report --summary <text> --plan <file>`. The file is JSON with the plan text and one to twelve slices.
 - A slice has a key, a Conventional Commits type, a branch slug, a title, a description, acceptance criteria, dependencies on other slices, an estimated size and planned paths. Generated paths are optional. The branch is `<type>/<slug>`, see the owner rules.
@@ -231,7 +231,7 @@ A release pull request always needs the owner's confirmation.
 
 | Entity | Meaning |
 |---|---|
-| Workspace | Separation of contexts. Every row belongs to one workspace, and a store call is bound to one workspace, so no query can forget the filter. A workspace has a state: active, reauth or suspended. Only an active workspace gets a pass of the loop and work for its devices. One workspace exists for now. |
+| Workspace | Separation of contexts. Every row belongs to one workspace, and a store call is bound to one workspace, so no query can forget the filter. A workspace has a state: active, reauth or suspended. Only an active workspace gets a pass of the loop and work for its devices. Every user has one workspace of their own. |
 | Repository | A git repository with its devices and conventions |
 | Work item | One unit of intent: feature, fix, dependency update, external issue. A slice of a plan is a child work item of its parent. |
 | Plan | One round of a plan step for a work item: text, slices, the owner's decision and an optional concept change |
@@ -351,7 +351,13 @@ These came from the existing workflow notes and were not derived fresh.
 | MCP server | Dropped |
 | Failed CI | Shown in Argus. A failure outside the change gets one rerun. Any other failure goes to an agent that fixes the code. The rework cap calls the owner. |
 | Images | The server and the web app never share an image or a process. One image per component. |
-| GitHub App key | The server takes the private key as PEM text in the environment or as a file path. Both ways stay supported. |
+| Login | An installation has exactly one way to sign in: OIDC, or the owner token while OIDC is not configured. The provider decides who may sign in, an optional required group narrows it. A later way is Sign in with GitHub. |
+| Users | Every user has an own workspace. An OIDC user is the pair of issuer and subject, never an email. The owner token is one fixed user. Login sessions are database rows. |
+| GitHub access | Always in the name of the user, with a personal access token in the profile, classic or fine-grained. The bot mode of the GitHub App and every token or author setting in the environment are removed. The server checks a token at GitHub before it stores it and keeps it sealed with AES-256-GCM under `ARGUS_TOKEN_KEY`. |
+| Author data | Name and email of the commits are in the profile. |
+| Setup first | Without name, email and token the server refuses to create repositories and work items. Devices can be enrolled before or after. |
+| Rejected token | GitHub answers 401: the workspace goes to the state reauth, the loop and the job hand-out skip it, a notice links to the profile. A working token sets it active again. |
+| Data reset | Migration 0014 deletes all data of the old shared workspace. Devices enrol again. |
 | Pipeline definition | Static in code for now. The target is below under Backlog. |
 | Publishing | Images and the chart are published only by a release, not from the default branch. Names: `<repo>/api`, `<repo>/frontend` and `<repo>/charts/argus` in the container registry. |
 
@@ -482,8 +488,8 @@ Follows the change that gives sessions a configuration directory of their own. N
 
 Idea of the owner from 2026-12-07. Last in the backlog, concept only.
 
-- The owner links a GitHub account in the web app through the user authorisation of a GitHub App.
-- Argus then acts with the user token: it commits, pushes, opens and merges pull requests in the owner's name. The installation token of the App and a personal access token are no longer needed for that.
+- Decided on 2026-12-08: access always runs in the name of the user. With a personal access token in the profile this is built. Sign in with GitHub, an OAuth app, is the next step and adds a third login way. An OIDC user cannot link a GitHub account.
+- Argus then acts with the token from the login: it commits, pushes, opens and merges pull requests in the owner's name.
 - Argus can follow work outside the connected repositories, for example a pull request the owner opened in an open source project: review comments, CI results and requests for changes become inbox cards or work items.
 - Notifications are a second source: the notification API of the linked account, or GitHub mails forwarded to Argus.
 - Open: how a user token signs a commit, how far the scope of such a token may reach, and how text from strangers in foreign repositories stays untrusted.

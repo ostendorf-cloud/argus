@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/ostendorf-cloud/argus/db"
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/scheduler"
+	"github.com/ostendorf-cloud/argus/internal/secretbox"
 )
 
 const envURL = "ARGUS_TEST_DATABASE_URL"
@@ -60,12 +62,41 @@ func testPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// newTestDB connects to the test database, wipes all data and migrates again.
+// DefaultWorkspaceID is the workspace newTestDB creates for the tests. No user belongs to it.
+const DefaultWorkspaceID = "default"
+
+// testBox is the vault key of the tests. It is a fake value.
+func testBox(t *testing.T, key byte, old ...byte) *secretbox.Box {
+	t.Helper()
+	var olds [][]byte
+	for _, o := range old {
+		olds = append(olds, bytes.Repeat([]byte{o}, 32))
+	}
+	b, err := secretbox.New(bytes.Repeat([]byte{key}, 32), olds...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// newTestDB connects to the test database, wipes all data, migrates again and creates the
+// workspace DefaultWorkspaceID. The database has a vault key.
 func newTestDB(t *testing.T) *DB {
 	t.Helper()
 	d := NewDB(testPool(t))
-	if err := d.Migrate(context.Background()); err != nil {
+	d.SetVault(testBox(t, 1))
+	ctx := context.Background()
+	if err := d.Migrate(ctx); err != nil {
 		t.Fatal(err)
+	}
+	// Like the workspace of an old install: a settings row and no step settings.
+	for _, q := range []string{
+		`INSERT INTO workspace (id, name) VALUES ('` + DefaultWorkspaceID + `', 'default')`,
+		`INSERT INTO settings (workspace_id) VALUES ('` + DefaultWorkspaceID + `')`,
+	} {
+		if _, err := d.pool.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return d
 }

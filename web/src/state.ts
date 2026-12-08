@@ -53,6 +53,12 @@ export async function attempt<T>(call: () => Promise<T>): Promise<T | undefined>
 }
 
 export const me = ref<Me | null>(null)
+
+/** Reads the user and the state of the account again, for example after the setup. */
+export async function refreshMe(): Promise<void> {
+  const current = await attempt(() => api.me())
+  if (current) me.value = current
+}
 export const settings = ref<Settings | null>(null)
 export const openCardCount = ref<number | null>(null)
 

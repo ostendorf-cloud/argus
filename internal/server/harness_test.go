@@ -25,6 +25,7 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/auth"
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
+	"github.com/ostendorf-cloud/argus/internal/secretbox"
 	"github.com/ostendorf-cloud/argus/internal/store"
 	"github.com/ostendorf-cloud/argus/internal/webpush"
 )
@@ -361,6 +362,13 @@ type env struct {
 	// owner is logged in, anon is not.
 	owner *http.Client
 	anon  *http.Client
+
+	// inspectErr and inspectInfo set what the fake token check answers. inspected lists the
+	// tokens it was asked about.
+	inspectMu   sync.Mutex
+	inspectErr  error
+	inspectInfo github.TokenInfo
+	inspected   []string
 }
 
 // device is an enrolled fake runner.
@@ -398,31 +406,37 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	dbh := store.NewDB(pool)
-	if err := dbh.Migrate(ctx); err != nil {
+	box, err := secretbox.New(bytes.Repeat([]byte{3}, 32))
+	if err != nil {
 		t.Fatal(err)
 	}
-	st := dbh.Workspace(store.DefaultWorkspaceID)
-	if err := st.SeedStepSettings(ctx, map[core.StepType]core.StepSetting{
+	dbh.SetVault(box)
+	dbh.StepSeed = map[core.StepType]core.StepSetting{
 		core.StepPlan:      {Model: "model-plan", Effort: "max"},
 		core.StepImplement: {Model: "model-implement", Effort: "low"},
 		core.StepRework:    {Model: "model-rework", Effort: "xhigh"},
 		core.StepReview:    {Model: "model-review", Effort: "high"},
-	}); err != nil {
+	}
+	if err := dbh.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 
-	login, err := auth.New(auth.Config{OwnerToken: ownerToken, CookieKey: bytes.Repeat([]byte{7}, 32)}, nil)
+	login, err := auth.New(auth.Config{OwnerToken: ownerToken, CookieKey: bytes.Repeat([]byte{7}, 32)}, dbh, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, db: dbh, store: st, pool: pool, gh: newFakeGitHub(), clock: &fakeClock{t: time.Now()},
+	e := &env{t: t, db: dbh, pool: pool, gh: newFakeGitHub(), clock: &fakeClock{t: time.Now()},
 		push: &fakePush{sent: map[string][]api.PushMessage{}, gone: map[string]bool{}}}
 	e.srv = New(Config{
 		PublicURL: "https://argus.example/",
 		Tick:      time.Hour, Lease: 90 * time.Second, MaxWallTime: 45 * time.Minute, CIGrace: 10 * time.Minute,
-		PushPublicKey: "vapid-public", GitIdentity: testIdentity, Version: "1.2.3",
-	}, Deps{DB: dbh, GitHub: e.gh, Push: e.push, Auth: login, Now: e.clock.Now,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		PushPublicKey: "vapid-public", Version: "1.2.3",
+	}, Deps{DB: dbh, Push: e.push, Auth: login, Now: e.clock.Now,
+		// The fake stands in for GitHub in every workspace. The profile gives the identity, as
+		// in production.
+		GitHubFor:    func(context.Context, string) (GitHub, error) { return e.gh, nil },
+		InspectToken: func(_ context.Context, token string) (github.TokenInfo, error) { return e.inspect(token) },
+		Log:          slog.New(slog.NewTextHandler(io.Discard, nil))})
 	ts := httptest.NewServer(e.srv.Handler())
 	// The pool closes after the server and its background deliveries are done.
 	t.Cleanup(func() {
@@ -440,7 +454,33 @@ func newEnv(t *testing.T) *env {
 	if status := e.call(e.owner, http.MethodPost, "/auth/token", api.TokenLogin{Token: ownerToken}, nil, nil); status != http.StatusNoContent {
 		t.Fatalf("token login = %d", status)
 	}
+	// The owner has an own workspace. The setup is complete: the identity and a token.
+	list, err := dbh.Workspaces(ctx)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("workspaces after the login = %+v, %v", list, err)
+	}
+	e.store = dbh.Workspace(list[0].ID)
+	if err := e.store.SetProfile(ctx, testIdentity.Name, testIdentity.Email); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.SaveToken(ctx, "ghp_fake_owner_token", store.TokenRecord{Kind: "classic", GitHubLogin: "octocat", GitHubID: 1, Scopes: []string{"repo"}}); err != nil {
+		t.Fatal(err)
+	}
 	return e
+}
+
+// inspect is the fake of the token check at GitHub. It records the tokens it saw.
+func (e *env) inspect(token string) (github.TokenInfo, error) {
+	e.inspectMu.Lock()
+	defer e.inspectMu.Unlock()
+	e.inspected = append(e.inspected, token)
+	if e.inspectErr != nil {
+		return github.TokenInfo{}, e.inspectErr
+	}
+	if e.inspectInfo.Login != "" {
+		return e.inspectInfo, nil
+	}
+	return github.TokenInfo{Login: "octocat", ID: 1, Kind: github.KindOfToken(token), Repositories: 4}, nil
 }
 
 // call sends one request and decodes a 2xx JSON answer into out. It returns the status.

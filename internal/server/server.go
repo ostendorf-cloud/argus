@@ -76,9 +76,6 @@ type Config struct {
 	// DefaultLocale is the locale the web app falls back to. It must pass ValidLocale.
 	// Empty means "en-US".
 	DefaultLocale string
-	// GitIdentity is the author and committer of every commit Argus makes and the name in
-	// its sign-off. It must pass ValidGitIdentity.
-	GitIdentity api.GitIdentity
 	// Version is the release of this server, shown beside the protocol. Empty means unknown.
 	Version string
 }
@@ -88,13 +85,18 @@ type Deps struct {
 	// DB is the database. The server binds a store to a workspace for every request and
 	// every pass of the loop, and holds none itself.
 	DB *store.DB
-	// GitHub is the client of the configured GitHub App. It is what GitHubFor returns when
-	// that hook is nil.
-	GitHub GitHub
-	// GitHubFor returns the GitHub client of a workspace. Nil means GitHub for every workspace.
+	// NewGitHub makes the GitHub client of one token. The server reads the token of a workspace
+	// from the vault and asks NewGitHub for the client, so every call to GitHub runs in the
+	// name of the user of the workspace. Nil means github.New with the default HTTP client.
+	NewGitHub func(token string) (GitHub, error)
+	// InspectToken asks GitHub what a token is before it is stored: GET /user, the scopes and
+	// the reachable repositories. Nil means a client made like NewGitHub does.
+	InspectToken func(ctx context.Context, token string) (github.TokenInfo, error)
+	// GitHubFor overrides the GitHub client of a workspace. Tests use it. Nil means the client
+	// of the token in the vault. It returns ErrNoGitHubToken for a workspace without a token.
 	GitHubFor func(ctx context.Context, workspaceID string) (GitHub, error)
-	// IdentityFor returns the author and committer of the commits of a workspace. Nil means
-	// Config.GitIdentity for every workspace.
+	// IdentityFor overrides the author and committer of the commits of a workspace. Nil means
+	// the name and email of the profile.
 	IdentityFor func(ctx context.Context, workspaceID string) (api.GitIdentity, error)
 	Push        Pusher
 	Auth        Auth
@@ -111,6 +113,7 @@ type Server struct {
 	db          *store.DB
 	githubFor   func(ctx context.Context, workspaceID string) (GitHub, error)
 	identityFor func(ctx context.Context, workspaceID string) (api.GitIdentity, error)
+	inspect     func(ctx context.Context, token string) (github.TokenInfo, error)
 	push        Pusher
 	auth        Auth
 	now         func() time.Time
@@ -119,6 +122,10 @@ type Server struct {
 	replays replayGuard
 	// background tracks the web push deliveries, which outlive their request.
 	background sync.WaitGroup
+
+	// lastPurge is the time of the last deletion of expired login sessions.
+	purgeMu   sync.Mutex
+	lastPurge time.Time
 
 	// memories holds what the server keeps in memory for each workspace.
 	memoriesMu sync.Mutex
@@ -168,15 +175,49 @@ func New(cfg Config, d Deps) *Server {
 	if cfg.DefaultLocale == "" {
 		cfg.DefaultLocale = DefaultLocale
 	}
+	if d.NewGitHub == nil {
+		d.NewGitHub = func(token string) (GitHub, error) {
+			c, err := github.New(github.Config{Token: token}, nil)
+			if err != nil {
+				return nil, err
+			}
+			return c, nil
+		}
+	}
+	if d.InspectToken == nil {
+		d.InspectToken = func(ctx context.Context, token string) (github.TokenInfo, error) {
+			c, err := github.New(github.Config{Token: token}, nil)
+			if err != nil {
+				return github.TokenInfo{}, err
+			}
+			return c.Inspect(ctx)
+		}
+	}
 	if d.GitHubFor == nil {
-		gh := d.GitHub
-		d.GitHubFor = func(context.Context, string) (GitHub, error) { return gh, nil }
+		db, newGitHub := d.DB, d.NewGitHub
+		d.GitHubFor = func(ctx context.Context, workspaceID string) (GitHub, error) {
+			token, err := db.Workspace(workspaceID).Token(ctx)
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrOpen) {
+				// No token, or one no key opens. Either way the user stores a token.
+				return nil, ErrNoGitHubToken
+			}
+			if err != nil {
+				return nil, err
+			}
+			return newGitHub(token)
+		}
 	}
 	if d.IdentityFor == nil {
-		identity := cfg.GitIdentity
-		d.IdentityFor = func(context.Context, string) (api.GitIdentity, error) { return identity, nil }
+		db := d.DB
+		d.IdentityFor = func(ctx context.Context, workspaceID string) (api.GitIdentity, error) {
+			p, err := db.Workspace(workspaceID).Profile(ctx)
+			if errors.Is(err, store.ErrNotFound) {
+				return api.GitIdentity{}, nil
+			}
+			return api.GitIdentity{Name: p.GitName, Email: p.GitEmail}, err
+		}
 	}
-	return &Server{cfg: cfg, db: d.DB, githubFor: d.GitHubFor, identityFor: d.IdentityFor, push: d.Push,
+	return &Server{cfg: cfg, db: d.DB, githubFor: d.GitHubFor, identityFor: d.IdentityFor, inspect: d.InspectToken, push: d.Push,
 		auth: d.Auth, now: d.Now, log: d.Log, memories: map[string]*wsMemory{}}
 }
 

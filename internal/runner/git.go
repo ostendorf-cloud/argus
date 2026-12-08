@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -154,7 +155,14 @@ func basicAuth(token string) string {
 	return base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 }
 
-// scrub removes credentials from text that may reach a log or the server.
+// tokenShape matches what a GitHub token looks like, by its prefix: ghp_ (classic personal
+// access token), github_pat_ (fine-grained), gho_ (OAuth), ghu_ (user to server), ghr_
+// (refresh) and ghs_ (installation). It catches a token that is not the one the job carries,
+// for example one that a session printed.
+var tokenShape = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,})`)
+
+// scrub removes credentials from text that may reach a log or the server: the tokens that are
+// given, their basic auth form, and anything that has the shape of a GitHub token.
 func scrub(s string, tokens ...string) string {
 	for _, t := range tokens {
 		if t == "" {
@@ -163,7 +171,7 @@ func scrub(s string, tokens ...string) string {
 		s = strings.ReplaceAll(s, t, "[redacted]")
 		s = strings.ReplaceAll(s, basicAuth(t), "[redacted]")
 	}
-	return s
+	return tokenShape.ReplaceAllString(s, "[redacted]")
 }
 
 // remote is the URL to fetch from and push to. A job may only name its own repository on

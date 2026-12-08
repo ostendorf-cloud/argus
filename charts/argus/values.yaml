@@ -8,32 +8,19 @@ imagePullSecrets: []
 # The frontend, /api, /auth and /runner must share this one origin, see ingress.
 publicURL: ""
 
-# The identity of every commit Argus makes: author, committer and sign-off. Both required.
-# The email must be a verified address of the GitHub account that holds the signing keys
-# of the devices.
-git:
-  authorName: ""
-  authorEmail: ""
-
 # The fallback locale of the web app, language and region. Empty means en-US.
 defaultLocale: ""
 
-# Login. Set the issuer and client id, and bind the single owner by subject or verified email.
+# Login. An installation has one way to sign in. With an issuer it is OIDC, and the provider
+# decides who may sign in. Without one it is the owner token from the secret.
+# Every user works in an own workspace, with the name, the email and the GitHub token of the
+# profile. None of them is configured here.
 oidc:
   issuer: ""
   clientID: ""
-  ownerSubject: ""
-  ownerEmail: ""
-
-github:
-  # The id of the GitHub App. Leave empty to use ARGUS_GITHUB_TOKEN from the secret instead.
-  appID: ""
-  # Where the API reads the private key of the App from.
-  # Empty: from the key ARGUS_GITHUB_APP_PRIVATE_KEY of existingSecret, as PEM text.
-  # A path: from that file. The chart mounts nothing, so something else must put the file
-  # into the pod. With the Vault agent injector set its annotations in api.podAnnotations
-  # and name the injected file here, for example /vault/secrets/github-app.pem.
-  privateKeyFile: ""
+  # Optional. Only accounts of this group may sign in. The groups claim defaults to "groups".
+  requiredGroup: ""
+  groupsClaim: ""
 
 # Optional settings, passed as ARGUS_<NAME>. Example: MODEL_IMPLEMENT, MODEL_REVIEW, TICK,
 # LEASE, MAX_WALL_TIME, CI_GRACE, PUSH_SUBJECT.
@@ -42,10 +29,11 @@ settings: {}
 # The name of an existing Secret. The chart creates none.
 # Keys read as environment variables:
 #   ARGUS_DATABASE_URL            required
+#   ARGUS_TOKEN_KEY               required, 32 random bytes in base64: openssl rand -base64 32
+#                                 It seals the GitHub tokens of the users in the database.
+#   ARGUS_TOKEN_KEY_OLD           optional, the previous key while ARGUS_TOKEN_KEY is rotated
 #   ARGUS_OIDC_CLIENT_SECRET      with OIDC and a confidential client
-#   ARGUS_OWNER_TOKEN             optional token login
-#   ARGUS_GITHUB_TOKEN            only without a GitHub App
-#   ARGUS_GITHUB_APP_PRIVATE_KEY  with github.appID and without github.privateKeyFile
+#   ARGUS_OWNER_TOKEN             the owner token login, used only without OIDC
 existingSecret: ""
 
 # The Argus API: one replica, the owner API, the runner protocol and the scheduler.
@@ -61,7 +49,7 @@ api:
   nodeSelector: {}
   tolerations: []
   affinity: {}
-  # For example the annotations of the Vault agent injector, see github.privateKeyFile.
+  # For example the annotations of the Vault agent injector.
   podAnnotations: {}
   # The API itself never calls the Kubernetes API, so it gets no token by default.
   # An injector that logs in with the service account of the pod needs the name of an

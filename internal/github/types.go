@@ -3,10 +3,8 @@
 // The server calls these methods of *Client. repo is always "owner/repo".
 //
 //	RepoToken(ctx, repo, write) (Token, error)
-//	    A short lived token for git on this one repository, for the runner. With write it
-//	    allows fetch and push, without only fetch.
-//	    App mode: an installation token limited to the repository with contents write or read.
-//	    Token mode: the configured token, which cannot be narrowed.
+//	    The token for git on this one repository, for the runner. It is the personal
+//	    access token of the user, which cannot be narrowed.
 //	FindPR(ctx, repo, branch) (PR, bool, error)
 //	    The open pull request whose head is branch of the repository itself, if any.
 //	    A pull request from a fork never counts.
@@ -43,12 +41,9 @@ import (
 	"time"
 )
 
-// Config selects the credentials. Exactly one of the two modes must be set.
+// Config configures the client of one user.
 type Config struct {
-	// AppID and PrivateKeyPEM select App mode. The key is the PEM the App settings offer.
-	AppID         string
-	PrivateKeyPEM []byte
-	// Token selects token mode: one static token for everything. For development.
+	// Token is the personal access token of the user, classic or fine-grained.
 	Token string
 	// BaseURL is the API root. Empty means https://api.github.com. Tests point it at a fake.
 	BaseURL string
@@ -134,3 +129,6 @@ var ErrMergeBlocked = errors.New("merge blocked")
 
 // ErrNotFound means the repository, pull request or commit does not exist or is not visible.
 var ErrNotFound = errors.New("not found on GitHub")
+
+// ErrUnauthorized means GitHub answered 401: the token is invalid, expired or revoked.
+var ErrUnauthorized = errors.New("GitHub rejects the token")

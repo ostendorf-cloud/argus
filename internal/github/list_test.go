@@ -2,8 +2,10 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -97,122 +99,68 @@ func TestListRepositoriesError(t *testing.T) {
 	}
 }
 
-func TestListRepositoriesAppMode(t *testing.T) {
-	key, pkcs1, _ := testKey(t)
-	f, c := newFakeApp(t, pkcs1, key)
-	f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
-		if !f.verifyJWT(r) {
-			w.WriteHeader(401)
-			return
-		}
-		writeJSON(t, w, 200, []map[string]any{{"id": 99}, {"id": 100}})
+func TestInspectClassic(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /user", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-OAuth-Scopes", "repo, read:org")
+		writeJSON(t, w, 200, map[string]any{"login": "octocat", "id": 583231})
 	})
-	f.mux.HandleFunc("POST /app/installations/100/access_tokens", func(w http.ResponseWriter, r *http.Request) {
-		if !f.verifyJWT(r) {
-			w.WriteHeader(401)
-			return
-		}
-		writeJSON(t, w, 201, map[string]any{"token": "ghs_second", "expires_at": f.now().Add(f.expiresIn).Format("2006-01-02T15:04:05Z")})
+	mux.HandleFunc("GET /user/repos", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, 200, repoPage(t, r, 3))
 	})
-	f.mux.HandleFunc("GET /installation/repositories", func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		switch {
-		case strings.HasPrefix(auth, "Bearer ghs_installation_"):
-			// Installation 99 holds 130 repositories on two pages.
-			writeJSON(t, w, 200, map[string]any{"total_count": 130, "repositories": repoPage(t, r, 130)})
-		case auth == "Bearer ghs_second":
-			// Installation 100 holds one repository of its own and one of the first.
-			writeJSON(t, w, 200, map[string]any{"total_count": 2, "repositories": []map[string]any{
-				{"full_name": "Org/Repo-0000", "default_branch": "trunk"},
-				{"full_name": "other/app", "default_branch": "main", "private": true},
-			}})
-		default:
-			t.Errorf("installation repositories with Authorization %q", auth)
-			w.WriteHeader(401)
-		}
-	})
-	list, err := c.ListRepositories(context.Background())
+	info, err := tokenClient(t, mux).Inspect(context.Background())
 	if err != nil {
-		t.Fatalf("ListRepositories: %v", err)
+		t.Fatalf("Inspect: %v", err)
 	}
-	if len(list.Repositories) != 131 || list.Truncated {
-		t.Fatalf("got %d repositories, truncated %v, want 131 (130 plus one new, one duplicate dropped)", len(list.Repositories), list.Truncated)
+	if info.Login != "octocat" || info.ID != 583231 || info.Kind != TokenClassic || info.Repositories != 3 || info.Truncated {
+		t.Errorf("info = %+v", info)
 	}
-	last := list.Repositories[130]
-	if last.FullName != "other/app" || !last.Private || last.DefaultBranch != "main" {
-		t.Errorf("last = %+v", last)
+	if len(info.Scopes) != 2 || info.Scopes[0] != "repo" || info.Scopes[1] != "read:org" {
+		t.Errorf("scopes = %v", info.Scopes)
 	}
 }
 
-// serveHealthyInstallation lets installation 99 list one repository.
-func serveHealthyInstallation(t *testing.T, f *fakeApp) {
-	t.Helper()
-	f.mux.HandleFunc("GET /installation/repositories", func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_installation_") {
-			t.Errorf("installation repositories with Authorization %q", r.Header.Get("Authorization"))
-		}
-		writeJSON(t, w, 200, map[string]any{"total_count": 1, "repositories": []map[string]any{
-			{"full_name": "acme/app", "default_branch": "main"},
-		}})
+func TestInspectFineGrainedHasNoScopes(t *testing.T) {
+	fine := "github_pat_fake_value_for_tests"
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /user", func(w http.ResponseWriter, r *http.Request) {
+		// A fine-grained token sends no scopes header. A stray one must not count.
+		w.Header().Set("X-OAuth-Scopes", "repo")
+		writeJSON(t, w, 200, map[string]any{"login": "octocat", "id": 1})
 	})
-}
-
-func TestListRepositoriesSkipsSuspendedInstallation(t *testing.T) {
-	key, pkcs1, _ := testKey(t)
-	f, c := newFakeApp(t, pkcs1, key)
-	serveHealthyInstallation(t, f)
-	f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, 200, []map[string]any{
-			{"id": 100, "suspended_at": "2026-01-02T03:04:05Z"},
-			{"id": 99, "suspended_at": nil},
-		})
+	mux.HandleFunc("GET /user/repos", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, 200, repoPage(t, r, 0))
 	})
-	f.mux.HandleFunc("POST /app/installations/100/access_tokens", func(w http.ResponseWriter, r *http.Request) {
-		t.Error("a token was requested for the suspended installation")
-		w.WriteHeader(500)
-	})
-	list, err := c.ListRepositories(context.Background())
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	c, err := New(Config{Token: fine, BaseURL: srv.URL}, srv.Client())
 	if err != nil {
-		t.Fatalf("ListRepositories: %v", err)
+		t.Fatal(err)
 	}
-	if len(list.Repositories) != 1 || list.Repositories[0].FullName != "acme/app" {
-		t.Errorf("repositories = %+v", list.Repositories)
+	info, err := c.Inspect(context.Background())
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
 	}
-}
-
-func TestListRepositoriesTokenCallStatus(t *testing.T) {
-	for status, skipped := range map[int]bool{403: true, 404: true, 401: false, 500: false} {
-		t.Run(strconv.Itoa(status), func(t *testing.T) {
-			key, pkcs1, _ := testKey(t)
-			f, c := newFakeApp(t, pkcs1, key)
-			serveHealthyInstallation(t, f)
-			f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
-				writeJSON(t, w, 200, []map[string]any{{"id": 100}, {"id": 99}})
-			})
-			f.mux.HandleFunc("POST /app/installations/100/access_tokens", func(w http.ResponseWriter, r *http.Request) {
-				writeJSON(t, w, status, map[string]any{"message": "no token for you"})
-			})
-			list, err := c.ListRepositories(context.Background())
-			if skipped {
-				if err != nil || len(list.Repositories) != 1 {
-					t.Errorf("list = %+v, error = %v, want the healthy installation only", list, err)
-				}
-				return
-			}
-			if err == nil {
-				t.Errorf("status %d did not fail the list", status)
-			}
-		})
+	if info.Kind != TokenFineGrained || len(info.Scopes) != 0 || info.Repositories != 0 {
+		t.Errorf("info = %+v", info)
 	}
 }
 
-func TestListRepositoriesAppModeError(t *testing.T) {
-	key, pkcs1, _ := testKey(t)
-	f, c := newFakeApp(t, pkcs1, key)
-	f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, 401, map[string]any{"message": "A JSON web token could not be decoded"})
+func TestInspectRejectedToken(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /user", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, 401, map[string]any{"message": "Bad credentials"})
 	})
-	if _, err := c.ListRepositories(context.Background()); err == nil || !strings.Contains(err.Error(), "could not be decoded") {
+	_, err := tokenClient(t, mux).Inspect(context.Background())
+	if !errors.Is(err, ErrUnauthorized) || strings.Contains(err.Error(), testToken) {
 		t.Errorf("error = %v", err)
+	}
+}
+
+func TestKindOfToken(t *testing.T) {
+	for token, want := range map[string]string{"github_pat_x": TokenFineGrained, "ghp_x": TokenClassic, "other": TokenClassic} {
+		if got := KindOfToken(token); got != want {
+			t.Errorf("KindOfToken(%q) = %q, want %q", token, got, want)
+		}
 	}
 }

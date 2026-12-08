@@ -1,8 +1,10 @@
-// Package auth is the owner login of the Argus server: OIDC against Keycloak, an optional
-// static token for development, and a signed session cookie. It uses only the standard library.
+// Package auth is the login of the Argus server. An installation has exactly one way to sign
+// in: OIDC, or the owner token while OIDC is not configured. A login makes or finds a user
+// with an own workspace and a session row in the database. The cookie holds only the random
+// id of the session. It uses only the standard library.
 //
-// Routes, see package api: GET /auth/config, GET /auth/login, GET /auth/callback,
-// POST /auth/token, POST /auth/logout.
+// Routes, see package api: GET /auth/config, POST /auth/logout, and the routes of the way:
+// GET /auth/login and GET /auth/callback for OIDC, POST /auth/token for the owner token.
 package auth
 
 import (
@@ -24,6 +26,7 @@ import (
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
 const (
@@ -47,48 +50,105 @@ const (
 	defaultTimeout = 10 * time.Second
 )
 
-// Config configures the login. At least one of OIDC and OwnerToken must be set.
+// DefaultGroupsClaim is the claim that lists the groups of an account when the configuration
+// names none.
+const DefaultGroupsClaim = "groups"
+
+// Config configures the login. An installation has exactly one way to sign in, see chooseWay:
+// OIDC when OIDCIssuer is set, else the owner token.
 type Config struct {
 	// PublicURL is the external root of the server, for example https://argus.ostendorf.cloud.
 	// The OIDC redirect URI is PublicURL + "/auth/callback". An https URL makes the cookie Secure.
 	PublicURL string
-	// OIDCIssuer enables OIDC when set, for example https://keycloak.example/realms/main.
+	// OIDCIssuer selects OIDC when set, for example https://keycloak.example/realms/main. The
+	// provider decides who may sign in.
 	OIDCIssuer       string
 	OIDCClientID     string
 	OIDCClientSecret string
-	// OwnerSubject is the "sub" claim of the single owner account. OwnerEmail is the
-	// alternative: the "email" claim, accepted only with email_verified true.
-	// With OIDC enabled, at least one of the two must be set. Nobody else gets a session.
-	OwnerSubject string
-	OwnerEmail   string
-	// OwnerToken enables POST /auth/token when set. It must have at least 32 characters.
+	// OIDCRequiredGroup, when set, lets only accounts sign in whose ID token lists the group in
+	// the claim OIDCGroupsClaim (default "groups").
+	OIDCRequiredGroup string
+	OIDCGroupsClaim   string
+	// OwnerToken is the owner token login. It is active only while OIDC is not configured and
+	// ignored otherwise. It must have at least 32 characters.
 	OwnerToken string
-	// CookieKey signs the session cookie, at least 32 random bytes.
+	// CookieKey signs the login flow cookie, at least 32 random bytes.
 	CookieKey []byte
 }
 
-// DefaultWorkspaceID is the workspace of every user for now. It is the id the store creates
-// in its first migration.
-const DefaultWorkspaceID = "default"
-
-// User is the logged in owner.
+// User is the logged in user.
 type User struct {
+	// ID is the id of the user in the database.
+	ID string
+	// Kind is the way the user signed in: store.UserOIDC or store.UserOwner.
+	Kind string
+	// Subject is the stable name of the user at the login way, for logs.
 	Subject string
-	Name    string
-	Email   string
-	// WorkspaceID is the workspace the user works in. It is always the default workspace for now.
+	// Name is the display name.
+	Name string
+	// WorkspaceID is the own workspace of the user.
 	WorkspaceID string
+}
+
+// Users is what the login needs from the database. *store.DB implements it.
+type Users interface {
+	LoginUser(ctx context.Context, in store.Identity, now time.Time) (store.User, error)
+	CreateSession(ctx context.Context, userID string, idHash []byte, expires time.Time) error
+	SessionUser(ctx context.Context, idHash []byte, now time.Time) (store.User, error)
+	DeleteSession(ctx context.Context, idHash []byte) error
+}
+
+// loginWay is one way to sign in. An installation has exactly one. A new way, such as a login
+// with GitHub, is one more type here and one more case in chooseWay.
+type loginWay interface {
+	// name is the short name of the way, as GET /auth/config reports it.
+	name() string
+	// register adds the routes of the way.
+	register(a *Auth, mux *http.ServeMux)
+	// describe fills the answer of GET /auth/config.
+	describe(c *api.AuthConfig)
+}
+
+type oidcWay struct{}
+
+func (oidcWay) name() string { return "oidc" }
+func (oidcWay) register(a *Auth, mux *http.ServeMux) {
+	mux.HandleFunc("GET /auth/login", a.handleLogin)
+	mux.HandleFunc("GET /auth/callback", a.handleCallback)
+}
+func (oidcWay) describe(c *api.AuthConfig) { c.OIDC = true }
+
+type ownerTokenWay struct{}
+
+func (ownerTokenWay) name() string { return "owner token" }
+func (ownerTokenWay) register(a *Auth, mux *http.ServeMux) {
+	mux.HandleFunc("POST /auth/token", a.handleToken)
+}
+func (ownerTokenWay) describe(c *api.AuthConfig) { c.Token = true }
+
+// chooseWay picks the one login way of the installation. ignoredToken is true when an owner
+// token is configured next to OIDC: the token is then dead and the caller says so in the log.
+func chooseWay(cfg Config) (way loginWay, ignoredToken bool, err error) {
+	switch {
+	case cfg.OIDCIssuer != "":
+		return oidcWay{}, cfg.OwnerToken != "", nil
+	case cfg.OwnerToken != "":
+		return ownerTokenWay{}, false, nil
+	}
+	return nil, false, errors.New("auth: no way to sign in is configured, set the OIDC issuer or an owner token")
 }
 
 // Auth holds the login state.
 type Auth struct {
 	cfg         Config
+	users       Users
+	way         loginWay
+	ignoredTok  bool
 	hc          *http.Client
 	secure      bool
 	redirectURI string
-	// sessionKey and flowKey are derived from CookieKey, so one cookie never passes as the other.
-	sessionKey []byte
-	flowKey    []byte
+	// flowKey is derived from CookieKey.
+	flowKey []byte
 	// now is the clock. Tests replace it.
 	now func() time.Time
 
@@ -106,14 +166,18 @@ type Auth struct {
 
 // New checks the configuration. It does not contact the issuer: discovery happens on the
 // first login, so the server starts while Keycloak is down.
-func New(cfg Config, hc *http.Client) (*Auth, error) {
-	if cfg.OIDCIssuer == "" && cfg.OwnerToken == "" {
-		return nil, errors.New("auth: neither OIDC nor an owner token is configured")
+func New(cfg Config, users Users, hc *http.Client) (*Auth, error) {
+	way, ignored, err := chooseWay(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if users == nil {
+		return nil, errors.New("auth: no user store")
 	}
 	if len(cfg.CookieKey) < 32 {
 		return nil, errors.New("auth: the cookie key needs at least 32 bytes")
 	}
-	if cfg.OwnerToken != "" && len(cfg.OwnerToken) < 32 {
+	if _, owner := way.(ownerTokenWay); owner && len(cfg.OwnerToken) < 32 {
 		return nil, errors.New("auth: the owner token needs at least 32 characters")
 	}
 	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
@@ -134,30 +198,36 @@ func New(cfg Config, hc *http.Client) (*Auth, error) {
 		if cfg.PublicURL == "" {
 			return nil, errors.New("auth: OIDC needs the public URL")
 		}
-		if cfg.OwnerSubject == "" && cfg.OwnerEmail == "" {
-			return nil, errors.New("auth: OIDC needs the owner subject or the owner email")
-		}
+	} else if cfg.OIDCRequiredGroup != "" || cfg.OIDCGroupsClaim != "" {
+		return nil, errors.New("auth: a required group and a groups claim need OIDC")
 	}
 	if hc == nil {
 		hc = &http.Client{Timeout: defaultTimeout}
 	}
 	return &Auth{
 		cfg:         cfg,
+		users:       users,
+		way:         way,
+		ignoredTok:  ignored,
 		hc:          hc,
 		secure:      strings.HasPrefix(cfg.PublicURL, "https://"),
 		redirectURI: cfg.PublicURL + "/auth/callback",
-		sessionKey:  deriveKey(cfg.CookieKey, "argus session cookie"),
 		flowKey:     deriveKey(cfg.CookieKey, "argus login cookie"),
 		now:         time.Now,
 	}, nil
 }
 
-// Register adds the /auth/ routes to mux.
+// Way names the one way to sign in.
+func (a *Auth) Way() string { return a.way.name() }
+
+// OwnerTokenIgnored reports that an owner token is configured next to OIDC. The token does
+// nothing then, and the server says so once at start.
+func (a *Auth) OwnerTokenIgnored() bool { return a.ignoredTok }
+
+// Register adds the /auth/ routes to mux: the routes of the one way, the config and the logout.
 func (a *Auth) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /auth/config", a.handleConfig)
-	mux.HandleFunc("GET /auth/login", a.handleLogin)
-	mux.HandleFunc("GET /auth/callback", a.handleCallback)
-	mux.HandleFunc("POST /auth/token", a.handleToken)
+	a.way.register(a, mux)
 	mux.HandleFunc("POST /auth/logout", a.handleLogout)
 }
 
@@ -166,9 +236,15 @@ func (a *Auth) Register(mux *http.ServeMux) {
 // It puts the user into the request context.
 func (a *Auth) Require(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, ok := a.sessionUser(r)
-		if !ok {
+		user, err := a.sessionUser(r)
+		if errors.Is(err, errNoSession) {
 			writeError(w, http.StatusUnauthorized, "not logged in")
+			return
+		}
+		if err != nil {
+			// The database failed. The user is not logged out for that.
+			slog.Error("auth: read the session", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get(csrfHeader) != "1" {
@@ -197,16 +273,14 @@ func UserFrom(ctx context.Context) (User, bool) {
 // ---- handlers -----------------------------------------------------------------------
 
 func (a *Auth) handleConfig(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, api.AuthConfig{OIDC: a.cfg.OIDCIssuer != "", Token: a.cfg.OwnerToken != ""})
+	var c api.AuthConfig
+	a.way.describe(&c)
+	writeJSON(w, http.StatusOK, c)
 }
 
 // handleToken is the token login. A wrong token counts against a limit that is shared by
 // all clients: Argus has one owner, and a client address behind a proxy proves nothing.
 func (a *Auth) handleToken(w http.ResponseWriter, r *http.Request) {
-	if a.cfg.OwnerToken == "" {
-		writeError(w, http.StatusNotFound, "token login is not configured")
-		return
-	}
 	if wait := a.tokenLocked(); wait > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
 		writeError(w, http.StatusTooManyRequests, "too many wrong tokens, try again later")
@@ -226,13 +300,15 @@ func (a *Auth) handleToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "wrong token")
 		return
 	}
-	subject := a.cfg.OwnerSubject
-	if subject == "" {
-		subject = "owner"
+	// The owner token login is one fixed user with one workspace.
+	if !a.startSession(w, r, store.Identity{Kind: store.UserOwner, Subject: ownerSubject, DisplayName: "Owner"}) {
+		return
 	}
-	a.setSession(w, User{Subject: subject, Name: "Owner", Email: a.cfg.OwnerEmail})
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// ownerSubject is the fixed subject of the user of the owner token login.
+const ownerSubject = "owner"
 
 // tokenLocked returns how long the token login stays locked, zero when it is open.
 func (a *Auth) tokenLocked() time.Duration {
@@ -259,28 +335,62 @@ func (a *Auth) tokenFailed() {
 	a.failures++
 }
 
-func (a *Auth) handleLogout(w http.ResponseWriter, _ *http.Request) {
+// handleLogout deletes the session row, so the cookie is dead at once everywhere, and drops
+// the cookie.
+func (a *Auth) handleLogout(w http.ResponseWriter, r *http.Request) {
+	failed := false
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		if err := a.users.DeleteSession(r.Context(), hashSession(c.Value)); err != nil {
+			slog.Error("auth: delete the session", "error", err)
+			failed = true
+		}
+	}
+	// The cookie goes in any case. A failed delete leaves a row that expires by itself, and the
+	// answer says so, so the browser does not think the session is gone for good.
 	a.clearCookie(w, sessionCookie, "/")
+	if failed {
+		writeError(w, http.StatusInternalServerError, "the session could not be ended, try again")
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ---- session cookie -----------------------------------------------------------------
+// ---- sessions -----------------------------------------------------------------------
 
-// session is the payload of the session cookie.
-type session struct {
-	Sub   string `json:"sub"`
-	Name  string `json:"name"`
-	Email string `json:"email"`
-	Exp   int64  `json:"exp"`
+// errNoSession means the request has no valid session.
+var errNoSession = errors.New("no session")
+
+// hashSession is what the database stores of a session id.
+func hashSession(id string) []byte {
+	sum := sha256.Sum256([]byte(id))
+	return sum[:]
 }
 
-// setSession logs the user in.
-func (a *Auth) setSession(w http.ResponseWriter, user User) {
+// startSession logs the identity in: it finds or creates the user, stores a session row and
+// sets the cookie, which holds only the random id. On a failure it answers the request and
+// returns false.
+func (a *Auth) startSession(w http.ResponseWriter, r *http.Request, in store.Identity) bool {
+	user, err := a.users.LoginUser(r.Context(), in, a.now())
+	if errors.Is(err, store.ErrUserRemoved) {
+		slog.Warn("auth: login of a removed user", "kind", in.Kind)
+		writeText(w, http.StatusForbidden, "This account was removed from this Argus instance.\n")
+		return false
+	}
+	if err != nil {
+		slog.Error("auth: login failed", "error", err)
+		writeText(w, http.StatusInternalServerError, "The login failed. Try again later.\n")
+		return false
+	}
+	id := randomString()
 	expires := a.now().Add(sessionLifetime)
-	value := seal(a.sessionKey, session{Sub: user.Subject, Name: user.Name, Email: user.Email, Exp: expires.Unix()})
+	if err := a.users.CreateSession(r.Context(), user.ID, hashSession(id), expires); err != nil {
+		slog.Error("auth: create the session", "error", err)
+		writeText(w, http.StatusInternalServerError, "The login failed. Try again later.\n")
+		return false
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookie,
-		Value:    value,
+		Value:    id,
 		Path:     "/",
 		Expires:  expires,
 		MaxAge:   int(sessionLifetime / time.Second),
@@ -288,28 +398,24 @@ func (a *Auth) setSession(w http.ResponseWriter, user User) {
 		Secure:   a.secure,
 		SameSite: http.SameSiteLaxMode,
 	})
+	return true
 }
 
-// sessionUser reads the session cookie. It fails on a missing, tampered or expired one.
-func (a *Auth) sessionUser(r *http.Request) (User, bool) {
+// sessionUser reads the user of the session cookie from the database. A missing, unknown,
+// expired or deleted session, and a removed user, give errNoSession.
+func (a *Auth) sessionUser(r *http.Request) (User, error) {
 	c, err := r.Cookie(sessionCookie)
+	if err != nil || c.Value == "" {
+		return User{}, errNoSession
+	}
+	u, err := a.users.SessionUser(r.Context(), hashSession(c.Value), a.now())
+	if errors.Is(err, store.ErrNotFound) {
+		return User{}, errNoSession
+	}
 	if err != nil {
-		return User{}, false
+		return User{}, err
 	}
-	var s session
-	if !unseal(a.sessionKey, c.Value, &s) || s.Sub == "" || a.now().Unix() >= s.Exp {
-		return User{}, false
-	}
-	// A cookie of an account that is no longer the configured owner ends here, for example
-	// after the owner subject changed. An owner who logs in by email keeps another subject.
-	if a.cfg.OIDCIssuer != "" {
-		bySubject := a.cfg.OwnerSubject != "" && s.Sub == a.cfg.OwnerSubject
-		byEmail := a.cfg.OwnerEmail != "" && strings.EqualFold(s.Email, a.cfg.OwnerEmail)
-		if !bySubject && !byEmail {
-			return User{}, false
-		}
-	}
-	return User{Subject: s.Sub, Name: s.Name, Email: s.Email, WorkspaceID: DefaultWorkspaceID}, true
+	return User{ID: u.ID, Kind: u.Kind, Subject: u.Subject, Name: u.DisplayName, WorkspaceID: u.WorkspaceID}, nil
 }
 
 // clearCookie makes the browser drop a cookie.

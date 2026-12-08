@@ -97,13 +97,25 @@ let defaultLocale = 'en-US'
 export function setMockDefaultLocale(tag: string): void {
   defaultLocale = tag
 }
-// The identity is read only, as on the server: a PUT changes the pause and nothing else.
+// A PUT changes the pause and nothing else.
 const settings = {
   global_pause: false,
-  git_identity: { name: 'Mock Owner', email: 'owner@example.org' },
   owner_locale: 'en-US',
   owner_locale_set: false,
 }
+// The profile of the mock user. Remove the token in the profile to see the setup flow. The
+// mock takes a token that starts with ghp_ or github_pat_ and refuses every other text, as
+// GitHub would refuse a token it does not know.
+let profile: {
+  git_name: string
+  git_email: string
+  token: null | { kind: string; login: string; scopes: string[]; repositories: number; repositories_truncated: boolean; verified_at: string }
+} = {
+  git_name: 'Mock Owner',
+  git_email: 'owner@example.org',
+  token: { kind: 'classic', login: 'mock-owner', scopes: ['repo'], repositories: 7, repositories_truncated: false, verified_at: ago(2 * DAY) },
+}
+const setupComplete = (): boolean => profile.git_name !== '' && profile.git_email !== '' && profile.token !== null
 // The step settings, in pipeline order. A PUT validates like the server and stores all or none.
 const stepSettings = [
   { step: 'plan', model: 'claude-opus-5-5', effort: 'high' },
@@ -862,7 +874,31 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
 
   switch (route) {
     case 'GET me':
-      return ok({ subject: 'mock|owner', name: 'Mock Owner', email: 'owner@example.org' })
+      return ok({ subject: 'mock|owner', name: 'Mock Owner', kind: 'owner', account_state: 'active', setup_complete: setupComplete() })
+    case 'GET profile':
+      return ok(profile)
+    case 'PUT profile': {
+      const name = String(body.git_name ?? '').trim()
+      const email = String(body.git_email ?? '').trim()
+      if (name === '' || !/^[^@\s<>]+@[^@\s<>]+$/.test(email)) return fail(400, 'the name or the email is not valid')
+      profile = { ...profile, git_name: name, git_email: email }
+      return ok(profile)
+    }
+    case 'PUT profile/:id': {
+      if (id !== 'token') return fail(404, 'not found')
+      const token = String(body.token ?? '').trim()
+      if (!/^(ghp_|github_pat_)\S{8,}$/.test(token)) return fail(422, 'GitHub does not accept this token')
+      const fine = token.startsWith('github_pat_')
+      profile = {
+        ...profile,
+        token: { kind: fine ? 'fine_grained' : 'classic', login: 'mock-owner', scopes: fine ? [] : ['repo'], repositories: fine ? 3 : 7, repositories_truncated: false, verified_at: new Date().toISOString() },
+      }
+      return ok(profile)
+    }
+    case 'DELETE profile/:id':
+      if (id !== 'token') return fail(404, 'not found')
+      profile = { ...profile, token: null }
+      return ok(profile)
     case 'GET settings':
       return ok(settings)
     case 'PUT settings':
@@ -912,6 +948,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       })
     }
     case 'POST repositories': {
+      if (!setupComplete()) return { status: 409, body: { error: 'finish the setup first', msg: { key: 'err.setupIncomplete' } } }
       const name = String(body.name ?? '')
       if (!/^[^/\s]+\/[^/\s]+$/.test(name)) return fail(400, 'name must be owner/repo')
       if (repositories.some((r) => r.name === name)) return fail(409, `repository ${name} is already connected`)
@@ -954,6 +991,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       return ok([...list].sort((a, b) => b.created_at.localeCompare(a.created_at)).map(listView))
     }
     case 'POST work-items': {
+      if (!setupComplete()) return { status: 409, body: { error: 'finish the setup first', msg: { key: 'err.setupIncomplete' } } }
       const repository = repositories.find((r) => r.id === body.repository_id)
       if (!repository) return fail(400, 'repository_id is unknown')
       // A finished plan needs its text. An idea may be empty.
