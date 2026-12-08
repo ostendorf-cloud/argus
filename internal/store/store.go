@@ -36,6 +36,8 @@ var (
 	ErrNotWaitingOwner = errors.New("work item is not waiting for the owner")
 	// ErrExists means a row with the same unique name or key already exists.
 	ErrExists = errors.New("already exists")
+	// ErrRepositoryBusy means the repository has a work item that is not done or cancelled.
+	ErrRepositoryBusy = errors.New("repository has work items that are not finished")
 	// ErrAlreadyAnswered means the card has an answer.
 	ErrAlreadyAnswered = errors.New("card is already answered")
 )

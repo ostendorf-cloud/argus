@@ -34,17 +34,19 @@ func scanRepository(row pgx.Row) (Repository, error) {
 // GetRepository loads one repository.
 func (s *Store) GetRepository(ctx context.Context, id string) (Repository, error) {
 	r, err := scanRepository(s.pool.QueryRow(ctx,
-		`SELECT `+repositoryColumns+` FROM repository WHERE id = $1 AND workspace_id = $2`, id, s.workspaceID))
+		`SELECT `+repositoryColumns+` FROM repository
+		WHERE id = $1 AND workspace_id = $2 AND removed_at IS NULL`, id, s.workspaceID))
 	if err != nil {
 		return Repository{}, fmt.Errorf("get repository %s: %w", id, notFound(err))
 	}
 	return r, nil
 }
 
-// ListRepositories returns all repositories by name.
+// ListRepositories returns all repositories that are not removed, by name.
 func (s *Store) ListRepositories(ctx context.Context) ([]Repository, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT `+repositoryColumns+` FROM repository WHERE workspace_id = $1 ORDER BY name, id`, s.workspaceID)
+		`SELECT `+repositoryColumns+` FROM repository
+		WHERE workspace_id = $1 AND removed_at IS NULL ORDER BY name, id`, s.workspaceID)
 	out, err := collect(rows, err, scanRepository)
 	if err != nil {
 		return nil, fmt.Errorf("list repositories: %w", err)
@@ -54,7 +56,8 @@ func (s *Store) ListRepositories(ctx context.Context) ([]Repository, error) {
 
 // SetRepositoryDefaultBranch stores the branch pull requests of the repository target.
 func (s *Store) SetRepositoryDefaultBranch(ctx context.Context, id, branch string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE repository SET default_branch = $3 WHERE id = $1 AND workspace_id = $2`,
+	tag, err := s.pool.Exec(ctx, `UPDATE repository SET default_branch = $3
+		WHERE id = $1 AND workspace_id = $2 AND removed_at IS NULL`,
 		id, s.workspaceID, branch)
 	if err != nil {
 		return fmt.Errorf("set default branch of %s: %w", id, err)

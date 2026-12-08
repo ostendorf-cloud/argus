@@ -15,6 +15,7 @@
 //	GET    /api/v1/repositories                -> []Repository
 //	POST   /api/v1/repositories                NewRepository -> Repository
 //	PATCH  /api/v1/repositories/{id}           RepositoryPatch -> Repository
+//	DELETE /api/v1/repositories/{id}           -> 204 (409 while a work item is not done or cancelled)
 //	GET    /api/v1/repositories/{id}/concept   -> Concept
 //	PUT    /api/v1/repositories/{id}/concept   Concept -> Concept
 //	GET    /api/v1/work-items?state=open|all   -> []WorkItem   (default open, newest first, all is capped at 200)

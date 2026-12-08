@@ -92,11 +92,21 @@ func (s *Store) ListDevices(ctx context.Context) ([]core.Device, error) {
 	return out, rows.Err()
 }
 
-// CreateRepository adds a repository and returns its id.
+// CreateRepository adds a repository and returns its id. A removed repository of the same
+// name comes back with its old id, so its history stays attached. Its pause and default
+// branch return to the defaults. Its concept stays.
 func (s *Store) CreateRepository(ctx context.Context, name string) (string, error) {
 	var id string
-	err := s.pool.QueryRow(ctx, `INSERT INTO repository (workspace_id, name) VALUES ($1, $2) RETURNING id`,
+	err := s.pool.QueryRow(ctx, `INSERT INTO repository (workspace_id, name) VALUES ($1, $2)
+		ON CONFLICT (workspace_id, name) DO UPDATE
+			SET removed_at = NULL, paused = false, default_branch = 'main'
+			WHERE repository.removed_at IS NOT NULL
+		RETURNING id`,
 		s.workspaceID, name).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The conflicting repository is active, so the update did not touch it.
+		err = ErrExists
+	}
 	if isUnique(err) {
 		err = ErrExists
 	}
@@ -106,10 +116,40 @@ func (s *Store) CreateRepository(ctx context.Context, name string) (string, erro
 	return id, nil
 }
 
+// RemoveRepository hides a repository. The row stays, so work items, runs and decisions keep
+// their history. It fails with ErrRepositoryBusy while a work item is neither done nor cancelled.
+func (s *Store) RemoveRepository(ctx context.Context, id string) error {
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		// The lock keeps a concurrent insert of a work item from slipping in after the check.
+		var locked string
+		err := tx.QueryRow(ctx, `SELECT id FROM repository
+			WHERE id = $1 AND workspace_id = $2 AND removed_at IS NULL FOR UPDATE`,
+			id, s.workspaceID).Scan(&locked)
+		if err != nil {
+			return notFound(err)
+		}
+		var open bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM work_item
+			WHERE repository_id = $1 AND phase NOT IN ('done', 'cancelled'))`, id).Scan(&open); err != nil {
+			return err
+		}
+		if open {
+			return ErrRepositoryBusy
+		}
+		_, err = tx.Exec(ctx, `UPDATE repository SET removed_at = $2 WHERE id = $1`, id, s.now())
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("remove repository %s: %w", id, err)
+	}
+	return nil
+}
+
 // GetConcept returns the concept document of a repository.
 func (s *Store) GetConcept(ctx context.Context, repositoryID string) (string, error) {
 	var text string
-	err := s.pool.QueryRow(ctx, `SELECT concept FROM repository WHERE id = $1 AND workspace_id = $2`,
+	err := s.pool.QueryRow(ctx, `SELECT concept FROM repository
+		WHERE id = $1 AND workspace_id = $2 AND removed_at IS NULL`,
 		repositoryID, s.workspaceID).Scan(&text)
 	if err != nil {
 		return "", fmt.Errorf("get concept of %s: %w", repositoryID, notFound(err))
@@ -120,7 +160,7 @@ func (s *Store) GetConcept(ctx context.Context, repositoryID string) (string, er
 // SetConcept replaces the concept document of a repository.
 func (s *Store) SetConcept(ctx context.Context, repositoryID, text string) error {
 	tag, err := s.pool.Exec(ctx, `UPDATE repository SET concept = $3, concept_updated_at = $4
-		WHERE id = $1 AND workspace_id = $2`, repositoryID, s.workspaceID, text, s.now())
+		WHERE id = $1 AND workspace_id = $2 AND removed_at IS NULL`, repositoryID, s.workspaceID, text, s.now())
 	if err != nil {
 		return fmt.Errorf("set concept of %s: %w", repositoryID, err)
 	}
@@ -143,7 +183,8 @@ func (s *Store) SetGlobalPause(ctx context.Context, paused bool) error {
 
 // SetRepositoryPause switches the pause of one repository.
 func (s *Store) SetRepositoryPause(ctx context.Context, repositoryID string, paused bool) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE repository SET paused = $3 WHERE id = $1 AND workspace_id = $2`,
+	tag, err := s.pool.Exec(ctx, `UPDATE repository SET paused = $3
+		WHERE id = $1 AND workspace_id = $2 AND removed_at IS NULL`,
 		repositoryID, s.workspaceID, paused)
 	if err != nil {
 		return fmt.Errorf("set repository pause: %w", err)
@@ -175,7 +216,7 @@ func (s *Store) Pauses(ctx context.Context) (scheduler.Pauses, error) {
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return p, fmt.Errorf("read pauses: %w", err)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id FROM repository WHERE workspace_id = $1 AND paused`, s.workspaceID)
+	rows, err := s.pool.Query(ctx, `SELECT id FROM repository WHERE workspace_id = $1 AND paused AND removed_at IS NULL`, s.workspaceID)
 	if err != nil {
 		return p, fmt.Errorf("read pauses: %w", err)
 	}

@@ -554,6 +554,14 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       if (typeof body.default_branch === 'string') repository.default_branch = body.default_branch
       return ok(repository)
     }
+    case 'DELETE repositories/:id': {
+      const index = repositories.findIndex((r) => r.id === id)
+      if (index < 0) return fail(404, 'not found')
+      const unfinished = items.some((item) => item.repository_id === id && item.phase !== 'done' && item.phase !== 'cancelled')
+      if (unfinished) return fail(409, 'the repository has work items that are not finished, finish or cancel them first')
+      repositories.splice(index, 1)
+      return ok()
+    }
     case 'GET repositories/:id/concept':
       return concepts[id as string] ? ok(concepts[id as string]) : fail(404, 'repository not found')
     case 'PUT repositories/:id/concept': {

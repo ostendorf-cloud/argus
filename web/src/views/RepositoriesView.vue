@@ -60,6 +60,17 @@ async function setPaused(repository: Repository, event: Event): Promise<void> {
     reportError(cause)
   }
 }
+
+async function remove(repository: Repository): Promise<void> {
+  if (!window.confirm(t('repo.removeConfirm', { name: repository.name }))) return
+  try {
+    await api.removeRepository(repository.id)
+    await refresh()
+  } catch (cause) {
+    // A 409 names the unfinished work items. The list stays as it is.
+    reportError(cause)
+  }
+}
 </script>
 
 <template>
@@ -129,6 +140,15 @@ async function setPaused(repository: Repository, event: Event): Promise<void> {
                 <AppIcon name="book" :size="16" />
                 {{ repository.concept_updated_at ? t('repo.openConcept') : t('repo.writeConcept') }}
               </RouterLink>
+              <button
+                type="button"
+                class="btn small danger"
+                data-test="remove-repository"
+                :aria-label="t('repo.removeLabel', { name: repository.name })"
+                @click="remove(repository)"
+              >
+                {{ t('repo.remove') }}
+              </button>
             </td>
           </tr>
         </tbody>

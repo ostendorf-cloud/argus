@@ -232,6 +232,10 @@ export default {
   'repo.pauseLabel': 'Pause {name}',
   'repo.openConcept': 'Read concept',
   'repo.writeConcept': 'Write concept',
+  'repo.remove': 'Remove',
+  'repo.removeLabel': 'Remove {name}',
+  'repo.removeConfirm':
+    'Remove "{name}" from Argus? Finished work items and runs stay readable. Nothing changes at GitHub. You can add the repository again later.',
   'repo.name': 'Name',
   'repo.nameHint': 'The repository on GitHub, as owner/repo.',
   'repo.nameInvalid': 'The name has the form owner/repo.',
