@@ -78,8 +78,14 @@ Environment:
                        Must be https. Plain http is accepted for localhost only.
   ARGUS_HOME           State directory of the runner, if not the default.
   ARGUS_SIGNING_KEY_FILE
-                       Absolute path of an unencrypted OpenSSH key the runner signs
-                       commits with, instead of a key it creates. The service gets it.
+                       Absolute path of an unencrypted OpenSSH private key the runner
+                       signs commits with, instead of a key it creates.
+  ARGUS_SIGNING_AGENT_SOCKET
+                       Absolute path of an SSH agent socket that signs commits.
+                       Not together with ARGUS_SIGNING_KEY_FILE.
+  ARGUS_SIGNING_KEY    Public key of the agent to use, "ssh-ed25519 AAAA...". Needed
+                       when the agent holds several keys. Only with the socket.
+                       The service gets the three signing variables that are set.
 
 Downloads use https only. The binary is checked against checksums.txt of the same
 release. That proves the download is complete and unbroken. It does not prove who built

@@ -37,8 +37,9 @@ const usage = `usage:
       Runs the runner at every login: a launchd agent on macOS, a systemd user unit on Linux.
   argus-runner signing-key
       Prints the public key the runner signs commits with, and creates the key when missing.
-      Register it at GitHub as a signing key. With $ARGUS_SIGNING_KEY_FILE set, it prints the
-      public key of that file instead and creates nothing.
+      Register it at GitHub as a signing key. With $ARGUS_SIGNING_KEY_FILE (a private
+      key file) or $ARGUS_SIGNING_AGENT_SOCKET (an SSH agent, with $ARGUS_SIGNING_KEY to pick
+      its key) set, it prints that public key instead and creates nothing.
   argus-runner version
   argus-runner agent ask|report ...
       The agent CLI of a session, also reachable as ` + "`argus`" + `.

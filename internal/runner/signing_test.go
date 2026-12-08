@@ -229,7 +229,7 @@ func TestProvidedSigningKeyIsUsed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(SigningKeyEnv, path)
+	t.Setenv(SigningKeyFileEnv, path)
 
 	// The runner reports the provided key and creates nothing in the state directory.
 	state := filepath.Join(t.TempDir(), "state")
@@ -311,6 +311,7 @@ func TestProvidedSigningKeyIsNeverReplaced(t *testing.T) {
 		{"wide permissions", wide, "0640"},
 		{"passphrase", passphrase, "passphrase"},
 		{"not a key", notAKey, "no OpenSSH private key"},
+		{"public key", wide + ".pub", "holds a public key"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("SSH_AUTH_SOCK", "")
@@ -320,12 +321,12 @@ func TestProvidedSigningKeyIsNeverReplaced(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv(SigningKeyEnv, tc.path)
+			t.Setenv(SigningKeyFileEnv, tc.path)
 			_, ensureErr := EnsureSigningKey(context.Background(), e.state)
 			_, readErr := SigningKey(e.state)
 			for name, err := range map[string]error{"EnsureSigningKey": ensureErr, "SigningKey": readErr} {
-				if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), SigningKeyEnv) {
-					t.Fatalf("%s error = %v, want one that names %s and holds %q", name, err, SigningKeyEnv, tc.want)
+				if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), SigningKeyFileEnv) {
+					t.Fatalf("%s error = %v, want one that names %s and holds %q", name, err, SigningKeyFileEnv, tc.want)
 				}
 			}
 			if c := signingCheck(e.state); c.OK || !strings.Contains(c.Detail, tc.want) {
@@ -336,7 +337,7 @@ func TestProvidedSigningKeyIsNeverReplaced(t *testing.T) {
 			}
 			// No fallback to the generated key: the job fails before a session starts.
 			fin := e.runJob(e.job(stepImplement))
-			if fin.Outcome != api.OutcomeFailed || !strings.Contains(fin.Error, SigningKeyEnv) || strings.Contains(fin.Error, "argus-runner signing-key") {
+			if fin.Outcome != api.OutcomeFailed || !strings.Contains(fin.Error, SigningKeyFileEnv) || strings.Contains(fin.Error, "argus-runner signing-key") {
 				t.Fatalf("finish = %+v", fin)
 			}
 			if _, err := os.Stat(filepath.Join(e.fakeDir, "prompt")); err == nil {
@@ -366,34 +367,45 @@ func TestServiceDefinitionsCarryTheProvidedKey(t *testing.T) {
 		t.Fatal("a quote in the key path was accepted")
 	}
 	spec.SigningKeyFile = ""
-	if plist := LaunchdPlist(spec); strings.Contains(plist, SigningKeyEnv) {
+	if plist := LaunchdPlist(spec); strings.Contains(plist, SigningKeyFileEnv) {
 		t.Fatalf("plist names the key without one:\n%s", plist)
 	}
-	if unit, _ := SystemdUnit(spec); strings.Contains(unit, SigningKeyEnv) {
+	if unit, _ := SystemdUnit(spec); strings.Contains(unit, SigningKeyFileEnv) {
 		t.Fatalf("unit names the key without one:\n%s", unit)
 	}
 }
 
 func TestServiceDefinitionsCarryTheAgentSocket(t *testing.T) {
 	spec := ServiceSpec{Binary: "/usr/bin/argus-runner", StateDir: "/home/u/.config/argus", Path: "/usr/bin",
-		SigningKeyFile: "/home/u/key.pub", AgentSocket: "/home/u/50%/agent&.sock"}
-	if plist := LaunchdPlist(spec); !strings.Contains(plist, "<key>SSH_AUTH_SOCK</key>\n\t\t<string>/home/u/50%/agent&amp;.sock</string>") {
-		t.Fatalf("plist lacks the socket:\n%s", plist)
+		AgentSocket: "/home/u/50%/agent&.sock", SigningKey: "ssh-ed25519 AAAA key&"}
+	plist := LaunchdPlist(spec)
+	for _, want := range []string{
+		"<key>ARGUS_SIGNING_AGENT_SOCKET</key>\n\t\t<string>/home/u/50%/agent&amp;.sock</string>",
+		"<key>ARGUS_SIGNING_KEY</key>\n\t\t<string>ssh-ed25519 AAAA key&amp;</string>",
+	} {
+		if !strings.Contains(plist, want) {
+			t.Fatalf("plist lacks %q:\n%s", want, plist)
+		}
 	}
 	unit, err := SystemdUnit(spec)
-	if err != nil || !strings.Contains(unit, `Environment="SSH_AUTH_SOCK=/home/u/50%%/agent&.sock"`+"\n") {
+	if err != nil || !strings.Contains(unit, `Environment="ARGUS_SIGNING_AGENT_SOCKET=/home/u/50%%/agent&.sock"`+"\n") ||
+		!strings.Contains(unit, `Environment="ARGUS_SIGNING_KEY=ssh-ed25519 AAAA key&"`+"\n") {
 		t.Fatalf("unit = %v\n%s", err, unit)
+	}
+	// The service never carries SSH_AUTH_SOCK.
+	if strings.Contains(plist, "SSH_AUTH_SOCK") || strings.Contains(unit, "SSH_AUTH_SOCK") {
+		t.Fatal("the service definition names SSH_AUTH_SOCK")
 	}
 	spec.AgentSocket = `/home/u/"agent`
 	if _, err := SystemdUnit(spec); err == nil {
 		t.Fatal("a quote in the socket path was accepted")
 	}
-	spec.AgentSocket = ""
-	if plist := LaunchdPlist(spec); strings.Contains(plist, AgentSocketEnv) {
-		t.Fatalf("plist names the socket without agent mode:\n%s", plist)
+	spec.AgentSocket, spec.SigningKey = "", ""
+	if plist := LaunchdPlist(spec); strings.Contains(plist, AgentSocketEnv) || strings.Contains(plist, SigningKeyEnv) {
+		t.Fatalf("plist names the agent settings without them:\n%s", plist)
 	}
-	if unit, _ := SystemdUnit(spec); strings.Contains(unit, AgentSocketEnv) {
-		t.Fatalf("unit names the socket without agent mode:\n%s", unit)
+	if unit, _ := SystemdUnit(spec); strings.Contains(unit, AgentSocketEnv) || strings.Contains(unit, SigningKeyEnv) {
+		t.Fatalf("unit names the agent settings without them:\n%s", unit)
 	}
 }
 
@@ -421,6 +433,13 @@ func startAgent(t *testing.T, privateKeys ...string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return startAgentIn(t, dir, privateKeys...)
+}
+
+// startAgentIn is startAgent with a directory that exists already. The agent and the
+// directory go away with the test.
+func startAgentIn(t *testing.T, dir string, privateKeys ...string) string {
+	t.Helper()
 	sock := filepath.Join(dir, "a.sock")
 	agent := exec.Command("ssh-agent", "-D", "-a", sock)
 	agent.Env = []string{"PATH=" + os.Getenv("PATH")}
@@ -440,7 +459,7 @@ func startAgent(t *testing.T, privateKeys ...string) string {
 	}
 	for _, key := range privateKeys {
 		add := exec.Command("ssh-add", key)
-		add.Env = []string{"PATH=" + os.Getenv("PATH"), AgentSocketEnv + "=" + sock}
+		add.Env = []string{"PATH=" + os.Getenv("PATH"), sshAuthSockEnv + "=" + sock}
 		if out, err := add.CombinedOutput(); err != nil {
 			t.Fatalf("ssh-add: %v: %s", err, out)
 		}
@@ -461,7 +480,8 @@ func agentKey(t *testing.T) (pubFile, privFile, pub string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pub = strings.TrimSpace(string(b))
+	// The runner reports the key without its comment.
+	pub = strings.Join(strings.Fields(string(b))[:2], " ")
 	pubFile = filepath.Join(t.TempDir(), "signing.pub")
 	if err := os.WriteFile(pubFile, []byte(pub+"\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -475,12 +495,32 @@ func agentKey(t *testing.T) (pubFile, privFile, pub string) {
 
 func TestAgentKeySigns(t *testing.T) {
 	requireAgentTools(t)
+	_, priv, pub := agentKey(t)
+	_, otherPriv, _ := agentKey(t)
+	for _, tc := range []struct {
+		name   string
+		agent  []string
+		choose string
+	}{
+		{"the only key", []string{priv}, ""},
+		{"the chosen key of two", []string{otherPriv, priv}, pub + " a comment of the owner"},
+		{"the chosen first key of two", []string{priv, otherPriv}, pub},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testAgentKeySigns(t, tc.agent, tc.choose, pub)
+		})
+	}
+}
+
+func testAgentKeySigns(t *testing.T, agentKeys []string, choose, pub string) {
 	e := newEnv(t, "commit")
-	pubFile, priv, pub := agentKey(t)
-	sock := startAgent(t, priv)
+	sock := startAgent(t, agentKeys...)
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv(SigningKeyEnv, pubFile)
+	// The agent of the environment is not used: it holds another key only.
+	_, strangerPriv, _ := agentKey(t)
+	t.Setenv("SSH_AUTH_SOCK", startAgent(t, strangerPriv))
 	t.Setenv(AgentSocketEnv, sock)
+	t.Setenv(SigningKeyEnv, choose)
 
 	state := filepath.Join(t.TempDir(), "state")
 	got, err := EnsureSigningKey(context.Background(), state)
@@ -510,17 +550,15 @@ func TestAgentKeySigns(t *testing.T) {
 		t.Fatalf("verify-commit: %s", out)
 	}
 
-	// The session gets no socket, and its settings deny the socket and the public key file.
+	// The session gets no socket, and its settings deny the socket.
 	for _, kv := range e.runner.sessionBaseEnv() {
-		if strings.HasPrefix(kv, AgentSocketEnv+"=") {
+		if strings.HasPrefix(kv, sshAuthSockEnv+"=") || strings.HasPrefix(kv, AgentSocketEnv+"=") || strings.HasPrefix(kv, SigningKeyEnv+"=") {
 			t.Fatalf("the session environment holds %s", kv)
 		}
 	}
 	settings := e.runner.sessionSettings()
-	for _, p := range []string{sock, pubFile} {
-		if !strings.Contains(settings, `"Read(/`+p+`)"`) {
-			t.Fatalf("the settings do not deny %s: %s", p, settings)
-		}
+	if !strings.Contains(settings, `"Read(/`+sock+`)"`) {
+		t.Fatalf("the settings do not deny %s: %s", sock, settings)
 	}
 	if !strings.Contains(settings, `"denyRead":[`) || strings.Count(settings, sock) < 2 {
 		t.Fatalf("the sandbox list lacks the socket: %s", settings)
@@ -529,21 +567,25 @@ func TestAgentKeySigns(t *testing.T) {
 
 func TestAgentModeFailsClosed(t *testing.T) {
 	requireAgentTools(t)
-	pubFile, priv, _ := agentKey(t)
-	_, otherPriv, _ := agentKey(t)
+	_, priv, pub := agentKey(t)
+	_, otherPriv, other := agentKey(t)
 	holdsOther := startAgent(t, otherPriv)
 	empty := startAgent(t)
-	holdsKey := startAgent(t, priv)
+	holdsBoth := startAgent(t, priv, otherPriv)
 	plain := filepath.Join(t.TempDir(), "plain")
 	if err := os.WriteFile(plain, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, sock, want string }{
-		{"no socket", "", "is not set"},
-		{"socket does not exist", filepath.Join(t.TempDir(), "gone.sock"), "no such file"},
-		{"not a socket", plain, "not a socket"},
-		{"key not in agent", holdsOther, "does not hold the key"},
-		{"agent without keys", empty, "does not hold the key"},
+	for _, tc := range []struct{ name, sock, key, want string }{
+		{"relative socket", "agent.sock", "", "must be absolute"},
+		{"socket does not exist", filepath.Join(t.TempDir(), "gone.sock"), "", "no such file"},
+		{"not a socket", plain, "", "not a socket"},
+		{"chosen key not in agent", holdsOther, pub, "does not hold the key"},
+		{"chosen key in agent without keys", empty, pub, "does not hold the key"},
+		{"agent without keys", empty, "", "holds no key"},
+		{"several keys, none chosen", holdsBoth, "", "holds 2 keys and none is chosen"},
+		{"key that is no public key", holdsBoth, "not a key", "not an OpenSSH public key"},
+		{"private key as the chosen key", holdsBoth, "-----BEGIN OPENSSH PRIVATE KEY-----", "not an OpenSSH public key"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t, "commit")
@@ -552,13 +594,13 @@ func TestAgentModeFailsClosed(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("HOME", t.TempDir())
-			t.Setenv(SigningKeyEnv, pubFile)
+			t.Setenv(SigningKeyEnv, tc.key)
 			t.Setenv(AgentSocketEnv, tc.sock)
 			_, ensureErr := EnsureSigningKey(context.Background(), e.state)
 			_, readErr := SigningKey(e.state)
 			for name, err := range map[string]error{"EnsureSigningKey": ensureErr, "SigningKey": readErr} {
-				if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), AgentSocketEnv) {
-					t.Fatalf("%s error = %v, want one that names %s and holds %q", name, err, AgentSocketEnv, tc.want)
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("%s error = %v, want one that holds %q", name, err, tc.want)
 				}
 			}
 			if c := signingCheck(e.state); c.OK || !strings.Contains(c.Detail, tc.want) {
@@ -579,36 +621,125 @@ func TestAgentModeFailsClosed(t *testing.T) {
 			}
 		})
 	}
-	// The same key with the right agent works, so the cases above fail for their reason.
-	t.Setenv(SigningKeyEnv, pubFile)
-	t.Setenv(AgentSocketEnv, holdsKey)
-	if _, err := SigningKey(t.TempDir()); err != nil {
-		t.Fatalf("SigningKey with the right agent: %v", err)
+	// The several keys are listed with type, fingerprint and comment, so the owner can pick.
+	t.Setenv(SigningKeyEnv, "")
+	t.Setenv(AgentSocketEnv, holdsBoth)
+	_, err := SigningKey(t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "ssh-ed25519 SHA256:") || !strings.Contains(err.Error(), "agent") || !strings.Contains(err.Error(), fingerprint(other)) {
+		t.Fatalf("SigningKey with two keys: %v", err)
+	}
+	// Choosing a key of the agent works, so the cases above fail for their reason.
+	for _, key := range []string{pub, other} {
+		t.Setenv(SigningKeyEnv, key)
+		if got, err := SigningKey(t.TempDir()); err != nil || got != strings.Join(strings.Fields(key)[:2], " ") {
+			t.Fatalf("SigningKey with the chosen key: %q, %v", got, err)
+		}
+	}
+}
+
+func TestSigningSettingsAllowOneWayAtATime(t *testing.T) {
+	requireAgentTools(t)
+	_, priv, pub := agentKey(t)
+	sock := startAgent(t, priv)
+	keyFile, _ := providedKey(t, "")
+	for _, tc := range []struct{ name, file, sock, key, want string }{
+		{"file and socket", keyFile, sock, "", "are both set"},
+		{"file, socket and key", keyFile, sock, pub, "are both set"},
+		{"key without socket", "", "", pub, "without " + AgentSocketEnv},
+		{"key with file", keyFile, "", pub, "without " + AgentSocketEnv},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, "commit")
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv(SigningKeyFileEnv, tc.file)
+			t.Setenv(AgentSocketEnv, tc.sock)
+			t.Setenv(SigningKeyEnv, tc.key)
+			_, ensureErr := EnsureSigningKey(context.Background(), e.state)
+			_, readErr := SigningKey(e.state)
+			for name, err := range map[string]error{"EnsureSigningKey": ensureErr, "SigningKey": readErr} {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("%s error = %v, want one that holds %q", name, err, tc.want)
+				}
+			}
+			if c := signingCheck(e.state); c.OK || !strings.Contains(c.Detail, tc.want) {
+				t.Fatalf("check = %+v", c)
+			}
+			fin := e.runJob(e.job(stepImplement))
+			if fin.Outcome != api.OutcomeFailed || !strings.Contains(fin.Error, tc.want) || strings.Contains(fin.Error, "argus-runner signing-key") {
+				t.Fatalf("finish = %+v", fin)
+			}
+			if _, err := os.Stat(filepath.Join(e.fakeDir, "prompt")); err == nil {
+				t.Fatal("a session ran with conflicting settings")
+			}
+		})
 	}
 }
 
 func TestSigningKeyPathWithPatternCharsIsRejected(t *testing.T) {
 	requireAgentTools(t)
-	pubFile, priv, _ := agentKey(t)
+	_, priv, _ := agentKey(t)
 	for _, ch := range []string{"*", "?", "[", "]", "(", ")"} {
 		dir := filepath.Join(t.TempDir(), "a"+ch+"b")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		for name, src := range map[string]string{"private": priv, "public": pubFile} {
-			b, err := os.ReadFile(src)
-			if err != nil {
-				t.Fatal(err)
-			}
-			path := filepath.Join(dir, "key")
-			if err := os.WriteFile(path, b, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv(SigningKeyEnv, path)
-			_, err = EnsureSigningKey(context.Background(), t.TempDir())
-			if err == nil || !strings.Contains(err.Error(), "must not contain any of") || !strings.Contains(err.Error(), SigningKeyEnv) {
-				t.Fatalf("%s key in %q: error = %v", name, dir, err)
-			}
+		b, err := os.ReadFile(priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "key")
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(SigningKeyFileEnv, path)
+		_, err = EnsureSigningKey(context.Background(), t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), "must not contain any of") || !strings.Contains(err.Error(), SigningKeyFileEnv) {
+			t.Fatalf("key file in %q: error = %v", dir, err)
+		}
+		// The same holds for the symlink target of the key file.
+		link := filepath.Join(t.TempDir(), "link")
+		if err := os.Symlink(path, link); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(SigningKeyFileEnv, link)
+		_, err = EnsureSigningKey(context.Background(), t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), "must not contain any of") || !strings.Contains(err.Error(), SigningKeyFileEnv) {
+			t.Fatalf("symlink to the key file in %q: error = %v", dir, err)
+		}
+	}
+}
+
+func TestAgentSocketPathWithPatternCharsIsRejected(t *testing.T) {
+	requireAgentTools(t)
+	_, priv, _ := agentKey(t)
+	t.Setenv(SigningKeyFileEnv, "")
+	for _, ch := range []string{"*", "?", "[", "]", "(", ")"} {
+		// A socket path has a short limit, so the directory lies directly in /tmp.
+		parent, err := os.MkdirTemp("/tmp", "argus-pat")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(parent) })
+		dir := filepath.Join(parent, "a"+ch+"b")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sock := startAgentIn(t, dir, priv)
+		// The path of the socket itself.
+		t.Setenv(AgentSocketEnv, sock)
+		_, err = EnsureSigningKey(context.Background(), t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), "must not contain any of") || !strings.Contains(err.Error(), AgentSocketEnv) {
+			t.Fatalf("socket in %q: error = %v", dir, err)
+		}
+		// The target of a symlink to the socket.
+		link := filepath.Join(parent, "link.sock")
+		if err := os.Symlink(sock, link); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(AgentSocketEnv, link)
+		_, err = EnsureSigningKey(context.Background(), t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), "target of the symlink") || !strings.Contains(err.Error(), AgentSocketEnv) {
+			t.Fatalf("symlink to the socket in %q: error = %v", dir, err)
 		}
 	}
 }
@@ -616,9 +747,8 @@ func TestSigningKeyPathWithPatternCharsIsRejected(t *testing.T) {
 func TestAgentSigningTimesOut(t *testing.T) {
 	requireAgentTools(t)
 	e, job, start, s := newSessionCommitter(t)
-	pubFile, priv, _ := agentKey(t)
+	_, priv, _ := agentKey(t)
 	sock := startAgent(t, priv)
-	t.Setenv(SigningKeyEnv, pubFile)
 	t.Setenv(AgentSocketEnv, sock)
 	// A signer that waits for an approval nobody gives.
 	fake := t.TempDir()

@@ -225,8 +225,7 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	// A device that cannot sign fails before a session spends anything.
 	if job.Step != stepReview {
 		if _, err := SigningKey(r.opts.Dir); err != nil {
-			_, provided := signingKeyPath(r.opts.Dir)
-			return fail("%v, so its commits cannot be signed.%s", err, signingFix(provided))
+			return fail("%v, so its commits cannot be signed.%s", err, signingFix())
 		}
 		// git signs with ssh-keygen, and a missing tool must show before tokens are spent.
 		if _, err := exec.LookPath("ssh-keygen"); err != nil {
