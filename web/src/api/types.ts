@@ -48,6 +48,22 @@ export interface NewRepository {
   default_branch: string
 }
 
+/** A repository the GitHub credentials of the server can reach. */
+export interface GitHubRepository {
+  name: string
+  default_branch: string
+  private: boolean
+  archived: boolean
+  /** True when Argus has the repository already. */
+  added: boolean
+}
+
+export interface GitHubRepositories {
+  repositories: GitHubRepository[]
+  /** True when GitHub offers more repositories than the list holds. */
+  truncated: boolean
+}
+
 export interface RepositoryPatch {
   paused?: boolean | null
   default_branch?: string | null

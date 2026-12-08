@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
 import { api } from '../api/client'
-import type { Repository } from '../api/types'
+import type { GitHubRepository, Repository } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
+import RepositoryPicker from '../components/RepositoryPicker.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import { lp, t } from '../i18n'
 import { formatDate, formatDateTime } from '../lib/format'
@@ -27,6 +28,13 @@ async function load(): Promise<void> {
 }
 
 const refresh = usePolling(load)
+
+/** A repository picked from the list fills the two fields. The owner can still change them. */
+function pick(repository: GitHubRepository): void {
+  form.name = repository.name
+  form.default_branch = repository.default_branch
+  problem.value = ''
+}
 
 async function add(): Promise<void> {
   problem.value = ''
@@ -158,6 +166,7 @@ async function remove(repository: Repository): Promise<void> {
 
   <ModalDialog :open="formOpen" :label="t('repo.add')" @close="formOpen = false">
     <form class="stack form" novalidate @submit.prevent="add">
+      <RepositoryPicker v-if="formOpen" @pick="pick" />
       <div class="field">
         <label for="repo-name">{{ t('repo.name') }}</label>
         <input

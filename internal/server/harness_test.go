@@ -102,6 +102,18 @@ type fakeGitHub struct {
 	// message of the last merge.
 	titles map[int]string
 	squash [2]string
+
+	// reachable is what ListRepositories answers, listErr makes it fail, listCalls counts the calls.
+	reachable github.RepoList
+	listErr   error
+	listCalls int
+}
+
+func (f *fakeGitHub) ListRepositories(context.Context) (github.RepoList, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listCalls++
+	return f.reachable, f.listErr
 }
 
 // testIdentity is the configured owner of every commit in the tests.

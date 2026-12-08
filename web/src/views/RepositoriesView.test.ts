@@ -55,6 +55,57 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+describe('RepositoriesView add', () => {
+  function addServer(list: Reply) {
+    return stubFetch((request) => {
+      if (request.method === 'GET' && request.url === '/api/v1/repositories') return { body: [] }
+      if (request.url.startsWith('/api/v1/github/repositories')) return list
+      if (request.method === 'POST' && request.url === '/api/v1/repositories') {
+        return { body: repository('r9', (request.body as { name: string }).name) }
+      }
+      return { status: 404, body: { error: 'not found' } }
+    })
+  }
+
+  it('fills the name and the default branch from a picked repository', async () => {
+    const { requests } = addServer({
+      body: {
+        repositories: [
+          { name: 'acme/app', default_branch: 'trunk', private: false, archived: false, added: false },
+        ],
+        truncated: false,
+      },
+    })
+    const view = mountView()
+    await flushPromises()
+    await view.get('[data-test="add-repository"]').trigger('click')
+    await flushPromises()
+    await view.get('[data-test="repo-option"]').trigger('click')
+    expect((view.get('#repo-name').element as HTMLInputElement).value).toBe('acme/app')
+    expect((view.get('#repo-branch').element as HTMLInputElement).value).toBe('trunk')
+
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    const posts = requests.filter((r) => r.method === 'POST')
+    expect(posts).toHaveLength(1)
+    expect(posts[0]?.body).toEqual({ name: 'acme/app', default_branch: 'trunk' })
+  })
+
+  it('still adds a typed name when GitHub fails', async () => {
+    const { requests } = addServer({ status: 502, body: { error: 'GitHub did not list the repositories: boom' } })
+    const view = mountView()
+    await flushPromises()
+    await view.get('[data-test="add-repository"]').trigger('click')
+    await flushPromises()
+    expect(view.get('[data-test="picker-failure"]').text()).toContain('boom')
+    await view.get('#repo-name').setValue('acme/typed')
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(requests.filter((r) => r.method === 'POST')[0]?.body).toEqual({ name: 'acme/typed', default_branch: '' })
+    expect(errors).toHaveLength(0)
+  })
+})
+
 describe('RepositoriesView remove', () => {
   it('removes only after a confirm and refreshes the list', async () => {
     const { requests } = server()

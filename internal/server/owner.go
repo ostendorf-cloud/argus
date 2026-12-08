@@ -77,6 +77,7 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/v1/settings", s.putSettings)
 	mux.HandleFunc("GET /api/v1/repositories", s.listRepositories)
 	mux.HandleFunc("POST /api/v1/repositories", s.createRepository)
+	mux.HandleFunc("GET /api/v1/github/repositories", s.listReachableRepositories)
 	mux.HandleFunc("PATCH /api/v1/repositories/{id}", s.patchRepository)
 	mux.HandleFunc("DELETE /api/v1/repositories/{id}", s.removeRepository)
 	mux.HandleFunc("GET /api/v1/repositories/{id}/concept", s.getConcept)

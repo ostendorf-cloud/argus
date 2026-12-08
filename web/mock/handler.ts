@@ -536,6 +536,22 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
 
     case 'GET repositories':
       return ok(repositories)
+    case 'GET github/:id': {
+      if (id !== 'repositories') return fail(404, 'not found')
+      const offered = [
+        { name: 'acme/argus', default_branch: 'main', private: true, archived: false },
+        { name: 'acme/infrastructure', default_branch: 'main', private: true, archived: false },
+        { name: 'acme/billing-service', default_branch: 'main', private: true, archived: false },
+        { name: 'acme/legacy-portal', default_branch: 'master', private: true, archived: true },
+        { name: 'example-org/website', default_branch: 'trunk', private: false, archived: false },
+        { name: 'example-org/docs', default_branch: 'main', private: false, archived: false },
+        { name: 'octocat/hello-world', default_branch: 'main', private: false, archived: false },
+      ]
+      return ok({
+        repositories: offered.map((r) => ({ ...r, added: repositories.some((x) => x.name === r.name) })),
+        truncated: false,
+      })
+    }
     case 'POST repositories': {
       const name = String(body.name ?? '')
       if (!/^[^/\s]+\/[^/\s]+$/.test(name)) return fail(400, 'name must be owner/repo')
