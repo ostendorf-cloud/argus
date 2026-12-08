@@ -659,6 +659,7 @@ export default {
     'adr.openRecord': 'Eintrag öffnen',
     'adr.source': 'Stammt aus',
     'adr.sourceDecision': 'Entscheidungen',
+    'adr.sourceDeleted': 'gelöschte Aufgabe',
     'adr.accept': 'Annehmen',
     'adr.reject': 'Ablehnen',
     'adr.edit': 'Bearbeiten',

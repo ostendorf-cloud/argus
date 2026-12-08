@@ -381,6 +381,8 @@ export interface Decision {
   repository_name: string
   repository_id: string
   work_item_id: string
+  /** True when the work item was deleted. */
+  work_item_deleted?: boolean
   kind: DecisionKind | string
   question: string
   /** The question as a message, for a card the server wrote. The question is the fallback. */
@@ -424,6 +426,10 @@ export interface ADR extends ADRProposal {
   supersedes_id?: string
   superseded_by_id?: string
   work_item_id?: string
+  /** The title of the source work item. Absent when it is deleted. */
+  work_item_title?: string
+  /** True when the source work item was deleted: show it as text, without a link. */
+  work_item_deleted?: boolean
   decision_id?: string
   created_at: string
   updated_at: string

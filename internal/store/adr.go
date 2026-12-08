@@ -19,6 +19,9 @@ var (
 	ErrADRLocked = errors.New("only a proposed ADR can change its text, supersede it with a new one")
 	// ErrADRScope means a record replaces one of another scope.
 	ErrADRScope = errors.New("a record can only replace a record of its own scope")
+	// ErrADRDecisionRepository means a promoted decision belongs to another repository than
+	// the record. A global record may come from any decision.
+	ErrADRDecisionRepository = errors.New("the decision belongs to another repository than the ADR")
 	// ErrADRPromoted means the decision is already the source of a record.
 	ErrADRPromoted = errors.New("the decision is already promoted to an ADR")
 	// ErrADRDecision means the choices of the owner do not fit the ADR proposals of the plan.
@@ -35,14 +38,16 @@ type NewADR struct {
 
 const adrSelect = `SELECT a.id, a.number, COALESCE(a.repository_id, ''), COALESCE(p.name, ''), a.title, a.status,
 		a.context, a.decision, a.consequences, COALESCE(a.supersedes_id, ''), COALESCE(nx.id, ''),
-		COALESCE(a.work_item_id, ''), COALESCE(a.decision_id, ''), a.created_at, a.updated_at
+		COALESCE(a.work_item_id, ''), COALESCE(wi.title, ''), (a.work_item_id IS NOT NULL AND wi.id IS NULL),
+		COALESCE(a.decision_id, ''), a.created_at, a.updated_at
 	FROM adr a LEFT JOIN repository p ON p.id = a.repository_id
-	LEFT JOIN adr nx ON nx.supersedes_id = a.id`
+	LEFT JOIN adr nx ON nx.supersedes_id = a.id
+	LEFT JOIN work_item wi ON wi.id = a.work_item_id AND wi.deleted_at IS NULL`
 
 func scanADR(row pgx.Row) (api.ADR, error) {
 	var a api.ADR
 	err := row.Scan(&a.ID, &a.Number, &a.RepositoryID, &a.RepositoryName, &a.Title, &a.Status, &a.Context, &a.Decision,
-		&a.Consequences, &a.SupersedesID, &a.SupersededByID, &a.WorkItemID, &a.DecisionID, &a.CreatedAt, &a.UpdatedAt)
+		&a.Consequences, &a.SupersedesID, &a.SupersededByID, &a.WorkItemID, &a.WorkItemTitle, &a.WorkItemDeleted, &a.DecisionID, &a.CreatedAt, &a.UpdatedAt)
 	a.Scope = api.ADRScopeRepository
 	if a.RepositoryID == "" {
 		a.Scope = api.ADRScopeGlobal
@@ -136,10 +141,13 @@ func (s *Store) createADR(ctx context.Context, tx pgx.Tx, n NewADR) (string, err
 	var decision, workItem, supersedes any
 	workItem = nilIfEmpty(n.WorkItemID)
 	if n.DecisionID != "" {
-		var wi string
-		if err := tx.QueryRow(ctx, `SELECT work_item_id FROM decision WHERE id = $1 AND workspace_id = $2 FOR UPDATE`,
-			n.DecisionID, s.workspaceID).Scan(&wi); err != nil {
+		var wi, decisionRepo string
+		if err := tx.QueryRow(ctx, `SELECT work_item_id, repository_id FROM decision WHERE id = $1 AND workspace_id = $2 FOR UPDATE`,
+			n.DecisionID, s.workspaceID).Scan(&wi, &decisionRepo); err != nil {
 			return "", notFound(err)
+		}
+		if n.RepositoryID != "" && n.RepositoryID != decisionRepo {
+			return "", ErrADRDecisionRepository
 		}
 		var taken bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM adr WHERE decision_id = $1 AND status <> 'rejected')`,

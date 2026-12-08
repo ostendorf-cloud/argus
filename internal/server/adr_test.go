@@ -248,6 +248,12 @@ func TestPromoteADecisionOverTheAPI(t *testing.T) {
 		t.Fatalf("decisions = %+v", ds)
 	}
 
+	// A record of another repository cannot come from this decision.
+	var elsewhere api.Repository
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/repositories", api.NewRepository{Name: "acme/other"}, &elsewhere)
+	e.must(http.StatusBadRequest, http.MethodPost, "/api/v1/adrs", api.NewADR{
+		ADRProposal: api.ADRProposal{Title: "Database", Decision: "PostgreSQL"}, RepositoryID: elsewhere.ID, DecisionID: ds[0].ID}, nil)
+
 	var a api.ADR
 	e.must(http.StatusCreated, http.MethodPost, "/api/v1/adrs", api.NewADR{
 		ADRProposal: api.ADRProposal{Title: "Database", Context: "Which database?", Decision: "PostgreSQL"}, RepositoryID: e.repo().ID, DecisionID: ds[0].ID}, &a)

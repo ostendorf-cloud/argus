@@ -274,7 +274,8 @@ const descriptions: Record<DecisionTab, 'decisions.description.adrs' | 'decision
           <div class="meta">
             <span>{{ decision.repository_name }}</span>
             <time :datetime="decision.decided_at">{{ formatDateTime(decision.decided_at) }}</time>
-            <RouterLink v-if="decision.work_item_id" :to="lp(`/work/${decision.work_item_id}`)">{{
+            <span v-if="decision.work_item_deleted" class="muted">{{ t('adr.sourceDeleted') }}</span>
+            <RouterLink v-else-if="decision.work_item_id" :to="lp(`/work/${decision.work_item_id}`)">{{
               t('nav.workItem')
             }}</RouterLink>
             <RouterLink v-if="decision.adr_id" class="badge good" :to="lp(`/decisions/adrs/${decision.adr_id}`)">{{

@@ -136,7 +136,8 @@ function onSuperseded(saved: ADR): void {
       </p>
       <p v-if="adr.work_item_id" class="small">
         {{ t('adr.source') }}:
-        <RouterLink :to="lp(`/work/${adr.work_item_id}`)">{{ t('nav.workItem') }}</RouterLink>
+        <span v-if="adr.work_item_deleted" class="muted" data-test="adr-source-deleted">{{ t('adr.sourceDeleted') }}</span>
+        <RouterLink v-else :to="lp(`/work/${adr.work_item_id}`)">{{ adr.work_item_title || t('nav.workItem') }}</RouterLink>
         <template v-if="adr.decision_id">
           ·
           <RouterLink :to="lp('/decisions')">{{ t('adr.sourceDecision') }}</RouterLink>

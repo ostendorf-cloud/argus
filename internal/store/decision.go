@@ -47,8 +47,11 @@ type DecisionInfo struct {
 	RepositoryID   string
 	RepositoryName string
 	WorkItemID     string
-	Kind           string
-	Question       string
+	// WorkItemDeleted is true when the work item of the decision was deleted. A single read
+	// returns such a decision with this mark. The list leaves it out.
+	WorkItemDeleted bool
+	Kind            string
+	Question        string
 	// Msg is Question as a message for the web app, nil for a card without one.
 	Msg        *core.Msg
 	Answer     string
@@ -69,7 +72,7 @@ type DecisionFilter struct {
 }
 
 const decisionSelect = `SELECT d.id, d.repository_id, p.name, d.work_item_id, d.kind, d.question, c.msg, d.answer,
-		c.reason, COALESCE(a.id, ''), d.decided_at
+		c.reason, COALESCE(a.id, ''), d.decided_at, w.deleted_at IS NOT NULL
 	FROM decision d JOIN repository p ON p.id = d.repository_id
 	JOIN work_item w ON w.id = d.work_item_id
 	JOIN card c ON c.id = d.card_id
@@ -80,7 +83,7 @@ func scanDecision(row pgx.Row) (DecisionInfo, error) {
 	var d DecisionInfo
 	var raw []byte
 	err := row.Scan(&d.ID, &d.RepositoryID, &d.RepositoryName, &d.WorkItemID, &d.Kind, &d.Question, &raw, &d.Answer,
-		&d.CardReason, &d.ADRID, &d.DecidedAt)
+		&d.CardReason, &d.ADRID, &d.DecidedAt, &d.WorkItemDeleted)
 	d.Msg = decodeMsg(raw)
 	d.DecidedAt = d.DecidedAt.UTC()
 	return d, err

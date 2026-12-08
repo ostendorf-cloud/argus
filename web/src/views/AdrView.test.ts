@@ -78,6 +78,18 @@ describe('AdrView', () => {
     expect(view.find('[data-test="adr-history"]').text()).toContain('Accepted')
   })
 
+  it('links the source work item by its title', async () => {
+    const view = await mountView(adr({ work_item_title: 'Make it faster' }))
+    const link = view.find('a[href="/en-US/work/wi1"]')
+    expect(link.text()).toBe('Make it faster')
+  })
+
+  it('shows a deleted source as text without a link', async () => {
+    const view = await mountView(adr({ work_item_deleted: true }))
+    expect(view.find('[data-test="adr-source-deleted"]').text()).toBe('deleted work item')
+    expect(view.find('a[href*="/work/"]').exists()).toBe(false)
+  })
+
   it('names a global record as global', async () => {
     const view = await mountView(adr({ scope: 'global', repository_id: '', repository_name: '' }))
     expect(view.text()).toContain('Global')

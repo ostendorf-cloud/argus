@@ -109,6 +109,8 @@ type Decision struct {
 	RepositoryName string `json:"repository_name"`
 	RepositoryID   string `json:"repository_id"`
 	WorkItemID     string `json:"work_item_id"`
+	// WorkItemDeleted is true when the work item was deleted. The link would answer 404.
+	WorkItemDeleted bool `json:"work_item_deleted,omitempty"`
 	// Kind is routine, decision or adr.
 	Kind     string `json:"kind"`
 	Question string `json:"question"`
@@ -142,10 +144,14 @@ type ADR struct {
 	SupersedesID   string `json:"supersedes_id,omitempty"`
 	SupersededByID string `json:"superseded_by_id,omitempty"`
 	// WorkItemID and DecisionID name the work and the decision the record came from.
-	WorkItemID string    `json:"work_item_id,omitempty"`
-	DecisionID string    `json:"decision_id,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	WorkItemID string `json:"work_item_id,omitempty"`
+	// WorkItemTitle is the title of the source work item, empty when it is gone.
+	WorkItemTitle string `json:"work_item_title,omitempty"`
+	// WorkItemDeleted is true when the source work item was deleted. The id stays for the record.
+	WorkItemDeleted bool      `json:"work_item_deleted,omitempty"`
+	DecisionID      string    `json:"decision_id,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 	// Events lists the statuses of the record in order. Only the detail has them.
 	Events []ADREvent `json:"events,omitempty"`
 }

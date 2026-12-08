@@ -41,7 +41,7 @@ func (s *Server) listDecisions(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, mapSlice(decisions, func(d store.DecisionInfo) api.Decision {
 		return api.Decision{ID: d.ID, RepositoryName: d.RepositoryName, RepositoryID: d.RepositoryID, WorkItemID: d.WorkItemID,
-			Kind: d.Kind, Question: d.Question, Msg: d.Msg, Answer: d.Answer, CardReason: d.CardReason, ADRID: d.ADRID,
+			WorkItemDeleted: d.WorkItemDeleted, Kind: d.Kind, Question: d.Question, Msg: d.Msg, Answer: d.Answer, CardReason: d.CardReason, ADRID: d.ADRID,
 			DecidedAt: d.DecidedAt}
 	}))
 }
@@ -137,6 +137,8 @@ func (s *Server) adrFailed(w http.ResponseWriter, r *http.Request, err error) bo
 		writeErrorMsg(w, http.StatusConflict, "only a proposed ADR can change its text, supersede it with a new one", core.NewMsg("err.adrLocked"))
 	case errors.Is(err, store.ErrADRScope):
 		writeErrorMsg(w, http.StatusConflict, "a record can only replace a record of its own scope", core.NewMsg("err.adrScope"))
+	case errors.Is(err, store.ErrADRDecisionRepository):
+		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, store.ErrADRPromoted):
 		writeErrorMsg(w, http.StatusConflict, "the decision is already promoted to an ADR", core.NewMsg("err.adrPromoted"))
 	default:

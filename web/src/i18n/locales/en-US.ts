@@ -656,6 +656,7 @@ export default {
   'adr.openRecord': 'Open the record',
   'adr.source': 'Comes from',
   'adr.sourceDecision': 'Decisions',
+  'adr.sourceDeleted': 'deleted work item',
   'adr.accept': 'Accept',
   'adr.reject': 'Reject',
   'adr.edit': 'Edit',
