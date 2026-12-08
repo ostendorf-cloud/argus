@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
-import type { Plan, PlanApproval, Slice, WorkItemDetail } from '../api/types'
-import { t, tn } from '../i18n'
+import type { ADRChoice, ADRProposal, Plan, PlanApproval, Slice, WorkItemDetail } from '../api/types'
+import { lp, t, tn } from '../i18n'
+import { MAX_ADR_TITLE, proposalProblem, proposalStateText } from '../lib/adr'
 import { branchName, commitTypes } from '../lib/branch'
 import { diffLines, diffStats, foldDiff } from '../lib/diff'
 import { formatInt, splitLines } from '../lib/format'
@@ -169,12 +170,68 @@ function pick(next: Choice): void {
   if (next === 'edit' && conceptDraft.value === '') conceptDraft.value = plan.value?.concept_change?.text ?? ''
 }
 
+// ---- ADR proposals ------------------------------------------------------------------
+
+// Each proposal gets its own decision, apart from the slices and the concept change.
+const adrProposals = computed(() => plan.value?.adrs ?? [])
+const adrStates = computed(() => plan.value?.adr_states ?? [])
+const adrsOpen = computed(
+  () => atGate.value && adrProposals.value.length > 0 && adrStates.value.every((entry) => entry.state === 'proposed'),
+)
+const adrPicks = ref<Choice[]>([])
+const adrDrafts = ref<ADRProposal[]>([])
+
+watch(
+  () => [plan.value?.round, adrProposals.value.length] as const,
+  () => {
+    adrPicks.value = adrProposals.value.map(() => '')
+    adrDrafts.value = adrProposals.value.map((proposal) => ({ ...proposal }))
+  },
+  { immediate: true },
+)
+
+function pickAdr(index: number, next: Choice): void {
+  adrPicks.value[index] = next
+  const proposal = adrProposals.value[index]
+  if (next === 'edit' && proposal && adrDrafts.value[index] === undefined) adrDrafts.value[index] = { ...proposal }
+}
+
+const needsAdrDecision = computed(() => adrsOpen.value && adrPicks.value.some((entry) => entry === ''))
+const adrProblem = computed(() =>
+  adrPicks.value.some((entry, index) => {
+    const draft = adrDrafts.value[index]
+    return entry === 'edit' && (draft === undefined || proposalProblem(draft) !== null)
+  }),
+)
+
+function adrChoices(): ADRChoice[] {
+  return adrProposals.value.map((_, index) => {
+    const pick = adrPicks.value[index]
+    const draft = adrDrafts.value[index]
+    if (pick === 'reject') return { decision: 'reject' }
+    if (pick === 'edit' && draft) {
+      return {
+        decision: 'accept',
+        proposal: {
+          title: draft.title.trim(),
+          context: draft.context.trim(),
+          decision: draft.decision.trim(),
+          consequences: draft.consequences.trim(),
+        },
+      }
+    }
+    return { decision: 'accept' }
+  })
+}
+
 // ---- decisions ----------------------------------------------------------------------
 
 const stale = computed(() => plan.value?.concept_stale === true)
 const needsDecision = computed(() => conceptProposed.value && choice.value === '')
 const staleAccept = computed(() => stale.value && (choice.value === 'accept' || choice.value === 'edit'))
-const canApprove = computed(() => !busy.value && !needsDecision.value && !staleAccept.value)
+const canApprove = computed(
+  () => !busy.value && !needsDecision.value && !staleAccept.value && !needsAdrDecision.value && !adrProblem.value,
+)
 
 async function approve(): Promise<void> {
   const info = plan.value
@@ -185,6 +242,7 @@ async function approve(): Promise<void> {
     body.concept = choice.value === 'reject' ? 'reject' : 'accept'
     if (choice.value === 'edit') body.concept_text = conceptDraft.value
   }
+  if (adrsOpen.value) body.adrs = adrChoices()
   busy.value = true
   try {
     await api.approvePlan(props.item.id, body)
@@ -466,6 +524,74 @@ function keyFor(index: number, name: string): string {
           <p v-if="needsDecision" class="muted small">{{ t('plan.concept.needDecision') }}</p>
         </div>
       </template>
+    </div>
+
+    <!-- Proposed records stand apart from the slices and from the concept change. -->
+    <div v-if="adrProposals.length > 0" class="stack concept" data-test="plan-adrs">
+      <h3>{{ t('plan.adr.heading') }}</h3>
+      <p class="muted small">{{ t('plan.adr.hint') }}</p>
+      <p v-if="adrsOpen && needsAdrDecision" class="muted small">{{ t('plan.adr.needDecision') }}</p>
+      <article v-for="(proposal, index) in adrProposals" :key="index" class="slice stack tight" data-test="plan-adr">
+        <header class="row spread">
+          <h4>{{ proposal.title }}</h4>
+          <span
+            v-if="adrStates[index] && adrStates[index].state !== 'proposed'"
+            class="badge"
+            :class="adrStates[index].state === 'accepted' ? 'good' : 'neutral'"
+          >
+            {{ proposalStateText(adrStates[index].state) }}
+          </span>
+        </header>
+        <template v-if="adrPicks[index] !== 'edit' || !adrsOpen">
+          <div v-if="proposal.context" class="stack tight">
+            <h5>{{ t('adr.context') }}</h5>
+            <MarkdownText :source="proposal.context" />
+          </div>
+          <div class="stack tight">
+            <h5>{{ t('adr.decision') }}</h5>
+            <MarkdownText :source="proposal.decision" />
+          </div>
+          <div v-if="proposal.consequences" class="stack tight">
+            <h5>{{ t('adr.consequences') }}</h5>
+            <MarkdownText :source="proposal.consequences" />
+          </div>
+        </template>
+        <RouterLink v-if="adrStates[index]?.state === 'accepted' && adrStates[index]?.id" :to="lp(`/decisions/adrs/${adrStates[index]?.id}`)">
+          {{ t('plan.adr.open') }}
+        </RouterLink>
+
+        <template v-if="adrsOpen">
+          <div class="segmented" role="group" :aria-label="t('plan.adr.decisionFor', { title: proposal.title })">
+            <button type="button" data-test="adr-accept" :aria-pressed="adrPicks[index] === 'accept'" :disabled="busy" @click="pickAdr(index, 'accept')">
+              {{ t('plan.adr.accept') }}
+            </button>
+            <button type="button" data-test="adr-edit" :aria-pressed="adrPicks[index] === 'edit'" :disabled="busy" @click="pickAdr(index, 'edit')">
+              {{ t('plan.adr.edit') }}
+            </button>
+            <button type="button" data-test="adr-reject" :aria-pressed="adrPicks[index] === 'reject'" :disabled="busy" @click="pickAdr(index, 'reject')">
+              {{ t('plan.adr.reject') }}
+            </button>
+          </div>
+          <div v-if="adrPicks[index] === 'edit' && adrDrafts[index]" class="stack">
+            <div class="field">
+              <label :for="`adr-${index}-title`">{{ t('adr.title') }}</label>
+              <input :id="`adr-${index}-title`" v-model="adrDrafts[index].title" type="text" :maxlength="MAX_ADR_TITLE" :disabled="busy" />
+            </div>
+            <div class="field">
+              <label :for="`adr-${index}-context`">{{ t('adr.context') }}</label>
+              <textarea :id="`adr-${index}-context`" v-model="adrDrafts[index].context" rows="3" :disabled="busy"></textarea>
+            </div>
+            <div class="field">
+              <label :for="`adr-${index}-decision`">{{ t('adr.decision') }}</label>
+              <textarea :id="`adr-${index}-decision`" v-model="adrDrafts[index].decision" rows="3" :disabled="busy"></textarea>
+            </div>
+            <div class="field">
+              <label :for="`adr-${index}-consequences`">{{ t('adr.consequences') }}</label>
+              <textarea :id="`adr-${index}-consequences`" v-model="adrDrafts[index].consequences" rows="3" :disabled="busy"></textarea>
+            </div>
+          </div>
+        </template>
+      </article>
     </div>
 
     <p v-if="plan.state === 'rejected' && plan.comment" class="prewrap comment">{{ plan.comment }}</p>
