@@ -231,7 +231,7 @@ A release pull request always needs the owner's confirmation.
 
 | Entity | Meaning |
 |---|---|
-| Workspace | Separation of contexts. Stage 1 has exactly one, the model already carries the field. |
+| Workspace | Separation of contexts. Every row belongs to one workspace, and a store call is bound to one workspace, so no query can forget the filter. A workspace has a state: active, reauth or suspended. Only an active workspace gets a pass of the loop and work for its devices. One workspace exists for now. |
 | Repository | A git repository with its devices and conventions |
 | Work item | One unit of intent: feature, fix, dependency update, external issue. A slice of a plan is a child work item of its parent. |
 | Plan | One round of a plan step for a work item: text, slices, the owner's decision and an optional concept change |
