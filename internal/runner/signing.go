@@ -2,12 +2,15 @@ package runner
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,14 +34,74 @@ const signingKeyFile = "signing_key"
 const SigningKeyHint = "Register this key at GitHub: Settings, SSH and GPG keys, New SSH key, and select the key type signing. " +
 	"Use the account whose email the commits of Argus carry, or GitHub shows them as unverified."
 
-// SigningKeyEnv names the private SSH key the owner provides instead of the key the runner
+// SigningKeyEnv names the SSH key file the owner provides instead of the key the runner
 // creates. Like ARGUS_HOME it comes from the environment, and `service install` carries it
-// into the service definition.
+// into the service definition. The file holds a private key, or a public key. A public key
+// means agent mode: the private key lives in an SSH agent and never exists as a file.
 const SigningKeyEnv = "ARGUS_SIGNING_KEY_FILE"
+
+// AgentSocketEnv names the socket of the SSH agent in agent mode. It comes from the
+// environment of the runner. No session inherits it.
+const AgentSocketEnv = "SSH_AUTH_SOCK"
+
+// signTimeout bounds one signature. An agent may ask the owner to approve each one, and
+// nobody may be there. Tests shorten it.
+var signTimeout = 2 * time.Minute
+
+// patternChars cannot be part of the path of a provided key: the path goes into a `Read(...)`
+// deny rule of the session settings, where they would change what the rule matches.
+const patternChars = "*?[]()"
+
+// publicKeyTypes are the prefixes of the key types in the one line public key form.
+var publicKeyTypes = []string{"ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-"}
 
 // ProvidedSigningKeyFile is the path of the provided signing key, or empty when the runner
 // creates its own key.
 func ProvidedSigningKeyFile() string { return strings.TrimSpace(os.Getenv(SigningKeyEnv)) }
+
+// ProvidedAgentSocket is the agent socket of the runner, or empty when none is set.
+func ProvidedAgentSocket() string { return strings.TrimSpace(os.Getenv(AgentSocketEnv)) }
+
+// publicKeyLine returns the key when content is exactly one OpenSSH public key line.
+func publicKeyLine(content []byte) (string, bool) {
+	text := strings.TrimSpace(string(content))
+	fields := strings.Fields(text)
+	if text == "" || strings.ContainsAny(text, "\r\n") || len(fields) < 2 {
+		return "", false
+	}
+	if !slices.ContainsFunc(publicKeyTypes, func(p string) bool { return strings.HasPrefix(fields[0], p) }) {
+		return "", false
+	}
+	if _, err := base64.StdEncoding.DecodeString(fields[1]); err != nil {
+		return "", false
+	}
+	return text, true
+}
+
+// agentModeFile reports whether the file holds a public key. It reads the file only, and
+// answers false for a file it cannot read.
+func agentModeFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	head, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	if err != nil {
+		return false
+	}
+	_, ok := publicKeyLine(head)
+	return ok
+}
+
+// SigningKeyInfo describes the signing key in use.
+type SigningKeyInfo struct {
+	// Pub is the public key in the one line form.
+	Pub string
+	// Provided is true for a key named by ARGUS_SIGNING_KEY_FILE. Agent is true when that file
+	// holds a public key and an SSH agent signs.
+	Provided, Agent bool
+}
 
 // signingKeyPath is the private key git signs with: the provided file, or the key in the
 // state directory.
@@ -52,20 +115,65 @@ func signingKeyPath(dir string) (path string, provided bool) {
 // signingFix is the sentence that follows "cannot be signed".
 func signingFix(provided bool) string {
 	if provided {
-		return " Fix the file named by " + SigningKeyEnv + " or unset it"
+		return " Fix the key named by " + SigningKeyEnv + " (and the agent named by " + AgentSocketEnv + " when it is a public key) or unset it"
 	}
 	return " Run `argus-runner signing-key` on the device"
 }
 
+// checkAgentHolds checks that the agent behind the socket holds the key. `ssh-add -L` only
+// lists the public keys and signs nothing, so an agent that asks for approval stays quiet.
+func checkAgentHolds(ctx context.Context, pub string) error {
+	sock := ProvidedAgentSocket()
+	if sock == "" {
+		return fmt.Errorf("the file holds a public key, so an SSH agent signs, and %s is not set in the environment of the runner", AgentSocketEnv)
+	}
+	if !filepath.IsAbs(sock) {
+		return fmt.Errorf("%s=%s: the path must be absolute", AgentSocketEnv, sock)
+	}
+	if strings.ContainsAny(sock, patternChars) {
+		return fmt.Errorf("%s=%s: the path must not contain any of %s", AgentSocketEnv, sock, patternChars)
+	}
+	fi, err := os.Stat(sock)
+	if err != nil {
+		return fmt.Errorf("%s=%s: %v", AgentSocketEnv, sock, err)
+	}
+	if fi.Mode().Type()&os.ModeSocket == 0 {
+		return fmt.Errorf("%s=%s: not a socket", AgentSocketEnv, sock)
+	}
+	if _, err := exec.LookPath("ssh-add"); err != nil {
+		return errors.New("ssh-add is missing: install OpenSSH to check the agent")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ssh-add", "-L")
+	cmd.Env = []string{AgentSocketEnv + "=" + sock, "PATH=" + os.Getenv("PATH")}
+	cmd.WaitDelay = time.Second
+	out, _ := cmd.Output() // exit 1 means an agent without keys, and the list is empty then
+	want := strings.Fields(pub)
+	for _, line := range strings.Split(string(out), "\n") {
+		if f := strings.Fields(line); len(f) >= 2 && f[0] == want[0] && f[1] == want[1] {
+			return nil
+		}
+	}
+	return fmt.Errorf("the agent behind %s=%s does not hold the key of the file: unlock the agent or add the key, `ssh-add -L` must list it", AgentSocketEnv, sock)
+}
+
 // providedSigningKey checks the provided key file and returns its public key. The runner
 // never writes to the file: `ssh-keygen -y` only reads it. An empty passphrase makes a
-// protected key fail instead of prompting.
-func providedSigningKey(ctx context.Context, path string) (string, error) {
-	fail := func(format string, args ...any) (string, error) {
-		return "", fmt.Errorf("%s=%s: %s", SigningKeyEnv, path, fmt.Sprintf(format, args...))
+// protected key fail instead of prompting. A file with a public key means agent mode.
+func providedSigningKey(ctx context.Context, path string) (SigningKeyInfo, error) {
+	fail := func(format string, args ...any) (SigningKeyInfo, error) {
+		return SigningKeyInfo{}, fmt.Errorf("%s=%s: %s", SigningKeyEnv, path, fmt.Sprintf(format, args...))
 	}
 	if !filepath.IsAbs(path) {
 		return fail("the path must be absolute")
+	}
+	// The path goes into a Read rule of the session settings, also as its symlink target.
+	if strings.ContainsAny(path, patternChars) {
+		return fail("the path must not contain any of %s", patternChars)
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil && strings.ContainsAny(resolved, patternChars) {
+		return fail("the target of the symlink, %s, must not contain any of %s", resolved, patternChars)
 	}
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -73,6 +181,22 @@ func providedSigningKey(ctx context.Context, path string) (string, error) {
 	}
 	if !fi.Mode().IsRegular() {
 		return fail("not a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return fail("%v", err)
+	}
+	head, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	_ = f.Close()
+	if err != nil {
+		return fail("%v", err)
+	}
+	// The content decides, not the name: a public key means agent mode.
+	if pub, ok := publicKeyLine(head); ok {
+		if err := checkAgentHolds(ctx, pub); err != nil {
+			return fail("%v", err)
+		}
+		return SigningKeyInfo{Pub: pub, Provided: true, Agent: true}, nil
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
 		return fail("the permissions are %04o, run `chmod 600` on it", fi.Mode().Perm())
@@ -86,13 +210,13 @@ func providedSigningKey(ctx context.Context, path string) (string, error) {
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
-		return fail("ssh-keygen cannot read it without a passphrase: the file is no OpenSSH private key, or it is passphrase protected. The runner signs unattended and needs an unencrypted key")
+		return fail("ssh-keygen cannot read it without a passphrase: the file is no OpenSSH private key or public key, or it is passphrase protected. The runner signs unattended and needs an unencrypted key, or a public key whose private key an SSH agent holds")
 	}
 	pub := strings.TrimSpace(string(out))
 	if fields := strings.Fields(pub); len(fields) < 2 || !strings.HasPrefix(fields[0], "ssh-") {
 		return fail("the key is not an OpenSSH key of type ssh-*")
 	}
-	return pub, nil
+	return SigningKeyInfo{Pub: pub, Provided: true}, nil
 }
 
 // EnsureSigningKey creates the signing key of the device when it is missing and returns
@@ -101,7 +225,8 @@ func providedSigningKey(ctx context.Context, path string) (string, error) {
 // it is never created, written or removed, and a bad one is no reason to create another.
 func EnsureSigningKey(ctx context.Context, dir string) (string, error) {
 	if path, provided := signingKeyPath(dir); provided {
-		return providedSigningKey(ctx, path)
+		info, err := providedSigningKey(ctx, path)
+		return info.Pub, err
 	}
 	key := filepath.Join(dir, signingKeyFile)
 	if pub, err := SigningKey(dir); err == nil {
@@ -142,22 +267,29 @@ func EnsureSigningKey(ctx context.Context, dir string) (string, error) {
 // SigningKey returns the public signing key of the device. It fails when the device has
 // no complete key pair.
 func SigningKey(dir string) (string, error) {
+	info, err := SigningKeyDetails(dir)
+	return info.Pub, err
+}
+
+// SigningKeyDetails is SigningKey with where the key comes from. In agent mode it also
+// checks that the agent holds the key.
+func SigningKeyDetails(dir string) (SigningKeyInfo, error) {
 	if path, provided := signingKeyPath(dir); provided {
 		return providedSigningKey(context.Background(), path)
 	}
 	key := filepath.Join(dir, signingKeyFile)
 	if fi, err := os.Stat(key); err != nil || !fi.Mode().IsRegular() {
-		return "", errors.New("the device has no signing key")
+		return SigningKeyInfo{}, errors.New("the device has no signing key")
 	}
 	b, err := os.ReadFile(key + ".pub")
 	if err != nil {
-		return "", errors.New("the device has no public signing key")
+		return SigningKeyInfo{}, errors.New("the device has no public signing key")
 	}
 	pub := strings.TrimSpace(string(b))
 	if fields := strings.Fields(pub); len(fields) < 2 || !strings.HasPrefix(fields[0], "ssh-") {
-		return "", errors.New("the public signing key is not an OpenSSH key")
+		return SigningKeyInfo{}, errors.New("the public signing key is not an OpenSSH key")
 	}
-	return pub, nil
+	return SigningKeyInfo{Pub: pub}, nil
 }
 
 var (
@@ -275,10 +407,11 @@ func parseCommit(sha, raw string) (sessionCommit, error) {
 // of a session must be linear.
 func (r *Runner) signCommits(ctx context.Context, job api.Job, start, head string) (string, error) {
 	keyFile, provided := signingKeyPath(r.opts.Dir)
-	pub, err := SigningKey(r.opts.Dir)
+	info, err := SigningKeyDetails(r.opts.Dir)
 	if err != nil {
 		return "", fmt.Errorf("%w, so its commits cannot be signed.%s", err, signingFix(provided))
 	}
+	pub := info.Pub
 	c := gitCall{dir: r.cachePath(job.Repository)}
 	// The count comes before any message is read into memory.
 	count, err := r.git(ctx, c, "rev-list", "--count", start+".."+head)
@@ -301,6 +434,10 @@ func (r *Runner) signCommits(ctx context.Context, job api.Job, start, head strin
 			"GIT_AUTHOR_NAME=" + job.Identity.Name, "GIT_AUTHOR_EMAIL=" + job.Identity.Email,
 			"GIT_COMMITTER_NAME=" + job.Identity.Name, "GIT_COMMITTER_EMAIL=" + job.Identity.Email,
 		},
+	}
+	if info.Agent {
+		// git calls reset the socket. Only the signature of an agent key gets it back.
+		sign.env = append(sign.env, AgentSocketEnv+"="+ProvidedAgentSocket())
 	}
 	parent := start
 	for _, sha := range strings.Fields(list) {
@@ -330,7 +467,13 @@ func (r *Runner) signCommits(ctx context.Context, job api.Job, start, head strin
 			return "", fmt.Errorf("the cleaned message of commit %s would still fail the owner rules (%s)", short(sha), p)
 		}
 		call.stdin = message
-		parent, err = r.git(ctx, call, "commit-tree", "-S", "-p", parent, commit.tree)
+		signCtx, cancel := context.WithTimeout(ctx, signTimeout)
+		parent, err = r.git(signCtx, call, "commit-tree", "-S", "-p", parent, commit.tree)
+		timedOut := signCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
+		cancel()
+		if timedOut {
+			return "", fmt.Errorf("signing the commit %s took longer than %s. An agent that asks for each signature needs the owner at the device: approve the request in time, or let the agent sign without a prompt", short(sha), signTimeout)
+		}
 		if err != nil {
 			return "", fmt.Errorf("sign the commit %s with the key of the device: %w", short(sha), err)
 		}

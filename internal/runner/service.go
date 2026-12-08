@@ -39,6 +39,9 @@ type ServiceSpec struct {
 	// SigningKeyFile is passed as ARGUS_SIGNING_KEY_FILE when the owner provides the signing
 	// key. Empty means the runner creates its own.
 	SigningKeyFile string
+	// AgentSocket is passed as SSH_AUTH_SOCK in agent mode, when SigningKeyFile holds a public
+	// key. The path must stay stable: the service keeps the value it was installed with.
+	AgentSocket string
 }
 
 // ServicePath builds the PATH of the service. It holds the directory of the runner, the
@@ -82,6 +85,9 @@ func LaunchdPlist(s ServiceSpec) string {
 	signing := ""
 	if s.SigningKeyFile != "" {
 		signing = "\n\t\t<key>" + SigningKeyEnv + "</key>\n\t\t<string>" + esc(s.SigningKeyFile) + "</string>"
+	}
+	if s.AgentSocket != "" {
+		signing += "\n\t\t<key>" + AgentSocketEnv + "</key>\n\t\t<string>" + esc(s.AgentSocket) + "</string>"
 	}
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -131,6 +137,9 @@ func SystemdUnit(s ServiceSpec) (string, error) {
 	if s.SigningKeyFile != "" {
 		checked[SigningKeyEnv] = s.SigningKeyFile
 	}
+	if s.AgentSocket != "" {
+		checked[AgentSocketEnv] = s.AgentSocket
+	}
 	for name, value := range checked {
 		if i := strings.IndexFunc(value, func(r rune) bool { return unicode.IsControl(r) || r == '"' || r == '\\' }); i >= 0 {
 			return "", fmt.Errorf("%s holds the character %q, which a systemd unit cannot carry safely: %q", name, value[i], value)
@@ -140,6 +149,9 @@ func SystemdUnit(s ServiceSpec) (string, error) {
 	signing := ""
 	if s.SigningKeyFile != "" {
 		signing = "Environment=\"" + SigningKeyEnv + "=" + percent(s.SigningKeyFile) + "\"\n"
+	}
+	if s.AgentSocket != "" {
+		signing += "Environment=\"" + AgentSocketEnv + "=" + percent(s.AgentSocket) + "\"\n"
 	}
 	return `[Unit]
 Description=Argus runner
@@ -191,11 +203,15 @@ func NewService(stateDir string, stdout io.Writer) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
+	spec := ServiceSpec{Binary: bin, StateDir: stateDir, Path: ServicePath(exec.LookPath, bin, home), SigningKeyFile: ProvidedSigningKeyFile()}
+	if agentModeFile(spec.SigningKeyFile) {
+		spec.AgentSocket = ProvidedAgentSocket()
+	}
 	return Service{
 		GOOS:   runtime.GOOS,
 		Home:   home,
 		UID:    os.Getuid(),
-		Spec:   ServiceSpec{Binary: bin, StateDir: stateDir, Path: ServicePath(exec.LookPath, bin, home), SigningKeyFile: ProvidedSigningKeyFile()},
+		Spec:   spec,
 		Stdout: stdout,
 		Sleep:  time.Sleep,
 		Run: func(name string, args ...string) (string, error) {
