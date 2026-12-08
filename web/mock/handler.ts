@@ -182,7 +182,7 @@ function mockLimit(type: string, fields: Partial<RateLimit>): RateLimit {
   return {
     type, status: 'allowed', utilization: 0.24, resets_at: new Date(now + 4 * DAY).toISOString(), seen_at: ago(5 * MINUTE),
     model: '', window_seconds: type === 'five_hour' ? 5 * 3600 : 7 * 86_400, verdict: 'unknown',
-    runs_out_from: null, runs_out_to: null, lasts_until_reset: null, seen_on: 'studio-mac', devices: ['studio-mac'],
+    runs_out_from: null, runs_out_to: null, lasts_until_reset: null, may_run_out: false, seen_on: 'studio-mac', devices: ['studio-mac'],
     ...fields,
   }
 }
@@ -200,6 +200,11 @@ const mockLimits: RateLimit[] = [
   mockLimit('seven_day_opus', {
     utilization: 0.82, status: 'allowed_warning', model: 'opus', verdict: 'warning',
     runs_out_from: new Date(now + 2 * DAY + 14 * HOUR).toISOString(), runs_out_to: new Date(now + 3 * DAY + 13 * HOUR).toISOString(), lasts_until_reset: false,
+  }),
+  // Only the faster estimate is before the reset: the later end is the reset itself.
+  mockLimit('seven_day_haiku', {
+    utilization: 0.55, status: 'allowed_warning', model: 'haiku', verdict: 'warning', may_run_out: true,
+    runs_out_from: new Date(now + 3 * DAY).toISOString(), runs_out_to: new Date(now + 4 * DAY).toISOString(), lasts_until_reset: false,
   }),
   mockLimit('seven_day_sonnet', { utilization: 1, status: 'rejected', model: 'sonnet', verdict: 'reached' }),
   mockLimit('seven_day_new', { utilization: 0.05, status: 'something_new', model: 'new', verdict: 'unknown', seen_at: ago(3 * HOUR) }),

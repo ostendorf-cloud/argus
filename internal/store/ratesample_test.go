@@ -75,6 +75,62 @@ func TestRateSamplesAreThinnedAndBounded(t *testing.T) {
 	}
 }
 
+func TestRateSamplesExpireAcrossNamesAndNamesAreCapped(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	_, device, _ := fixture(t, s)
+	base := time.Now().UTC().Truncate(time.Second)
+	record := func(at time.Time, window string) {
+		t.Helper()
+		u := 0.1
+		if err := s.RecordRateLimitsAt(ctx, device, []RateLimit{{Type: window, Status: "allowed", Utilization: &u}}, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := func() map[string]int {
+		t.Helper()
+		got, err := s.ListRateSamples(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]int{}
+		for _, r := range got {
+			out[r.Window]++
+		}
+		return out
+	}
+
+	// A write for one name removes the expired samples of another name.
+	record(base, "five_hour")
+	record(base.Add(11*time.Hour), "seven_day")
+	if got := names(); got["five_hour"] != 0 || got["seven_day"] != 1 {
+		t.Fatalf("samples = %v", got)
+	}
+
+	// Alternating names within the interval make one sample per name, and at most
+	// MaxRateLimitWindows names keep samples. The name seen longest ago goes.
+	at := base.Add(12 * time.Hour)
+	for round := 0; round < 3; round++ {
+		for i := 0; i < 12; i++ {
+			record(at, "w"+string(rune('a'+i)))
+			at = at.Add(10 * time.Second)
+		}
+	}
+	got := names()
+	if len(got) > MaxRateLimitWindows {
+		t.Fatalf("names with samples = %d: %v", len(got), got)
+	}
+	for name, n := range got {
+		if n != 1 {
+			t.Fatalf("%s has %d samples within one interval", name, n)
+		}
+	}
+	// The newest name is kept, the oldest are not.
+	if got["wl"] != 1 || got["wa"] != 0 || got["seven_day"] != 0 {
+		t.Fatalf("names = %v", got)
+	}
+}
+
 func TestRateSamplesHaveAHardCap(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()

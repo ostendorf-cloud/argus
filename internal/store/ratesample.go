@@ -55,16 +55,78 @@ func (s *Store) recordSamples(ctx context.Context, tx pgx.Tx, deviceID string, f
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM rate_limit_sample
-			WHERE device_id = $1 AND window_name = $2 AND sampled_at < $3`,
-			deviceID, name, now.Add(-forecast.Retention(name))); err != nil {
-			return err
-		}
+	}
+	if err := s.expireSamples(ctx, tx, deviceID, fresh, now); err != nil {
+		return err
 	}
 	_, err := tx.Exec(ctx, `DELETE FROM rate_limit_sample WHERE device_id = $1 AND id NOT IN (
 			SELECT id FROM rate_limit_sample WHERE device_id = $1 ORDER BY sampled_at DESC, id DESC LIMIT $2)`,
 		deviceID, MaxSamplesPerDevice)
 	return err
+}
+
+// expireSamples deletes the samples past their retention for every window name the device has,
+// not only the names of this request. It then keeps at most MaxRateLimitWindows names with
+// samples: while there are more, the samples of the name seen longest ago go. A name of this
+// request is never the one that goes while another name is left.
+func (s *Store) expireSamples(ctx context.Context, tx pgx.Tx, deviceID string, fresh map[string]RateLimit, now time.Time) error {
+	rows, err := tx.Query(ctx, `SELECT window_name, max(sampled_at) FROM rate_limit_sample
+		WHERE device_id = $1 GROUP BY window_name`, deviceID)
+	if err != nil {
+		return err
+	}
+	type seen struct {
+		name string
+		at   time.Time
+	}
+	var names []seen
+	for rows.Next() {
+		var n seen
+		if err := rows.Scan(&n.name, &n.at); err != nil {
+			rows.Close()
+			return err
+		}
+		names = append(names, n)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	kept := names[:0]
+	for _, n := range names {
+		cutoff := now.Add(-forecast.Retention(n.name))
+		if _, err := tx.Exec(ctx, `DELETE FROM rate_limit_sample
+			WHERE device_id = $1 AND window_name = $2 AND sampled_at < $3`,
+			deviceID, n.name, cutoff); err != nil {
+			return err
+		}
+		// A name whose newest sample is expired has no samples left.
+		if !n.at.Before(cutoff) {
+			kept = append(kept, n)
+		}
+	}
+	names = kept
+	for len(names) > MaxRateLimitWindows {
+		oldest := -1
+		for i, n := range names {
+			if _, isFresh := fresh[n.name]; isFresh {
+				continue
+			}
+			if oldest < 0 || n.at.Before(names[oldest].at) || (n.at.Equal(names[oldest].at) && n.name < names[oldest].name) {
+				oldest = i
+			}
+		}
+		if oldest < 0 {
+			// Only names of this request are left, and a request carries at most the cap.
+			break
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM rate_limit_sample WHERE device_id = $1 AND window_name = $2`,
+			deviceID, names[oldest].name); err != nil {
+			return err
+		}
+		names = append(names[:oldest], names[oldest+1:]...)
+	}
+	return nil
 }
 
 // ListRateSamples returns the samples of all devices, ordered by device, window and time.

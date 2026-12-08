@@ -20,6 +20,7 @@ function limit(fields: Partial<RateLimit> = {}): RateLimit {
     runs_out_from: null,
     runs_out_to: null,
     lasts_until_reset: null,
+    may_run_out: false,
     seen_on: 'mac',
     devices: ['mac'],
     ...fields,
@@ -71,6 +72,25 @@ describe('RateLimitList', () => {
     })
     expect(view.find('[data-test="limit-forecast"]').text()).toBe('At this rate it runs out in 2 days 14 hr to 3 days 13 hr, before the reset.')
     expect(view.find('[data-test="limit-status"]').text()).toBe('Warning')
+  })
+
+  it('names one time and says may when only the faster estimate is before the reset', () => {
+    const warning = limit({
+      verdict: 'warning',
+      resets_at: inFuture(5 * DAY),
+      runs_out_from: inFuture(2 * DAY + 14 * HOUR + 1000),
+      runs_out_to: inFuture(5 * DAY),
+      lasts_until_reset: false,
+      may_run_out: true,
+    })
+    const view = mount(RateLimitList, { props: { limits: [warning] } })
+    expect(view.find('[data-test="limit-forecast"]').text()).toBe('At this rate it may run out in 2 days 14 hr, before the reset.')
+    expect(view.find('[data-test="limit-status"]').text()).toBe('Warning')
+    setLocale('de-DE')
+    const german = mount(RateLimitList, { props: { limits: [warning] } })
+    expect(german.find('[data-test="limit-forecast"]').text()).toBe(
+      'Bei diesem Tempo ist es möglicherweise schon in 2 Tg. 14 Std. aufgebraucht, also vor dem Zurücksetzen.',
+    )
   })
 
   it('shows the lasting forecast, the reached state and the missing data', () => {

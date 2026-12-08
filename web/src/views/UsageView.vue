@@ -46,7 +46,6 @@ async function load(): Promise<void> {
   }
 }
 
-
 usePolling(load)
 watch(days, () => void load())
 

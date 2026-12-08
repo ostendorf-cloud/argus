@@ -147,6 +147,8 @@ export interface RateLimit {
   runs_out_to: string | null
   /** True when even the faster estimate reaches the limit after the reset. Null without a forecast. */
   lasts_until_reset: boolean | null
+  /** On a warning: only the earlier end is certain. runs_out_to is then the reset time. */
+  may_run_out: boolean
   /** The name of the device that saw the state last. */
   seen_on: string
   /** The names of all devices that saw this window. */

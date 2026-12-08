@@ -66,6 +66,10 @@ function forecastLine(limit: RateLimit, now: number): string {
     return limit.resets_at ? t('limit.reachedUntil', { date: formatDateTime(limit.resets_at) }) : t('limit.reached')
   }
   if (limit.verdict === 'warning' && limit.runs_out_from) {
+    // Only the earlier end is certain: the later end is the reset, so the text names one time.
+    if (limit.may_run_out) {
+      return t('limit.runsOutMay', { from: formatSpan((new Date(limit.runs_out_from).getTime() - now) / 1000) })
+    }
     const from = formatSpan((new Date(limit.runs_out_from).getTime() - now) / 1000)
     const to = formatSpan((new Date(limit.runs_out_to ?? limit.runs_out_from).getTime() - now) / 1000)
     return from === to ? t('limit.runsOutOne', { from }) : t('limit.runsOut', { from, to })

@@ -95,7 +95,7 @@ describe('DeviceCard states', () => {
             {
               type: 'seven_day', status: 'allowed', utilization: 0.24, resets_at: resets, seen_at: new Date().toISOString(),
               model: '', window_seconds: 604_800, verdict: 'unknown', runs_out_from: null, runs_out_to: null,
-              lasts_until_reset: null, seen_on: 'mac', devices: ['mac'],
+              lasts_until_reset: null, may_run_out: false, seen_on: 'mac', devices: ['mac'],
             },
           ],
         },

@@ -35,13 +35,13 @@ func (s *Server) loadSamples(ctx context.Context) (limitSamples, error) {
 func limitView(l store.RateLimit, deviceName string, samples []forecast.Sample, now time.Time) api.RateLimit {
 	window := forecast.WindowLength(l.Type)
 	res := forecast.Compute(forecast.Input{
-		Now: now, Window: window, Status: l.Status, Utilization: l.Utilization, ResetsAt: l.ResetsAt, Samples: samples,
+		Now: now, Window: window, Status: l.Status, Utilization: l.Utilization, ResetsAt: l.ResetsAt, SeenAt: l.SeenAt, Samples: samples,
 	})
 	return api.RateLimit{
 		Type: l.Type, Status: l.Status, Utilization: l.Utilization, ResetsAt: l.ResetsAt, SeenAt: l.SeenAt,
 		Model: forecast.Model(l.Type), WindowSeconds: int64(window / time.Second), Verdict: res.Verdict,
 		RunsOutFrom: res.RunsOutFrom, RunsOutTo: res.RunsOutTo, LastsUntilReset: res.LastsUntilReset,
-		SeenOn: deviceName, Devices: []string{deviceName},
+		MayRunOut: res.MayRunOut, SeenOn: deviceName, Devices: []string{deviceName},
 	}
 }
 

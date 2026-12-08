@@ -345,6 +345,9 @@ type RateLimit struct {
 	// LastsUntilReset is true when even the faster estimate reaches the limit after the reset.
 	// It is null without a forecast or without a reset time.
 	LastsUntilReset *bool `json:"lasts_until_reset"`
+	// MayRunOut is true on a warning when only the faster estimate is full before the reset.
+	// RunsOutTo is then the reset time.
+	MayRunOut bool `json:"may_run_out"`
 	// SeenOn is the name of the device that saw the state last.
 	SeenOn string `json:"seen_on"`
 	// Devices are the names of all devices that saw this window with this reset time.

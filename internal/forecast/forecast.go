@@ -53,7 +53,10 @@ type Input struct {
 	Status      string
 	Utilization *float64
 	ResetsAt    *time.Time
-	Samples     []Sample
+	// SeenAt is when the state was seen. The live state is a point at this time. The zero
+	// value and a time after Now mean Now.
+	SeenAt  time.Time
+	Samples []Sample
 }
 
 // Result is the forecast of one window.
@@ -65,7 +68,13 @@ type Result struct {
 	RunsOutTo   *time.Time
 	// LastsUntilReset is nil without a forecast or without a reset time.
 	LastsUntilReset *bool
+	// MayRunOut is true on a warning when only the faster estimate is full before the reset.
+	// RunsOutTo is then the reset time, the latest the window can be full inside this window.
+	MayRunOut bool
 }
+
+// maxRunsOut bounds a forecast. A pace that needs longer to fill the window counts as zero.
+const maxRunsOut = 10 * 365 * 24 * time.Hour
 
 // WindowLength returns the length of a window by its name, zero for a name it does not know.
 // Only the names five_hour and seven_day come from a real stream. A name that starts with
@@ -100,13 +109,13 @@ func Retention(window string) time.Duration {
 
 // Compute returns the forecast.
 func Compute(in Input) Result {
-	rejected := in.Status == "rejected"
-	if rejected || (in.Utilization != nil && *in.Utilization >= 1) {
-		return Result{Verdict: Reached}
-	}
-	// A reset time in the past means the window rolled over and the state is stale.
+	// A reset time in the past means the window rolled over and the state is stale. This holds
+	// for a rejected status too.
 	if in.ResetsAt != nil && !in.ResetsAt.After(in.Now) {
 		return Result{Verdict: Unknown}
+	}
+	if in.Status == "rejected" || (in.Utilization != nil && *in.Utilization >= 1) {
+		return Result{Verdict: Reached}
 	}
 	pts := currentWindow(in)
 	if len(pts) < MinSamples || pts[len(pts)-1].At.Sub(pts[0].At) < MinSpan {
@@ -141,6 +150,14 @@ func Compute(in Input) Result {
 		rates = append(rates, rates[0])
 	}
 
+	// A pace so small that the window needs more than maxRunsOut to fill counts as zero. This
+	// also keeps the conversion to a duration far from overflow.
+	remaining := 1 - last.Utilization
+	for i, r := range rates {
+		if r <= 0 || remaining/r > maxRunsOut.Seconds() {
+			rates[i] = 0
+		}
+	}
 	fastest, slowest := rates[0], rates[0]
 	for _, r := range rates {
 		fastest, slowest = max(fastest, r), min(slowest, r)
@@ -156,7 +173,7 @@ func Compute(in Input) Result {
 	}
 
 	reach := func(r float64) time.Time {
-		t := last.At.Add(time.Duration((1 - last.Utilization) / r * float64(time.Second)))
+		t := last.At.Add(time.Duration(remaining / r * float64(time.Second)))
 		if t.Before(in.Now) {
 			t = in.Now
 		}
@@ -165,19 +182,27 @@ func Compute(in Input) Result {
 	runsFrom := reach(fastest)
 	res := Result{Verdict: Unknown, RunsOutFrom: &runsFrom}
 	runsTo := runsFrom
-	if slowest > 0 {
+	slowerReaches := slowest > 0
+	if slowerReaches {
 		runsTo = reach(slowest)
 	}
-	// When the slower estimate is zero it never runs out, so both ends are the faster time.
 	res.RunsOutTo = &runsTo
 	if in.ResetsAt == nil {
 		return res
 	}
 	lasts := runsFrom.After(*in.ResetsAt)
 	res.LastsUntilReset = &lasts
-	res.Verdict = Warning
 	if lasts {
 		res.Verdict = OK
+		return res
+	}
+	res.Verdict = Warning
+	// Only the faster end is certain when the slower estimate lasts beyond the reset or never
+	// runs out. The range then ends at the reset.
+	if !slowerReaches || runsTo.After(*in.ResetsAt) {
+		reset := in.ResetsAt.UTC()
+		res.RunsOutTo = &reset
+		res.MayRunOut = true
 	}
 	return res
 }
@@ -203,7 +228,12 @@ func currentWindow(in Input) []Sample {
 		pts = append(pts, s)
 	}
 	if in.Utilization != nil {
-		pts = append(pts, Sample{At: in.Now, Utilization: *in.Utilization, ResetsAt: in.ResetsAt})
+		// The live state belongs at the time it was seen, so a stale state does not dilute the pace.
+		at := in.SeenAt
+		if at.IsZero() || at.After(in.Now) {
+			at = in.Now
+		}
+		pts = append(pts, Sample{At: at, Utilization: *in.Utilization, ResetsAt: in.ResetsAt})
 	}
 	sort.SliceStable(pts, func(i, j int) bool { return pts[i].At.Before(pts[j].At) })
 	// One point per time: the later one in the input wins, which is the live state for Now.

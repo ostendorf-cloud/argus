@@ -217,6 +217,121 @@ func TestComputeClockJump(t *testing.T) {
 	}
 }
 
+func TestComputeStaleReachedIsUnknown(t *testing.T) {
+	past := t0.Add(-time.Minute)
+	for name, in := range map[string]Input{
+		"rejected":  {Now: t0, Status: "rejected", Utilization: fp(0.5), ResetsAt: &past},
+		"full":      {Now: t0, Status: "allowed", Utilization: fp(1), ResetsAt: &past},
+		"on reset":  {Now: t0, Status: "rejected", Utilization: fp(1), ResetsAt: tp(t0)},
+		"in future": {Now: t0, Status: "rejected", Utilization: fp(0.5), ResetsAt: tp(t0.Add(time.Hour))},
+	} {
+		want := Unknown
+		if name == "in future" {
+			want = Reached
+		}
+		if got := Compute(in); got.Verdict != want {
+			t.Errorf("%s: verdict = %q, want %q", name, got.Verdict, want)
+		}
+	}
+}
+
+func TestComputeTinyPaceDoesNotOverflow(t *testing.T) {
+	resets := t0.Add(5 * 24 * time.Hour)
+	samples := []Sample{
+		{At: t0.Add(-5 * time.Hour), Utilization: 0.1},
+		{At: t0.Add(-3 * time.Hour), Utilization: 0.1 + 1e-15},
+		{At: t0.Add(-1 * time.Hour), Utilization: 0.1 + 2e-15},
+	}
+	got := Compute(Input{Now: t0, Status: "allowed", ResetsAt: &resets, Utilization: fp(0.1 + 3e-15), Samples: samples})
+	if got.Verdict != OK || got.RunsOutFrom != nil || got.RunsOutTo != nil || got.LastsUntilReset == nil || !*got.LastsUntilReset {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// A pace pair where the ends of the range fall on both sides of the reset.
+func TestComputeRangeAgainstTheReset(t *testing.T) {
+	// The window started 4 days ago and ends in 3. 0.6 is used after 4 days: 0.15 a day on
+	// average. The pace of the last day is set per case.
+	start := t0.Add(-4 * 24 * time.Hour)
+	resets := start.Add(7 * 24 * time.Hour)
+	mk := func(lastDay float64) Input {
+		var samples []Sample
+		for h := 6; h <= 96; h += 6 {
+			u := (0.6 - lastDay) * float64(h) / 72
+			if h > 72 {
+				u = 0.6 - lastDay + float64(h-72)/24*lastDay
+			}
+			samples = append(samples, Sample{At: start.Add(time.Duration(h) * time.Hour), Utilization: u, ResetsAt: &resets})
+		}
+		return Input{Now: t0, Status: "allowed", Window: 7 * 24 * time.Hour, ResetsAt: &resets, Utilization: fp(0.6), Samples: samples}
+	}
+	tests := []struct {
+		name    string
+		lastDay float64
+		verdict string
+		may     bool
+	}{
+		// 0.4 left. Average 0.15 a day runs out in 2.7 days, the last day 0.3 a day in 1.3 days.
+		{"both before the reset", 0.3, Warning, false},
+		// The last day is slow (0.05 a day, 8 days left), the average is fast (2.7 days).
+		{"only the faster before the reset", 0.05, Warning, true},
+		// Both estimates reach it after the reset: 0.4 left, 0.04 a day for both.
+		{"none before the reset", 0.0, OK, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := mk(tt.lastDay)
+			if tt.verdict == OK {
+				// Slow the whole window down: 0.1 used in 4 days.
+				in = mk(0.0)
+				in.Utilization = fp(0.1)
+				for i := range in.Samples {
+					in.Samples[i].Utilization = in.Samples[i].Utilization / 6
+				}
+			}
+			got := Compute(in)
+			if got.Verdict != tt.verdict || got.MayRunOut != tt.may {
+				t.Fatalf("got %+v", got)
+			}
+			if got.Verdict == Warning {
+				if got.RunsOutFrom == nil || got.RunsOutTo == nil || got.RunsOutTo.After(resets) || got.RunsOutFrom.After(resets) {
+					t.Fatalf("range leaves the window: %+v", got)
+				}
+				if tt.may && !got.RunsOutTo.Equal(resets) {
+					t.Fatalf("to = %v, want the reset %v", got.RunsOutTo, resets)
+				}
+				if !tt.may && !got.RunsOutFrom.Before(*got.RunsOutTo) {
+					t.Fatalf("range = %v..%v", got.RunsOutFrom, got.RunsOutTo)
+				}
+			}
+		})
+	}
+}
+
+func TestComputeStaleStateDoesNotDiluteThePace(t *testing.T) {
+	start := t0.Add(-48 * time.Hour)
+	resets := start.Add(7 * 24 * time.Hour)
+	// Samples up to 40 hours in at 0.01 a hour. The state was seen then and nothing came since.
+	samples := week(start, 6*time.Hour, 40*time.Hour, func(h float64) float64 { return h * 0.01 })
+	base := Input{Now: t0, Status: "allowed", Window: 7 * 24 * time.Hour, ResetsAt: &resets, Utilization: fp(0.4), Samples: samples}
+	stale := base
+	stale.SeenAt = start.Add(40 * time.Hour)
+	atNow := base
+	got, dated := Compute(stale), Compute(atNow)
+	if got.RunsOutFrom == nil || dated.RunsOutFrom == nil {
+		t.Fatalf("no forecast: %+v %+v", got, dated)
+	}
+	// Placed at its SeenAt the state continues the 0.01 pace: 0.6 left runs out 60 hours after it.
+	want := start.Add(100 * time.Hour)
+	if d := got.RunsOutFrom.Sub(want); d < -time.Minute || d > time.Minute {
+		t.Fatalf("from = %v, want %v", got.RunsOutFrom, want)
+	}
+	// Placed at Now the same reading looks like a slowdown and the forecast moves out.
+	if !dated.RunsOutFrom.After(*got.RunsOutFrom) {
+		t.Fatalf("a stale state at Now should dilute the pace: %v vs %v", dated.RunsOutFrom, got.RunsOutFrom)
+	}
+}
+
 func TestWindowHelpers(t *testing.T) {
 	for window, want := range map[string]time.Duration{
 		"five_hour": 5 * time.Hour, "seven_day": 7 * 24 * time.Hour, "seven_day_opus": 7 * 24 * time.Hour, "other": 0,
