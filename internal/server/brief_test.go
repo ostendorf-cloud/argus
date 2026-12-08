@@ -32,6 +32,13 @@ func requireAll(t *testing.T, brief string, want, forbidden []string) {
 	}
 }
 
+func TestBriefsTellTheSessionToGiveChoicesAsOptions(t *testing.T) {
+	want := []string{"`--option \"<label>\"`", "do not put them into the question text", "`--recommend <n>`"}
+	for _, step := range []core.StepType{core.StepImplement, core.StepRework, core.StepPlan} {
+		requireAll(t, buildBrief(briefInputFor(step)), want, nil)
+	}
+}
+
 func TestImplementBrief(t *testing.T) {
 	requireAll(t, buildBrief(briefInputFor(core.StepImplement)), []string{
 		"# Named sum", "Make Add return a named sum.", "- internal/foo\n- docs/foo.md",

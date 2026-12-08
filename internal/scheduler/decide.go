@@ -36,6 +36,10 @@ const (
 	EventCI EventKind = "ci"
 	// EventPrecheck: the code pre-checks of the diff at SHA finished.
 	EventPrecheck EventKind = "precheck"
+	// EventSignatureFailed: a commit of the pull request at SHA fails a check no session can
+	// fix, such as a signing key GitHub does not know. Reason says what the owner must do.
+	// The owner is called without a rework round.
+	EventSignatureFailed EventKind = "signature_failed"
 	// EventReview: the review session returned a verdict for the commit in SHA.
 	EventReview EventKind = "review"
 	// EventActionFailed: a pre-check, merge, mark-ready or CI rerun action failed.
@@ -98,6 +102,9 @@ type Event struct {
 	Reason string
 	// Slices is the number of slices of a plan. Only the plan events read it.
 	Slices int
+	// Options and Recommend are the answers an EventAsked offers. The caller has checked them.
+	Options   []string
+	Recommend int
 }
 
 // ActionKind names what the scheduler does next.
@@ -122,6 +129,9 @@ type Action struct {
 	// SHA is the commit the action must act on. The caller refuses it when the head moved.
 	SHA    string
 	Reason string
+	// Options and Recommend belong to an ActionOpenCard: the answers the card offers.
+	Options   []core.CardOption
+	Recommend int
 }
 
 // Decision is the new state of a work item, what to do, and why.
@@ -232,7 +242,23 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		if w.Phase != core.PhaseRunning {
 			return invalid(w, e)
 		}
-		return card(w, core.CardQuestion, "question from the agent: "+e.Reason), nil
+		d := card(w, core.CardQuestion, "question from the agent: "+e.Reason)
+		for _, o := range e.Options {
+			d.Actions[0].Options = append(d.Actions[0].Options, core.CardOption{Label: o})
+		}
+		if len(e.Options) > 0 {
+			d.Actions[0].Recommend = e.Recommend
+		}
+		return d, nil
+
+	case EventSignatureFailed:
+		if w.Phase != core.PhaseRunning || w.Next != core.StepPrecheck {
+			return invalid(w, e)
+		}
+		if err := checkHead(w, e); err != nil {
+			return Decision{Item: w}, err
+		}
+		return card(w, core.CardSignature, e.Reason), nil
 
 	case EventOverBudget:
 		if w.Phase != core.PhaseRunning {
@@ -545,7 +571,7 @@ func card(w core.WorkItem, kind core.CardReason, reason string) Decision {
 	w.CardReason = kind
 	return Decision{
 		Item:    w,
-		Actions: []Action{{Kind: ActionOpenCard, Reason: reason}},
+		Actions: []Action{{Kind: ActionOpenCard, Reason: reason, Options: core.FixedOptions(kind)}},
 		Reason:  "owner called: " + reason,
 	}
 }

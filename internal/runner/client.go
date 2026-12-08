@@ -30,8 +30,16 @@ type statusError struct {
 }
 
 func (e *statusError) Error() string {
-	return fmt.Sprintf("server answered %d: %s", e.Code, e.Text)
+	text := fmt.Sprintf("server answered %d: %s", e.Code, e.Text)
+	if e.Code == http.StatusUnauthorized && api.IsClockSkew(e.Text) {
+		text += ". " + clockSkewHint
+	}
+	return text
 }
+
+// clockSkewHint explains a rejected signature time to the person who reads the log.
+const clockSkewHint = "The clocks of the device and the server differ. Check both. A server in a container VM " +
+	"(podman machine, Docker Desktop) often lags after the host slept: restart the VM"
 
 // isStatus reports whether err is an answer of the server with this status.
 func isStatus(err error, code int) bool {

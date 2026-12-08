@@ -381,20 +381,28 @@ type CardInfo struct {
 	RepositoryName string
 	Reason         string
 	Question       string
+	Options        []CardOption
+	Recommend      int
 	Answer         *string
 	OpenedAt       time.Time
 	AnsweredAt     *time.Time
 	WithdrawnAt    *time.Time
 }
 
-const cardSelect = `SELECT c.id, c.work_item_id, w.title, p.name, c.reason, c.question, c.answer,
-		c.opened_at, c.answered_at, c.withdrawn_at
+// CardOption is one answer a card offers, as stored in the options column.
+type CardOption struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+}
+
+const cardSelect = `SELECT c.id, c.work_item_id, w.title, p.name, c.reason, c.question, c.options, c.recommend,
+		c.answer, c.opened_at, c.answered_at, c.withdrawn_at
 	FROM card c JOIN work_item w ON w.id = c.work_item_id JOIN repository p ON p.id = w.repository_id`
 
 func scanCard(row pgx.Row) (CardInfo, error) {
 	var c CardInfo
 	err := row.Scan(&c.ID, &c.WorkItemID, &c.WorkItemTitle, &c.RepositoryName, &c.Reason, &c.Question,
-		&c.Answer, &c.OpenedAt, &c.AnsweredAt, &c.WithdrawnAt)
+		&c.Options, &c.Recommend, &c.Answer, &c.OpenedAt, &c.AnsweredAt, &c.WithdrawnAt)
 	c.OpenedAt = c.OpenedAt.UTC()
 	c.AnsweredAt = utcPtr(c.AnsweredAt)
 	c.WithdrawnAt = utcPtr(c.WithdrawnAt)
