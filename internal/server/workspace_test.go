@@ -1,0 +1,141 @@
+package server
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/store"
+)
+
+// otherWorkspace creates the workspace "other" and enrols a device in it with a token of
+// that workspace. The device is what the runner of that workspace looks like to the server.
+func (e *env) otherWorkspace() (device, *store.Store) {
+	e.t.Helper()
+	ctx := context.Background()
+	if err := e.db.CreateWorkspace(ctx, "other", "other", nil); err != nil {
+		e.t.Fatal(err)
+	}
+	st := e.db.Workspace("other")
+	if err := st.CreateEnrolmentToken(ctx, hashToken("token-of-other"), e.clock.Now().Add(time.Hour)); err != nil {
+		e.t.Fatal(err)
+	}
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var resp api.EnrolResponse
+	if status := e.call(e.anon, http.MethodPost, "/runner/v1/enrol",
+		api.EnrolRequest{Token: "token-of-other", Name: "other-mac", PublicKey: pub,
+			Inventory: api.Inventory{Protocol: api.ProtocolVersion, OS: "darwin"}}, &resp, nil); status != http.StatusOK {
+		e.t.Fatalf("enrol in the other workspace = %d", status)
+	}
+	if _, err := st.GetDeviceInfo(ctx, resp.DeviceID); err != nil {
+		e.t.Fatalf("the device joined the wrong workspace: %v", err)
+	}
+	return device{id: resp.DeviceID, key: key}, st
+}
+
+func TestADeviceOfOneWorkspaceCannotTouchARunOfAnother(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	mine := e.enrol("mac")
+	item := e.newItem("Own work")
+	job := e.job(mine)
+	foreign, _ := e.otherWorkspace()
+
+	// The run belongs to a device of the default workspace. The device of "other" signs
+	// correctly and still gets nothing.
+	for _, tc := range []struct {
+		name, path string
+		body       any
+	}{
+		{"heartbeat", "/runner/v1/runs/" + job.RunID + "/heartbeat", api.HeartbeatRequest{SessionID: "stolen"}},
+		{"token", "/runner/v1/runs/" + job.RunID + "/token", nil},
+		{"finish", "/runner/v1/runs/" + job.RunID + "/finish", api.FinishRequest{Outcome: api.OutcomeCancelled}},
+	} {
+		var out map[string]any
+		status := e.runner(foreign, tc.path, tc.body, &out)
+		if status != http.StatusNotFound && status != http.StatusConflict {
+			t.Errorf("%s of a foreign run = %d %v, want 404 or 409", tc.name, status, out)
+		}
+		if _, ok := out["token"]; ok {
+			t.Errorf("%s of a foreign run handed out a token", tc.name)
+		}
+	}
+	run, err := e.store.GetRun(ctx, job.RunID)
+	if err != nil || run.Status != store.RunRunning || run.SessionID != "" {
+		t.Fatalf("the run of the default workspace changed: %+v, err = %v", run, err)
+	}
+	e.state(item.ID, "running", "implement")
+
+	// The owner of the run still reaches it.
+	if status := e.runner(mine, "/runner/v1/runs/"+job.RunID+"/heartbeat", api.HeartbeatRequest{SessionID: "mine"}, nil); status != http.StatusOK {
+		t.Fatalf("heartbeat of the own run = %d", status)
+	}
+	// The foreign device gets none of the work of the default workspace.
+	e.noJob(foreign)
+}
+
+func TestWorkspaceThatIsNotActiveGetsNoJobAndNoPass(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	foreign, st := e.otherWorkspace()
+	repo, err := st.CreateRepository(ctx, "acme/other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := st.CreateWorkItem(ctx, core.WorkItem{RepositoryID: repo, Title: "Other work", Phase: core.PhaseReady,
+		Next: core.StepImplement, PlannedPaths: []string{"internal/foo"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.db.SetWorkspaceState(ctx, "other", store.WorkspaceReauth, "sign in again"); err != nil {
+		t.Fatal(err)
+	}
+	e.noJob(foreign)
+
+	// A run whose lease has ended is not touched while the workspace is not active.
+	run, err := st.CreateRun(ctx, item.ID, core.StepImplement, foreign.id, "", time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	e.tick()
+	if got, err := st.GetRun(ctx, run.ID); err != nil || got.Status != store.RunRunning {
+		t.Fatalf("a workspace in state reauth got a pass of the loop: %+v, err = %v", got, err)
+	}
+
+	if err := e.db.SetWorkspaceState(ctx, "other", store.WorkspaceActive, ""); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	if got, err := st.GetRun(ctx, run.ID); err != nil || got.Status != store.RunLost {
+		t.Fatalf("the active workspace got no pass of the loop: %+v, err = %v", got, err)
+	}
+}
+
+func TestOwnerRequestsRunInTheWorkspaceOfTheUser(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	_, st := e.otherWorkspace()
+	if _, err := st.CreateRepository(ctx, "acme/other"); err != nil {
+		t.Fatal(err)
+	}
+	// The owner is in the default workspace and sees none of the repositories of "other".
+	var repos []api.Repository
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/repositories", nil, &repos)
+	if len(repos) != 0 {
+		t.Fatalf("repositories of the default workspace = %+v", repos)
+	}
+	repo := e.repo()
+	if _, err := st.GetRepository(ctx, repo.ID); err == nil {
+		t.Fatal("a repository created by the owner shows up in another workspace")
+	}
+}

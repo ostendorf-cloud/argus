@@ -1,0 +1,836 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/scheduler"
+)
+
+// isoWS is one workspace with one row of everything. The tag is in every name, so a leak of a
+// row shows in the text of a result.
+type isoWS struct {
+	s      *Store
+	id     string
+	tag    string
+	locale string
+
+	repo, device string
+	token        []byte
+	endpoint     string
+
+	// item has a running run, planItem a proposed plan and an open plan gate card.
+	item, planItem core.WorkItem
+	run, planRun   Run
+	plan           PlanRow
+	card           CardInfo
+	// parent was sliced into child1 and child2, which waits for child1.
+	parent, child1, child2 core.WorkItem
+	decision               DecisionInfo
+	adr, proposedADR       api.ADR
+	// cancelled has a pending cleanup, done a finished run.
+	cancelled, done core.WorkItem
+	doneRun         Run
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// newIsoWS creates the workspace and fills every table of it. The default workspace exists.
+func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
+	t.Helper()
+	ctx := context.Background()
+	if id != DefaultWorkspaceID {
+		if err := d.CreateWorkspace(ctx, id, "workspace "+tag, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := &isoWS{s: d.Workspace(id), id: id, tag: tag, locale: locale}
+	s := w.s
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("workspace %s: %v", id, err)
+		}
+	}
+	now := time.Now().UTC()
+
+	var err error
+	w.repo, err = s.CreateRepository(ctx, "org/"+tag)
+	must(err)
+	concept := "# Concept of " + tag
+	must(s.SetConcept(ctx, w.repo, concept))
+	must(s.SetRepositoryPause(ctx, w.repo, true))
+	w.device, err = s.CreateDevice(ctx, NewDevice{Name: "device-" + tag, PublicKey: bytes.Repeat([]byte(tag[3:]), 32), Slots: 16})
+	must(err)
+	w.token = []byte("token-" + tag)
+	must(s.CreateEnrolmentToken(ctx, w.token, now.Add(time.Hour)))
+	w.endpoint = "https://push.example/" + tag
+	must(s.SavePushSubscription(ctx, PushSubscription{Endpoint: w.endpoint, P256dh: "k", Auth: "a"}))
+	must(s.SetOwnerLocale(ctx, locale))
+	must(s.RecordRateLimitsAt(ctx, w.device, []RateLimit{{Type: "seven_day", Status: "allowed", Utilization: ptr(0.4)}}, now))
+
+	newItem := func(title string, phase core.Phase, next core.StepType) core.WorkItem {
+		t.Helper()
+		started := now
+		item, err := s.CreateWorkItem(ctx, core.WorkItem{RepositoryID: w.repo, Title: title + " " + tag, Phase: phase,
+			Next: next, StartedAt: &started, Limits: core.DefaultLimits()})
+		must(err)
+		return item
+	}
+	startRun := func(item core.WorkItem, step core.StepType) Run {
+		t.Helper()
+		run, err := s.CreateRun(ctx, item.ID, step, w.device, "", time.Hour)
+		must(err)
+		must(s.SetRunConceptBase(ctx, run.ID, ConceptHash(concept)))
+		return run
+	}
+	planned := func(item core.WorkItem, run Run, p api.Plan) {
+		t.Helper()
+		e := scheduler.Event{Kind: scheduler.EventPlanned, Slices: len(p.Slices), Reason: "summary", SHA: "base"}
+		_, err := s.DecidePlanned(ctx, item.ID, run.ID, "base", e, p)
+		must(err)
+	}
+
+	w.item = newItem("run item", core.PhaseRunning, core.StepImplement)
+	w.run = startRun(w.item, core.StepImplement)
+
+	w.planItem = newItem("plan item", core.PhaseRunning, core.StepPlan)
+	w.planRun = startRun(w.planItem, core.StepPlan)
+	planned(w.planItem, w.planRun, planOf(slice("a")))
+	w.plan, err = s.LatestPlan(ctx, w.planItem.ID)
+	must(err)
+	cards, err := s.ListCardsOf(ctx, w.planItem.ID)
+	must(err)
+	if len(cards) != 1 {
+		t.Fatalf("workspace %s: want one plan gate card, got %d", id, len(cards))
+	}
+	w.card = cards[0]
+
+	w.parent = newItem("parent", core.PhaseRunning, core.StepPlan)
+	parentRun := startRun(w.parent, core.StepPlan)
+	two := planOf(slice("a"), slice("b", "a"))
+	planned(w.parent, parentRun, two)
+	_, err = s.ApprovePlan(ctx, w.parent.ID, PlanDecision{Round: 1, Plan: two, Bodies: bodiesOf(two)})
+	must(err)
+	children, err := s.ListChildren(ctx, w.parent.ID)
+	must(err)
+	if len(children) != 2 {
+		t.Fatalf("workspace %s: want two slices, got %d", id, len(children))
+	}
+	w.child1, w.child2 = children[0].WorkItem, children[1].WorkItem
+
+	asked := newItem("asked item", core.PhaseRunning, core.StepImplement)
+	_, err = s.Decide(ctx, asked.ID, scheduler.Event{Kind: scheduler.EventAsked, Reason: "Which database?"})
+	must(err)
+	askedCards, err := s.ListCardsOf(ctx, asked.ID)
+	must(err)
+	_, err = s.AnswerCard(ctx, askedCards[0].ID, "Use SQLite "+tag)
+	must(err)
+	decisions, err := s.ListDecisions(ctx, DecisionFilter{})
+	must(err)
+	for _, dc := range decisions {
+		if dc.Answer == "Use SQLite "+tag {
+			w.decision = dc
+		}
+	}
+	if w.decision.ID == "" {
+		t.Fatalf("workspace %s: the decision is missing", id)
+	}
+	w.adr, err = s.CreateADR(ctx, NewADR{NewADR: api.NewADR{ADRProposal: proposal("Use SQLite " + tag),
+		RepositoryID: w.repo, Status: api.ADRAccepted, DecisionID: w.decision.ID}})
+	must(err)
+	w.proposedADR, err = s.CreateADR(ctx, newADR(w.repo, "draft "+tag, api.ADRProposed))
+	must(err)
+
+	w.cancelled = newItem("cancelled item", core.PhaseCancelled, core.StepImplement)
+	must(s.RequestCleanup(ctx, w.cancelled.ID))
+	w.done = newItem("done item", core.PhaseDone, core.StepImplement)
+	w.doneRun = startRun(w.done, core.StepImplement)
+	must(s.FinishRunWith(ctx, w.doneRun.ID, RunSucceeded, RunOutcome{Usage: Usage{InputTokens: 10}}))
+	return w
+}
+
+// markers are the strings that tell a row of this workspace in the text of a result.
+func (w *isoWS) markers() []string {
+	out := []string{w.locale, w.repo, w.device, w.endpoint, w.plan.ID,
+		w.item.ID, w.run.ID, w.planItem.ID, w.planRun.ID, w.card.ID, w.parent.ID, w.child1.ID, w.child2.ID,
+		w.decision.ID, w.adr.ID, w.proposedADR.ID, w.cancelled.ID, w.done.ID, w.doneRun.ID}
+	for _, m := range out {
+		if m == "" {
+			panic("isolation fixture: an empty marker")
+		}
+	}
+	return out
+}
+
+// render is the text of a result for the leak check.
+func render(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%+v", v)
+	}
+	return string(b)
+}
+
+// snapshot reads everything the workspace holds, for the check that a call of another
+// workspace changed nothing.
+func (w *isoWS) snapshot(t *testing.T) string {
+	t.Helper()
+	ctx := context.Background()
+	s := w.s
+	var parts []any
+	add := func(v any, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("snapshot of %s: %v", w.id, err)
+		}
+		parts = append(parts, v)
+	}
+	add(s.ListWorkItemInfos(ctx, true))
+	add(s.ListCards(ctx, true))
+	add(s.ListDecisions(ctx, DecisionFilter{}))
+	add(s.ListADRs(ctx, ADRFilter{}))
+	add(s.ListRepositories(ctx))
+	add(s.ListDeviceInfos(ctx))
+	add(s.ListPushSubscriptions(ctx))
+	add(s.ListRateSamples(ctx))
+	add(s.StepSettings(ctx))
+	add(s.Pauses(ctx))
+	add(s.OwnerLocale(ctx))
+	add(s.GetConcept(ctx, w.repo))
+	add(s.LatestPlan(ctx, w.planItem.ID))
+	add(s.ListCleanups(ctx, time.Now().Add(24*time.Hour)))
+	add(s.ListDeleteRequests(ctx))
+	add(s.UsageSince(ctx, time.Time{}))
+	add(s.RecentRuns(ctx, 100))
+	add(s.ListOpenWorkItems(ctx))
+	for _, id := range []string{w.item.ID, w.planItem.ID, w.parent.ID, w.child1.ID, w.child2.ID, w.cancelled.ID, w.done.ID} {
+		add(s.ListRuns(ctx, id))
+		add(s.ListAudit(ctx, id))
+		add(s.ListCardsOf(ctx, id))
+	}
+	for _, a := range []api.ADR{w.adr, w.proposedADR} {
+		add(s.GetADR(ctx, a.ID))
+	}
+	add(s.GetRunInfo(ctx, w.run.ID))
+	return render(parts)
+}
+
+// firstDifference shows the text around the first byte where two snapshots differ.
+func firstDifference(before, after string) string {
+	i := 0
+	for i < len(before) && i < len(after) && before[i] == after[i] {
+		i++
+	}
+	from := max(i-150, 0)
+	cut := func(s string) string { return s[from:min(i+250, len(s))] }
+	return "before: ..." + cut(before) + "\nafter:  ..." + cut(after)
+}
+
+// isoWant says what a call of workspace B with ids of workspace A must answer.
+type isoWant int
+
+const (
+	// wantMissing is an error that says the row does not exist or the run does not run.
+	wantMissing isoWant = iota
+	// wantEmpty is no error and an empty or zero result.
+	wantEmpty
+	// wantOwn is no error and a result with no trace of workspace A. It holds rows of B.
+	wantOwn
+	// wantRefused is any error, as for a row that would point into another workspace.
+	wantRefused
+)
+
+// isoCall calls one Store method of workspace B. a is the other workspace.
+type isoCall func(ctx context.Context, b *Store, a *isoWS) (any, error)
+
+type isoCase struct {
+	call isoCall
+	want isoWant
+}
+
+// multi is the result of a method with several values.
+type multi []any
+
+func errOnly(f func(context.Context, *Store, *isoWS) error) isoCall {
+	return func(ctx context.Context, b *Store, a *isoWS) (any, error) { return nil, f(ctx, b, a) }
+}
+
+func val[T any](f func(context.Context, *Store, *isoWS) (T, error)) isoCall {
+	return func(ctx context.Context, b *Store, a *isoWS) (any, error) { return f(ctx, b, a) }
+}
+
+// plain wraps a method that takes no id.
+func plain[T any](f func(*Store, context.Context) (T, error)) isoCall {
+	return func(ctx context.Context, b *Store, _ *isoWS) (any, error) { return f(b, ctx) }
+}
+
+// empty reports whether a result holds nothing.
+func empty(v any) bool {
+	if v == nil {
+		return true
+	}
+	if m, ok := v.(multi); ok {
+		return slices.IndexFunc(m, func(e any) bool { return !empty(e) }) < 0
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Map:
+		return rv.Len() == 0
+	}
+	return rv.IsZero()
+}
+
+func (c isoCase) judge(a *isoWS, res any, err error) string {
+	switch c.want {
+	case wantMissing:
+		if !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNotRunning) {
+			return fmt.Sprintf("want not found or not running, got %v with %s", err, render(res))
+		}
+	case wantRefused:
+		if err == nil {
+			return fmt.Sprintf("want an error, got %s", render(res))
+		}
+	case wantEmpty:
+		if err != nil || !empty(res) {
+			return fmt.Sprintf("want an empty result, got %v with %s", err, render(res))
+		}
+	case wantOwn:
+		if err != nil {
+			return fmt.Sprintf("want no error, got %v", err)
+		}
+	}
+	if err == nil {
+		text := render(res)
+		for _, m := range a.markers() {
+			if strings.Contains(text, m) {
+				return fmt.Sprintf("the result holds %q of the other workspace: %s", m, text)
+			}
+		}
+	}
+	return ""
+}
+
+// isolationCases lists every exported method of Store with the calls that hand it ids of the
+// other workspace. TestIsolationTableCoversEveryStoreMethod fails for a method that is missing.
+func isolationCases() map[string][]isoCase {
+	now := time.Now()
+	oneSlice := planOf(slice("z"))
+	decision := PlanDecision{Round: 1, Plan: oneSlice, Bodies: bodiesOf(oneSlice)}
+	missing := func(f func(context.Context, *Store, *isoWS) error) []isoCase {
+		return []isoCase{{errOnly(f), wantMissing}}
+	}
+	lookup := func(f func(context.Context, *Store, *isoWS) (any, error)) []isoCase {
+		return []isoCase{{f, wantMissing}}
+	}
+	return map[string][]isoCase{
+		"AnswerCard": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, err := b.AnswerCard(ctx, a.card.ID, "answer")
+			return err
+		}),
+		"AppendAudit": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.AppendAudit(ctx, a.item.ID, "event", "", "reason", core.Msg{})
+		}), wantRefused}},
+		"ApprovePlan": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, err := b.ApprovePlan(ctx, a.planItem.ID, decision)
+			return err
+		}),
+		"BranchHeldByOther": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			return b.BranchHeldByOther(ctx, a.repo, "branch", "x")
+		}), wantEmpty}},
+		"BranchInUse": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			return b.BranchInUse(ctx, a.repo, "branch")
+		}), wantEmpty}},
+		"BriefADRs": {{func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			accepted, rejected, more, err := b.BriefADRs(ctx, a.repo)
+			return multi{accepted, rejected, more}, err
+		}, wantEmpty}},
+		"ClaimBranch": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			return b.ClaimBranch(ctx, a.item.ID, "branch")
+		}), wantEmpty}},
+		"ClearDeleteRequest": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.ClearDeleteRequest(ctx, a.item.ID)
+		}),
+		"CreateADR": {
+			{val(func(ctx context.Context, b *Store, a *isoWS) (api.ADR, error) {
+				return b.CreateADR(ctx, newADR(a.repo, "x", ""))
+			}), wantMissing},
+			{val(func(ctx context.Context, b *Store, a *isoWS) (api.ADR, error) {
+				n := newADR("", "x", "")
+				n.DecisionID = a.decision.ID
+				return b.CreateADR(ctx, n)
+			}), wantMissing},
+			{val(func(ctx context.Context, b *Store, a *isoWS) (api.ADR, error) {
+				n := newADR("", "x", "")
+				n.SupersedesID = a.adr.ID
+				return b.CreateADR(ctx, n)
+			}), wantMissing},
+		},
+		"CreateDevice": {{val(func(ctx context.Context, b *Store, a *isoWS) (string, error) {
+			return b.CreateDevice(ctx, NewDevice{Name: "created", PublicKey: []byte("created-key-" + b.WorkspaceID())})
+		}), wantOwn}},
+		"CreateEnrolmentToken": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.CreateEnrolmentToken(ctx, []byte("another-token-"+b.WorkspaceID()), now.Add(time.Hour))
+		}), wantOwn}},
+		"CreatePlannedWorkItem": {{val(func(ctx context.Context, b *Store, a *isoWS) (WorkItemInfo, error) {
+			return b.CreatePlannedWorkItem(ctx, core.WorkItem{RepositoryID: a.repo, Title: "x", Phase: core.PhaseReady,
+				Next: core.StepImplement}, "body", nil, Naming{})
+		}), wantRefused}},
+		"CreateRepository": {{val(func(ctx context.Context, b *Store, a *isoWS) (string, error) {
+			// The name of A is free in B: names are unique per workspace.
+			return b.CreateRepository(ctx, "org/"+a.tag)
+		}), wantOwn}},
+		"CreateRun": {
+			{val(func(ctx context.Context, b *Store, a *isoWS) (Run, error) {
+				return b.CreateRun(ctx, a.item.ID, core.StepImplement, "", "", time.Minute)
+			}), wantMissing},
+			{val(func(ctx context.Context, b *Store, a *isoWS) (Run, error) {
+				items, err := b.ListOpenWorkItems(ctx)
+				if err != nil || len(items) == 0 {
+					return Run{}, errors.New("no work item in B")
+				}
+				return b.CreateRun(ctx, items[0].ID, core.StepImplement, a.device, "", time.Minute)
+			}), wantMissing},
+		},
+		"CreateWorkItem": {{val(func(ctx context.Context, b *Store, a *isoWS) (core.WorkItem, error) {
+			return b.CreateWorkItem(ctx, core.WorkItem{RepositoryID: a.repo, Title: "x"})
+		}), wantRefused}},
+		"Decide": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, err := b.Decide(ctx, a.item.ID, scheduler.Event{Kind: scheduler.EventCancelled})
+			return err
+		}),
+		"DecidePlanned": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			e := scheduler.Event{Kind: scheduler.EventPlanned, Slices: 1, Reason: "summary", SHA: "base"}
+			_, err := b.DecidePlanned(ctx, a.planItem.ID, a.planRun.ID, "base", e, oneSlice)
+			return err
+		}),
+		"DeletePushSubscription": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.DeletePushSubscription(ctx, a.endpoint)
+		}), wantOwn}},
+		"DeleteWorkItem": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.DeleteWorkItem(ctx, a.done.ID, true)
+		}),
+		"ExpiredRuns": {{plain((*Store).ExpiredRuns), wantOwn}},
+		"FailCleanup": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, err := b.FailCleanup(ctx, a.cancelled.ID, 3, now)
+			return err
+		}),
+		"FinishCleanup": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.FinishCleanup(ctx, a.cancelled.ID)
+		}),
+		"FinishRun": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.FinishRun(ctx, a.run.ID, RunSucceeded, Usage{})
+		}),
+		"FinishRunWith": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.FinishRunWith(ctx, a.run.ID, RunSucceeded, RunOutcome{})
+		}),
+		"FinishVerify": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.FinishVerify(ctx, a.cancelled.ID)
+		}),
+		"GetADR":  lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) { return b.GetADR(ctx, a.adr.ID) }),
+		"GetCard": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) { return b.GetCard(ctx, a.card.ID) }),
+		"GetConcept": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.GetConcept(ctx, a.repo)
+		}),
+		"GetDecision": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.GetDecision(ctx, a.decision.ID)
+		}),
+		"GetDeviceInfo": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.GetDeviceInfo(ctx, a.device)
+		}),
+		"GetRepository": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.GetRepository(ctx, a.repo)
+		}),
+		"GetRun":     lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) { return b.GetRun(ctx, a.run.ID) }),
+		"GetRunInfo": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) { return b.GetRunInfo(ctx, a.run.ID) }),
+		"GetWorkItem": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.GetWorkItem(ctx, a.item.ID)
+		}),
+		"GetWorkItemInfo": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.GetWorkItemInfo(ctx, a.item.ID)
+		}),
+		"GetWorkItemRef": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.GetWorkItemRef(ctx, a.item.ID)
+		}),
+		"Heartbeat": {
+			{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+				return b.Heartbeat(ctx, a.run.ID, a.device, "", time.Minute)
+			}), wantMissing},
+			{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+				return b.Heartbeat(ctx, a.run.ID, "", "", time.Minute)
+			}), wantMissing},
+		},
+		"LatestPlan": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.LatestPlan(ctx, a.planItem.ID)
+		}),
+		"ListADRs": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]api.ADR, error) {
+			return b.ListADRs(ctx, ADRFilter{RepositoryID: a.repo, WithGlobal: true})
+		}), wantEmpty}},
+		"ListAudit": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]AuditEntry, error) {
+			return b.ListAudit(ctx, a.item.ID)
+		}), wantEmpty}},
+		"ListCards": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]CardInfo, error) {
+			return b.ListCards(ctx, true)
+		}), wantOwn}},
+		"ListCardsOf": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]CardInfo, error) {
+			return b.ListCardsOf(ctx, a.planItem.ID)
+		}), wantEmpty}},
+		"ListChildren": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]WorkItemInfo, error) {
+			return b.ListChildren(ctx, a.parent.ID)
+		}), wantEmpty}},
+		"ListCleanups": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]CleanupJob, error) {
+			return b.ListCleanups(ctx, now.Add(24*time.Hour))
+		}), wantOwn}},
+		"ListDecisions": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]DecisionInfo, error) {
+			return b.ListDecisions(ctx, DecisionFilter{RepositoryID: a.repo})
+		}), wantEmpty}},
+		"ListDeleteRequests": {{plain((*Store).ListDeleteRequests), wantOwn}},
+		"ListDependants": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
+			return b.ListDependants(ctx, a.child1.ID)
+		}), wantEmpty}},
+		"ListDependencies": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]WorkItemRef, error) {
+			return b.ListDependencies(ctx, a.child2.ID)
+		}), wantEmpty}},
+		"ListDeviceInfos":       {{plain((*Store).ListDeviceInfos), wantOwn}},
+		"ListDevices":           {{plain((*Store).ListDevices), wantOwn}},
+		"ListOpenWorkItems":     {{plain((*Store).ListOpenWorkItems), wantOwn}},
+		"ListPushSubscriptions": {{plain((*Store).ListPushSubscriptions), wantOwn}},
+		"ListRateSamples":       {{plain((*Store).ListRateSamples), wantOwn}},
+		"ListRepositories":      {{plain((*Store).ListRepositories), wantOwn}},
+		"ListRuns": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]RunInfo, error) {
+			return b.ListRuns(ctx, a.item.ID)
+		}), wantEmpty}},
+		"ListWorkItemInfos": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]WorkItemInfo, error) {
+			return b.ListWorkItemInfos(ctx, true)
+		}), wantOwn}},
+		"MarkBranchCreated": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.MarkBranchCreated(ctx, a.item.ID)
+		}),
+		"MarkRunLost": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.MarkRunLost(ctx, a.run.ID, "lost")
+		}),
+		"OwnerLocale": {{plain((*Store).OwnerLocale), wantOwn}},
+		"PatchADR": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, err := b.PatchADR(ctx, a.proposedADR.ID, api.ADRPatch{Title: ptr("changed")})
+			return err
+		}),
+		"Pauses": {{plain((*Store).Pauses), wantOwn}},
+		"RecentRuns": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]RunInfo, error) {
+			return b.RecentRuns(ctx, 100)
+		}), wantOwn}},
+		"RecordProgress": {{func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			cancel, err := b.RecordProgress(ctx, a.run.ID, Usage{InputTokens: 1}, 1)
+			return cancel, err
+		}, wantMissing}},
+		"RecordRateLimits": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.RecordRateLimits(ctx, a.device, []RateLimit{{Type: "seven_day", Status: "allowed", Utilization: ptr(0.9)}})
+		}),
+		"RecordRateLimitsAt": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.RecordRateLimitsAt(ctx, a.device, []RateLimit{{Type: "five_hour", Status: "allowed", Utilization: ptr(0.9)}}, now)
+		}),
+		"RejectPlan": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, err := b.RejectPlan(ctx, a.planItem.ID, 1, "no")
+			return err
+		}),
+		"RemoveRepository": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.RemoveRepository(ctx, a.repo)
+		}),
+		"RequestCancel": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.RequestCancel(ctx, a.item.ID)
+		}), wantOwn}},
+		"RequestCleanup": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.RequestCleanup(ctx, a.cancelled.ID)
+		}),
+		"RequestDelete": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.RequestDelete(ctx, a.done.ID)
+		}),
+		"RetryCleanup": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.RetryCleanup(ctx, a.cancelled.ID)
+		}),
+		"RevokeDevice": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.RevokeDevice(ctx, a.device)
+		}),
+		"SavePushSubscription": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			// A new endpoint. The move of a known endpoint has its own test.
+			return b.SavePushSubscription(ctx, PushSubscription{Endpoint: "https://push.example/new-" + b.WorkspaceID(), P256dh: "k", Auth: "a"})
+		}), wantOwn}},
+		"SeedStepSettings": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SeedStepSettings(ctx, nil)
+		}), wantOwn}},
+		"SeenDevice": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SeenDevice(ctx, a.device, []byte("{}"))
+		}),
+		"SetADRStatus": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, err := b.SetADRStatus(ctx, a.proposedADR.ID, api.ADRAccepted)
+			return err
+		}),
+		"SetBranch": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetBranch(ctx, a.item.ID, "branch")
+		}),
+		"SetCIWaitSince": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetCIWaitSince(ctx, a.item.ID, now)
+		}),
+		"SetConcept": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetConcept(ctx, a.repo, "changed")
+		}),
+		"SetDeviceSlots": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetDeviceSlots(ctx, a.device, 2)
+		}),
+		"SetFeedback": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetFeedback(ctx, a.item.ID, "changed")
+		}),
+		"SetGlobalPause": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetGlobalPause(ctx, true)
+		}), wantOwn}},
+		"SetOwnerLocale": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetOwnerLocale(ctx, "fr-FR")
+		}), wantOwn}},
+		"SetOwnerLocaleIfUnset": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			// B has a locale, so nothing is written, whatever A has.
+			return b.SetOwnerLocaleIfUnset(ctx, "it-IT")
+		}), wantEmpty}},
+		"SetPRNumber": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetPRNumber(ctx, a.item.ID, 7)
+		}),
+		"SetRepositoryDefaultBranch": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetRepositoryDefaultBranch(ctx, a.repo, "changed")
+		}),
+		"SetRepositoryPause": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetRepositoryPause(ctx, a.repo, false)
+		}),
+		"SetReviewNotes": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetReviewNotes(ctx, a.item.ID, "changed")
+		}),
+		"SetRunConceptBase": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetRunConceptBase(ctx, a.run.ID, "changed")
+		}), wantOwn}},
+		"SetRunModel": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetRunModel(ctx, a.run.ID, "changed", "low")
+		}), wantOwn}},
+		"SetRunModelUsed": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetRunModelUsed(ctx, a.run.ID, "changed")
+		}), wantOwn}},
+		"SetStepSettings": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetStepSettings(ctx, map[core.StepType]core.StepSetting{core.StepPlan: {Model: "changed", Effort: "low"}})
+		}), wantOwn}},
+		"SetWorkItemPause": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetWorkItemPause(ctx, a.parent.ID, true)
+		}),
+		"StepSettings": {{plain((*Store).StepSettings), wantOwn}},
+		"StrandedWorkItems": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
+			return b.StrandedWorkItems(ctx, 0)
+		}), wantOwn}},
+		"TouchDevice": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.TouchDevice(ctx, a.device)
+		}),
+		"UpdateDevice": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.UpdateDevice(ctx, a.device, ptr("renamed"), ptr(3))
+		}),
+		"UsageSince": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]UsageRow, error) {
+			return b.UsageSince(ctx, time.Time{})
+		}), wantOwn}},
+		"WorkspaceID": {{val(func(ctx context.Context, b *Store, a *isoWS) (string, error) {
+			return b.WorkspaceID(), nil
+		}), wantOwn}},
+	}
+}
+
+func TestIsolationTableCoversEveryStoreMethod(t *testing.T) {
+	cases := isolationCases()
+	typ := reflect.TypeOf(&Store{})
+	seen := map[string]bool{}
+	for i := range typ.NumMethod() {
+		name := typ.Method(i).Name
+		seen[name] = true
+		if len(cases[name]) == 0 {
+			t.Errorf("the isolation table has no call for the exported method Store.%s: add one in isolation_test.go", name)
+		}
+	}
+	for name := range cases {
+		if !seen[name] {
+			t.Errorf("the isolation table names Store.%s, which does not exist", name)
+		}
+	}
+}
+
+func TestOtherWorkspaceSeesNothingOfThisOne(t *testing.T) {
+	d := newTestDB(t)
+	a := newIsoWS(t, d, DefaultWorkspaceID, "isoa", "de-DE")
+	b := newIsoWS(t, d, "other", "isob", "en-GB")
+	ctx := context.Background()
+	beforeA := a.snapshot(t)
+
+	cases := isolationCases()
+	names := make([]string, 0, len(cases))
+	for name := range cases {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		for i, c := range cases[name] {
+			res, err := c.call(ctx, b.s, a)
+			if msg := c.judge(a, res, err); msg != "" {
+				t.Errorf("%s (call %d) of workspace B with ids of workspace A: %s", name, i+1, msg)
+			}
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	if after := a.snapshot(t); after != beforeA {
+		t.Fatalf("calls of workspace B changed workspace A:\n%s", firstDifference(beforeA, after))
+	}
+
+	// The same table the other way round, so neither side is special.
+	beforeB := b.snapshot(t)
+	for _, name := range names {
+		for i, c := range cases[name] {
+			res, err := c.call(ctx, a.s, b)
+			if msg := c.judge(b, res, err); msg != "" {
+				t.Errorf("%s (call %d) of workspace A with ids of workspace B: %s", name, i+1, msg)
+			}
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	if after := b.snapshot(t); after != beforeB {
+		t.Fatalf("calls of workspace A changed workspace B:\n%s", firstDifference(beforeB, after))
+	}
+}
+
+func TestAStoreOfAMissingWorkspaceFindsNothing(t *testing.T) {
+	d := newTestDB(t)
+	a := newIsoWS(t, d, DefaultWorkspaceID, "isoa", "de-DE")
+	ghost := d.Workspace("ghost")
+	ctx := context.Background()
+	if _, err := ghost.GetWorkItem(ctx, a.item.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("work item: %v", err)
+	}
+	items, err := ghost.ListWorkItemInfos(ctx, true)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("items = %d, err = %v", len(items), err)
+	}
+	if _, err := d.GetWorkspace(ctx, "ghost"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("workspace: %v", err)
+	}
+}
+
+func TestPushSubscriptionMovesWithTheWorkspace(t *testing.T) {
+	d := newTestDB(t)
+	a := newIsoWS(t, d, DefaultWorkspaceID, "isoa", "de-DE")
+	b := newIsoWS(t, d, "other", "isob", "en-GB")
+	ctx := context.Background()
+	// The browser of A signs in to B: the endpoint stays, the keys change.
+	if err := b.s.SavePushSubscription(ctx, PushSubscription{Endpoint: a.endpoint, P256dh: "k2", Auth: "a2"}); err != nil {
+		t.Fatal(err)
+	}
+	inA, err := a.s.ListPushSubscriptions(ctx)
+	if err != nil || len(inA) != 0 {
+		t.Fatalf("workspace A keeps %+v, err = %v", inA, err)
+	}
+	inB, err := b.s.ListPushSubscriptions(ctx)
+	if err != nil || len(inB) != 2 {
+		t.Fatalf("workspace B has %+v, err = %v", inB, err)
+	}
+	var moved PushSubscription
+	for _, p := range inB {
+		if p.Endpoint == a.endpoint {
+			moved = p
+		}
+	}
+	if moved.P256dh != "k2" || moved.Auth != "a2" {
+		t.Fatalf("the moved subscription has %+v, want the new keys", moved)
+	}
+	// B may remove it, A may not.
+	if err := a.s.DeletePushSubscription(ctx, a.endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if inB, _ = b.s.ListPushSubscriptions(ctx); len(inB) != 2 {
+		t.Fatalf("A deleted a subscription of B: %+v", inB)
+	}
+}
+
+func TestWorkspacesOfTheDatabase(t *testing.T) {
+	d := newTestDB(t)
+	ctx := context.Background()
+	if err := d.CreateWorkspace(ctx, "other", "Other", map[core.StepType]core.StepSetting{
+		core.StepPlan: {Model: "model-x", Effort: "low"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CreateWorkspace(ctx, "other", "Again", nil); !errors.Is(err, ErrExists) {
+		t.Fatalf("a second workspace with the id: %v", err)
+	}
+	list, err := d.Workspaces(ctx)
+	if err != nil || len(list) != 2 || list[0].ID != DefaultWorkspaceID || list[1].ID != "other" ||
+		list[1].State != WorkspaceActive || list[1].StateReason != "" {
+		t.Fatalf("workspaces = %+v, err = %v", list, err)
+	}
+	steps, err := d.Workspace("other").StepSettings(ctx)
+	if err != nil || steps[core.StepPlan].Model != "model-x" {
+		t.Fatalf("seeded steps = %+v, err = %v", steps, err)
+	}
+	if _, err := d.Workspace("other").OwnerLocale(ctx); err != nil {
+		t.Fatalf("the settings row of the new workspace: %v", err)
+	}
+
+	if err := d.SetWorkspaceState(ctx, "other", WorkspaceReauth, "sign in again"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.GetWorkspace(ctx, "other")
+	if err != nil || got.State != WorkspaceReauth || got.StateReason != "sign in again" {
+		t.Fatalf("state = %+v, err = %v", got, err)
+	}
+	if err := d.SetWorkspaceState(ctx, "other", "gone", ""); err == nil {
+		t.Fatal("the database must refuse an unknown state")
+	}
+	if err := d.SetWorkspaceState(ctx, "missing", WorkspaceActive, ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("state of a missing workspace: %v", err)
+	}
+}
+
+func TestDeviceByIDAndEnrolmentFollowTheTokenWorkspace(t *testing.T) {
+	d := newTestDB(t)
+	ctx := context.Background()
+	if err := d.CreateWorkspace(ctx, "other", "Other", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := d.Workspace("other").CreateEnrolmentToken(ctx, []byte("hash-other"), now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Workspace("").CreateEnrolmentToken(ctx, []byte("hash-default"), now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	idOther, err := d.Enrol(ctx, []byte("hash-other"), NewDevice{Name: "mac", PublicKey: bytes.Repeat([]byte{1}, 32)}, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idDefault, err := d.Enrol(ctx, []byte("hash-default"), NewDevice{Name: "mac", PublicKey: bytes.Repeat([]byte{2}, 32)}, nil, now)
+	if err != nil {
+		t.Fatalf("the same device name in another workspace: %v", err)
+	}
+	for id, want := range map[string]string{idOther: "other", idDefault: DefaultWorkspaceID} {
+		info, workspaceID, err := d.DeviceByID(ctx, id)
+		if err != nil || workspaceID != want || info.ID != id {
+			t.Fatalf("device %s: workspace %q, err = %v, want %q", id, workspaceID, err, want)
+		}
+	}
+	if _, _, err := d.DeviceByID(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing device: %v", err)
+	}
+	// A token of one workspace does not open the device list of the other.
+	if _, err := d.Workspace(DefaultWorkspaceID).GetDeviceInfo(ctx, idOther); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("device of the other workspace: %v", err)
+	}
+}
