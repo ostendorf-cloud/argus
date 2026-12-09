@@ -107,10 +107,6 @@ function where(item: KnowledgeItem): string {
 function rowKey(item: KnowledgeItem): string {
   return `${item.kind}/${item.scope}/${item.repository_id}/${item.name}`
 }
-
-function rowKey(item: KnowledgeItem): string {
-  return `${item.kind}/${item.scope}/${item.repository_id}/${item.name}`
-}
 </script>
 
 <template>
