@@ -18,8 +18,12 @@ import type {
   PauseRequest,
   PlanApproval,
   PlanRejection,
+  IdentityProfileInput,
   Profile,
   ProfileEmails,
+  SigningKeyRegistration,
+  SigningKeyStatus,
+  SigningKeyStatuses,
   ProfileUpdate,
   PushKey,
   PushSubscriptionBody,
@@ -157,6 +161,17 @@ export const api = {
   /** Stores a personal access token after GitHub accepted it. The answer never holds the token. */
   putToken: (token: string) => request<Profile>('PUT', `${v1}/profile/token`, { token }),
   deleteToken: () => request<Profile>('DELETE', `${v1}/profile/token`),
+  createIdentity: (body: IdentityProfileInput) => request<Profile>('POST', `${v1}/profile/identities`, body),
+  putIdentity: (id: string, body: IdentityProfileInput) =>
+    request<Profile>('PUT', `${v1}/profile/identities/${encodeURIComponent(id)}`, body),
+  deleteIdentity: (id: string) => request<Profile>('DELETE', `${v1}/profile/identities/${encodeURIComponent(id)}`),
+  defaultIdentity: (id: string) =>
+    request<Profile>('POST', `${v1}/profile/identities/${encodeURIComponent(id)}/default`),
+  /** The state of every signing key of the profiles and the devices in the GitHub account. */
+  signingKeys: () => request<SigningKeyStatuses>('GET', `${v1}/signing-keys`),
+  /** Registers a key in the account. Only after the user confirmed it. */
+  registerSigningKey: (body: SigningKeyRegistration) =>
+    request<SigningKeyStatus>('POST', `${v1}/signing-keys`, body),
   settings: () => request<Settings>('GET', `${v1}/settings`),
   // Only the switch is sent.
   putSettings: (body: Pick<Settings, 'global_pause'>) => request<Settings>('PUT', `${v1}/settings`, body),

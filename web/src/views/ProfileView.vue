@@ -6,6 +6,7 @@ import { api } from '../api/client'
 import type { Profile } from '../api/types'
 import GitHubIdentityForm from '../components/GitHubIdentityForm.vue'
 import IdentityForm from '../components/IdentityForm.vue'
+import IdentityProfiles from '../components/IdentityProfiles.vue'
 import PageHeader from '../components/PageHeader.vue'
 import TokenForm from '../components/TokenForm.vue'
 import TokenHelp from '../components/TokenHelp.vue'
@@ -112,6 +113,17 @@ function signInAgain(): void {
         <IdentityForm :profile="profile" @saved="onIdentity" />
       </template>
       <p v-if="identitySaved" class="muted" role="status" data-test="identity-saved">{{ t('profile.saved') }}</p>
+    </section>
+
+    <section class="card stack" aria-labelledby="profile-identities" data-test="profile-identities">
+      <h2 id="profile-identities">{{ t('profiles.title') }}</h2>
+      <p class="muted">{{ t('profiles.text') }}</p>
+      <IdentityProfiles
+        v-if="profile"
+        :profiles="profile.profiles"
+        :github="github"
+        @changed="onIdentity"
+      />
     </section>
 
     <section class="card stack" aria-labelledby="profile-token" data-test="profile-token">

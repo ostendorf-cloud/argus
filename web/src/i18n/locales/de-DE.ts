@@ -1035,4 +1035,65 @@ export default {
       'Die Anmeldung kann abgelaufen oder widerrufen sein. Bis du dich neu anmeldest, läuft für dich nichts.',
     'token.storedGitHubText':
       'Das Anmelde-Token ist verschlüsselt gespeichert, und Argus erneuert es vor dem Ablauf. Argus zeigt, was GitHub gemeldet hat, nie das Token.',
+
+    // Identitätsprofile und Signaturschlüssel
+    'profiles.title': 'Identitätsprofile',
+    'profiles.text':
+      'Ein Profil enthält einen Namen, eine E-Mail-Adresse und einen Signaturschlüssel. Jedes Repository nutzt ein Profil, das Standardprofil, wenn du beim Hinzufügen kein anderes wählst. Die Commits eines Repositorys tragen die Identität seines Profils.',
+    'profiles.default': 'Standard',
+    'profiles.defaultOption': '{label} (Standard)',
+    'profiles.makeDefault': 'Zum Standard machen',
+    'profiles.edit': 'Bearbeiten',
+    'profiles.delete': 'Löschen',
+    'profiles.deleteConfirm': 'Das Profil „{label}“ löschen? Seine Repositorys nutzen danach das Standardprofil.',
+    'profiles.add': 'Profil hinzufügen',
+    'profiles.label': 'Bezeichnung',
+    'profiles.key': 'Signaturschlüssel (optional)',
+    'profiles.keyHint':
+      'Die Zeile des öffentlichen Schlüssels, zum Beispiel ssh-ed25519 AAAA... Ohne Schlüssel signiert das Gerät, das den Auftrag ausführt, mit seinem eigenen Schlüssel. Mit Schlüssel übernimmt nur ein Gerät die Arbeit, das ihn anbietet.',
+    'profiles.keyOf': 'Signaturschlüssel {fingerprint}',
+    'profiles.deviceKey': 'Signiert mit dem eigenen Schlüssel des Geräts',
+    'profiles.deviceNote':
+      'Eine Aufgabe eines Profils mit Schlüssel wartet, bis ein Gerät diesen Schlüssel anbietet.',
+    'profiles.invalid': 'Gib eine Bezeichnung, einen Namen und eine E-Mail-Adresse an.',
+    'profiles.emailHintGitHub': 'Eine der bestätigten Adressen deines GitHub-Kontos.',
+    'profiles.keyRegistered': 'Bei GitHub registriert',
+    'profiles.keyNotRegistered': 'Bei GitHub nicht registriert',
+    'profiles.keyUnavailable': 'Nicht verfügbar',
+    'profiles.keyUnknown': 'Unbekannt',
+    'profiles.registerKey': 'Diesen Schlüssel als Signaturschlüssel zu meinem GitHub-Konto hinzufügen',
+    'profiles.keyManual':
+      'Registriere den Schlüssel einmal bei GitHub unter Settings, „SSH and GPG keys“, „New SSH key“, mit dem Schlüsseltyp „Signing Key“, in dem Konto, dem die E-Mail-Adresse des Profils gehört.',
+    'profiles.keyManualGitHub':
+      'Argus kann die Signaturschlüssel deines Kontos nicht ansehen: Die Anmeldung hat den Scope write:ssh_signing_key nicht erteilt. Melde dich neu an und erlaube ihn, oder registriere den Schlüssel von Hand unter Settings, „SSH and GPG keys“, „New SSH key“, mit dem Schlüsseltyp „Signing Key“.',
+    'repo.colProfile': 'Profil',
+    'repo.profile': 'Identitätsprofil',
+    'repo.profileHint': 'Die Commits dieses Repositorys tragen Name, E-Mail-Adresse und Schlüssel dieses Profils.',
+    'repo.profileLabel': 'Identitätsprofil von {name}',
+    'device.signingKeys': 'Signaturschlüssel ({count})',
+    'device.signingUseMany':
+      'Ein Auftrag signiert mit dem Schlüssel des Profils seines Repositorys. Dieses Gerät bietet alle diese Schlüssel an.',
+    'device.keyProfiles': 'Genutzt von: {profiles}',
+    'device.keyNoProfile': 'Kein Profil nennt diesen Schlüssel.',
+    'device.keyRegistered': 'Bei GitHub registriert',
+    'device.keyNotRegistered': 'Bei GitHub nicht registriert',
+    'device.keyUnavailable': 'Registrierungsstand nicht verfügbar',
+    'device.keyUnknown': 'Registrierungsstand unbekannt',
+    'device.keyRegisterButton': 'Diesen Schlüssel als Signaturschlüssel zu meinem GitHub-Konto hinzufügen',
+    'inbox.registerKey': 'Schlüssel registrieren und erneut prüfen',
+    'inbox.registerKeyUnavailable':
+      'Argus kann den Schlüssel nicht registrieren: Die Anmeldung hat den Scope write:ssh_signing_key nicht erteilt. Registriere ihn von Hand, oder melde dich neu an und erlaube ihn.',
+    'phase.waitingForKey': 'Wartet auf ein Gerät, das den Signaturschlüssel des Profils anbietet',
+    'srv.wait.noKeyDevice':
+      'Wartet auf ein Gerät mit dem Signaturschlüssel {fingerprint} des Profils „{profile}“. Nimm ein Gerät auf, das ihn anbietet, oder ändere das Profil des Repositorys.',
+    'srv.err.keyRefused': 'GitHub lehnt den Schlüssel ab: {reason}',
+    'srv.err.profileUnknown': 'Dieses Identitätsprofil gibt es nicht.',
+    'srv.err.labelTaken': 'Du hast schon ein Profil mit dieser Bezeichnung.',
+    'srv.err.labelInvalid': 'Eine Bezeichnung hat 1 bis 64 Zeichen und keine Steuerzeichen.',
+    'srv.err.tooManyProfiles': 'Mehr Profile sind nicht möglich. Lösche zuerst eines.',
+    'srv.err.keyScope':
+      'Die Anmeldung hat den Scope für Signaturschlüssel nicht erteilt, daher kann Argus den Schlüssel nicht registrieren. Melde dich neu an und erlaube ihn, oder registriere den Schlüssel von Hand.',
+    'srv.err.keyInvalid': 'Das ist keine Zeile eines öffentlichen Schlüssels, etwa ssh-ed25519 AAAA...',
+    'srv.err.profileDefault': 'Das Standardprofil lässt sich nicht löschen. Mache zuerst ein anderes Profil zum Standard.',
+    'srv.err.keyUnknown': 'Das Profil oder das Gerät hat diesen Schlüssel nicht.',
 } satisfies MessageSchema

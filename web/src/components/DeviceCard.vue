@@ -2,15 +2,19 @@
 // One device as a card: who it is, what it does right now and what it has installed.
 import { computed, nextTick, ref } from 'vue'
 import { api, ApiError } from '../api/client'
-import type { Device } from '../api/types'
-import { t, tn } from '../i18n'
+import type { Device, SigningKeyStatus } from '../api/types'
+import { t, tn, type MessageKey } from '../i18n'
 import { formatDate, formatDateTime, formatRelative } from '../lib/format'
 import { deviceChecks, deviceState, requirementsMissing, signingFailed } from '../lib/status'
 import { reportError } from '../state'
 import AppIcon from './AppIcon.vue'
 import RateLimitList from './RateLimitList.vue'
 
-const props = defineProps<{ device: Device }>()
+const props = defineProps<{
+  device: Device
+  /** The state of the keys in the GitHub account, when the user signed in with GitHub. */
+  keyStates?: SigningKeyStatus[]
+}>()
 const emit = defineEmits<{ changed: [] }>()
 
 const state = computed(() => deviceState(props.device))
@@ -44,17 +48,61 @@ const platform = computed(() => {
   return parts.join(', ') || t('device.platformUnknown')
 })
 
-// ---- signing key ----
-const signingKey = computed(() => (props.device.inventory.signing_key ?? '').trim())
-const signingOpen = computed(() => signingFailed(props.device))
-const keyCopied = ref(false)
+// ---- signing keys ----
+interface KeyRow {
+  key: string
+  fingerprint: string
+  profiles: string[]
+}
 
-async function copyKey(): Promise<void> {
+// The server lists the keys with their profiles. A reply without the list (an older server)
+// falls back to what the runner reported.
+const keyRows = computed<KeyRow[]>(() => {
+  if (props.device.keys && props.device.keys.length > 0) return props.device.keys
+  const inventory = props.device.inventory
+  const lines = inventory.signing_keys && inventory.signing_keys.length > 0 ? inventory.signing_keys : [inventory.signing_key ?? '']
+  return lines.map((line) => line.trim()).filter((line) => line !== '').map((key) => ({ key, fingerprint: '', profiles: [] }))
+})
+const signingOpen = computed(() => signingFailed(props.device))
+const keyCopied = ref<string | null>(null)
+const registering = ref<string | null>(null)
+
+/** The key without its comment: what the server compares. */
+function bare(key: string): string {
+  return key.split(/\s+/).slice(0, 2).join(' ')
+}
+
+function stateOf(key: string): SigningKeyStatus | undefined {
+  return props.keyStates?.find((entry) => entry.key === bare(key))
+}
+
+const stateKeys: Record<string, MessageKey> = {
+  registered: 'device.keyRegistered',
+  not_registered: 'device.keyNotRegistered',
+  unavailable: 'device.keyUnavailable',
+  unknown: 'device.keyUnknown',
+}
+
+async function copyKey(key: string): Promise<void> {
   try {
-    await navigator.clipboard.writeText(signingKey.value)
-    keyCopied.value = true
+    await navigator.clipboard.writeText(key)
+    keyCopied.value = key
   } catch {
     reportError(new Error(t('device.signingCopyFailed')))
+  }
+}
+
+// The click is the owner's confirmation: nothing is added to the account without it.
+async function registerKey(key: string): Promise<void> {
+  if (registering.value !== null) return
+  registering.value = key
+  try {
+    await api.registerSigningKey({ key: bare(key), device_id: props.device.id })
+    emit('changed')
+  } catch (cause) {
+    reportError(cause)
+  } finally {
+    registering.value = null
   }
 }
 
@@ -304,18 +352,39 @@ async function remove(): Promise<void> {
     </section>
 
     <!-- Closed by default, so the card stays calm. Open when the signing check failed. -->
-    <details v-if="signingKey" class="signing" :open="signingOpen" data-test="signing">
-      <summary>{{ t('device.signingKey') }}</summary>
+    <details v-if="keyRows.length > 0" class="signing" :open="signingOpen" data-test="signing">
+      <summary>{{ keyRows.length > 1 ? t('device.signingKeys', { count: keyRows.length }) : t('device.signingKey') }}</summary>
       <div class="signing-body">
-        <pre class="codeblock key" tabindex="0" data-test="signing-key">{{ signingKey }}</pre>
-        <div class="row">
-          <button type="button" class="btn small" data-test="signing-copy" @click="copyKey">
-            <AppIcon name="copy" :size="16" />
-            {{ t('device.signingCopy') }}
-          </button>
-          <span v-if="keyCopied" class="small" role="status">{{ t('device.copied') }}</span>
+        <div v-for="row in keyRows" :key="row.key" class="key-row stack" data-test="signing-key-row">
+          <pre class="codeblock key" tabindex="0" data-test="signing-key">{{ row.key }}</pre>
+          <p v-if="row.fingerprint" class="small mono" data-test="signing-fingerprint">{{ row.fingerprint }}</p>
+          <p class="small" data-test="signing-profiles">
+            {{ row.profiles.length > 0 ? t('device.keyProfiles', { profiles: row.profiles.join(', ') }) : t('device.keyNoProfile') }}
+          </p>
+          <p v-if="stateOf(row.key)" class="small" data-test="signing-state">
+            <span class="badge" :class="stateOf(row.key)?.state === 'registered' ? 'good' : 'neutral'">
+              {{ t(stateKeys[stateOf(row.key)?.state ?? 'unknown'] ?? 'device.keyUnknown') }}
+            </span>
+          </p>
+          <div class="row">
+            <button type="button" class="btn small" data-test="signing-copy" @click="copyKey(row.key)">
+              <AppIcon name="copy" :size="16" />
+              {{ t('device.signingCopy') }}
+            </button>
+            <button
+              v-if="stateOf(row.key)?.can_register"
+              type="button"
+              class="btn small primary"
+              :disabled="registering !== null"
+              data-test="signing-register"
+              @click="registerKey(row.key)"
+            >
+              {{ t('device.keyRegisterButton') }}
+            </button>
+            <span v-if="keyCopied === row.key" class="small" role="status">{{ t('device.copied') }}</span>
+          </div>
         </div>
-        <p class="muted small">{{ t('device.signingUse') }}</p>
+        <p class="muted small">{{ keyRows.length > 1 ? t('device.signingUseMany') : t('device.signingUse') }}</p>
         <p class="muted small">{{ t('device.signingRegister') }}</p>
         <p class="muted small">{{ t('device.signingWithout') }}</p>
       </div>

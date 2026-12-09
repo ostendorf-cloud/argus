@@ -13,8 +13,10 @@ import type {
   Concept,
   Decision,
   Device,
+  IdentityProfile,
   Limits,
   RateLimit,
+  SigningKeyStatus,
   Repository,
   Run,
   Slice,
@@ -117,6 +119,71 @@ let profile: {
   token: { kind: 'classic', login: 'mock-owner', scopes: ['repo'], repositories: 7, repositories_truncated: false, verified_at: ago(2 * DAY) },
 }
 
+// The identity profiles. The default one mirrors git_name and git_email of the profile. The key of
+// "Work" is the key of the device "studio", so the device card shows which profile uses it.
+const studioKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockMockMockMockMockMockMockMockMockMockMock1'
+const miniKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockMockMockMockMockMockMockMockMockMockMock2'
+let identities: Omit<IdentityProfile, 'repositories' | 'fingerprint'>[] = [
+  { id: 'prof_default', label: 'Personal', git_name: 'Mock Owner', git_email: 'owner@example.org', signing_key: '', default: true, confirmed: true },
+  { id: 'prof_work', label: 'Work', git_name: 'Mock Owner', git_email: 'owner@work.example.org', signing_key: studioKey, default: false, confirmed: true },
+]
+// Which keys the GitHub account lists as signing keys. The mock plays "registered" for studio.
+const registeredKeys = new Set<string>([studioKey])
+const fingerprintOf = (key: string): string => (key === '' ? '' : `SHA256:${key.slice(-24)}`)
+const profileOfRepository = (repository: { profile_id: string }): string =>
+  identities.some((entry) => entry.id === repository.profile_id) ? repository.profile_id : (identities.find((entry) => entry.default)?.id ?? '')
+// The profile as the API shows it: the default fields on top, every profile in the list.
+function profileView(): unknown {
+  const def = identities.find((entry) => entry.default)!
+  return {
+    ...profile,
+    git_name: def.git_name,
+    git_email: def.git_email,
+    profiles: identities.map((entry) => ({
+      ...entry,
+      fingerprint: fingerprintOf(entry.signing_key),
+      repositories: repositories.filter((r) => profileOfRepository(r) === entry.id).length,
+    })),
+  }
+}
+// Adds a profile (id null) or changes one. It checks like the server: the label, the identity,
+// the key line, and for a GitHub user a verified address.
+function saveIdentity(id: string | null, body: Record<string, unknown>): MockResponse {
+  const label = String(body.label ?? '').trim()
+  const name = String(body.git_name ?? '').trim()
+  const email = String(body.git_email ?? '').trim()
+  const key = String(body.signing_key ?? '').trim()
+  if (label === '' || label.length > 64) return { status: 400, body: { error: 'bad label', msg: { key: 'err.labelInvalid' } } }
+  if (name === '' || !/^[^@\s<>]+@[^@\s<>]+$/.test(email)) return fail(400, 'the name or the email is not valid')
+  if (key !== '' && !/^ssh-\S+ [A-Za-z0-9+/=]+(\s.*)?$/.test(key)) return { status: 400, body: { error: 'bad key', msg: { key: 'err.keyInvalid' } } }
+  if (mockWay === 'github' && !githubEmails.some((entry) => entry.email.toLowerCase() === email.toLowerCase())) {
+    return { status: 400, body: { error: 'not verified', msg: { key: 'err.emailNotVerified' } } }
+  }
+  if (identities.some((entry) => entry.id !== id && entry.label.toLowerCase() === label.toLowerCase())) {
+    return { status: 409, body: { error: 'label in use', msg: { key: 'err.labelTaken' } } }
+  }
+  const bare = key.split(/\s+/).slice(0, 2).join(' ')
+  if (id === null) {
+    identities = [...identities, { id: nextId('prof'), label, git_name: name, git_email: email, signing_key: bare, default: false, confirmed: true }]
+    return ok(profileView())
+  }
+  if (!identities.some((entry) => entry.id === id)) return fail(404, 'not found')
+  identities = identities.map((entry) => (entry.id === id ? { ...entry, label, git_name: name, git_email: email, signing_key: bare, confirmed: true } : entry))
+  const def = identities.find((entry) => entry.default)
+  if (def) profile = { ...profile, git_name: def.git_name, git_email: def.git_email }
+  return ok(profileView())
+}
+const labelOf = (id: string): string => identities.find((entry) => entry.id === id)?.label ?? ''
+const keyScopeGranted = (): boolean => mockWay !== 'github' || (profile.token?.scopes ?? []).includes('write:ssh_signing_key')
+function keyStatuses(): SigningKeyStatus[] {
+  const keys = [...new Set([...identities.map((entry) => entry.signing_key), studioKey, miniKey].filter((key) => key !== ''))]
+  return keys.map((key) => {
+    if (mockWay !== 'github' || !keyScopeGranted()) return { key, fingerprint: fingerprintOf(key), state: 'unavailable', can_register: false }
+    const registered = registeredKeys.has(key)
+    return { key, fingerprint: fingerprintOf(key), state: registered ? 'registered' : 'not_registered', can_register: !registered }
+  })
+}
+
 // The way to sign in. 'github' plays Sign in with GitHub: the identity comes from the account,
 // the token from the login, and the user confirms the email once. Open the mock with
 // setMockWay('github') to see it. The state 'reauth' shows the notice to sign in again.
@@ -155,10 +222,15 @@ let counter = 100
 const nextId = (prefix: string): string => `${prefix}_${(counter++).toString(36)}`
 
 const repositories: Repository[] = [
-  { id: 'repo_argus', name: 'acme/argus', default_branch: 'main', paused: false, concept_updated_at: ago(2 * DAY), created_at: ago(20 * DAY) },
-  { id: 'repo_infra', name: 'acme/infrastructure', default_branch: 'main', paused: true, concept_updated_at: ago(9 * DAY), created_at: ago(18 * DAY) },
-  { id: 'repo_site', name: 'example-org/website', default_branch: 'trunk', paused: false, concept_updated_at: null, created_at: ago(5 * DAY) },
+  { id: 'repo_argus', name: 'acme/argus', default_branch: 'main', paused: false, concept_updated_at: ago(2 * DAY), created_at: ago(20 * DAY), profile_id: 'prof_default', profile_label: '' },
+  { id: 'repo_infra', name: 'acme/infrastructure', default_branch: 'main', paused: true, concept_updated_at: ago(9 * DAY), created_at: ago(18 * DAY), profile_id: 'prof_work', profile_label: '' },
+  { id: 'repo_site', name: 'example-org/website', default_branch: 'trunk', paused: false, concept_updated_at: null, created_at: ago(5 * DAY), profile_id: 'prof_default', profile_label: '' },
 ]
+/** A repository with the label of its profile. A deleted profile falls back to the default. */
+const repoView = (r: Repository): Repository => {
+  const profile_id = profileOfRepository(r)
+  return { ...r, profile_id, profile_label: labelOf(profile_id) }
+}
 
 const concepts: Record<string, Concept> = {
   repo_argus: {
@@ -906,6 +978,23 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       ? `${method} push/${id ?? ''}`
       : `${method} ${resource}${id ? '/:id' : ''}${action ? `/${action}` : ''}${sub ? `/${sub}` : ''}`
 
+  // The routes of one identity profile carry its id in the path.
+  if (resource === 'profile' && id === 'identities' && action !== undefined) {
+    if (method === 'PUT') return saveIdentity(action, body)
+    const target = identities.find((entry) => entry.id === action)
+    if (!target) return fail(404, 'not found')
+    if (method === 'POST' && sub === 'default') {
+      identities = identities.map((entry) => ({ ...entry, default: entry.id === action }))
+      return ok(profileView())
+    }
+    if (method === 'DELETE') {
+      if (target.default) return { status: 409, body: { error: 'the default profile cannot be deleted', msg: { key: 'err.profileDefault' } } }
+      identities = identities.filter((entry) => entry.id !== action)
+      return ok(profileView())
+    }
+    return fail(404, 'not found')
+  }
+
   switch (route) {
     case 'GET me':
       if (mockWay === 'github') {
@@ -913,7 +1002,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       }
       return ok({ subject: 'mock|owner', name: 'Mock Owner', kind: 'owner', account_state: 'active', setup_complete: setupComplete() })
     case 'GET profile':
-      return ok(profile)
+      return ok(profileView())
     case 'GET profile/:id':
       if (id !== 'emails' || mockWay !== 'github') return fail(409, 'only a user who signed in with GitHub has addresses to pick')
       return ok({ emails: githubEmails })
@@ -926,11 +1015,13 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
         const known = githubEmails.find((entry) => entry.email.toLowerCase() === email.toLowerCase())
         if (!known) return fail(400, 'that address is not a verified address of the GitHub account')
         profile = { ...profile, git_email: known.email, confirmed: true }
-        return ok(profile)
+        identities = identities.map((entry) => (entry.default ? { ...entry, git_email: known.email, confirmed: true } : entry))
+        return ok(profileView())
       }
       if (name === '' || !/^[^@\s<>]+@[^@\s<>]+$/.test(email)) return fail(400, 'the name or the email is not valid')
       profile = { ...profile, git_name: name, git_email: email }
-      return ok(profile)
+      identities = identities.map((entry) => (entry.default ? { ...entry, git_name: name, git_email: email } : entry))
+      return ok(profileView())
     }
     case 'PUT profile/:id': {
       if (mockWay === 'github') return fail(409, 'the token of a GitHub user comes from the login')
@@ -942,13 +1033,26 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
         ...profile,
         token: { kind: fine ? 'fine_grained' : 'classic', login: 'mock-owner', scopes: fine ? [] : ['repo'], repositories: fine ? 3 : 7, repositories_truncated: false, verified_at: new Date().toISOString() },
       }
-      return ok(profile)
+      return ok(profileView())
     }
     case 'DELETE profile/:id':
       if (mockWay === 'github') return fail(409, 'the token of a GitHub user comes from the login')
       if (id !== 'token') return fail(404, 'not found')
       profile = { ...profile, token: null }
-      return ok(profile)
+      return ok(profileView())
+    case 'POST profile/:id':
+      if (id !== 'identities') return fail(404, 'not found')
+      return saveIdentity(null, body)
+    case 'GET signing-keys':
+      return ok({ keys: keyStatuses() })
+    case 'POST signing-keys': {
+      if (mockWay !== 'github') return fail(409, 'only a user who signed in with GitHub can register a key here')
+      if (!keyScopeGranted()) return fail(409, 'the sign-in did not grant the scope for signing keys')
+      const key = String(body.key ?? '')
+      if (!keyStatuses().some((entry) => entry.key === key)) return fail(400, 'the profile or the device does not have this key')
+      registeredKeys.add(key)
+      return ok({ key, fingerprint: fingerprintOf(key), state: 'registered', can_register: false })
+    }
     case 'GET settings':
       return ok(settings)
     case 'PUT settings':
@@ -980,7 +1084,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
     }
 
     case 'GET repositories':
-      return ok(repositories)
+      return ok(repositories.map(repoView))
     case 'GET github/:id': {
       if (id !== 'repositories') return fail(404, 'not found')
       const offered = [
@@ -1002,19 +1106,26 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       const name = String(body.name ?? '')
       if (!/^[^/\s]+\/[^/\s]+$/.test(name)) return fail(400, 'name must be owner/repo')
       if (repositories.some((r) => r.name === name)) return fail(409, `repository ${name} is already connected`)
+      const wanted = String(body.profile_id ?? '')
+      if (wanted !== '' && !identities.some((entry) => entry.id === wanted)) return fail(400, 'profile_id names no profile')
       const repository: Repository = {
         id: nextId('repo'), name, default_branch: String(body.default_branch || 'main'), paused: false, concept_updated_at: null, created_at: new Date().toISOString(),
+        profile_id: wanted, profile_label: '',
       }
       repositories.push(repository)
       concepts[repository.id] = { text: '', updated_at: null }
-      return ok(repository)
+      return ok(repoView(repository))
     }
     case 'PATCH repositories/:id': {
       const repository = repositories.find((r) => r.id === id)
       if (!repository) return fail(404, 'repository not found')
       if (typeof body.paused === 'boolean') repository.paused = body.paused
       if (typeof body.default_branch === 'string') repository.default_branch = body.default_branch
-      return ok(repository)
+      if (typeof body.profile_id === 'string') {
+        if (body.profile_id !== '' && !identities.some((entry) => entry.id === body.profile_id)) return fail(400, 'profile_id names no profile')
+        repository.profile_id = body.profile_id
+      }
+      return ok(repoView(repository))
     }
     case 'DELETE repositories/:id': {
       const index = repositories.findIndex((r) => r.id === id)
@@ -1290,7 +1401,17 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
     }
 
     case 'GET devices':
-      return ok(devices)
+      return ok(
+        devices.map((device) => {
+          // The keys of the device, each with the labels of the profiles that name it.
+          const lines = device.inventory.signing_key ? [device.inventory.signing_key] : []
+          const keys = lines.map((line) => {
+            const bare = line.split(/\s+/).slice(0, 2).join(' ')
+            return { key: bare, fingerprint: fingerprintOf(bare), profiles: identities.filter((entry) => entry.signing_key === bare).map((entry) => entry.label) }
+          })
+          return { ...device, keys }
+        }),
+      )
     case 'GET limits':
       return ok(mockLimits)
     case 'PATCH devices/:id': {

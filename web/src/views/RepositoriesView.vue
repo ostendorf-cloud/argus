@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
 import { api } from '../api/client'
-import type { GitHubRepository, Repository } from '../api/types'
+import type { GitHubRepository, IdentityProfile, Repository } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ModalDialog from '../components/ModalDialog.vue'
@@ -14,15 +14,37 @@ import { usePolling } from '../lib/poll'
 import { reportError } from '../state'
 
 const repositories = ref<Repository[] | null>(null)
-const form = reactive({ name: '', default_branch: '' })
+const profiles = ref<IdentityProfile[]>([])
+const form = reactive({ name: '', default_branch: '', profile_id: '' })
 const formOpen = ref(false)
 const busy = ref(false)
 const problem = ref('')
 
 async function load(): Promise<void> {
   try {
-    repositories.value = await api.repositories()
+    const [list, profile] = await Promise.all([api.repositories(), api.profile()])
+    repositories.value = list
+    profiles.value = profile.profiles
   } catch (cause) {
+    reportError(cause)
+  }
+}
+
+/** The form starts with the default profile, as often as it opens. */
+function openForm(): void {
+  form.profile_id = profiles.value.find((entry) => entry.default)?.id ?? ''
+  formOpen.value = true
+}
+
+async function setProfile(repository: Repository, event: Event): Promise<void> {
+  const select = event.target as HTMLSelectElement
+  const before = repository.profile_id
+  try {
+    const updated = await api.patchRepository(repository.id, { profile_id: select.value })
+    repository.profile_id = updated.profile_id
+    repository.profile_label = updated.profile_label
+  } catch (cause) {
+    select.value = before
     reportError(cause)
   }
 }
@@ -45,7 +67,7 @@ async function add(): Promise<void> {
   }
   busy.value = true
   try {
-    await api.addRepository({ name, default_branch: form.default_branch.trim() })
+    await api.addRepository({ name, default_branch: form.default_branch.trim(), profile_id: form.profile_id })
     form.name = ''
     form.default_branch = ''
     formOpen.value = false
@@ -84,7 +106,7 @@ async function remove(repository: Repository): Promise<void> {
 <template>
   <PageHeader :title="t('nav.repositories')" :description="t('repo.description')" width="wide">
     <template #actions>
-      <button type="button" class="btn primary" data-test="add-repository" @click="formOpen = true">
+      <button type="button" class="btn primary" data-test="add-repository" @click="openForm">
         <AppIcon name="plus" :size="18" />
         {{ t('repo.add') }}
       </button>
@@ -100,7 +122,7 @@ async function remove(repository: Repository): Promise<void> {
       :title="t('repo.emptyTitle')"
       :hint="t('repo.emptyHint')"
     >
-      <button type="button" class="btn primary" @click="formOpen = true">{{ t('repo.add') }}</button>
+      <button type="button" class="btn primary" @click="openForm">{{ t('repo.add') }}</button>
     </EmptyState>
 
     <div v-else class="table-card">
@@ -109,6 +131,7 @@ async function remove(repository: Repository): Promise<void> {
           <tr>
             <th scope="col">{{ t('repo.colRepository') }}</th>
             <th scope="col" class="fit">{{ t('repo.defaultBranch') }}</th>
+            <th scope="col" class="fit">{{ t('repo.colProfile') }}</th>
             <th scope="col" class="fit">{{ t('repo.colConcept') }}</th>
             <th scope="col" class="fit">{{ t('repo.colState') }}</th>
             <th scope="col" class="fit"><span class="sr-only">{{ t('state.actions') }}</span></th>
@@ -122,6 +145,18 @@ async function remove(repository: Repository): Promise<void> {
             </th>
             <td :data-label="t('repo.defaultBranch')">
               <span class="mono">{{ repository.default_branch }}</span>
+            </td>
+            <td :data-label="t('repo.colProfile')">
+              <select
+                :value="repository.profile_id"
+                :aria-label="t('repo.profileLabel', { name: repository.name })"
+                data-test="repository-profile"
+                @change="setProfile(repository, $event)"
+              >
+                <option v-for="entry in profiles" :key="entry.id" :value="entry.id">
+                  {{ entry.default ? t('profiles.defaultOption', { label: entry.label }) : entry.label }}
+                </option>
+              </select>
             </td>
             <td :data-label="t('repo.colConcept')" class="nowrap">
               <template v-if="repository.concept_updated_at">
@@ -197,6 +232,15 @@ async function remove(repository: Repository): Promise<void> {
           :disabled="busy"
         />
         <span class="hint">{{ t('repo.branchHint') }}</span>
+      </div>
+      <div class="field">
+        <label for="repo-profile">{{ t('repo.profile') }}</label>
+        <select id="repo-profile" v-model="form.profile_id" data-test="new-repository-profile" :disabled="busy">
+          <option v-for="entry in profiles" :key="entry.id" :value="entry.id">
+            {{ entry.default ? t('profiles.defaultOption', { label: entry.label }) : entry.label }}
+          </option>
+        </select>
+        <span class="hint">{{ t('repo.profileHint') }}</span>
       </div>
       <p v-if="problem !== ''" class="form-error" role="alert">{{ problem }}</p>
       <div class="row form-actions">

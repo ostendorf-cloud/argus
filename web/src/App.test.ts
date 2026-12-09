@@ -32,8 +32,8 @@ const card = (id: string): Card => ({
 })
 
 const repositories: Repository[] = [
-  { id: 'r1', name: 'acme/app', default_branch: 'main', paused: false, concept_updated_at: '2026-12-05T10:00:00Z', created_at: '2026-12-01T00:00:00Z' },
-  { id: 'r2', name: 'acme/empty', default_branch: 'main', paused: false, concept_updated_at: null, created_at: '2026-12-01T00:00:00Z' },
+  { id: 'r1', name: 'acme/app', default_branch: 'main', paused: false, concept_updated_at: '2026-12-05T10:00:00Z', created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal' },
+  { id: 'r2', name: 'acme/empty', default_branch: 'main', paused: false, concept_updated_at: null, created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal' },
 ]
 
 const conceptText = '# App concept\n\nIntro.\n\n## Goal\n\nText.\n\n### Detail\n\nMore.\n\n## Pipeline\n\nEnd.\n'
@@ -52,7 +52,16 @@ const storedToken = {
   repositories_truncated: false,
   verified_at: '2026-12-07T09:00:00Z',
 }
-let profile: Profile = { git_name: 'Ada Lovelace', git_email: 'ada@example.org', token: storedToken }
+// The profile as the server lists it: the fields of the default profile and the list of profiles.
+function profileOf(fields: Omit<Profile, 'profiles'>): Profile {
+  return {
+    ...fields,
+    profiles: [
+      { id: 'p1', label: 'Personal', git_name: fields.git_name, git_email: fields.git_email, signing_key: '', fingerprint: '', default: true, confirmed: fields.confirmed ?? true, repositories: 2 },
+    ],
+  }
+}
+let profile: Profile = profileOf({ git_name: 'Ada Lovelace', git_email: 'ada@example.org', token: storedToken })
 // The state of the account as GET /me reports it.
 let account: { account_state: string } = { account_state: 'active' }
 let concepts: Record<string, Concept> = {}
@@ -83,7 +92,7 @@ function server(): void {
   globalPause = false
   ownerLocale = 'en-US'
   ownerLocaleSet = true
-  profile = { git_name: 'Ada Lovelace', git_email: 'ada@example.org', token: storedToken }
+  profile = profileOf({ git_name: 'Ada Lovelace', git_email: 'ada@example.org', token: storedToken })
   account = { account_state: 'active' }
   concepts = {
     r1: { text: conceptText, updated_at: '2026-12-05T10:00:00Z' },
@@ -683,7 +692,7 @@ describe('setup flow', () => {
   })
 
   it('asks for the identity first, then for the token, and then gives way to the views', async () => {
-    profile = { git_name: '', git_email: '', token: null }
+    profile = profileOf({ git_name: '', git_email: '', token: null })
     const app = await start('/en-US/work')
     expect(app.find('[data-test="setup-flow"]').exists()).toBe(true)
     expect(app.find('[data-test="setup-step"]').text()).toBe('Step 1 of 2')
@@ -733,7 +742,7 @@ describe('setup flow', () => {
   })
 
   it('starts at the token when the identity is done, and keeps devices and the profile open', async () => {
-    profile = { git_name: 'Ada Lovelace', git_email: 'ada@example.org', token: null }
+    profile = profileOf({ git_name: 'Ada Lovelace', git_email: 'ada@example.org', token: null })
     const app = await start('/en-US/inbox')
     expect(app.find('[data-test="setup-step"]').text()).toBe('Step 2 of 2')
     // Devices can be enrolled before the setup is done.
@@ -746,7 +755,7 @@ describe('setup flow', () => {
   })
 
   it('is in German', async () => {
-    profile = { git_name: '', git_email: '', token: null }
+    profile = profileOf({ git_name: '', git_email: '', token: null })
     const app = await start('/de-DE/inbox')
     expect(app.find('[data-test="setup-step"]').text()).toBe('Schritt 1 von 2')
     expect(app.text()).toContain('Konto einrichten')
@@ -1161,7 +1170,7 @@ describe('dictation', () => {
 /** The server of a user who signed in with GitHub: identity from the account, token from the login. */
 function githubUser(confirmed: boolean): void {
   way = 'github'
-  profile = { git_name: 'Ada Lovelace', git_email: githubEmails[0]!.email, confirmed, token: githubToken }
+  profile = profileOf({ git_name: 'Ada Lovelace', git_email: githubEmails[0]!.email, confirmed, token: githubToken })
 }
 
 describe('sign in with GitHub', () => {
