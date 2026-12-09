@@ -161,6 +161,11 @@ func (s *Store) RemoveRepository(ctx context.Context, id string) error {
 		if open {
 			return ErrRepositoryBusy
 		}
+		// The hook of a removed repository is gone at GitHub or was tried to. The row goes with it.
+		if _, err := tx.Exec(ctx, `DELETE FROM repository_webhook WHERE repository_id = $1 AND workspace_id = $2`,
+			id, s.workspaceID); err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `UPDATE repository SET removed_at = $2 WHERE id = $1 AND workspace_id = $3`,
 			id, s.now(), s.workspaceID)
 		return err

@@ -47,6 +47,8 @@ type GitHub interface {
 	CommentPR(ctx context.Context, repo string, number int, body string) error
 	DeleteBranch(ctx context.Context, repo, branch string) error
 	BranchExists(ctx context.Context, repo, branch string) (bool, error)
+	CreateHook(ctx context.Context, repo, hookURL, secret string) (int64, error)
+	DeleteHook(ctx context.Context, repo string, hookID int64) error
 }
 
 // Pusher sends one web push message. It returns webpush.ErrGone for a dead subscription.
@@ -79,6 +81,13 @@ type Config struct {
 	DefaultLocale string
 	// Version is the release of this server, shown beside the protocol. Empty means unknown.
 	Version string
+	// WebhookURL is the base URL GitHub can reach, without a trailing slash. Empty turns the
+	// webhooks off: the receiver does not exist and the web app hides the option. It is not the
+	// public URL, which may be reachable from the browsers of the users only.
+	WebhookURL string
+	// HookedPoll is how often a waiting item of a repository with a working webhook is polled
+	// when no event pokes it. Zero means DefaultHookedPoll.
+	HookedPoll time.Duration
 }
 
 // Deps are the collaborators of the server.
@@ -159,6 +168,12 @@ type wsMemory struct {
 	greenSeen map[string]string
 	// failingSince maps a work item to the time its GitHub calls started to fail.
 	failingSince map[string]time.Time
+	// lastObserved maps a waiting work item to the time its last pass began.
+	lastObserved map[string]time.Time
+	// pokes holds the work items a webhook event marked as due. The receiver writes it and the
+	// loop reads it, so it has its own lock.
+	pokeMu sync.Mutex
+	pokes  map[string]bool
 }
 
 // memoryOf returns the memory of a workspace and makes it on first use.
@@ -167,7 +182,8 @@ func (s *Server) memoryOf(workspaceID string) *wsMemory {
 	defer s.memoriesMu.Unlock()
 	m, ok := s.memories[workspaceID]
 	if !ok {
-		m = &wsMemory{greenSeen: map[string]string{}, failingSince: map[string]time.Time{}}
+		m = &wsMemory{greenSeen: map[string]string{}, failingSince: map[string]time.Time{},
+			lastObserved: map[string]time.Time{}, pokes: map[string]bool{}}
 		s.memories[workspaceID] = m
 	}
 	return m
@@ -186,6 +202,7 @@ func New(cfg Config, d Deps) *Server {
 		d.Log = slog.Default()
 	}
 	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
+	cfg.WebhookURL = strings.TrimRight(cfg.WebhookURL, "/")
 	if cfg.DefaultLocale == "" {
 		cfg.DefaultLocale = DefaultLocale
 	}
@@ -262,9 +279,24 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /runner/v1/runs/{id}/finish", s.signed((*wsCtx).finish))
 	mux.HandleFunc("/runner/", notFound)
 
+	// The receiver of the webhooks exists only when the installation is set up for it. GitHub
+	// sends bodies up to 25 MB, so the receiver sets its own limit and the 1 MB cap below
+	// does not cover it.
+	if s.webhookEnabled() {
+		mux.HandleFunc("POST "+hookPath+"{key}", s.receiveWebhook)
+	}
+	mux.HandleFunc("/webhooks/", notFound)
+
 	// The web app is its own image. The server answers nothing else.
 	mux.HandleFunc("/", notFound)
-	return http.MaxBytesHandler(mux, maxBody)
+	limited := http.MaxBytesHandler(mux, maxBody)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/webhooks/") {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		limited.ServeHTTP(w, r)
+	})
 }
 
 // localeTag is a language and a region in canonical case, such as "en-US".
@@ -287,7 +319,7 @@ func ValidLocale(tag string) error {
 func (s *Server) publicConfig(w http.ResponseWriter, _ *http.Request) {
 	// The value changes with a deployment, so the browser asks again every time.
 	w.Header().Set("Cache-Control", "no-cache")
-	writeJSON(w, http.StatusOK, api.PublicConfig{DefaultLocale: s.cfg.DefaultLocale})
+	writeJSON(w, http.StatusOK, api.PublicConfig{DefaultLocale: s.cfg.DefaultLocale, Webhooks: s.webhookEnabled()})
 }
 
 // ---- helpers ------------------------------------------------------------------------

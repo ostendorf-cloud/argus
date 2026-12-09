@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -66,6 +67,49 @@ func (a *Auth) handleGitHubLogin(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, a.gh.AuthorizeURL(a.ghRedirectURI, flow.State, flow.Verifier, a.gh.LoginScopes()), http.StatusFound)
 }
 
+// extraScopes are the scopes a signed in user may add through a second authorization. The
+// login asks for none of them.
+var extraScopes = []string{"admin:repo_hook"}
+
+// handleGitHubScope is the second authorization: the same flow as the login, with state and a
+// PKCE challenge, that asks for one more scope. It needs a session of a user who signed in with
+// GitHub. The callback checks that the same account comes back, stores the new token with its
+// scopes and goes to the local path in next.
+func (a *Auth) handleGitHubScope(w http.ResponseWriter, r *http.Request) {
+	if a.gh == nil {
+		writeText(w, http.StatusNotFound, "Sign in with GitHub is not configured.\n")
+		return
+	}
+	user, err := a.sessionUser(r)
+	if err != nil || user.Kind != store.UserGitHub {
+		writeText(w, http.StatusUnauthorized, "Sign in with GitHub first.\n")
+		return
+	}
+	scope := r.URL.Query().Get("scope")
+	if !slices.Contains(extraScopes, scope) {
+		writeText(w, http.StatusBadRequest, "That scope cannot be requested.\n")
+		return
+	}
+	flow := loginFlow{
+		State:    randomString(),
+		Verifier: randomString(),
+		Exp:      a.now().Add(flowLifetime).Unix(),
+		Next:     LocalPath(r.URL.Query().Get("next")),
+		Subject:  user.Subject,
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     flowCookie,
+		Value:    seal(a.flowKey, flow),
+		Path:     "/auth",
+		MaxAge:   int(flowLifetime / time.Second),
+		HttpOnly: true,
+		Secure:   a.secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, a.gh.AuthorizeURL(a.ghRedirectURI, flow.State, flow.Verifier, a.gh.LoginScopes(scope)), http.StatusFound)
+}
+
 // handleGitHubCallback finishes the flow: it checks the state, exchanges the code, asks GitHub
 // who the account is, checks the allowlist and gives a session. It never logs the request URL,
 // which carries the code, and never a token.
@@ -109,6 +153,13 @@ func (a *Auth) handleGitHubCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		slog.Error("auth: GitHub gave no account", "error", err)
 		writeText(w, http.StatusBadGateway, "GitHub did not say who you are. Try again later.\n")
+		return
+	}
+	// A second authorization is for the user who started it. Another account on the browser of
+	// GitHub must not replace the token of this user, nor sign in as someone else here.
+	if flow.Subject != "" && flow.Subject != strconv.FormatInt(account.ID, 10) {
+		slog.Warn("auth: the second authorization came back with another account", "github_id", account.ID)
+		writeText(w, http.StatusForbidden, "GitHub signed in another account than the one in Argus. Sign in to GitHub with the same account and try again.\n")
 		return
 	}
 	// The user may deny a scope on the consent page of GitHub. A sign-in without a required scope

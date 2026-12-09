@@ -142,6 +142,7 @@ func (githubWay) name() string { return "github" }
 func (githubWay) register(a *Auth, mux *http.ServeMux) {
 	mux.HandleFunc("GET /auth/github/login", a.handleGitHubLogin)
 	mux.HandleFunc("GET /auth/github/callback", a.handleGitHubCallback)
+	mux.HandleFunc("GET /auth/github/scope", a.handleGitHubScope)
 }
 func (githubWay) describe(c *api.AuthConfig) { c.GitHub = true }
 
