@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -655,17 +654,14 @@ func TestAFailedRemovalOfTheOldHookKeepsTheOldHook(t *testing.T) {
 func TestTheKeyOfAHookNeverReachesTheLogOrTheStoredReason(t *testing.T) {
 	e := hookEnv(t)
 	repo := e.repo()
-	var logs bytes.Buffer
-	e.srv.log = slog.New(slog.NewTextHandler(&logs, nil))
-
 	leak := hookBase + hookPath + "SECRETKEY123_abc-xyz"
 	e.gh.hookErr = fmt.Errorf("github: POST /hooks: status 422: Hook already exists on %s", leak)
 	got := e.createHook(repo.ID)
 	if got.Webhook.State != api.WebhookFailed || !strings.Contains(got.Webhook.Reason, "Hook already exists") {
 		t.Fatalf("hook = %+v", got.Webhook)
 	}
-	if strings.Contains(got.Webhook.Reason, "SECRETKEY123") || strings.Contains(logs.String(), "SECRETKEY123") {
-		t.Fatalf("the key is in the reason %q or the log %q", got.Webhook.Reason, logs.String())
+	if strings.Contains(got.Webhook.Reason, "SECRETKEY123") || strings.Contains(e.logs.String(), "SECRETKEY123") {
+		t.Fatalf("the key is in the reason %q or the log %q", got.Webhook.Reason, e.logs.String())
 	}
 
 	// The same holds for a removal that fails.
@@ -676,8 +672,8 @@ func TestTheKeyOfAHookNeverReachesTheLogOrTheStoredReason(t *testing.T) {
 	if status := e.api(http.MethodDelete, "/api/v1/repositories/"+repo.ID+"/webhook", nil, &out); status != http.StatusBadGateway {
 		t.Fatalf("removal = %d", status)
 	}
-	if text := fmt.Sprint(out); strings.Contains(text, "SECRETKEY123") || strings.Contains(logs.String(), "SECRETKEY123") {
-		t.Fatalf("the key is in the answer %q or the log %q", text, logs.String())
+	if text := fmt.Sprint(out); strings.Contains(text, "SECRETKEY123") || strings.Contains(e.logs.String(), "SECRETKEY123") {
+		t.Fatalf("the key is in the answer %q or the log %q", text, e.logs.String())
 	}
 }
 

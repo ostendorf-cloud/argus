@@ -396,7 +396,27 @@ func (p *fakePush) Send(_ context.Context, sub webpush.Subscription, payload []b
 
 // ---- environment --------------------------------------------------------------------
 
+// syncBuffer is a log sink that the server goroutines and the test may use at the same time.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 type env struct {
+	// logs is what the server logged.
+	logs  syncBuffer
 	t     *testing.T
 	db    *store.DB
 	store *store.Store
@@ -555,7 +575,7 @@ func newEnvWith(t *testing.T, tweak func(*Config)) *env {
 			e.accountKeys = append(e.accountKeys, ghoauth.SigningKey{ID: int64(len(e.accountKeys) + 1), Key: key, Title: title})
 			return nil
 		},
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		Log: slog.New(slog.NewTextHandler(&e.logs, nil))})
 	ts := httptest.NewServer(e.srv.Handler())
 	// The pool closes after the server and its background deliveries are done.
 	t.Cleanup(func() {

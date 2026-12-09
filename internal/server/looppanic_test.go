@@ -1,9 +1,7 @@
 package server
 
 import (
-	"bytes"
 	"context"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -18,8 +16,6 @@ type panicGitHub struct{ GitHub }
 func TestAPanicInOneWorkspaceTickDoesNotStopTheOthers(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	var logs bytes.Buffer
-	e.srv.log = slog.New(slog.NewTextHandler(&logs, nil))
 
 	// The workspace "bad" has an item that waits for CI. Reading its pull request panics.
 	if err := e.db.CreateWorkspace(ctx, "bad", "bad", nil); err != nil {
@@ -67,7 +63,7 @@ func TestAPanicInOneWorkspaceTickDoesNotStopTheOthers(t *testing.T) {
 	if got, err := good.GetRun(ctx, run.ID); err != nil || got.Status != store.RunLost {
 		t.Fatalf("the pass of the other workspace did not run: %+v, err = %v", got, err)
 	}
-	out := logs.String()
+	out := e.logs.String()
 	if !strings.Contains(out, "panicked") || !strings.Contains(out, "workspace=bad") {
 		t.Fatalf("the panic was not logged with its workspace: %s", out)
 	}
