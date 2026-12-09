@@ -52,6 +52,19 @@ export function parseFilters(query: Record<string, QueryValue>): WorkFilters {
   return filters
 }
 
+/**
+ * The filters after a change. The state "done" or "cancelled" needs the full list, so choosing
+ * it turns "all" on. Choosing "open" while such a state is set drops the state: nothing
+ * finished is in the open list, and the click must not be undone by the state.
+ */
+export function patchFilters(current: WorkFilters, patch: Partial<WorkFilters>): WorkFilters {
+  const next = { ...current, ...patch }
+  const finished = next.state === 'done' || next.state === 'cancelled'
+  if (finished && patch.all === false) next.state = ''
+  else if (finished) next.all = true
+  return next
+}
+
 /** The route query of the filters. A default value is left out to keep the link short. */
 export function toQuery(filters: WorkFilters): Record<string, string> {
   const query: Record<string, string> = {}

@@ -705,9 +705,10 @@ func isolationCases() map[string][]isoCase {
 		}),
 		"ListWebhooks": {{plain((*Store).ListWebhooks), wantOwn}},
 		"RecordWebhookDelivery": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
-			// The id is known to A. B never sees it as its own: the answer is "a repeat".
+			// The id is known to A. Delivery ids are kept per workspace, so B records it as a
+			// new delivery of its own and A keeps its row.
 			return b.RecordWebhookDelivery(ctx, a.delivery, now)
-		}), wantEmpty}},
+		}), wantOwn}},
 		"SetWebhookCreated": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetWebhookCreated(ctx, a.repo, 7)
 		}),

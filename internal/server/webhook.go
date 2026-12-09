@@ -9,8 +9,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
@@ -69,6 +71,47 @@ func validSignature(secret, body []byte, header string) bool {
 	return hmac.Equal(got, mac.Sum(nil))
 }
 
+// hookRatePerMinute is how many requests one hook key may send per minute. GitHub sends a few
+// events per push and per check run, so a busy repository stays far below this. More is
+// answered with 429 before the body is read.
+const hookRatePerMinute = 600
+
+// hookLimiter counts the requests per hook key in fixed windows of one minute. Only keys of
+// existing hooks are counted, so the table holds at most one entry per hook.
+type hookLimiter struct {
+	mu      sync.Mutex
+	windows map[string]hookWindow
+}
+
+type hookWindow struct {
+	start time.Time
+	count int
+}
+
+// allow counts one request of the key at the time now and reports whether it may proceed.
+func (l *hookLimiter) allow(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.windows == nil {
+		l.windows = map[string]hookWindow{}
+	}
+	// A key that stayed silent for a window is forgotten, so removed hooks leave no entry.
+	if len(l.windows) > 1024 {
+		for k, w := range l.windows {
+			if now.Sub(w.start) >= time.Minute {
+				delete(l.windows, k)
+			}
+		}
+	}
+	w := l.windows[key]
+	if w.start.IsZero() || now.Sub(w.start) >= time.Minute || now.Before(w.start) {
+		w = hookWindow{start: now}
+	}
+	w.count++
+	l.windows[key] = w
+	return w.count <= hookRatePerMinute
+}
+
 // receiveWebhook takes a delivery of GitHub. It checks the signature over the raw body before it
 // parses anything, remembers the delivery id, and marks the waiting items the event may concern
 // as due. It calls GitHub never. The payload is a hint: what the loop does next reads GitHub.
@@ -82,6 +125,11 @@ func (s *Server) receiveWebhook(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.log.Error("webhook: find the hook", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if !s.hookRate.allow(r.PathValue("key"), s.now()) {
+		w.Header().Set("Retry-After", "60")
+		writeError(w, http.StatusTooManyRequests, "too many requests")
 		return
 	}
 	if r.ContentLength > maxHookBody {
@@ -413,27 +461,38 @@ func (s *wsCtx) createWebhook(w http.ResponseWriter, r *http.Request, id string)
 		s.writeRepositoryWith(w, r, id, api.WebhookNeedsScope)
 		return
 	}
-	old, oldErr := s.store.GetWebhook(ctx, id)
+	callCtx, cancel := context.WithTimeout(ctx, hookTimeout)
+	defer cancel()
+	// The hook is made again: the old one at GitHub would deliver to a key that is gone. It goes
+	// first. When GitHub does not remove it, nothing changes in Argus and the old id stays, so
+	// the hook is not lost track of.
+	if old, err := s.store.GetWebhook(ctx, id); err == nil && old.GitHubHookID != nil {
+		if err := s.gh.DeleteHook(callCtx, repo.Name, *old.GitHubHookID); err != nil {
+			s.log.Warn("remove the old webhook failed", "workspace", s.id, "repository", repo.Name, "error", scrubHookKey(err.Error()))
+			status := http.StatusBadGateway
+			if errors.Is(err, github.ErrHookPermission) {
+				status = http.StatusConflict
+			}
+			writeErrorMsg(w, status, "GitHub did not remove the old webhook: "+clip(scrubHookKey(err.Error()), 300),
+				core.NewMsg("err.webhookRemoveFailed"))
+			return
+		}
+	}
 	hook, secret, err := s.store.CreateWebhook(ctx, id)
 	if err != nil {
 		s.fail(w, r, err)
 		return
-	}
-	callCtx, cancel := context.WithTimeout(ctx, hookTimeout)
-	defer cancel()
-	if oldErr == nil {
-		// The hook is made again: the old one at GitHub would deliver to a key that is gone.
-		s.dropGitHubHook(callCtx, repo.Name, old)
 	}
 	hookID, err := s.gh.CreateHook(callCtx, repo.Name, s.cfg.WebhookURL+hookPath+hook.Key, secret)
 	switch {
 	case err == nil:
 		err = s.store.SetWebhookCreated(ctx, id, hookID)
 	case errors.Is(err, github.ErrHookPermission):
-		err = s.store.SetWebhookFailed(ctx, id, store.WebhookReasonPermission, clip(err.Error(), 300))
+		err = s.store.SetWebhookFailed(ctx, id, store.WebhookReasonPermission, clip(scrubHookKey(err.Error()), 300))
 	default:
-		s.log.Warn("create a webhook failed", "workspace", s.id, "repository", repo.Name, "error", err)
-		err = s.store.SetWebhookFailed(ctx, id, store.WebhookReasonError, clip(err.Error(), 300))
+		text := scrubHookKey(err.Error())
+		s.log.Warn("create a webhook failed", "workspace", s.id, "repository", repo.Name, "error", text)
+		err = s.store.SetWebhookFailed(ctx, id, store.WebhookReasonError, clip(text, 300))
 	}
 	if err != nil {
 		s.fail(w, r, err)
@@ -450,14 +509,26 @@ func clip(text string, n int) string {
 	return text[:n] + "..."
 }
 
-// dropGitHubHook removes a hook at GitHub and only logs a failure: the caller goes on.
+// hookKeyPattern matches the URL path of a hook with its key.
+var hookKeyPattern = regexp.MustCompile(regexp.QuoteMeta(hookPath) + `[A-Za-z0-9_-]+`)
+
+// scrubHookKey replaces the key of a hook URL in an error text of GitHub. GitHub may echo the
+// URL of a hook, and the key in its path must not reach a log, a stored reason or an answer.
+func scrubHookKey(text string) string {
+	return hookKeyPattern.ReplaceAllString(text, hookPath+"[key removed]")
+}
+
+// dropGitHubHook removes a hook at GitHub within hookTimeout and only logs a failure: the
+// caller goes on.
 func (s *wsCtx) dropGitHubHook(ctx context.Context, repoName string, h store.Webhook) {
 	if h.GitHubHookID == nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, hookTimeout)
+	defer cancel()
 	if err := s.gh.DeleteHook(ctx, repoName, *h.GitHubHookID); err != nil {
 		s.log.Warn("the webhook of a repository could not be removed at GitHub, remove it by hand",
-			"workspace", s.id, "repository", repoName, "hook", *h.GitHubHookID, "error", err)
+			"workspace", s.id, "repository", repoName, "hook", *h.GitHubHookID, "error", scrubHookKey(err.Error()))
 	}
 }
 
@@ -485,12 +556,12 @@ func (s *wsCtx) deleteWebhook(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		err := s.gh.DeleteHook(callCtx, repo.Name, *hook.GitHubHookID)
 		if err != nil && r.URL.Query().Get("force") != "1" {
-			s.log.Warn("remove a webhook failed", "workspace", s.id, "repository", repo.Name, "error", err)
+			s.log.Warn("remove a webhook failed", "workspace", s.id, "repository", repo.Name, "error", scrubHookKey(err.Error()))
 			status := http.StatusBadGateway
 			if errors.Is(err, github.ErrHookPermission) {
 				status = http.StatusConflict
 			}
-			writeErrorMsg(w, status, "GitHub did not remove the webhook: "+clip(err.Error(), 300),
+			writeErrorMsg(w, status, "GitHub did not remove the webhook: "+clip(scrubHookKey(err.Error()), 300),
 				core.NewMsg("err.webhookRemoveFailed"))
 			return
 		}

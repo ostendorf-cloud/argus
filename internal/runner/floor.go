@@ -30,8 +30,10 @@ import (
 //	F4  allowWrite entries below the home directory are accepted only inside the work tree of
 //	    the run. Outside the home directory they are refused when they equal, contain or lie
 //	    inside the root, the home directory, the state and configuration directories, a
-//	    system directory or a shared temporary directory. Symbolic links are resolved, and
-//	    on macOS case is ignored. A "./" entry is written as the absolute path in the work tree.
+//	    system directory or a shared temporary directory, and when they are not on the short
+//	    list writeAllowlist. Symbolic links are resolved, and on macOS case is ignored and an
+//	    absolute or ~/ entry with a character outside ASCII is refused. A "./" entry is
+//	    written as the absolute path in the work tree.
 //	F5  denyRead and the Read deny rules always hold the entries of the runner and the
 //	    credential paths of the device.
 //	F6  Network and rule entries are checked again with the rules of the server.
@@ -175,6 +177,12 @@ func workPaths(entries []string, workDir string) []string {
 
 // checkAllowWrite applies F4 to one entry of sandbox.filesystem.allowWrite.
 func checkAllowWrite(entry string, p floorPaths) error {
+	// Where the volume folds case and normalises Unicode, a non-ASCII name can spell a
+	// protected path in a form the comparison does not see. The standard library has no
+	// normalisation and no full case folding, so such an entry is refused instead.
+	if caseFold && (strings.HasPrefix(entry, "~/") || strings.HasPrefix(entry, "/")) && !isASCII(entry) {
+		return violation("sandbox.filesystem.allowWrite entry %q holds a character outside ASCII, which the floor cannot compare on this volume (F4)", shorten(entry, 80))
+	}
 	var abs string
 	switch {
 	case strings.HasPrefix(entry, "~/"):
@@ -231,8 +239,27 @@ func checkAllowWrite(entry string, p floorPaths) error {
 				}
 			}
 		}
+		// Nothing else outside the work tree is writable, except the paths of the list.
+		if !slices.ContainsFunc(writeAllowlist, func(a string) bool { return within(e, a) }) {
+			return violation("sandbox.filesystem.allowWrite entry %q lies outside the work tree of the run and is not on the list of paths the floor allows (F4)", shorten(entry, 80))
+		}
 	}
 	return nil
+}
+
+// writeAllowlist are the only paths outside the work tree that a configuration may add to
+// allowWrite. They are two device nodes that tools write to as a sink or a terminal and that
+// are no symbolic links. Every other write path outside the work tree is refused.
+var writeAllowlist = []string{"/dev/null", "/dev/tty"}
+
+// isASCII reports whether s has only ASCII bytes.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 var hookArgRE = regexp.MustCompile(`^[A-Za-z0-9._=:-]{1,64}$`)

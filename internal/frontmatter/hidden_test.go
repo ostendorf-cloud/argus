@@ -33,6 +33,22 @@ func hiddenRunes() []rune {
 	return list
 }
 
+func TestBlankRune(t *testing.T) {
+	for _, r := range []rune{0x00A0, 0x1680, 0x2000, 0x2003, 0x200A, 0x202F, 0x205F, 0x3000, 0x2800} {
+		if !BlankRune(r) {
+			t.Errorf("U+%04X must count as blank-looking", r)
+		}
+		if _, err := Parse([]byte("k: a" + string(r) + "b\n")); err == nil || !strings.Contains(err.Error(), "blank-looking") {
+			t.Errorf("U+%04X must be refused in front matter, got %v", r, err)
+		}
+	}
+	for _, r := range []rune{'a', ' ', '\t', '\n', 'ü', '日', 0x2013, 0x1F600} {
+		if BlankRune(r) {
+			t.Errorf("U+%04X must stay", r)
+		}
+	}
+}
+
 func TestHiddenRune(t *testing.T) {
 	for _, r := range hiddenRunes() {
 		if !HiddenRune(r) {
@@ -46,9 +62,13 @@ func TestHiddenRune(t *testing.T) {
 			t.Errorf("U+%04X must be refused in front matter, got %v", r, err)
 		}
 	}
-	for _, r := range []rune{'a', ' ', '\t', '\n', 'ü', '✓', '日', 0x00A0, 0x2013, 0x1F600, 0xE0FF - 0xE000 + 0x0800} {
-		if r != '\t' && r != '\n' && HiddenRune(r) {
+	for _, r := range []rune{'a', ' ', '\t', '\n', 'ü', '✓', '日', 0x2013, 0x1F600, 0xE0FF - 0xE000 + 0x0800} {
+		if r != '\t' && r != '\n' && (HiddenRune(r) || BlankRune(r)) {
 			t.Errorf("U+%04X is plain text and must stay", r)
 		}
+	}
+	// The no-break space is not hidden, but it is blank-looking and refused as such, see TestBlankRune.
+	if HiddenRune(0x00A0) || !BlankRune(0x00A0) {
+		t.Error("U+00A0 must be blank-looking and not hidden")
 	}
 }

@@ -61,8 +61,20 @@ func (s *Server) Tick(ctx context.Context) {
 			s.log.Error("tick: workspace skipped", "workspace", w.ID, "error", err)
 			continue
 		}
-		ws.tick(ctx)
+		s.safeTick(ctx, ws)
 	}
+}
+
+// safeTick runs the pass of one workspace. A panic in it is logged and ends the pass of this
+// workspace only. The log line carries the workspace and the panic value, never a request,
+// a token or a stack of arguments.
+func (s *Server) safeTick(ctx context.Context, ws *wsCtx) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.log.Error("tick: the pass of a workspace panicked", "workspace", ws.id, "panic", fmt.Sprint(r))
+		}
+	}()
+	ws.tick(ctx)
 }
 
 // sessionPurgeEvery is how often the loop deletes the login sessions that have expired.
@@ -536,14 +548,14 @@ func linkProblem(f precheck.File) string {
 	if f.NewPath == "" {
 		return ""
 	}
-	dir, ok := agentConfig(f.NewPath)
-	if !ok {
+	if _, ok := agentConfig(f.NewPath); !ok {
 		return ""
 	}
 	// A rename or copy without any change shows neither the mode nor the content, so a link
-	// cannot be told from a file. The rename of a named file such as AGENTS.md has its own finding.
+	// cannot be told from a file. That holds inside a configuration directory and for a file
+	// that takes the name of an instruction file, such as CLAUDE.md, even when the plan names it.
 	moved := f.Status == precheck.StatusRenamed || (f.Status == precheck.StatusAdded && f.OldPath != "")
-	if moved && dir != "" && f.NewMode == "" && f.IndexMode == "" {
+	if moved && f.NewMode == "" && f.IndexMode == "" {
 		return "a renamed or copied file in agent configuration whose mode the diff does not show"
 	}
 	if !f.IsLink() {

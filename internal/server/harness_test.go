@@ -130,7 +130,9 @@ type fakeGitHub struct {
 	hookErr       error
 	deletedHooks  []int64
 	deleteHookErr error
-	getPRCalls    int
+	// deleteHookDeadline is true when the last DeleteHook got a context with a deadline.
+	deleteHookDeadline bool
+	getPRCalls         int
 }
 
 // fakeHook is a webhook the fake made.
@@ -151,9 +153,10 @@ func (f *fakeGitHub) CreateHook(_ context.Context, repo, hookURL, secret string)
 	return id, nil
 }
 
-func (f *fakeGitHub) DeleteHook(_ context.Context, _ string, hookID int64) error {
+func (f *fakeGitHub) DeleteHook(ctx context.Context, _ string, hookID int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	_, f.deleteHookDeadline = ctx.Deadline()
 	if f.deleteHookErr != nil {
 		return f.deleteHookErr
 	}
@@ -393,7 +396,27 @@ func (p *fakePush) Send(_ context.Context, sub webpush.Subscription, payload []b
 
 // ---- environment --------------------------------------------------------------------
 
+// syncBuffer is a log sink that the server goroutines and the test may use at the same time.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 type env struct {
+	// logs is what the server logged.
+	logs  syncBuffer
 	t     *testing.T
 	db    *store.DB
 	store *store.Store
@@ -552,7 +575,7 @@ func newEnvWith(t *testing.T, tweak func(*Config)) *env {
 			e.accountKeys = append(e.accountKeys, ghoauth.SigningKey{ID: int64(len(e.accountKeys) + 1), Key: key, Title: title})
 			return nil
 		},
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		Log: slog.New(slog.NewTextHandler(&e.logs, nil))})
 	ts := httptest.NewServer(e.srv.Handler())
 	// The pool closes after the server and its background deliveries are done.
 	t.Cleanup(func() {

@@ -964,6 +964,9 @@ func TestAgentConfigurationInTheDiffIsRed(t *testing.T) {
 	} {
 		var got []string
 		for _, f := range agentConfigFindings(tc.diff, tc.planned) {
+			if f.Check != "agent-config" {
+				continue // the link checks have their own tests
+			}
 			if f.Severity != "red" || f.Message != "changes agent configuration" {
 				t.Errorf("%s: finding = %+v", tc.name, f)
 			}

@@ -20,6 +20,7 @@ import {
   emptyFilters,
   hasActiveFilter,
   parseFilters,
+  patchFilters,
   sortKeys,
   stateGroups,
   toQuery,
@@ -35,9 +36,7 @@ const filters = computed(() => parseFilters(route.query))
 const state = computed<ListState>(() => (filters.value.all ? 'all' : 'open'))
 
 function update(patch: Partial<WorkFilters>): void {
-  const next = { ...filters.value, ...patch }
-  if (next.state === 'done' || next.state === 'cancelled') next.all = true
-  void router.replace({ query: toQuery(next) })
+  void router.replace({ query: toQuery(patchFilters(filters.value, patch)) })
 }
 
 function clearFilters(): void {
