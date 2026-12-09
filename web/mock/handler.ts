@@ -506,6 +506,7 @@ function makeItem(fields: Partial<Stored> & Pick<Stored, 'id' | 'repository_id' 
     body: '## Goal\n\nDescribe the change.\n',
     planned_paths: [],
     generated_paths: [],
+    skills: [],
     feedback: '',
     limits: { ...defaultLimits },
     runs: [],
@@ -620,7 +621,7 @@ function proposePlan(item: Stored): void {
     plan: '## Plan\n\nAdd the plan gate to the work item page.\n\n- The server stores the plan.\n- The web app shows it.\n',
     slices: [
       slice('store', 'Store the plan', 400, [], ['internal/store/']),
-      slice('web', 'Show the plan gate', 650, ['store'], ['web/src/components/']),
+      { ...slice('web', 'Show the plan gate', 650, ['store'], ['web/src/components/']), skills: ['repo:web-conventions', 'global:review'] },
     ],
     concept_change: {
       reason: 'The concept does not name the plan step, and the owner now decides on a plan before work starts.',
@@ -912,7 +913,7 @@ function cancelItem(item: Stored): void {
 function listView(item: Stored): WorkItem {
   const total = itemRuns(item.id).reduce((sum, run) => addUsage(sum, run.usage), zeroUsage())
   const {
-    body: _b, planned_paths: _p, generated_paths: _g, feedback: _f, limits: _l, runs: _r, cards: _c, audit: _a,
+    body: _b, planned_paths: _p, generated_paths: _g, skills: _s, feedback: _f, limits: _l, runs: _r, cards: _c, audit: _a,
     plan: _plan, children: _children, parent: _parent, depends_on: _depends, ...rest
   } = item
   const slices = items.filter((other) => other.parent_id === item.id)
@@ -1410,6 +1411,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       if (info.slices.length === 1) {
         item.phase = 'ready'
         item.next_step = 'implement'
+        item.skills = info.slices[0]?.skills ?? []
       } else {
         item.phase = 'waiting_children'
         item.children_total = info.slices.length

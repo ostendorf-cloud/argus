@@ -328,6 +328,7 @@ export default {
     'workItem.cards': 'Karten',
     'workItem.feedback': 'Rückmeldung für den nächsten Schritt',
     'workItem.pathsAndLimits': 'Pfade und Grenzen',
+    'workItem.skills': 'Genannte Skills für diese Änderung',
     'workItem.timeline': 'Verlauf',
     'workItem.timelineEmpty': 'Noch ist nichts passiert.',
     'workItem.runOf': 'Lauf: {step}',
@@ -389,6 +390,11 @@ export default {
     'plan.paths': 'Geplante Pfade',
     'plan.generatedPaths': 'Erzeugte Pfade',
     'plan.acceptance': 'Abnahmekriterien',
+    'plan.slice.skills': 'Skills, die die Umsetzung befolgen muss',
+    'plan.slice.skillsHint':
+        'Der Brief nennt diese Skills. Skills, die zu den geplanten Pfaden passen, kommen beim Start des Jobs dazu.',
+    'plan.slice.noSkills': 'Keine genannt',
+    'plan.slice.removeSkill': 'Skill {name} entfernen',
     'plan.sliceKey': 'Schlüssel',
     'plan.branch': 'Branch',
     'plan.sliceType': 'Art der Änderung',
@@ -839,6 +845,8 @@ export default {
     'srv.reason.approved': 'Freigegeben.',
     'srv.note.conceptDropped':
         '{summary} (Eine Konzeptänderung wurde verworfen: Das Konzept ist länger, als ein Brief zeigt.)',
+    'srv.note.skillsDropped':
+        '{summary} (Skills, die der Index nicht kennt, wurden aus dem Plan entfernt: {names}.)',
 
     // Karten
     'srv.card.planRound':

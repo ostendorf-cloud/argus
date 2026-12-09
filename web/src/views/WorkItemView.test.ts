@@ -63,6 +63,7 @@ function item(fields: Partial<WorkItemDetail> = {}): WorkItemDetail {
     body: 'Do it.',
     planned_paths: [],
     generated_paths: [],
+    skills: [],
     feedback: '',
     limits,
     runs: [],
@@ -366,6 +367,21 @@ describe('WorkItemView summary of a slice', () => {
     await flushPromises()
     expect(view.get('[data-test="item-summary"]').text()).toBe('Eine Ansicht bekommt einen roten Modus.')
     expect(view.text()).toContain('Goes to GitHub, in English')
+  })
+
+  it('lists the skills named for the change, and nothing without them', async () => {
+    server(item({ skills: ['repo:api', 'global:review'] }))
+    const view = mountView()
+    await flushPromises()
+    expect(view.get('[data-test="item-skills"]').text()).toContain('repo:api')
+    expect(view.get('[data-test="item-skills"]').text()).toContain('global:review')
+  })
+
+  it('shows no skill list for an item without skills', async () => {
+    server(item({}))
+    const view = mountView()
+    await flushPromises()
+    expect(view.find('[data-test="item-skills"]').exists()).toBe(false)
   })
 
   it('shows nothing extra for an item without a summary', async () => {

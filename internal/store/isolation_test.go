@@ -348,6 +348,8 @@ func (w *isoWS) snapshot(t *testing.T) string {
 	add(s.ListWebhooks(ctx))
 	add(s.ListRepoKnowledge(ctx))
 	add(s.RepoSkills(ctx, w.repo))
+	add(s.RepoSkillIndex(ctx, w.repo))
+	add(s.ActiveSkillIndex(ctx))
 	add(s.ListKnowledge(ctx, KnowledgeFilter{}))
 	add(s.KnowledgeTags(ctx))
 	add(s.OpenOriginRepositories(ctx, "prepare"))
@@ -577,6 +579,12 @@ func isolationCases() map[string][]isoCase {
 		"RecordRepoCheck": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.RecordRepoCheck(ctx, a.repo, RepoCheck{At: now, Err: "x"})
 		}),
+		"RepoSkillIndex": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]SkillIndexRow, error) {
+			return b.RepoSkillIndex(ctx, a.repo)
+		}), wantEmpty}},
+		"ActiveSkillIndex": {{val(func(ctx context.Context, b *Store, _ *isoWS) ([]SkillIndexRow, error) {
+			return b.ActiveSkillIndex(ctx)
+		}), wantOwn}},
 		"RepoSkills": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]RepoSkill, error) {
 			return b.RepoSkills(ctx, a.repo)
 		}), wantEmpty}},

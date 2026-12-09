@@ -456,6 +456,12 @@ async function retryCleanup(): Promise<void> {
         </template>
         <MarkdownText v-if="item.body.trim() !== ''" :source="item.body" />
         <p v-else class="muted">{{ t('workItem.noIdeaText') }}</p>
+        <div v-if="(item.skills?.length ?? 0) > 0" class="stack tight" data-test="item-skills">
+          <h3>{{ t('workItem.skills') }}</h3>
+          <div class="row">
+            <code v-for="name in item.skills" :key="name" class="badge neutral">{{ name }}</code>
+          </div>
+        </div>
         <details v-if="(item.planned_paths?.length ?? 0) + (item.generated_paths?.length ?? 0) > 0">
           <summary>{{ t('workItem.pathsAndLimits') }}</summary>
           <div class="stack">

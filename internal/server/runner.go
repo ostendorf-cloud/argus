@@ -444,6 +444,16 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 	if run.Step == core.StepPlan {
 		in.RejectedADRs = rejected
 	}
+	// The index is read at job time, so a skill that was removed since the plan is not named.
+	index, err := s.skillIndex(ctx, item.RepositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if run.Step == core.StepPlan {
+		in.SkillIndex = index
+	} else {
+		in.Skills = skillsForStep(index, item.Skills, item.PlannedPaths)
+	}
 	if item.Attempts > 0 {
 		runs, err := s.store.ListRuns(ctx, item.ID)
 		if err != nil {

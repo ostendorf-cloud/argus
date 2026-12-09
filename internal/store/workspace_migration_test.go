@@ -132,6 +132,11 @@ func TestWorkspaceMigrationOnADatabaseFilledAtTheLastMigration(t *testing.T) {
 			t.Errorf("workspace %s has state %q (%q), want active", w.ID, w.State, w.StateReason)
 		}
 	}
+	// The query of a work item names a column of a later migration, which also empties the
+	// tables of this fixture. The column alone is added, so the store can read the old rows.
+	if _, err := d.pool.Exec(ctx, `ALTER TABLE work_item ADD COLUMN knowledge_skills text[] NOT NULL DEFAULT '{}'`); err != nil {
+		t.Fatal(err)
+	}
 	// The store of this build reads the migrated rows, and the two tables that got a
 	// workspace_id carry the one of their parent row.
 	if ws, err := d.Workspace("other").ListChildren(ctx, "item-b"); err != nil || len(ws) != 1 || ws[0].ID != "child-b" {

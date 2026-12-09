@@ -29,6 +29,8 @@ const (
 	MaxConceptReason = 2000
 	// MaxPlanComment is the longest comment of a rejected plan in characters.
 	MaxPlanComment = 4000
+	// MaxSliceSkills is the largest number of skills the plan names for one slice.
+	MaxSliceSkills = 8
 
 	maxSliceTitle       = 120
 	maxSliceDescription = 8000
@@ -76,6 +78,9 @@ type Slice struct {
 	EstimatedLines int      `json:"estimated_lines"`
 	PlannedPaths   []string `json:"planned_paths"`
 	GeneratedPaths []string `json:"generated_paths"`
+	// Skills names the skills the implementer must follow: "global:<name>" or "repo:<name>".
+	// At most MaxSliceSkills. The server drops names that its index does not hold.
+	Skills []string `json:"skills,omitempty"`
 }
 
 // ConceptChange is a proposal for a new concept document.
@@ -279,8 +284,24 @@ func (s Slice) validate(n, maxChangedLines int, keys map[string]bool) error {
 			}
 		}
 	}
+	if len(s.Skills) > MaxSliceSkills {
+		return fmt.Errorf("%s names %d skills, the limit is %d", where, len(s.Skills), MaxSliceSkills)
+	}
+	seen := map[string]bool{}
+	for _, k := range s.Skills {
+		if !SkillRefRE.MatchString(k) {
+			return fmt.Errorf("%s names the skill %q, which is not global:<name> or repo:<name> with a name of 1 to 64 characters of a-z, 0-9 and \"-\"", where, k)
+		}
+		if seen[k] {
+			return fmt.Errorf("%s names the skill %q twice", where, k)
+		}
+		seen[k] = true
+	}
 	return nil
 }
+
+// SkillRefRE is the form of a skill name in a plan.
+var SkillRefRE = regexp.MustCompile(`^(global|repo):[a-z0-9-]{1,64}$`)
 
 // validPath accepts a path relative to the repository root.
 func validPath(where, p string) error {
