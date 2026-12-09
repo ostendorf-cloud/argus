@@ -472,6 +472,12 @@ func (s *wsCtx) removeRepository(w http.ResponseWriter, r *http.Request) {
 			"the repository has work items that are not finished, finish or cancel them first")
 		return
 	}
+	if errors.Is(err, store.ErrRepositoryIsConfig) {
+		writeErrorMsg(w, http.StatusConflict,
+			"the repository is your configuration repository, name another one or remove the setting in your profile first",
+			core.NewMsg("err.configRepoInUse"))
+		return
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return

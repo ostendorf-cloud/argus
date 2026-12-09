@@ -304,6 +304,34 @@ func TestClearingTheRepositoryOfOneWorkspaceKeepsTheOther(t *testing.T) {
 	}
 }
 
+func TestTheConfigurationRepositoryIsNotRemovedAsARepository(t *testing.T) {
+	s, ctx := configWS(t)
+	id, err := s.CreateRepository(ctx, "acme/config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.CreateRepository(ctx, "acme/other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetConfigRepo(ctx, "acme/config", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveRepository(ctx, id); !errors.Is(err, ErrRepositoryIsConfig) {
+		t.Fatalf("remove the configuration repository = %v, want ErrRepositoryIsConfig", err)
+	}
+	if err := s.RemoveRepository(ctx, other); err != nil {
+		t.Fatalf("remove another repository = %v", err)
+	}
+	// Naming another repository frees the first one.
+	if err := s.SetConfigRepo(ctx, "acme/second", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveRepository(ctx, id); err != nil {
+		t.Fatalf("remove after naming another = %v", err)
+	}
+}
+
 func TestARunRecordsTheActiveCommit(t *testing.T) {
 	s, ctx := configWS(t)
 	_, device, item := fixture(t, s)

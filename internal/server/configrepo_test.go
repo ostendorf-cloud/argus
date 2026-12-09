@@ -625,6 +625,42 @@ func TestRemovingTheRepositoryClearsThePointers(t *testing.T) {
 	e.must(http.StatusNoContent, http.MethodDelete, cfgBase+"/repository", nil, nil)
 }
 
+func TestTheConfigurationRepositoryCannotBeRemovedUntilAnotherOneIsNamedOrTheSettingIsCleared(t *testing.T) {
+	e := newEnv(t)
+	e.configRepo(0, map[string]int{"v1": 1}, map[int]map[string]string{1: validConfigFiles(nil)})
+	e.nameConfigRepo()
+	var repos []api.Repository
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/repositories", nil, &repos)
+	if len(repos) != 1 || repos[0].Webhook.State != api.WebhookOff {
+		t.Fatalf("repositories = %+v, want the configuration repository with its webhook option", repos)
+	}
+	id := repos[0].ID
+
+	req, err := http.NewRequest(http.MethodDelete, e.url+"/api/v1/repositories/"+id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Argus-CSRF", "1")
+	resp, err := e.owner.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict || errKey(body) != "err.configRepoInUse" {
+		t.Fatalf("remove the configuration repository = %d %v, want 409 err.configRepoInUse", resp.StatusCode, body)
+	}
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/repositories", nil, &repos)
+	if len(repos) != 1 {
+		t.Fatalf("the refused removal hid the repository: %+v", repos)
+	}
+
+	// Clearing the setting frees it.
+	e.must(http.StatusNoContent, http.MethodDelete, cfgBase+"/repository", nil, nil)
+	e.must(http.StatusNoContent, http.MethodDelete, "/api/v1/repositories/"+id, nil, nil)
+}
+
 func TestEachRunRecordsTheCommitThatWasActive(t *testing.T) {
 	e := newEnv(t)
 	d := e.enrol("mac")

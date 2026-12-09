@@ -1167,6 +1167,8 @@ export default {
     'srv.err.configStateInvalid': 'Diese Version hat Fehler und lässt sich nicht aktivieren.',
     'srv.err.configAlreadyActive': 'Diese Version ist schon aktiv.',
     'srv.err.configNoPrevious': 'Es gibt keine vorherige Version, zu der du zurückgehen kannst.',
+    'srv.err.configRepoInUse':
+      'Das ist dein Konfigurations-Repository. Benenne zuerst ein anderes oder entferne die Einstellung in deinem Profil.',
     'srv.err.configMoved': 'Die aktive Version hat sich inzwischen geändert. Lade die Seite neu.',
     'srv.err.configRepoUnreachable': 'GitHub zeigt {repository} deinem Token nicht.',
 } satisfies MessageSchema

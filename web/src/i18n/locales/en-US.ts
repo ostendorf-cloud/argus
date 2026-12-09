@@ -1155,6 +1155,8 @@ export default {
   'srv.err.configStateInvalid': 'This version has errors and cannot be activated.',
   'srv.err.configAlreadyActive': 'This version is active already.',
   'srv.err.configNoPrevious': 'There is no previous version to go back to.',
+  'srv.err.configRepoInUse':
+    'This is your configuration repository. Name another one or remove the setting in your profile first.',
   'srv.err.configMoved': 'The active version changed in the meantime. Reload the page.',
   'srv.err.configRepoUnreachable': 'GitHub does not show {repository} to your token.',
 }
