@@ -12,15 +12,16 @@
 ALTER TABLE work_item DROP CONSTRAINT work_item_card_reason_check;
 ALTER TABLE work_item ADD CONSTRAINT work_item_card_reason_check CHECK (card_reason IN
     ('', 'question', 'budget', 'attempts', 'rework_cap', 'unavailable', 'plan_gate', 'commit_signature', 'commit_subject',
-     'branch_ready'));
+     'concept_stale', 'branch_ready'));
 
 ALTER TABLE card DROP CONSTRAINT card_reason_check;
 ALTER TABLE card ADD CONSTRAINT card_reason_check CHECK (reason IN
     ('question', 'budget', 'attempts', 'rework_cap', 'unavailable', 'plan_gate', 'commit_signature', 'commit_subject',
-     'branch_ready'));
+     'concept_stale', 'branch_ready'));
 
 ALTER TABLE repository
     ADD COLUMN write_agent_files       boolean NOT NULL DEFAULT true,
+    ADD COLUMN change_instruction_files boolean NOT NULL DEFAULT true,
     ADD COLUMN write_skills             boolean NOT NULL DEFAULT true,
     ADD COLUMN write_decisions          boolean NOT NULL DEFAULT true,
     ADD COLUMN write_concept            boolean NOT NULL DEFAULT true,

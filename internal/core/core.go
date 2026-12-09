@@ -167,6 +167,9 @@ const (
 	// CardBranchReady means the branch is pushed, checked and reviewed, and no pull request
 	// exists. The owner marks the work done, or Argus does when the branch landed upstream.
 	CardBranchReady CardReason = "branch_ready"
+	// CardConceptStale means docs/concept.md changed in the repository after the owner accepted
+	// a change of it. The change would undo the other edit, so the owner drops it or cancels.
+	CardConceptStale CardReason = "concept_stale"
 )
 
 // Keys of the options the server puts on its own cards. The web app translates them. An
@@ -177,7 +180,17 @@ const (
 	OptionRecheck  = "recheck"
 	OptionRewrote  = "rewrote"
 	OptionDone     = "done"
+	// OptionDropConcept answers a concept_stale card: the work item goes on without the
+	// concept change.
+	OptionDropConcept = "drop"
 )
+
+// DropConceptLabel is the text of the answer OptionDropConcept. The server accepts no other
+// answer on a concept_stale card but CancelLabel.
+const DropConceptLabel = "Drop the concept change and continue"
+
+// CancelLabel is the text of the option OptionCancel.
+const CancelLabel = "Cancel the work item"
 
 // CardOption is one answer an owner card offers.
 type CardOption struct {
@@ -194,7 +207,7 @@ type CardOption struct {
 // card so the pull request is checked again.
 func FixedOptions(reason CardReason) []CardOption {
 	cont := CardOption{Key: OptionContinue, Label: "Continue"}
-	cancel := CardOption{Key: OptionCancel, Label: "Cancel the work item"}
+	cancel := CardOption{Key: OptionCancel, Label: CancelLabel}
 	switch reason {
 	case CardBudget, CardAttempts, CardUnavailable, CardReworkCap:
 		return []CardOption{cont, cancel}
@@ -204,6 +217,8 @@ func FixedOptions(reason CardReason) []CardOption {
 		return []CardOption{{Key: OptionDone, Label: "The work is done"}, cancel}
 	case CardSubject:
 		return []CardOption{{Key: OptionRewrote, Label: "I rewrote the history, check again"}, cancel}
+	case CardConceptStale:
+		return []CardOption{{Key: OptionDropConcept, Label: DropConceptLabel}, cancel}
 	}
 	return nil
 }

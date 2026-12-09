@@ -88,17 +88,20 @@ func TestTheDiffMustAddExactlyOneFileWithTheSlug(t *testing.T) {
 		raw  string
 		want string
 	}{
-		"no file":        {addedDiff("internal/foo/foo.go", "100644", "package foo\n"), "does not add the attached file"},
-		"another slug":   {addedDiff("docs/decisions/0003-use-cron.md", "100644", attachedContent), "does not add the attached file"},
-		"another dir":    {addedDiff("docs/adr/0003-use-a-queue.md", "100644", attachedContent), "does not add the attached file"},
-		"a deeper dir":   {addedDiff("docs/decisions/sub/0003-use-a-queue.md", "100644", attachedContent), "does not add the attached file"},
-		"no number":      {addedDiff("docs/decisions/use-a-queue.md", "100644", attachedContent), "does not add the attached file"},
-		"two files":      {good + addedDiff("docs/decisions/0004-use-a-queue.md", "100644", attachedContent), "holds 2 files"},
-		"a stray record": {good + addedDiff("docs/decisions/0004-other.md", "100644", "# other\n"), "do not account for"},
-		"a stray readme": {good + addedDiff("docs/decisions/README.md", "100644", "# readme\n"), "do not account for"},
-		"a deleted file": {good + "diff --git a/docs/decisions/0001-a.md b/docs/decisions/0001-a.md\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/docs/decisions/0001-a.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n", "do not account for"},
-		"a renamed file": {good + "diff --git a/docs/decisions/0001-a.md b/docs/decisions/0001-b.md\nsimilarity index 100%\nrename from docs/decisions/0001-a.md\nrename to docs/decisions/0001-b.md\n", "do not account for"},
-		"an edited file": {good + "diff --git a/docs/decisions/0001-a.md b/docs/decisions/0001-a.md\nindex 1111111..2222222 100644\n--- a/docs/decisions/0001-a.md\n+++ b/docs/decisions/0001-a.md\n@@ -1 +1 @@\n-x\n+y\n", "do not account for"},
+		"no file":                    {addedDiff("internal/foo/foo.go", "100644", "package foo\n"), "does not add the attached file"},
+		"another slug":               {addedDiff("docs/decisions/0003-use-cron.md", "100644", attachedContent), "does not add the attached file"},
+		"another dir":                {addedDiff("docs/adr/0003-use-a-queue.md", "100644", attachedContent), "does not add the attached file"},
+		"a deeper dir":               {addedDiff("docs/decisions/sub/0003-use-a-queue.md", "100644", attachedContent), "does not add the attached file"},
+		"no number":                  {addedDiff("docs/decisions/use-a-queue.md", "100644", attachedContent), "does not add the attached file"},
+		"two files":                  {good + addedDiff("docs/decisions/0004-use-a-queue.md", "100644", attachedContent), "holds 2 files"},
+		"a stray record":             {good + addedDiff("docs/decisions/0004-other.md", "100644", "# other\n"), "do not account for"},
+		"a stray readme":             {good + addedDiff("docs/decisions/README.md", "100644", "# readme\n"), "do not account for"},
+		"a deleted file":             {good + "diff --git a/docs/decisions/0001-a.md b/docs/decisions/0001-a.md\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/docs/decisions/0001-a.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n", "do not account for"},
+		"a renamed file":             {good + "diff --git a/docs/decisions/0001-a.md b/docs/decisions/0001-b.md\nsimilarity index 100%\nrename from docs/decisions/0001-a.md\nrename to docs/decisions/0001-b.md\n", "do not account for"},
+		"a file in a subdirectory":   {good + addedDiff("docs/decisions/sub/notes.md", "100644", "# notes\n"), "do not account for"},
+		"a differently cased dir":    {good + addedDiff("Docs/Decisions/0009-x.md", "100644", "# x\n"), "do not account for"},
+		"a differently cased subdir": {good + addedDiff("DOCS/decisions/sub/x.md", "100644", "# x\n"), "do not account for"},
+		"an edited file":             {good + "diff --git a/docs/decisions/0001-a.md b/docs/decisions/0001-a.md\nindex 1111111..2222222 100644\n--- a/docs/decisions/0001-a.md\n+++ b/docs/decisions/0001-a.md\n@@ -1 +1 @@\n-x\n+y\n", "do not account for"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := CheckAttached(mustParse(t, tc.raw), []Attached{attachedFile()}, nil)
@@ -146,8 +149,8 @@ func supersedeAttached() Attached {
 
 func statusDiff(removed, added string) string {
 	return "diff --git a/docs/decisions/0001-use-go.md b/docs/decisions/0001-use-go.md\nindex 1111111..2222222 100644\n" +
-		"--- a/docs/decisions/0001-use-go.md\n+++ b/docs/decisions/0001-use-go.md\n@@ -1,3 +1,3 @@\n" +
-		"-" + removed + "\n+" + added + "\n date: 2026-12-01\n ---\n"
+		"--- a/docs/decisions/0001-use-go.md\n+++ b/docs/decisions/0001-use-go.md\n@@ -1,4 +1,4 @@\n" +
+		" ---\n-" + removed + "\n+" + added + "\n date: 2026-12-01\n ---\n"
 }
 
 func TestAReplacedRecordMayChangeItsStatusLineAndNothingElse(t *testing.T) {
@@ -166,10 +169,16 @@ func TestAReplacedRecordMayChangeItsStatusLineAndNothingElse(t *testing.T) {
 		"not the old status":      {add + statusDiff("status: proposed", "status: superseded by ADR-0003"), "not the status of the replaced record"},
 		"a carriage return":       {strings.Replace(add+statusDiff("status: accepted", "status: superseded by ADR-0003"), "ADR-0003\n date", "ADR-0003\r\n date", 1), "carriage return"},
 		"two lines changed": {add + "diff --git a/docs/decisions/0001-use-go.md b/docs/decisions/0001-use-go.md\nindex 1111111..2222222 100644\n" +
-			"--- a/docs/decisions/0001-use-go.md\n+++ b/docs/decisions/0001-use-go.md\n@@ -1,3 +1,3 @@\n-status: accepted\n+status: superseded by ADR-0003\n-date: 2026-12-01\n+date: 2026-12-10\n ---\n",
+			"--- a/docs/decisions/0001-use-go.md\n+++ b/docs/decisions/0001-use-go.md\n@@ -1,4 +1,4 @@\n ---\n-status: accepted\n+status: superseded by ADR-0003\n-date: 2026-12-01\n+date: 2026-12-10\n ---\n",
 			"only the status line"},
+		"a status line in the body": {add + "diff --git a/docs/decisions/0001-use-go.md b/docs/decisions/0001-use-go.md\nindex 1111111..2222222 100644\n" +
+			"--- a/docs/decisions/0001-use-go.md\n+++ b/docs/decisions/0001-use-go.md\n@@ -10,3 +10,3 @@\n text\n-status: accepted\n+status: superseded by ADR-0003\n more\n",
+			"not inside the front matter"},
+		"a status line after the front matter": {add + "diff --git a/docs/decisions/0001-use-go.md b/docs/decisions/0001-use-go.md\nindex 1111111..2222222 100644\n" +
+			"--- a/docs/decisions/0001-use-go.md\n+++ b/docs/decisions/0001-use-go.md\n@@ -1,5 +1,5 @@\n ---\n date: 2026-12-01\n ---\n-status: accepted\n+status: superseded by ADR-0003\n text\n",
+			"not inside the front matter"},
 		"a mode change": {add + "diff --git a/docs/decisions/0001-use-go.md b/docs/decisions/0001-use-go.md\nold mode 100644\nnew mode 100755\nindex 1111111..2222222\n" +
-			"--- a/docs/decisions/0001-use-go.md\n+++ b/docs/decisions/0001-use-go.md\n@@ -1,3 +1,3 @@\n-status: accepted\n+status: superseded by ADR-0003\n date: 2026-12-01\n ---\n",
+			"--- a/docs/decisions/0001-use-go.md\n+++ b/docs/decisions/0001-use-go.md\n@@ -1,4 +1,4 @@\n ---\n-status: accepted\n+status: superseded by ADR-0003\n date: 2026-12-01\n ---\n",
 			"regular file with its mode"},
 		"a deleted file": {add + "diff --git a/docs/decisions/0001-use-go.md b/docs/decisions/0001-use-go.md\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/docs/decisions/0001-use-go.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n",
 			"in place"},

@@ -18,12 +18,11 @@ import (
 
 // Repository is a connected GitHub repository. Name is "owner/repo".
 type Repository struct {
-	ID               string
-	Name             string
-	DefaultBranch    string
-	Paused           bool
-	ConceptUpdatedAt *time.Time
-	CreatedAt        time.Time
+	ID            string
+	Name          string
+	DefaultBranch string
+	Paused        bool
+	CreatedAt     time.Time
 	// ProfileID is the identity profile the repository was given. Empty means the default
 	// profile of the user, whichever it is.
 	ProfileID string
@@ -31,14 +30,13 @@ type Repository struct {
 	Policy core.RepositoryPolicy
 }
 
-const repositoryColumns = `id, name, default_branch, paused, concept_updated_at, created_at, COALESCE(profile_id, ''),
+const repositoryColumns = `id, name, default_branch, paused, created_at, COALESCE(profile_id, ''),
 	` + policyColumns
 
 func scanRepository(row pgx.Row) (Repository, error) {
 	var r Repository
 	var p policyScan
-	err := row.Scan(append([]any{&r.ID, &r.Name, &r.DefaultBranch, &r.Paused, &r.ConceptUpdatedAt, &r.CreatedAt, &r.ProfileID}, p.dest()...)...)
-	r.ConceptUpdatedAt = utcPtr(r.ConceptUpdatedAt)
+	err := row.Scan(append([]any{&r.ID, &r.Name, &r.DefaultBranch, &r.Paused, &r.CreatedAt, &r.ProfileID}, p.dest()...)...)
 	r.CreatedAt = r.CreatedAt.UTC()
 	r.Policy = p.policy()
 	return r, err

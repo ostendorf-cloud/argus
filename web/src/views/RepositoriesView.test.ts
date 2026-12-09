@@ -14,7 +14,6 @@ function repository(id: string, name: string, webhook: Partial<Webhook> = {}, pr
     name,
     default_branch: 'main',
     paused: false,
-    concept_updated_at: null,
     created_at: '2026-12-01T00:00:00Z',
     profile_id: profileId,
     profile_label: profileId === 'p1' ? 'Personal' : 'Work',
@@ -222,6 +221,25 @@ describe('RepositoriesView agent files', () => {
     expect(cells[1]?.get('[data-test="mark-link"]').text()).toBe('No link .claude/skills')
     expect(cells[1]?.find('[data-test="mark-problems"]').exists()).toBe(false)
     expect(cells[2]?.get('[data-test="knowledge-unread"]').text()).toBe('Not read yet')
+  })
+
+  it('hides Prepare and the concept link when the settings of the repository do not allow them', async () => {
+    const off = (name: string, policy: Partial<Repository['policy']>, knowledge = readKnowledge({ has_agents_md: true })): Repository => ({
+      ...withKnowledge('r' + name, 'acme/' + name, knowledge),
+      policy: { ...defaultPolicy, ...policy },
+    })
+    knowledgeServer([
+      off('plain', {}),
+      off('files', { write_agent_files: false }),
+      off('skills', { write_skills: false }),
+      off('concept', { write_concept: false }),
+      off('has-concept', { write_concept: false }, readKnowledge({ has_agents_md: true, has_concept: true })),
+    ])
+    const view = mountView()
+    await flushPromises()
+    const cells = view.findAll('[data-test="knowledge-cell"]')
+    expect(cells.map((cell) => cell.find('[data-test="prepare"]').exists())).toEqual([true, false, false, true, true])
+    expect(view.findAll('[data-test="concept-link"]').length).toBe(4)
   })
 
   it('hides Prepare when every file exists, while nothing is read and while an item adds the files', async () => {
@@ -514,5 +532,19 @@ describe('RepositoriesView webhook', () => {
     mountView()
     await flushPromises()
     expect(requests.filter((r) => r.method === 'POST' && r.url === '/api/v1/repositories/r1/webhook')).toHaveLength(1)
+  })
+
+  it('says that the scope was denied and creates no hook', async () => {
+    serverFeatures.webhooks = true
+    const { requests } = hookServer([repository('r1', 'acme/app')], (id) => ({
+      body: repository(id, 'acme/app', { state: 'pending' }),
+    }))
+    const assign = vi.fn()
+    vi.stubGlobal('location', { ...window.location, assign, search: '?scope_denied=1&webhook=r1', pathname: '/en-US/repositories' })
+    mountView()
+    await flushPromises()
+    expect(errors.map((notice) => notice.message)).toEqual([expect.stringContaining('did not allow Argus to manage webhooks')])
+    expect(requests.some((r) => r.method === 'POST')).toBe(false)
+    expect(assign).not.toHaveBeenCalled()
   })
 })

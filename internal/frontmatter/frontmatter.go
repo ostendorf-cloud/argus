@@ -223,6 +223,14 @@ func HiddenRune(r rune) bool {
 	return false
 }
 
+// BlankRune reports whether r looks like a space or like nothing but is not the ASCII space:
+// every character of the category Zs (no-break space, the spaces of U+2000 to U+200A,
+// U+3000 and others) and the braille pattern blank U+2800. Text that a session reads has no
+// use for them, and they let a line look empty or different from what it is.
+func BlankRune(r rune) bool {
+	return r != ' ' && unicode.Is(unicode.Zs, r) || r == 0x2800
+}
+
 // ValidKey reports whether s is a key that Parse accepts.
 func ValidKey(s string) bool {
 	if s == "" || len(s) > MaxKeyLen {
@@ -265,6 +273,8 @@ func Parse(head []byte) (Doc, error) {
 				return Doc{}, errAt(i+1, "tabs are not allowed, use spaces")
 			case HiddenRune(r):
 				return Doc{}, errAt(i+1, "invisible or formatting character U+%04X is not allowed", r)
+			case BlankRune(r):
+				return Doc{}, errAt(i+1, "blank-looking character U+%04X is not allowed, use a plain space", r)
 			case badRune(r):
 				return Doc{}, errAt(i+1, "control characters are not allowed")
 			}

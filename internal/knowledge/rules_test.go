@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"archive/tar"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -36,6 +37,32 @@ func TestValidateRulesBelowRepositories(t *testing.T) {
 	}
 	if sk := w.Skills[0]; sk.Repository != "acme/widget" || sk.SourcePath != "repositories/Acme/Widget/skills/widget-style/SKILL.md" {
 		t.Fatalf("skill = %+v", sk)
+	}
+}
+
+// The files below repositories/ go through the same text checks as the rest. The characters
+// are built at run time, so none stands in this source file.
+func TestRuleFilesRefuseBlankLookingCharacters(t *testing.T) {
+	for _, r := range []rune{0x00A0, 0x2003, 0x3000, 0x2800} {
+		want := fmt.Sprintf("U+%04X at line 2", r)
+		for name, files := range map[string]map[string]string{
+			"instructions":       {"repositories/a/b/AGENTS.md": "first\nsecond " + string(r) + " line\n"},
+			"skill body":         {"repositories/a/b/skills/s/SKILL.md": "---\nname: s\ndescription: d\n---\nfirst\nsecond " + string(r) + " line\n"},
+			"skill front matter": {"repositories/a/b/skills/s/SKILL.md": "---\nname: s\ndescription: a" + string(r) + "b\n---\nbody\n"},
+		} {
+			tree := sampleTree()
+			for p, c := range files {
+				tree.Files[p] = []byte(c)
+			}
+			_, ps := Validate(tree)
+			if !HasErrors(ps) {
+				t.Errorf("%s U+%04X: no error", name, r)
+				continue
+			}
+			if name == "instructions" && !hasMessage(ps, want) {
+				t.Errorf("%s U+%04X: %v", name, r, ps)
+			}
+		}
 	}
 }
 

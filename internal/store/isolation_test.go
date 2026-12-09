@@ -17,6 +17,7 @@ import (
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/precheck"
 	"github.com/ostendorf-cloud/argus/internal/scheduler"
 )
 
@@ -96,12 +97,12 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 	w.repo, err = s.CreateRepository(ctx, "org/"+tag)
 	must(err)
 	concept := "# Concept of " + tag
-	must(s.SetConcept(ctx, w.repo, concept))
 	must(s.SetRepositoryPause(ctx, w.repo, true))
 	// The index of its agent files, and an open item that adds them.
 	w.repoHead = fmt.Sprintf("%x", sha1.Sum([]byte("head-"+tag)))
 	w.repoSkill, w.repoTag = "skill-repo-"+tag, "tag-"+tag
 	must(s.ReplaceRepoKnowledge(ctx, w.repo, RepoKnowledgeWrite{HeadSHA: w.repoHead, TreeETag: `"etag-` + tag + `"`, HasAgentsMD: true,
+		ConceptBlob: precheck.GitBlobSHA(concept), ConceptText: concept,
 		DecisionBlobs: map[string]string{"docs/decisions/0001-" + tag + ".md": w.repoHead}, At: now},
 		[]RepoSkill{{Name: w.repoSkill, Path: ".agents/skills/" + w.repoSkill + "/SKILL.md", BlobSHA: w.repoHead,
 			Description: "description of " + tag, Tags: []string{w.repoTag}, Body: "body of " + tag}},
@@ -171,13 +172,12 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 		t.Helper()
 		run, err := s.CreateRun(ctx, item.ID, step, w.device, "", time.Hour)
 		must(err)
-		must(s.SetRunConceptBase(ctx, run.ID, ConceptHash(concept)))
 		return run
 	}
 	planned := func(item core.WorkItem, run Run, p api.Plan) {
 		t.Helper()
 		e := scheduler.Event{Kind: scheduler.EventPlanned, Slices: len(p.Slices), Reason: "summary", SHA: "base"}
-		_, err := s.DecidePlanned(ctx, item.ID, run.ID, "base", e, p)
+		_, err := s.DecidePlanned(ctx, item.ID, run.ID, "base", precheck.GitBlobSHA(concept), e, p)
 		must(err)
 	}
 
@@ -341,7 +341,7 @@ func (w *isoWS) snapshot(t *testing.T) string {
 	add(s.StepSettings(ctx))
 	add(s.Pauses(ctx))
 	add(s.OwnerLocale(ctx))
-	add(s.GetConcept(ctx, w.repo))
+	add(s.ConceptBlob(ctx, w.repo))
 	add(s.LatestPlan(ctx, w.planItem.ID))
 	add(s.ListCleanups(ctx, time.Now().Add(24*time.Hour)))
 	add(s.ListDeleteRequests(ctx))
@@ -425,13 +425,13 @@ func (w *isoWS) snapshot(t *testing.T) string {
 	add(s.ExpiredRuns(ctx))
 	add(s.StrandedWorkItems(ctx, 0))
 	// Columns no read method returns.
-	rows, err := s.pool.Query(ctx, `SELECT id, concept_base, model, effort, model_used, cancel_requested, session_id
+	rows, err := s.pool.Query(ctx, `SELECT id, model, effort, model_used, cancel_requested, session_id
 		FROM run WHERE workspace_id = $1 ORDER BY id`, w.id)
 	add(collect(rows, err, func(row pgx.Row) ([]any, error) {
-		var id, base, model, effort, used, session string
+		var id, model, effort, used, session string
 		var cancel bool
-		err := row.Scan(&id, &base, &model, &effort, &used, &cancel, &session)
-		return []any{id, base, model, effort, used, cancel, session}, err
+		err := row.Scan(&id, &model, &effort, &used, &cancel, &session)
+		return []any{id, model, effort, used, cancel, session}, err
 	}))
 	return render(parts)
 }
@@ -705,9 +705,10 @@ func isolationCases() map[string][]isoCase {
 		}),
 		"ListWebhooks": {{plain((*Store).ListWebhooks), wantOwn}},
 		"RecordWebhookDelivery": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
-			// The id is known to A. B never sees it as its own: the answer is "a repeat".
+			// The id is known to A. Delivery ids are kept per workspace, so B records it as a
+			// new delivery of its own and A keeps its row.
 			return b.RecordWebhookDelivery(ctx, a.delivery, now)
-		}), wantEmpty}},
+		}), wantOwn}},
 		"SetWebhookCreated": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetWebhookCreated(ctx, a.repo, 7)
 		}),
@@ -726,7 +727,7 @@ func isolationCases() map[string][]isoCase {
 		}),
 		"DecidePlanned": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			e := scheduler.Event{Kind: scheduler.EventPlanned, Slices: 1, Reason: "summary", SHA: "base"}
-			_, err := b.DecidePlanned(ctx, a.planItem.ID, a.planRun.ID, "base", e, oneSlice)
+			_, err := b.DecidePlanned(ctx, a.planItem.ID, a.planRun.ID, "base", "", e, oneSlice)
 			return err
 		}),
 		"DeletePushSubscription": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
@@ -753,8 +754,15 @@ func isolationCases() map[string][]isoCase {
 			return b.FinishVerify(ctx, a.cancelled.ID)
 		}),
 		"GetCard": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) { return b.GetCard(ctx, a.card.ID) }),
-		"GetConcept": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
-			return b.GetConcept(ctx, a.repo)
+		"ConceptBlob": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.ConceptBlob(ctx, a.repo)
+		}),
+		"RepositoriesWithPendingConcept": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
+			return b.RepositoriesWithPendingConcept(ctx)
+		}), wantEmpty}},
+		"DropConceptFiles": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, err := b.DropConceptFiles(ctx, a.recItem.ID)
+			return err
 		}),
 		"GetDecision": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
 			return b.GetDecision(ctx, a.decision.ID)
@@ -949,9 +957,6 @@ func isolationCases() map[string][]isoCase {
 		"SetCIWaitSince": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetCIWaitSince(ctx, a.item.ID, now)
 		}),
-		"SetConcept": missing(func(ctx context.Context, b *Store, a *isoWS) error {
-			return b.SetConcept(ctx, a.repo, "changed")
-		}),
 		"SetDeviceSlots": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetDeviceSlots(ctx, a.device, 2)
 		}),
@@ -981,9 +986,6 @@ func isolationCases() map[string][]isoCase {
 		"SetReviewNotes": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetReviewNotes(ctx, a.item.ID, "changed")
 		}),
-		"SetRunConceptBase": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
-			return b.SetRunConceptBase(ctx, a.run.ID, "changed")
-		}), wantOwn}},
 		"ActivateConfigState": {
 			{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
 				// The caller compares with the real active state of its own workspace, so only the

@@ -393,8 +393,8 @@ func TestSupersedeNeedsAnAcceptedRecordAndChangesTheOldFileByOneLine(t *testing.
 	text := job.Files[0].Content
 	statusLine := func(newLine string) string {
 		return "diff --git a/docs/decisions/0001-use-go.md b/docs/decisions/0001-use-go.md\nindex 1111111..2222222 100644\n" +
-			"--- a/docs/decisions/0001-use-go.md\n+++ b/docs/decisions/0001-use-go.md\n@@ -1,3 +1,3 @@\n" +
-			"-status: accepted\n+" + newLine + "\n date: 2026-12-01\n ---\n"
+			"--- a/docs/decisions/0001-use-go.md\n+++ b/docs/decisions/0001-use-go.md\n@@ -1,4 +1,4 @@\n" +
+			" ---\n-status: accepted\n+" + newLine + "\n date: 2026-12-01\n ---\n"
 	}
 	e.implemented(dev, job, sha1)
 	e.gh.setCI(sha1, github.CIResult{State: github.CIGreen})
@@ -421,8 +421,8 @@ func TestTheStatusLineOfAReplacedRecordPassesTheCheck(t *testing.T) {
 	item := e.latestItem()
 	e.gh.diff = addedFile("docs/decisions/0002-use-rust.md", job.Files[0].Content) +
 		"diff --git a/docs/decisions/0001-use-go.md b/docs/decisions/0001-use-go.md\nindex 1111111..2222222 100644\n" +
-		"--- a/docs/decisions/0001-use-go.md\n+++ b/docs/decisions/0001-use-go.md\n@@ -1,3 +1,3 @@\n" +
-		"-status: accepted\n+status: superseded by ADR-0002\n date: 2026-12-01\n ---\n"
+		"--- a/docs/decisions/0001-use-go.md\n+++ b/docs/decisions/0001-use-go.md\n@@ -1,4 +1,4 @@\n" +
+		" ---\n-status: accepted\n+status: superseded by ADR-0002\n date: 2026-12-01\n ---\n"
 	e.ticks(2)
 	e.state(item.ID, "ready", "review")
 }
@@ -598,6 +598,31 @@ func TestANumberOfTheBaseBranchIsTakenAndAFileThatDidNotChangeIsLeftAlone(t *tes
 	}
 }
 
+func TestTheRecordNumbersAreReadAgainBeforeTheCheckAndAWrittenFileIsStillChecked(t *testing.T) {
+	e := newEnv(t)
+	files := agentFiles()
+	files["docs/decisions/0001-use-go.md"] = recordText("Use Go", "accepted", "Write the server in Go.")
+	e.agentRepo(files)
+	dev := e.enrol("mac")
+	p := api.ADRProposal{Title: "Use a queue", Context: "Bursty.", Decision: "Queue in front.", Consequences: "One more part."}
+	item, _ := e.toGate(dev, gatePlanWithRecords(p))
+	if status := e.approve(item.ID, api.PlanApproval{Round: 1, ADRs: []api.ADRChoice{{Decision: api.ADRAccept}}}); status != http.StatusOK {
+		t.Fatalf("approve = %d", status)
+	}
+	stored, _ := e.store.WorkItemFiles(context.Background(), item.ID)
+	e.implemented(dev, e.job(dev), sha1)
+	// A human takes 0002 on the default branch after the last read. The cache does not know it,
+	// and the same bytes as the attached file reach the default branch under that number.
+	e.gh.editTree("acme/app", func(t *fakeRepoTree) { t.files["docs/decisions/0002-use-a-queue.md"] = stored[0].Content })
+	e.gh.diff = greenDiff + addedFile("docs/decisions/0002-use-a-queue.md", stored[0].Content)
+	e.gh.setCI(sha1, github.CIResult{State: github.CIGreen})
+	e.ticks(2)
+	d := e.state(item.ID, "ready", "rework")
+	if !strings.Contains(d.Feedback, "the number 0002 is taken already") {
+		t.Fatalf("feedback = %q", d.Feedback)
+	}
+}
+
 func TestPlanRecordsAreRefusedWhenTheOwnerHasNone(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("mac")
@@ -696,8 +721,9 @@ func TestEditedConceptTextMakesTheApprovalADecisionButTheProposedTextDoesNot(t *
 			if len(ds) != 1 || ds[0].Kind != tc.kind {
 				t.Fatalf("decisions = %+v, want kind %s", ds, tc.kind)
 			}
-			if e.concept() != tc.text {
-				t.Fatalf("concept = %q", e.concept())
+			d := e.detail(item.ID)
+			if file := e.conceptFileOf(d.Children[0].ID); file == nil || file.Content != tc.text {
+				t.Fatalf("file = %+v", file)
 			}
 		})
 	}

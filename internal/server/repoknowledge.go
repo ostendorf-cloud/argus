@@ -489,7 +489,7 @@ func sourceURL(repository, commit, file string) string {
 func toRepoKnowledge(k store.RepoKnowledge, refreshing, prepareOpen bool) api.RepoKnowledge {
 	return api.RepoKnowledge{Indexed: k.RefreshedAt != nil, RefreshedAt: k.RefreshedAt, Error: k.Error, Note: k.Note,
 		HasAgents: k.HasAgentsMD, HasClaude: k.HasClaudeMD, HasLink: k.HasSkillsLink, InstructionLink: k.AgentsMDLink || k.ClaudeMDLink, SkillCount: k.SkillCount,
-		SkillIssues: k.ProblemCount, HeadSHA: k.HeadSHA, Refreshing: refreshing, PrepareOpen: prepareOpen}
+		SkillIssues: k.ProblemCount, HasConcept: k.ConceptBlob != "", HeadSHA: k.HeadSHA, Refreshing: refreshing, PrepareOpen: prepareOpen}
 }
 
 // repoKnowledgeDetail reads everything the knowledge view of one repository shows.
@@ -579,6 +579,84 @@ func (s *wsCtx) prepareRepository(w http.ResponseWriter, r *http.Request) {
 	}, prepareBrief, store.Naming{CommitType: "chore", BranchSlug: "agent-files"}, prepareOrigin)
 	if errors.Is(err, store.ErrOriginOpen) {
 		writeErrorMsg(w, http.StatusConflict, "a work item that adds the agent files is open already", core.NewMsg("err.prepareOpen"))
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toWorkItem(item))
+}
+
+// conceptOrigin marks the work item that writes the concept file.
+const conceptOrigin = "concept"
+
+// conceptBrief is the fixed text of the work item that writes docs/concept.md. It is written in
+// English because it goes to GitHub with the pull request. The text never depends on the
+// repository.
+const conceptBrief = `Write the concept of this repository as the file ` + "`docs/concept.md`" + `.
+
+Describe the goal, the non-goals, the architecture, the main flows and the open points. Write it from the code and the existing documentation only. Do not invent a fact. Mark anything you are unsure of as a question.
+
+Keep the file at most 300 lines. Change no other file.
+`
+
+// getConcept answers the concept file as the index shows it. The text is data of the
+// repository. Nothing here changes the file: a change goes through a work item.
+func (s *wsCtx) getConcept(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	repo, err := s.store.GetRepository(ctx, r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	k, err := s.store.GetRepoKnowledge(ctx, repo.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := api.Concept{Text: k.ConceptText, HeadSHA: k.HeadSHA, Exists: k.ConceptBlob != ""}
+	if out.Exists {
+		out.SourceURL = sourceURL(repo.Name, k.HeadSHA, store.ConceptPath)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// generateConcept is the button "Generate a concept". It makes a work item that writes
+// docs/concept.md from the code. The owner reads the pull request like any other.
+func (s *wsCtx) generateConcept(w http.ResponseWriter, r *http.Request) {
+	if !s.requireSetup(w, r) {
+		return
+	}
+	ctx := r.Context()
+	repo, err := s.store.GetRepository(ctx, r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !repo.Policy.WriteConcept {
+		writeErrorMsg(w, http.StatusConflict, "the settings of the repository do not allow a concept file", core.NewMsg("err.conceptOff"))
+		return
+	}
+	// The file is read again, so a concept that was added a minute ago is seen.
+	k, err := s.freshConcept(ctx, repo.ID)
+	if err != nil {
+		s.log.Warn("read the concept file before it is generated", "repository", repo.Name, "error", err)
+		if k, err = s.store.GetRepoKnowledge(ctx, repo.ID); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	if k.ConceptBlob != "" {
+		writeErrorMsg(w, http.StatusConflict, "docs/concept.md exists already", core.NewMsg("err.conceptExists"))
+		return
+	}
+	item, err := s.store.CreateOriginWorkItem(ctx, core.WorkItem{
+		RepositoryID: repo.ID, Title: "Write the concept", Priority: core.PriorityNormal, Phase: core.PhaseReady,
+		Next: core.StepImplement, PlannedPaths: []string{store.ConceptPath}, Limits: core.DefaultLimits(),
+	}, conceptBrief, store.Naming{CommitType: "docs", BranchSlug: "concept"}, conceptOrigin)
+	if errors.Is(err, store.ErrOriginOpen) {
+		writeErrorMsg(w, http.StatusConflict, "a work item that writes the concept is open already", core.NewMsg("err.conceptExists"))
 		return
 	}
 	if err != nil {

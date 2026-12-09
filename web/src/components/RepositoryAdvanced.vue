@@ -25,6 +25,7 @@ const id = (name: string): string => `adv-${props.repository.id}-${name}`
 /** The values the preset "Foreign repository" sets. */
 const FOREIGN: Partial<RepositoryPolicy> = {
   write_agent_files: false,
+  change_instruction_files: false,
   write_skills: false,
   write_decisions: false,
   write_concept: false,
@@ -52,6 +53,7 @@ async function save(change: Partial<RepositoryPolicy>): Promise<boolean> {
 
 type Flag =
   | 'write_agent_files'
+  | 'change_instruction_files'
   | 'write_skills'
   | 'write_decisions'
   | 'write_concept'
@@ -111,6 +113,21 @@ async function saveFork(): Promise<void> {
         </div>
 
         <div class="field">
+          <label class="check-label" :for="id('change-files')">
+            <input
+              :id="id('change-files')"
+              type="checkbox"
+              data-test="change-instruction-files"
+              :checked="repository.policy.change_instruction_files"
+              :disabled="busy"
+              @change="setFlag('change_instruction_files', $event)"
+            />
+            {{ t('repo.advanced.changeInstructionFiles') }}
+          </label>
+          <span class="hint">{{ t('repo.advanced.changeInstructionFilesHelp') }}</span>
+        </div>
+
+        <div class="field">
           <label class="check-label" :for="id('skills')">
             <input
               :id="id('skills')"
@@ -137,7 +154,7 @@ async function saveFork(): Promise<void> {
             />
             {{ t('repo.advanced.writeDecisions') }}
           </label>
-          <span class="hint">{{ t('repo.advanced.storedHelp') }}</span>
+          <span class="hint">{{ t('repo.advanced.writeDecisionsHelp') }}</span>
         </div>
 
         <div class="field">
@@ -152,7 +169,7 @@ async function saveFork(): Promise<void> {
             />
             {{ t('repo.advanced.writeConcept') }}
           </label>
-          <span class="hint">{{ t('repo.advanced.storedHelp') }}</span>
+          <span class="hint">{{ t('repo.advanced.writeConceptHelp') }}</span>
         </div>
 
         <div class="field">

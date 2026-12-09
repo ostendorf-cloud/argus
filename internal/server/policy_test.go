@@ -67,7 +67,7 @@ func failKey(fail map[string]any) string {
 func TestTheRepositoryShowsTheDefaultPolicyAndTakesEachSettingAlone(t *testing.T) {
 	e := newEnv(t)
 	repo := e.repo()
-	if repo.Policy != (api.RepositoryPolicy{WriteAgentFiles: true, WriteSkills: true, WriteDecisions: true, WriteConcept: true,
+	if repo.Policy != (api.RepositoryPolicy{WriteAgentFiles: true, ChangeInstructionFiles: true, WriteSkills: true, WriteDecisions: true, WriteConcept: true,
 		UseRepositoryKnowledge: true, ArgusMerges: true, PullRequestMode: "ready", BranchDone: "owner"}) {
 		t.Fatalf("policy = %+v", repo.Policy)
 	}
@@ -76,7 +76,7 @@ func TestTheRepositoryShowsTheDefaultPolicyAndTakesEachSettingAlone(t *testing.T
 		t.Fatalf("status = %d, policy = %+v", status, got.Policy)
 	}
 	// The preset is nothing but one patch with several values.
-	status, got, _ = e.policyPatch(api.RepositoryPolicyPatch{WriteAgentFiles: boolp(false), WriteSkills: boolp(false), WriteDecisions: boolp(false),
+	status, got, _ = e.policyPatch(api.RepositoryPolicyPatch{WriteAgentFiles: boolp(false), ChangeInstructionFiles: boolp(false), WriteSkills: boolp(false), WriteDecisions: boolp(false),
 		WriteConcept: boolp(false), UseRepositoryKnowledge: boolp(true), ArgusMerges: boolp(false), PullRequestMode: strp("none"), BranchDone: strp("owner")})
 	if status != http.StatusOK || got.Policy != (api.RepositoryPolicy{UseRepositoryKnowledge: true, PullRequestMode: "none", BranchDone: "owner"}) {
 		t.Fatalf("status = %d, policy = %+v", status, got.Policy)
@@ -160,6 +160,42 @@ func TestThePlannedPathsOfASliceMustFitTheSettings(t *testing.T) {
 	skillsOff.WriteSkills = false
 	filesOff := core.DefaultPolicy()
 	filesOff.WriteAgentFiles = false
+	changeOff := core.DefaultPolicy()
+	changeOff.ChangeInstructionFiles = false
+	both := core.DefaultPolicy()
+	both.WriteAgentFiles, both.ChangeInstructionFiles = false, false
+	// A read repository with an AGENTS.md and a skills link, and no CLAUDE.md.
+	read := existingFiles{known: true, agents: true, link: true}
+	for _, c := range []struct {
+		policy   core.RepositoryPolicy
+		planned  []string
+		refused  bool
+		existing existingFiles
+	}{
+		// The creation of a file that does not exist is the setting Create.
+		{filesOff, []string{"CLAUDE.md"}, true, read},
+		{filesOff, []string{"AGENTS.md"}, false, read},
+		{filesOff, []string{".claude/skills"}, false, read},
+		// The change of a file that exists is the setting Change.
+		{changeOff, []string{"AGENTS.md"}, true, read},
+		{changeOff, []string{".claude/skills"}, true, read},
+		{changeOff, []string{"CLAUDE.md"}, false, read},
+		{changeOff, []string{"internal/foo", "docs/AGENTS.md.txt"}, false, read},
+		// Both off refuse every instruction file.
+		{both, []string{"AGENTS.md"}, true, read},
+		{both, []string{"CLAUDE.md"}, true, read},
+		{both, []string{"internal/foo"}, false, read},
+		// Nothing is known before the first read and for a nested file: either setting refuses.
+		{changeOff, []string{"AGENTS.md"}, true, existingFiles{}},
+		{filesOff, []string{"AGENTS.md"}, true, existingFiles{}},
+		{changeOff, []string{"sub/CLAUDE.md"}, true, read},
+		{filesOff, []string{"sub/CLAUDE.md"}, true, read},
+		{core.DefaultPolicy(), []string{"sub/CLAUDE.md", "AGENTS.md"}, false, existingFiles{}},
+	} {
+		if got := policyRefusal(c.policy, c.planned, c.existing); (got != "") != c.refused {
+			t.Errorf("%+v %v %+v: refusal %q, want refused %v", c.policy, c.planned, c.existing, got, c.refused)
+		}
+	}
 	for _, c := range []struct {
 		policy  core.RepositoryPolicy
 		planned []string
@@ -182,7 +218,7 @@ func TestThePlannedPathsOfASliceMustFitTheSettings(t *testing.T) {
 		{filesOff, []string{".agents/skills/x/SKILL.md"}, false},
 		{filesOff, []string{"internal/agents.go", "docs/AGENTS.md.txt"}, false},
 	} {
-		got := policyRefusal(c.policy, c.planned)
+		got := policyRefusal(c.policy, c.planned, existingFiles{})
 		if (got != "") != c.refused {
 			t.Errorf("%+v %v: refusal %q, want refused %v", c.policy, c.planned, got, c.refused)
 		}

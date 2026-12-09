@@ -110,7 +110,15 @@ func (s *wsCtx) checkUpstream(ctx context.Context, item store.WorkItemInfo, repo
 	// The branch is behind the default branch, or identical to it, when the default branch
 	// contains every commit of the branch.
 	if status != "behind" && status != "identical" {
-		return nil
+		// A squash or a rebase merge writes new commits. Its trace is a merged pull request
+		// from the branch. This is the second and last call of the day.
+		merged, err := s.gh.HasMergedPR(ctx, repo.Name, repo.Policy.PushRepository(repo.Name), item.Branch)
+		if err != nil {
+			return err
+		}
+		if !merged {
+			return nil
+		}
 	}
 	if _, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventLanded, SHA: item.HeadSHA}); err != nil {
 		return err

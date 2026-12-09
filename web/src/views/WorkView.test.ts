@@ -159,6 +159,15 @@ describe('WorkView filters', () => {
     expect(titles(view)).toEqual(['Old work'])
   })
 
+  it('shows the open list again when "open" is clicked while a finished state is set', async () => {
+    const view = await mountView('/en-US/work?state=done&all=1')
+    expect(titles(view)).toEqual(['Old work'])
+    await view.get('.segmented button').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({})
+    expect(titles(view)).toHaveLength(3)
+  })
+
   it('orders the list with the items that need me first', async () => {
     const view = await mountView('/en-US/work?sort=needs_me')
     expect(titles(view)).toEqual(['Fix the login', 'Send a web push', 'Queued slice'])

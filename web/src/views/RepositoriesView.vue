@@ -11,7 +11,7 @@ import RepositoryPicker from '../components/RepositoryPicker.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import { lp, t, tn } from '../i18n'
 import { serverFeatures } from '../lib/config'
-import { formatDate, formatDateTime } from '../lib/format'
+import { formatDate } from '../lib/format'
 import { usePolling } from '../lib/poll'
 import { reportError } from '../state'
 
@@ -152,10 +152,19 @@ const hookBadge: Record<string, string> = {
 }
 
 // Back from the second authorization: ?webhook=<id> asks for the hook of that repository.
+// ?scope_denied=1 says that the user did not grant the scope: the page tells so and asks for
+// no hook, which would only send the user to GitHub again.
 onMounted(async () => {
-  const wanted = new URLSearchParams(window.location.search).get('webhook')
-  if (!wanted) return
+  const params = new URLSearchParams(window.location.search)
+  const wanted = params.get('webhook')
+  const denied = params.get('scope_denied') === '1'
+  if (!wanted && !denied) return
   window.history.replaceState(window.history.state, '', window.location.pathname)
+  if (denied) {
+    reportError(new Error(t('repo.hookScopeDenied')))
+    return
+  }
+  if (!wanted) return
   await load()
   const repository = repositories.value?.find((r) => r.id === wanted)
   if (repository && serverFeatures.webhooks) await createHook(repository)
@@ -301,11 +310,7 @@ async function remove(repository: Repository): Promise<void> {
               </select>
             </td>
             <td :data-label="t('repo.colConcept')" class="nowrap">
-              <template v-if="repository.concept_updated_at">
-                <span :title="formatDateTime(repository.concept_updated_at)">{{
-                  t('repo.conceptSaved', { time: formatDate(repository.concept_updated_at) })
-                }}</span>
-              </template>
+              <span v-if="repository.knowledge.has_concept">{{ t('repo.conceptFile') }}</span>
               <span v-else class="muted">{{ t('repo.noConcept') }}</span>
             </td>
             <td :data-label="t('repo.colAgentFiles')" data-test="knowledge-cell">
@@ -428,9 +433,14 @@ async function remove(repository: Repository): Promise<void> {
             </td>
             <td class="right nowrap">
               <span class="btn-group">
-                <RouterLink class="btn small" :to="lp(`/repositories/${repository.id}/concept`)">
+                <RouterLink
+                  v-if="repository.knowledge.has_concept || repository.policy.write_concept"
+                  class="btn small"
+                  data-test="concept-link"
+                  :to="lp(`/repositories/${repository.id}/concept`)"
+                >
                   <AppIcon name="book" :size="16" />
-                  {{ repository.concept_updated_at ? t('repo.openConcept') : t('repo.writeConcept') }}
+                  {{ repository.knowledge.has_concept ? t('repo.openConcept') : t('repo.writeConcept') }}
                 </RouterLink>
                 <button
                   type="button"

@@ -617,6 +617,95 @@ func TestCreatingAgainReplacesTheOldHook(t *testing.T) {
 	}
 }
 
+func TestAFailedRemovalOfTheOldHookKeepsTheOldHook(t *testing.T) {
+	e := hookEnv(t)
+	repo := e.repo()
+	ctx := context.Background()
+	oldPath, oldSecret := e.verifiedHook(repo.ID)
+	before, err := e.store.GetWebhook(ctx, repo.ID)
+	if err != nil || before.GitHubHookID == nil {
+		t.Fatalf("hook = %+v, %v", before, err)
+	}
+
+	e.gh.deleteHookErr = errors.New("github: DELETE /hooks: status 502")
+	if status := e.api(http.MethodPost, "/api/v1/repositories/"+repo.ID+"/webhook", nil, nil); status != http.StatusBadGateway {
+		t.Fatalf("create again with a failing removal = %d", status)
+	}
+	after, err := e.store.GetWebhook(ctx, repo.ID)
+	if err != nil || after.GitHubHookID == nil || *after.GitHubHookID != *before.GitHubHookID || after.Key != before.Key {
+		t.Fatalf("the hook changed although GitHub kept the old one: %+v, %v", after, err)
+	}
+	if len(e.gh.hooks) != 1 {
+		t.Fatalf("GitHub made a second hook: %+v", e.gh.hooks)
+	}
+	body := []byte(`{}`)
+	if got := e.deliver(oldPath, "ping", "still-old", body, hookSig(oldSecret, body)); got != http.StatusNoContent {
+		t.Fatalf("the old hook stopped working: %d", got)
+	}
+
+	// Once GitHub removes it, the hook is made again.
+	e.gh.deleteHookErr = nil
+	e.createHook(repo.ID)
+	if len(e.gh.hooks) != 2 || len(e.gh.deletedHooks) != 1 {
+		t.Fatalf("hooks %+v, deleted %v", e.gh.hooks, e.gh.deletedHooks)
+	}
+}
+
+func TestTheKeyOfAHookNeverReachesTheLogOrTheStoredReason(t *testing.T) {
+	e := hookEnv(t)
+	repo := e.repo()
+	leak := hookBase + hookPath + "SECRETKEY123_abc-xyz"
+	e.gh.hookErr = fmt.Errorf("github: POST /hooks: status 422: Hook already exists on %s", leak)
+	got := e.createHook(repo.ID)
+	if got.Webhook.State != api.WebhookFailed || !strings.Contains(got.Webhook.Reason, "Hook already exists") {
+		t.Fatalf("hook = %+v", got.Webhook)
+	}
+	if strings.Contains(got.Webhook.Reason, "SECRETKEY123") || strings.Contains(e.logs.String(), "SECRETKEY123") {
+		t.Fatalf("the key is in the reason %q or the log %q", got.Webhook.Reason, e.logs.String())
+	}
+
+	// The same holds for a removal that fails.
+	e.gh.hookErr = nil
+	e.verifiedHook(repo.ID)
+	e.gh.deleteHookErr = fmt.Errorf("github: DELETE: status 500: %s", leak)
+	var out map[string]any
+	if status := e.api(http.MethodDelete, "/api/v1/repositories/"+repo.ID+"/webhook", nil, &out); status != http.StatusBadGateway {
+		t.Fatalf("removal = %d", status)
+	}
+	if text := fmt.Sprint(out); strings.Contains(text, "SECRETKEY123") || strings.Contains(e.logs.String(), "SECRETKEY123") {
+		t.Fatalf("the key is in the answer %q or the log %q", text, e.logs.String())
+	}
+}
+
+func TestOneHookKeyIsLimitedPerMinute(t *testing.T) {
+	e := hookEnv(t)
+	repo := e.repo()
+	path, secret := e.verifiedHook(repo.ID)
+	body := []byte(`{}`)
+	// The verified hook used a few requests already. A wrong signature costs the same.
+	var limited int
+	for range hookRatePerMinute + 5 {
+		if e.deliver(path, "ping", "flood", body, "sha256=00") == http.StatusTooManyRequests {
+			limited++
+		}
+	}
+	if limited < 5 {
+		t.Fatalf("only %d requests were limited", limited)
+	}
+	if got := e.deliver(path, "ping", "flood-valid", body, hookSig(secret, body)); got != http.StatusTooManyRequests {
+		t.Fatalf("a valid delivery over the limit = %d", got)
+	}
+	// An unknown key is not counted: it answers 404 and holds no state.
+	if got := e.deliver("/webhooks/github/unknown", "ping", "x", body, "sha256=00"); got != http.StatusNotFound {
+		t.Fatalf("unknown key = %d", got)
+	}
+	// The next minute starts a new window.
+	e.clock.Add(61 * time.Second)
+	if got := e.deliver(path, "ping", "flood-valid-2", body, hookSig(secret, body)); got != http.StatusNoContent {
+		t.Fatalf("a delivery in the next window = %d", got)
+	}
+}
+
 func TestRemovingTheHook(t *testing.T) {
 	e := hookEnv(t)
 	repo := e.repo()
@@ -655,6 +744,9 @@ func TestRemovingTheRepositoryRemovesItsHookBestEffort(t *testing.T) {
 	e.must(http.StatusNoContent, http.MethodDelete, "/api/v1/repositories/"+repo.ID, nil, nil)
 	if len(e.gh.deletedHooks) != 1 {
 		t.Fatalf("deleted hooks = %v", e.gh.deletedHooks)
+	}
+	if !e.gh.deleteHookDeadline {
+		t.Error("the call to GitHub that removes the hook has no timeout of its own")
 	}
 	if _, err := e.store.GetWebhook(context.Background(), repo.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("the row of the hook: %v", err)

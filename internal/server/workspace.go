@@ -158,6 +158,11 @@ func (g *guardedGitHub) CompareStatus(ctx context.Context, repo, base, head stri
 	return s, g.check(err)
 }
 
+func (g *guardedGitHub) HasMergedPR(ctx context.Context, repo, headRepo, branch string) (bool, error) {
+	ok, err := g.GitHub.HasMergedPR(ctx, repo, headRepo, branch)
+	return ok, g.check(err)
+}
+
 func (g *guardedGitHub) CreateDraftPR(ctx context.Context, repo, head, base, title, body string) (github.PR, error) {
 	pr, err := g.GitHub.CreateDraftPR(ctx, repo, head, base, title, body)
 	return pr, g.check(err)
@@ -277,6 +282,9 @@ func (missingGitHub) CompareCommits(context.Context, string, string, string) ([]
 func (missingGitHub) CompareStatus(context.Context, string, string, string) (string, error) {
 	return "", ErrNoGitHubToken
 }
+func (missingGitHub) HasMergedPR(context.Context, string, string, string) (bool, error) {
+	return false, ErrNoGitHubToken
+}
 func (missingGitHub) CreateDraftPR(context.Context, string, string, string, string, string) (github.PR, error) {
 	return github.PR{}, ErrNoGitHubToken
 }
@@ -350,6 +358,9 @@ func (u unavailableGitHub) CompareCommits(context.Context, string, string, strin
 }
 func (u unavailableGitHub) CompareStatus(context.Context, string, string, string) (string, error) {
 	return "", u.err
+}
+func (u unavailableGitHub) HasMergedPR(context.Context, string, string, string) (bool, error) {
+	return false, u.err
 }
 func (u unavailableGitHub) CreateDraftPR(context.Context, string, string, string, string, string) (github.PR, error) {
 	return github.PR{}, u.err

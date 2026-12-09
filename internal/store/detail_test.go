@@ -22,7 +22,7 @@ func TestRepositoryReadAndDefaultBranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Name != "ostendorf-cloud/argus" || got.DefaultBranch != "main" || got.Paused || got.ConceptUpdatedAt != nil {
+	if got.Name != "ostendorf-cloud/argus" || got.DefaultBranch != "main" || got.Paused {
 		t.Fatalf("repository = %+v", got)
 	}
 	if _, err := s.CreateRepository(ctx, "ostendorf-cloud/argus"); !errors.Is(err, ErrExists) {
@@ -34,9 +34,6 @@ func TestRepositoryReadAndDefaultBranch(t *testing.T) {
 	if err := s.SetRepositoryDefaultBranch(ctx, "missing", "trunk"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("want ErrNotFound, got %v", err)
 	}
-	if err := s.SetConcept(ctx, repo, "# Concept"); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := s.CreateRepository(ctx, "a/first"); err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +41,7 @@ func TestRepositoryReadAndDefaultBranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 || list[0].Name != "a/first" || list[1].DefaultBranch != "trunk" || list[1].ConceptUpdatedAt == nil {
+	if len(list) != 2 || list[0].Name != "a/first" || list[1].DefaultBranch != "trunk" {
 		t.Fatalf("repositories = %+v", list)
 	}
 	if _, err := s.GetRepository(ctx, "missing"); !errors.Is(err, ErrNotFound) {
@@ -56,9 +53,6 @@ func TestRemoveRepository(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 	repo, _, item := fixture(t, s)
-	if err := s.SetConcept(ctx, repo, "# Concept"); err != nil {
-		t.Fatal(err)
-	}
 	if err := s.SetRepositoryDefaultBranch(ctx, repo, "trunk"); err != nil {
 		t.Fatal(err)
 	}
@@ -94,9 +88,6 @@ func TestRemoveRepository(t *testing.T) {
 	if err := s.SetRepositoryPause(ctx, repo, false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("pause: want ErrNotFound, got %v", err)
 	}
-	if err := s.SetConcept(ctx, repo, "x"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("concept: want ErrNotFound, got %v", err)
-	}
 	if err := s.RemoveRepository(ctx, repo); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second removal: want ErrNotFound, got %v", err)
 	}
@@ -108,7 +99,7 @@ func TestRemoveRepository(t *testing.T) {
 		t.Fatalf("pauses = %+v, err = %v", p, err)
 	}
 
-	// Adding the name again reactivates the row with the defaults and the old concept.
+	// Adding the name again reactivates the row with the defaults.
 	again, err := s.CreateRepository(ctx, "ostendorf-cloud/argus")
 	if err != nil || again != repo {
 		t.Fatalf("add again = %q, %v, want id %q", again, err, repo)
@@ -117,7 +108,7 @@ func TestRemoveRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Paused || got.DefaultBranch != "main" || got.ConceptUpdatedAt == nil {
+	if got.Paused || got.DefaultBranch != "main" {
 		t.Fatalf("reactivated repository = %+v", got)
 	}
 	if _, err := s.CreateRepository(ctx, "ostendorf-cloud/argus"); !errors.Is(err, ErrExists) {

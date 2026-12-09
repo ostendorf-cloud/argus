@@ -13,7 +13,6 @@ function repository(policy: Partial<RepositoryPolicy> = {}): Repository {
     name: 'acme/app',
     default_branch: 'main',
     paused: false,
-    concept_updated_at: null,
     created_at: '2026-12-01T00:00:00Z',
     profile_id: 'p1',
     profile_label: 'Personal',
@@ -80,6 +79,7 @@ describe('RepositoryAdvanced', () => {
     expect(requests[0]!.body).toEqual({
       policy: {
         write_agent_files: false,
+        change_instruction_files: false,
         write_skills: false,
         write_decisions: false,
         write_concept: false,
@@ -89,6 +89,25 @@ describe('RepositoryAdvanced', () => {
         branch_done: 'owner',
       },
     })
+  })
+
+  it('sends the setting for changing instruction files apart from the one for creating them', async () => {
+    const repo = repository()
+    const { requests } = server(repo)
+    const view = mountAdvanced(repo)
+    await view.get('[data-test="change-instruction-files"]').setValue(false)
+    await flushPromises()
+    expect(requests[0]!.body).toEqual({ policy: { change_instruction_files: false } })
+    await view.get('[data-test="write-agent-files"]').setValue(false)
+    await flushPromises()
+    expect(requests[1]!.body).toEqual({ policy: { write_agent_files: false } })
+  })
+
+  it('says only what is true about decision records and the concept', () => {
+    const text = mountAdvanced(repository()).text()
+    expect(text).toContain('propose no decision record')
+    expect(text).toContain('Generate a concept is refused and hidden')
+    expect(text).not.toContain('stored for this repository')
   })
 
   it('shows the merge setting as off and fixed outside the mode ready', () => {

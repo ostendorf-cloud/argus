@@ -165,7 +165,6 @@ export interface Repository {
   name: string
   default_branch: string
   paused: boolean
-  concept_updated_at: string | null
   created_at: string
   /** The identity profile the repository uses. Always set. */
   profile_id: string
@@ -183,6 +182,7 @@ export type BranchDone = 'owner' | 'upstream'
 /** The advanced settings of a repository. The defaults are what Argus did before they existed. */
 export interface RepositoryPolicy {
   write_agent_files: boolean
+  change_instruction_files: boolean
   write_skills: boolean
   write_decisions: boolean
   write_concept: boolean
@@ -219,6 +219,8 @@ export interface RepoKnowledge {
   instruction_link: boolean
   skill_count: number
   skill_problems: number
+  /** True when docs/concept.md exists on the default branch. */
+  has_concept: boolean
   head_sha: string
   /** True while a read of the repository runs. */
   refreshing: boolean
@@ -326,9 +328,12 @@ export interface RepositoryPatch {
   policy?: Partial<RepositoryPolicy> | null
 }
 
+/** The file docs/concept.md of a repository as the index shows it. The text is data of the repository. */
 export interface Concept {
   text: string
-  updated_at: string | null
+  source_url: string
+  head_sha: string
+  exists: boolean
 }
 
 export interface Limits {
@@ -583,6 +588,7 @@ export type CardReason =
   | 'commit_signature'
   | 'commit_subject'
   | 'branch_ready'
+  | 'concept_stale'
 
 /** One answer a card offers. The key is set on options of the server, empty on options of a session. */
 export interface CardOption {

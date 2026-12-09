@@ -29,7 +29,6 @@ const repositories: Repository[] = [
     name: 'acme/app',
     default_branch: 'main',
     paused: false,
-    concept_updated_at: null,
     created_at: '2026-11-01T00:00:00Z',
     profile_id: 'p1',
     profile_label: 'Personal',

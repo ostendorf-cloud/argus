@@ -109,6 +109,36 @@ func (c *Client) CompareStatus(ctx context.Context, repo, base, head string) (st
 	return out.Status, nil
 }
 
+// HasMergedPR reports whether repo has a merged pull request whose head is branch of headRepo,
+// the repository the branch was pushed to: the repository itself or a fork. One call lists the
+// closed pull requests of that head. A squash or a rebase merge leaves the commits of the branch
+// out of the default branch, so the merged pull request is the only trace.
+func (c *Client) HasMergedPR(ctx context.Context, repo, headRepo, branch string) (bool, error) {
+	r, err := parseRepo(repo)
+	if err != nil {
+		return false, err
+	}
+	h, err := parseRepo(headRepo)
+	if err != nil {
+		return false, err
+	}
+	query := url.Values{
+		"head":     {h.owner + ":" + branch},
+		"state":    {"closed"},
+		"per_page": {"100"},
+	}
+	var list []prJSON
+	if err := c.call(ctx, r, http.MethodGet, pathf(r, "/pulls", query), nil, &list); err != nil {
+		return false, fmt.Errorf("find merged pull request of %s from %s on %s: %w", branch, headRepo, repo, err)
+	}
+	for _, p := range list {
+		if p.pr().Merged && p.Head.Ref == branch && p.Head.Repo != nil && strings.EqualFold(p.Head.Repo.FullName, headRepo) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // FindForkPR returns the open pull request of repo whose head is branch of the fork, if any.
 // A pull request from another repository with the same branch name never counts.
 func (c *Client) FindForkPR(ctx context.Context, repo, fork, branch string) (PR, bool, error) {

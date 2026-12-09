@@ -3,8 +3,8 @@
 Status: approved by the owner on 2026-12-07 as the basis for stage 1.
 Updated on 2026-12-08 for the plan step, slicing and the plan gate of stage 2.
 
-This file is a seed. The concept of a repository lives in Argus, not in the repository.
-It moves into Argus as the concept document of this repository once stage 1 runs, and is deleted here.
+The concept of a repository is a file in the repository: `docs/concept.md`. This file is the concept of Argus itself.
+Argus shows the file read-only and indexes it. A change goes through a work item and a pull request, like any other change.
 The folder `docs/user/` holds user documentation, `docs/decisions/` holds decision records and `docs/concept.md` holds the concept.
 
 ## Goal
@@ -137,7 +137,7 @@ Built in stage 2. A new work item starts with the plan step. A work item created
 - A slice has a key, a Conventional Commits type, a branch slug, a title, a description, acceptance criteria, dependencies on other slices, an estimated size and planned paths. Generated paths are optional. The branch is `<type>/<slug>`, see the owner rules.
 - One check in code decides what a valid plan is. The agent CLI, the runner, the server and the owner's edit all use it. It checks every length, the character set, the size limit of the work item, the paths and cycles in the dependencies.
 - The plan step uses the context limit of the work item. A budget per step type comes with the step definitions.
-- The brief holds the idea, the concept document of the repository, the decisions of the owner, the accepted ADRs and, after a send back, the last plan with the comment. The concept document is cut at 30,000 characters. All of it is data, not instructions.
+- The brief holds the idea, the decisions of the owner, the accepted ADRs and, after a send back, the last plan with the comment. It tells the session to read `docs/concept.md` itself and holds no text of it. All of it is data, not instructions.
 - A slice that is built as one pull request is the work item itself. Several slices turn the work item into a parent. Each slice becomes a child work item with its own planned paths and a body that stands alone.
 - A child starts only when the slices it depends on are merged. Children with overlapping paths run one after the other, as all work items of a repository do.
 - The parent is done when every child is finished and at least one merged. It is cancelled when none merged. Cancelling a parent cancels its open children. Cancelling a child cancels the open slices that wait for it.
@@ -161,7 +161,7 @@ The owner decides on every plan.
 The plan may propose a change to the concept document of the repository.
 
 - The plan JSON has an optional `concept_change` with a reason and the full new text. The brief asks for one only when the idea adds something the concept does not cover or contradicts it, and asks to keep everything else unchanged.
-- No session writes the concept. The change is a proposal that waits at the gate.
+- The plan session does not edit the file. The change is a proposal that waits at the gate. After the owner accepts it, the session of the first slice copies the accepted text into the file.
 - The owner decides on it apart from the slices: accept, edit and accept, or reject. A decision is required when a change is proposed.
 - The web app shows the reason and the lines that change, with added and removed lines marked by symbol and text as well as colour.
 - Accepting writes the concept in the same transaction as the approval and adds an audit entry to the work item.
@@ -263,7 +263,7 @@ Throttling, stage 3:
 
 - ADRs and decisions live in Argus for now. Conventions and skills come from the configuration repository, see Configuration repository. Writing accepted ADRs into a repository is a backlog item.
 - Every inbox answer is stored as a decision from stage 1 on, see Decisions and ADRs.
-- Each repository has one concept document in Argus, stored and shown from stage 1 on. Search follows in stage 4.
+- The concept of a repository is its file `docs/concept.md`. Argus indexes it, shows it read-only and changes it only through a work item and a pull request. Search follows in stage 4.
 
 ### Decisions and ADRs
 
@@ -376,11 +376,11 @@ Stage 2, plan step with slicing and plan gate.
 | Slices | A slice carries planned paths, and optional generated paths, so the path check and the order of overlapping items work. |
 | Source of slices | They come through `argus report --plan`. `argus propose` stays for work in other repositories. |
 | Budget | The plan step uses the context limit of the work item. A budget per step type comes with the step definitions. |
-| Concept in the brief | The plan brief holds the concept document of the repository. No other step gets it. |
+| Concept in the brief | No brief holds the text of the concept. The plan brief names `docs/concept.md` and the session reads it. |
 | Rounds | At most 3 rounds per work item, then approve, edit or cancel. |
 | Parent | Done when every child is finished and at least one merged. Cancelled when none merged. |
 | Old runners | A runner without the plan step fails a plan job. The devices update first. No version gate. |
-| Concept change | The plan may propose a change of the concept document. The owner decides at the gate. No session writes the concept. |
+| Concept change | The plan may propose a change of `docs/concept.md`. The owner decides at the gate. The accepted text is attached to the first slice as a file, and the session copies it unchanged. |
 
 ## Configuration repository
 
@@ -426,7 +426,7 @@ Repository knowledge, as built:
 - Argus reads the head of the default branch with one tree call and an ETag. It reads a file only when its blob changed. It reads on adding a repository, after a merge by Argus, every 15 minutes and on a button.
 - A skill of a repository is checked like a global one but gently: a skill with an error is indexed with its problem and never used. A symbolic link is never followed.
 - A pull request that adds or changes files in `.claude/` or `.agents/` without the plan naming them turns the pre-check red. The prepare item names exactly its files.
-- The index holds the blob and the text of `docs/concept.md` and the blob names of `docs/decisions/*.md` for the later changes. It does not use them yet.
+- The index holds the blob and the text of `docs/concept.md`. The Concept page shows the text, and an accepted concept change compares its base blob with it. The plan brief holds no text of the file.
 
 A job carries the state that was active when the server built it, so a device never runs a state that is older than that. Not decided: whether the active state is shown per device.
 

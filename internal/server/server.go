@@ -44,6 +44,8 @@ type GitHub interface {
 	CompareDiff(ctx context.Context, repo, base, head string) (string, error)
 	CompareCommits(ctx context.Context, repo, base, head string) ([]github.Commit, error)
 	CompareStatus(ctx context.Context, repo, base, head string) (string, error)
+	// HasMergedPR reports whether repo has a merged pull request from branch of headRepo.
+	HasMergedPR(ctx context.Context, repo, headRepo, branch string) (bool, error)
 	GetPR(ctx context.Context, repo string, number int) (github.PR, error)
 	Diff(ctx context.Context, repo string, number int) (string, error)
 	CI(ctx context.Context, repo, sha string) (github.CIResult, error)
@@ -162,6 +164,8 @@ type Server struct {
 	log         *slog.Logger
 	// replays remembers the signatures of the runner requests the server accepted.
 	replays replayGuard
+	// hookRate counts the deliveries per hook key.
+	hookRate hookLimiter
 	// background tracks the web push deliveries, which outlive their request.
 	background sync.WaitGroup
 

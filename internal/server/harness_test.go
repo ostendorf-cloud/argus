@@ -132,13 +132,19 @@ type fakeGitHub struct {
 	compareStatus string
 	compareCalls  []string
 	compareErr    error
+	// mergedFrom holds "headRepo:branch" of the pull requests that were merged, mergedCalls the
+	// calls of HasMergedPR.
+	mergedFrom    map[string]bool
+	mergedCalls   []string
 	headErr       error
 	headSpecs     map[int]string
 	hooks         []fakeHook
 	hookErr       error
 	deletedHooks  []int64
 	deleteHookErr error
-	getPRCalls    int
+	// deleteHookDeadline is true when the last DeleteHook got a context with a deadline.
+	deleteHookDeadline bool
+	getPRCalls         int
 }
 
 // fakeHook is a webhook the fake made.
@@ -159,9 +165,10 @@ func (f *fakeGitHub) CreateHook(_ context.Context, repo, hookURL, secret string)
 	return id, nil
 }
 
-func (f *fakeGitHub) DeleteHook(_ context.Context, _ string, hookID int64) error {
+func (f *fakeGitHub) DeleteHook(ctx context.Context, _ string, hookID int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	_, f.deleteHookDeadline = ctx.Deadline()
 	if f.deleteHookErr != nil {
 		return f.deleteHookErr
 	}
@@ -351,6 +358,16 @@ func (f *fakeGitHub) CompareCommits(_ context.Context, repo, base, head string) 
 	return []github.Commit{goodCommit(f.heads[branch])}, nil
 }
 
+func (f *fakeGitHub) HasMergedPR(_ context.Context, repo, headRepo, branch string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mergedCalls = append(f.mergedCalls, repo+" "+headRepo+":"+branch)
+	if f.compareErr != nil {
+		return false, f.compareErr
+	}
+	return f.mergedFrom[headRepo+":"+branch], nil
+}
+
 func (f *fakeGitHub) CompareStatus(_ context.Context, repo, base, head string) (string, error) {
 	if err := f.compare(repo, base, head); err != nil {
 		return "", err
@@ -469,7 +486,27 @@ func (p *fakePush) Send(_ context.Context, sub webpush.Subscription, payload []b
 
 // ---- environment --------------------------------------------------------------------
 
+// syncBuffer is a log sink that the server goroutines and the test may use at the same time.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 type env struct {
+	// logs is what the server logged.
+	logs  syncBuffer
 	t     *testing.T
 	db    *store.DB
 	store *store.Store
@@ -628,7 +665,7 @@ func newEnvWith(t *testing.T, tweak func(*Config)) *env {
 			e.accountKeys = append(e.accountKeys, ghoauth.SigningKey{ID: int64(len(e.accountKeys) + 1), Key: key, Title: title})
 			return nil
 		},
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		Log: slog.New(slog.NewTextHandler(&e.logs, nil))})
 	ts := httptest.NewServer(e.srv.Handler())
 	// The pool closes after the server and its background deliveries are done.
 	t.Cleanup(func() {
@@ -768,6 +805,8 @@ func (e *env) repo() api.Repository {
 	e.must(http.StatusOK, http.MethodGet, "/api/v1/repositories", nil, &repos)
 	if len(repos) == 0 {
 		repos = make([]api.Repository, 1)
+		// A repository of GitHub has a tree, an empty one at the least.
+		e.gh.repoTree("acme/app")
 		e.must(http.StatusOK, http.MethodPost, "/api/v1/repositories", api.NewRepository{Name: "acme/app"}, &repos[0])
 	}
 	return repos[0]

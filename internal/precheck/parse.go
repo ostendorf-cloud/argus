@@ -53,6 +53,9 @@ type File struct {
 	// IndexMode is the mode on the index line, which git writes when the mode did not change.
 	IndexMode      string
 	Added, Removed []Line
+	// Context holds the unchanged lines that the hunks show. Number is the line number in the
+	// old file.
+	Context []Line
 	// AddedCR is true when an added line ended with a carriage return. The lines in Added
 	// are without it, so a byte for byte comparison must read this flag.
 	AddedCR bool
@@ -300,6 +303,7 @@ func parseHunk(lines []string, start int, f *File) (int, error) {
 			if l == "" && oldLeft == 1 && newLeft == 1 {
 				return 0, fmt.Errorf("line %d: hunk ends early, a blank line cannot complete it", i+1)
 			}
+			f.Context = append(f.Context, Line{Number: oldNo, Text: strings.TrimSuffix(strings.TrimPrefix(l, " "), "\r")})
 			oldLeft--
 			newLeft--
 			oldNo++

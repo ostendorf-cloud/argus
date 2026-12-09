@@ -388,6 +388,7 @@ index 1..2 100644
 				OldPath: "a.go", NewPath: "a.go", Status: StatusModified,
 				Added:   []Line{{11, "new1"}, {12, "new2"}, {32, "tail"}},
 				Removed: []Line{{11, "old"}},
+				Context: []Line{{10, "ctx"}, {12, "ctx2"}, {30, "ctx"}},
 			}},
 		},
 		{
@@ -441,7 +442,7 @@ index 1..2 100644
 --- not a header
  keep
 `,
-			want: []File{{OldPath: "f", NewPath: "f", Status: StatusModified, Removed: []Line{{1, "-- not a header"}}}},
+			want: []File{{OldPath: "f", NewPath: "f", Status: StatusModified, Removed: []Line{{1, "-- not a header"}}, Context: []Line{{2, "keep"}}}},
 		},
 		{
 			name: "mode change only",
@@ -549,7 +550,7 @@ rename to "t\303\266b.go"
 		{
 			name: "empty context line without its space",
 			in:   "diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n\n-b\n+c\n",
-			want: []File{{OldPath: "f", NewPath: "f", Status: StatusModified, Added: []Line{{3, "c"}}, Removed: []Line{{3, "b"}}}},
+			want: []File{{OldPath: "f", NewPath: "f", Status: StatusModified, Added: []Line{{3, "c"}}, Removed: []Line{{3, "b"}}, Context: []Line{{1, "a"}, {2, ""}}}},
 		},
 		{
 			name: "crlf line endings",

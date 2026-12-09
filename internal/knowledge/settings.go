@@ -480,7 +480,7 @@ func plainText(s string) bool {
 	}
 	for _, r := range s {
 		// U+FFFD is what the JSON decoder writes for a broken escape or byte.
-		if r < 0x20 || r == 0x7f || unicode.IsControl(r) || r == utf8.RuneError || frontmatter.HiddenRune(r) {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) || r == utf8.RuneError || frontmatter.HiddenRune(r) || frontmatter.BlankRune(r) {
 			return false
 		}
 	}

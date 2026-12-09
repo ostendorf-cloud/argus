@@ -33,8 +33,8 @@
 //	DELETE /api/v1/repositories/{id}           -> 204 (409 while a work item is not done or cancelled)
 //	POST   /api/v1/repositories/{id}/webhook   -> Repository. Creates the webhook at GitHub (409 with err.webhookOff while ARGUS_WEBHOOK_URL is empty). A GitHub login without the scope answers webhook.state "needs_scope" and changes nothing.
 //	DELETE /api/v1/repositories/{id}/webhook   -> Repository. Removes the webhook at GitHub (?force=1 drops only the row when GitHub refuses)
-//	GET    /api/v1/repositories/{id}/concept   -> Concept
-//	PUT    /api/v1/repositories/{id}/concept   Concept -> Concept
+//	GET    /api/v1/repositories/{id}/concept   -> Concept (read-only: the text of docs/concept.md from the index of the repository)
+//	POST   /api/v1/repositories/{id}/concept/generate  -> WorkItem (409 with err.conceptExists when the file exists or such a work item is open)
 //	GET    /api/v1/work-items?state=open|all   -> []WorkItem   (default open, newest first, all is capped at 200)
 //	POST   /api/v1/work-items                  NewWorkItem -> WorkItem (409 with err.setupIncomplete as above)
 //	GET    /api/v1/work-items/{id}             -> WorkItemDetail
@@ -323,12 +323,11 @@ type GitIdentity struct {
 
 // Repository is a connected GitHub repository. Name is "owner/repo".
 type Repository struct {
-	ID               string     `json:"id"`
-	Name             string     `json:"name"`
-	DefaultBranch    string     `json:"default_branch"`
-	Paused           bool       `json:"paused"`
-	ConceptUpdatedAt *time.Time `json:"concept_updated_at"`
-	CreatedAt        time.Time  `json:"created_at"`
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	DefaultBranch string    `json:"default_branch"`
+	Paused        bool      `json:"paused"`
+	CreatedAt     time.Time `json:"created_at"`
 	// ProfileID is the identity profile the repository uses. It is always set: a repository
 	// without a profile of its own shows the default profile.
 	ProfileID string `json:"profile_id"`
@@ -345,12 +344,16 @@ type Repository struct {
 // RepositoryPolicy holds the advanced settings of a repository. The defaults are what Argus did
 // before the settings existed. See docs/user/2.guides/7.foreign-repositories.md.
 type RepositoryPolicy struct {
-	// WriteAgentFiles off refuses "Prepare this repository" and any planned change to AGENTS.md,
+	// WriteAgentFiles off refuses "Prepare this repository" and the planned creation of AGENTS.md,
 	// CLAUDE.md and the skills link.
 	WriteAgentFiles bool `json:"write_agent_files"`
+	// ChangeInstructionFiles off refuses a planned change to an AGENTS.md, a CLAUDE.md or a skills
+	// link that exists.
+	ChangeInstructionFiles bool `json:"change_instruction_files"`
 	// WriteSkills off refuses a planned path below .agents/skills or .claude/skills.
 	WriteSkills bool `json:"write_skills"`
-	// WriteDecisions and WriteConcept are stored now. A later change reads them.
+	// WriteDecisions off: no decision record is proposed or made for the repository.
+	// WriteConcept off: no concept change is proposed, applied or generated for it.
 	WriteDecisions bool `json:"write_decisions"`
 	WriteConcept   bool `json:"write_concept"`
 	// UseRepositoryKnowledge off keeps the skills of the repository out of the briefs.
@@ -370,6 +373,7 @@ type RepositoryPolicy struct {
 // whole before it stores it.
 type RepositoryPolicyPatch struct {
 	WriteAgentFiles        *bool   `json:"write_agent_files"`
+	ChangeInstructionFiles *bool   `json:"change_instruction_files"`
 	WriteSkills            *bool   `json:"write_skills"`
 	WriteDecisions         *bool   `json:"write_decisions"`
 	WriteConcept           *bool   `json:"write_concept"`
@@ -446,10 +450,14 @@ type RepositoryPatch struct {
 	Policy *RepositoryPolicyPatch `json:"policy"`
 }
 
-// Concept is the concept document of a repository, Markdown.
+// Concept is the concept file docs/concept.md of a repository as the index shows it. The text
+// is data from the repository. It is empty when the file does not exist or is too large to be
+// kept. Exists is true when the file exists.
 type Concept struct {
-	Text      string     `json:"text"`
-	UpdatedAt *time.Time `json:"updated_at"`
+	Text      string `json:"text"`
+	SourceURL string `json:"source_url"`
+	HeadSHA   string `json:"head_sha"`
+	Exists    bool   `json:"exists"`
 }
 
 // Limits mirror core.Limits. A zero field in a request means the default.

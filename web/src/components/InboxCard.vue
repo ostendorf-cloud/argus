@@ -35,6 +35,7 @@ const optionKeys: Record<string, MessageKey> = {
   recheck: 'inbox.option.recheck',
   done: 'inbox.option.done',
   rewrote: 'inbox.option.rewrote',
+  drop: 'inbox.option.drop',
 }
 
 /** The options of the server are translated by their key. The options of a session are text. */

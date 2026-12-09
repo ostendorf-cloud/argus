@@ -12,6 +12,7 @@ export const noKnowledge: RepoKnowledge = {
   instruction_link: false,
   skill_count: 0,
   skill_problems: 0,
+  has_concept: false,
   head_sha: '',
   refreshing: false,
   prepare_open: false,
@@ -20,6 +21,7 @@ export const noKnowledge: RepoKnowledge = {
 /** The settings of a repository that was never changed. */
 export const defaultPolicy: RepositoryPolicy = {
   write_agent_files: true,
+  change_instruction_files: true,
   write_skills: true,
   write_decisions: true,
   write_concept: true,

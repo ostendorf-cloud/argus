@@ -90,6 +90,49 @@ func TestFindForkPRMatchesTheHeadRepositoryOfTheFork(t *testing.T) {
 	}
 }
 
+func TestHasMergedPRNeedsAMergedPullRequestFromTheHeadRepository(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/octo/widget/pulls", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("head") != "me:feat/x" || q.Get("state") != "closed" {
+			t.Errorf("query = %v", q)
+		}
+		merged := "2026-12-01T10:00:00Z"
+		writeJSON(t, w, 200, []map[string]any{
+			// Closed without a merge.
+			{"number": 1, "state": "closed", "head": map[string]any{"ref": "feat/x", "repo": map[string]any{"full_name": "me/widget"}}},
+			// Merged, but from another repository.
+			{"number": 2, "state": "closed", "merged_at": merged, "head": map[string]any{"ref": "feat/x", "repo": map[string]any{"full_name": "other/widget"}}},
+			// Merged from another branch.
+			{"number": 3, "state": "closed", "merged_at": merged, "head": map[string]any{"ref": "feat/y", "repo": map[string]any{"full_name": "me/widget"}}},
+		})
+	})
+	c := tokenClient(t, mux)
+	if ok, err := c.HasMergedPR(context.Background(), testRepo, "me/widget", "feat/x"); err != nil || ok {
+		t.Fatalf("merged = %v, %v", ok, err)
+	}
+	mux2 := http.NewServeMux()
+	mux2.HandleFunc("GET /repos/octo/widget/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, 200, []map[string]any{
+			{"number": 4, "state": "closed", "merged_at": "2026-12-01T10:00:00Z",
+				"head": map[string]any{"ref": "feat/x", "repo": map[string]any{"full_name": "Me/Widget"}}},
+		})
+	})
+	c2 := tokenClient(t, mux2)
+	if ok, err := c2.HasMergedPR(context.Background(), testRepo, "me/widget", "feat/x"); err != nil || !ok {
+		t.Fatalf("merged = %v, %v", ok, err)
+	}
+	// A head repository that was deleted has no repo in the answer and never matches.
+	mux3 := http.NewServeMux()
+	mux3.HandleFunc("GET /repos/octo/widget/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, 200, []map[string]any{{"number": 5, "state": "closed", "merged_at": "2026-12-01T10:00:00Z", "head": map[string]any{"ref": "feat/x"}}})
+	})
+	c3 := tokenClient(t, mux3)
+	if ok, err := c3.HasMergedPR(context.Background(), testRepo, "me/widget", "feat/x"); err != nil || ok {
+		t.Fatalf("merged = %v, %v", ok, err)
+	}
+}
+
 func TestRepoReportsTheForkAndThePushPermission(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/me/widget", func(w http.ResponseWriter, _ *http.Request) {

@@ -13,7 +13,7 @@ import (
 // ErrInvalidPolicy means the policy holds a value the database would refuse.
 var ErrInvalidPolicy = errors.New("invalid repository policy")
 
-const policyColumns = `write_agent_files, write_skills, write_decisions, write_concept, use_repository_knowledge,
+const policyColumns = `write_agent_files, change_instruction_files, write_skills, write_decisions, write_concept, use_repository_knowledge,
 	argus_merges, pull_request_mode, branch_done, fork`
 
 // policyScan holds the scan targets of policyColumns.
@@ -24,7 +24,7 @@ type policyScan struct {
 
 func (x *policyScan) dest() []any {
 	p := &x.p
-	return []any{&p.WriteAgentFiles, &p.WriteSkills, &p.WriteDecisions, &p.WriteConcept, &p.UseRepositoryKnowledge,
+	return []any{&p.WriteAgentFiles, &p.ChangeInstructionFiles, &p.WriteSkills, &p.WriteDecisions, &p.WriteConcept, &p.UseRepositoryKnowledge,
 		&p.ArgusMerges, &x.mode, &x.done, &p.Fork}
 }
 
@@ -98,10 +98,11 @@ func (s *Store) SetRepositoryPolicy(ctx context.Context, repositoryID string, p 
 		}
 		_, err := tx.Exec(ctx, `UPDATE repository SET write_agent_files = $3, write_skills = $4, write_decisions = $5,
 				write_concept = $6, use_repository_knowledge = $7, argus_merges = $8, pull_request_mode = $9,
-				branch_done = $10, fork = $11
+				branch_done = $10, fork = $11, change_instruction_files = $12
 			WHERE id = $1 AND workspace_id = $2`,
 			repositoryID, s.workspaceID, p.WriteAgentFiles, p.WriteSkills, p.WriteDecisions, p.WriteConcept,
-			p.UseRepositoryKnowledge, p.ArgusMerges, string(p.PullRequestMode), string(p.BranchDone), p.Fork)
+			p.UseRepositoryKnowledge, p.ArgusMerges, string(p.PullRequestMode), string(p.BranchDone), p.Fork,
+			p.ChangeInstructionFiles)
 		return err
 	})
 	if err != nil {

@@ -172,13 +172,36 @@ func (s *wsCtx) getDecisionRecord(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toDecisionRecord(row, true))
 }
 
+// refreshRecords reads the index of a repository again, so that the record numbers of its
+// default branch are current. A read that runs already counts, and nothing waits for it.
+func (s *wsCtx) refreshRecords(ctx context.Context, repo store.Repository) error {
+	if !s.claimRepo(repo.ID) {
+		return nil
+	}
+	defer s.releaseRepo(repo.ID)
+	ctx, cancel := context.WithTimeout(ctx, repoKnowledgeTimeout)
+	defer cancel()
+	return s.indexRepository(ctx, repo, true)
+}
+
 // attachedFindings compares the diff of a pull request with the files that the server attached
-// to its work item. A file is checked while it is pending. The numbers on the base branch come
-// from the cache of the record files.
-func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, raw string) ([]precheck.Finding, error) {
+// to its work item. A file is checked while it is pending. The list of pending files is read
+// before the records of the repository are read again, so a file that reached the default
+// branch another way, and that the read turns to written, is still checked while its pull
+// request is open. The numbers on the base branch come from the cache of the record files,
+// which the read has just replaced.
+func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, repo store.Repository, raw string) ([]precheck.Finding, error) {
 	files, err := s.store.PendingWorkItemFiles(ctx, item.ID)
 	if err != nil || len(files) == 0 {
 		return nil, err
+	}
+	for _, f := range files {
+		if f.Kind == store.FileKindDecision && f.Target != store.GlobalDecisionsPath {
+			if err := s.refreshRecords(ctx, repo); err != nil {
+				return nil, err
+			}
+			break
+		}
 	}
 	d, err := precheck.Parse(raw)
 	if err != nil {
@@ -214,6 +237,51 @@ func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, r
 			return nil, err
 		}
 		out = append(out, precheck.CheckAttached(d, attached, taken)...)
+	}
+	concept, err := s.conceptFindings(ctx, item, repo, d, files)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, concept...), nil
+}
+
+// conceptFindings compares the concept file of the branch with the attached text. The diff
+// shows only the changed lines of a replaced file, so the file is read from the tree of the head
+// commit and its blob is compared with the blob of the attached text.
+func (s *wsCtx) conceptFindings(ctx context.Context, item store.WorkItemInfo, repo store.Repository, d precheck.Diff, files []store.WorkItemFile) ([]precheck.Finding, error) {
+	var out []precheck.Finding
+	for _, f := range files {
+		if f.Kind != store.FileKindConcept {
+			continue
+		}
+		if item.HeadSHA == "" {
+			return nil, errors.New("the work item has no head commit to read the concept file from")
+		}
+		tree, err := s.gh.Tree(ctx, repo.Name, item.HeadSHA, "")
+		if err != nil {
+			return nil, err
+		}
+		if tree.Truncated {
+			out = append(out, precheck.Finding{Check: precheck.CheckAttachedFile, Severity: precheck.SeverityRed, File: f.Target,
+				Message: "the tree of the branch is too large to check the concept file"})
+			continue
+		}
+		var head precheck.ConceptFile
+		for _, e := range tree.Entries {
+			if e.Path == f.Target && e.Type == "blob" {
+				head = precheck.ConceptFile{Exists: true, Blob: e.SHA, Mode: e.Mode}
+			}
+		}
+		// The diff and the tree must be of one commit. The pull request must still have the head
+		// the tree was read at. When it moved, the check fails and runs again for the new head.
+		pr, err := s.gh.GetPR(ctx, repo.Name, item.PRNumber)
+		if err != nil {
+			return nil, err
+		}
+		if pr.HeadSHA != item.HeadSHA {
+			return nil, fmt.Errorf("the head of the pull request moved from %s to %s during the check", item.HeadSHA, pr.HeadSHA)
+		}
+		out = append(out, precheck.CheckConceptFile(d, f.Target, f.Content, head)...)
 	}
 	return out, nil
 }
@@ -339,12 +407,16 @@ func (s *wsCtx) createDecisionRecord(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		repositoryID, dir, scopeRepo = cfg.RepositoryID, knowledge.GlobalRecordDir, ""
-	} else if _, err := s.store.GetRepository(ctx, repositoryID); err != nil {
+	} else if repo, err := s.store.GetRepository(ctx, repositoryID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusBadRequest, "repository_id names no repository")
 			return
 		}
 		s.fail(w, r, err)
+		return
+	} else if !repo.Policy.WriteDecisions {
+		// A later change will route such records into the configuration repository.
+		writeErrorMsg(w, http.StatusConflict, "the settings of the repository do not allow decision records", core.NewMsg("err.recordsOff"))
 		return
 	}
 	if req.DecisionID != "" {

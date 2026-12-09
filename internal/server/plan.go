@@ -16,18 +16,9 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
-// planBriefInput adds what only a plan brief holds: the concept document, the round and the
-// plan the owner sent back. It stores the hash of the concept on the run, so a concept change
-// of the plan is only applied while the concept is still the one the session reads.
-func (s *wsCtx) planBriefInput(ctx context.Context, in *briefInput, run store.Run, item store.WorkItemInfo) error {
-	concept, err := s.store.GetConcept(ctx, item.RepositoryID)
-	if err != nil {
-		return err
-	}
-	if err := s.store.SetRunConceptBase(ctx, run.ID, store.ConceptHash(concept)); err != nil {
-		return err
-	}
-	in.Concept = concept
+// planBriefInput adds what only a plan brief holds: the round and the plan the owner sent
+// back. The brief holds no text of the repository. The session reads docs/concept.md itself.
+func (s *wsCtx) planBriefInput(ctx context.Context, in *briefInput, item store.WorkItemInfo) error {
 	in.PlanRound = item.PlanRounds + 1
 	in.MaxPlanRounds = item.Limits.MaxPlanRounds
 	in.MaxContextTokens = item.Limits.MaxContextTokens
@@ -68,20 +59,47 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 	if before.Phase == core.PhaseDone || before.Phase == core.PhaseCancelled {
 		return
 	}
-	// A concept change that changes nothing, or that the session could not have written
-	// from what it read, never reaches the owner.
+	// The settings of the repository may forbid a concept change or a decision record. The brief
+	// says so, and a session that proposes one anyway is not heard: the proposal never reaches
+	// the owner, so nothing of it can be attached to a slice.
+	policy, err := s.store.RepositoryPolicy(ctx, before.RepositoryID)
+	if err != nil {
+		s.log.Error("read the policy of the plan", "work_item", before.ID, "error", err)
+		policy = core.DefaultPolicy()
+	}
+	if !policy.WriteConcept && p.ConceptChange != nil {
+		p.ConceptChange = nil
+		if e.Msg.Key == "" {
+			e.Msg = core.NewMsg("note.conceptNotAllowed", "summary", e.Reason)
+		}
+		e.Reason += " (A concept change was dropped: the settings of the repository do not allow one.)"
+	}
+	if !policy.WriteDecisions && len(p.ADRs) > 0 {
+		p.ADRs = nil
+		if e.Msg.Key == "" {
+			e.Msg = core.NewMsg("note.recordsNotAllowed", "summary", e.Reason)
+		}
+		e.Reason += " (Decision record proposals were dropped: the settings of the repository do not allow records.)"
+	}
+	// A concept change is read against the file as it is now. The blob is stored with the plan,
+	// and a proposal equal to the cached text never reaches the owner.
+	conceptBase := ""
 	if c := p.ConceptChange; c != nil {
-		concept, err := s.store.GetConcept(ctx, before.RepositoryID)
+		k, err := s.freshConcept(ctx, before.RepositoryID)
+		if err != nil {
+			// The index as stored is the best base there is. The approval reads the file again
+			// and refuses a change whose base is out of date.
+			s.log.Warn("read the concept file", "work_item", before.ID, "error", err)
+			k, err = s.store.GetRepoKnowledge(ctx, before.RepositoryID)
+		}
 		switch {
 		case err != nil:
-			s.log.Error("read the concept", "work_item", before.ID, "error", err)
+			s.log.Error("read the concept index", "work_item", before.ID, "error", err)
 			p.ConceptChange = nil
-		case strings.TrimSpace(c.Text) == strings.TrimSpace(concept):
+		case k.ConceptText != "" && strings.TrimSpace(c.Text) == strings.TrimSpace(k.ConceptText):
 			p.ConceptChange = nil
-		case utf8.RuneCountInString(strings.TrimSpace(concept)) > briefConceptRunes:
-			p.ConceptChange = nil
-			e.Msg = core.NewMsg("note.conceptDropped", "summary", e.Reason)
-			e.Reason += " (A concept change was dropped: the concept is longer than a brief shows.)"
+		default:
+			conceptBase = k.ConceptBlob
 		}
 	}
 	// A skill name that the index does not hold, or that a slice repeats from a stale brief,
@@ -106,7 +124,7 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 		e.Reason += " (Decision records that the index does not hold were dropped from the plan: " + names + ".)"
 	}
 	p.ADRs = s.freshRecords(ctx, before, p.ADRs)
-	d, err := s.store.DecidePlanned(ctx, before.ID, run.ID, e.SHA, e, p)
+	d, err := s.store.DecidePlanned(ctx, before.ID, run.ID, e.SHA, conceptBase, e, p)
 	if err != nil {
 		s.log.Warn("plan not stored, step counts as failed", "work_item", before.ID, "error", err)
 		s.stepEnded(ctx, before.ID, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: "the plan could not be stored: " + err.Error(),
@@ -114,6 +132,20 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 		return
 	}
 	s.after(ctx, before, e, d)
+}
+
+// freshConcept reads the files of the repository from GitHub now and returns the index row, so
+// the blob of docs/concept.md is the one of the default branch. A read that runs already counts
+// as current. A failed read is an error: the caller then does not trust the index.
+func (s *wsCtx) freshConcept(ctx context.Context, repositoryID string) (store.RepoKnowledge, error) {
+	repo, err := s.store.GetRepository(ctx, repositoryID)
+	if err != nil {
+		return store.RepoKnowledge{}, err
+	}
+	if err := s.refreshRecords(ctx, repo); err != nil {
+		return store.RepoKnowledge{}, err
+	}
+	return s.store.GetRepoKnowledge(ctx, repositoryID)
 }
 
 // freshRecords drops the proposals of a plan whose title is the title of a record the owner
@@ -195,6 +227,10 @@ func (s *wsCtx) openGate(w http.ResponseWriter, r *http.Request, round int) (cor
 	return item, row, true
 }
 
+// conceptStaleText is the answer when docs/concept.md changed after the plan session read it.
+const conceptStaleText = "docs/concept.md changed in the repository after the plan session read it, " +
+	"so the change cannot be applied. Reject the concept change, or send the plan back."
+
 func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 	// An approval creates the work items of the slices, so the same setup rule as for a new work item.
 	if !s.requireSetup(w, r) {
@@ -208,6 +244,20 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 	item, row, ok := s.openGate(w, r, req.Round)
 	if !ok {
 		return
+	}
+
+	policy, err := s.store.RepositoryPolicy(ctx, item.RepositoryID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !policy.WriteDecisions {
+		for _, c := range req.ADRs {
+			if c.Decision == api.ADRAccept {
+				writeErrorMsg(w, http.StatusConflict, "the settings of the repository do not allow decision records", core.NewMsg("err.recordsOff"))
+				return
+			}
+		}
 	}
 
 	plan := row.Plan
@@ -247,6 +297,25 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 				rewrote = true
 			}
 		}
+		if req.Concept == api.ConceptAccept && !policy.WriteConcept {
+			// A plan from before the setting changed. Rejecting the proposal stays possible.
+			writeErrorMsg(w, http.StatusConflict, "the settings of the repository do not allow a concept file", core.NewMsg("err.conceptOff"))
+			return
+		}
+		if req.Concept == api.ConceptAccept {
+			// The file is read again, so the answer does not rest on an index that is minutes old.
+			k, err := s.freshConcept(ctx, item.RepositoryID)
+			if err != nil {
+				s.log.Warn("read the concept file for the approval", "work_item", item.ID, "error", err)
+				writeErrorMsg(w, http.StatusBadGateway, "docs/concept.md could not be read from GitHub, try again",
+					core.NewMsg("err.conceptCheck"))
+				return
+			}
+			if k.ConceptBlob != row.ConceptBaseBlob {
+				writeErrorMsg(w, http.StatusConflict, conceptStaleText, core.NewMsg("err.conceptStale"))
+				return
+			}
+		}
 	} else if req.Concept != "" || req.ConceptText != "" {
 		writeErrorMsg(w, http.StatusBadRequest, "the plan proposes no concept change", core.NewMsg("err.noConceptChange"))
 		return
@@ -280,8 +349,7 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 		writeErrorMsg(w, http.StatusConflict, "the plan was decided in the meantime, reload the page", core.NewMsg("err.planDecided"))
 		return
 	case errors.Is(err, store.ErrConceptStale):
-		writeErrorMsg(w, http.StatusConflict, "the concept of the repository changed after the plan session read it, "+
-			"so the change cannot be applied. Reject the concept change, or send the plan back.", core.NewMsg("err.conceptStale"))
+		writeErrorMsg(w, http.StatusConflict, conceptStaleText, core.NewMsg("err.conceptStale"))
 		return
 	case errors.Is(err, store.ErrConceptDecision):
 		writeErrorMsg(w, http.StatusBadRequest, "the concept decision does not fit the plan", core.NewMsg("err.conceptDecision"))

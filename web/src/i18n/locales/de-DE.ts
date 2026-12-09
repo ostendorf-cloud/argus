@@ -150,6 +150,7 @@ export default {
     'reason.plan_gate': 'Plan-Freigabe',
     'reason.commit_signature': 'Commit-Signatur',
     'reason.commit_subject': 'Commit-Betreff',
+    'reason.concept_stale': 'Konzept geändert',
     'phase.triage': 'In Sichtung',
     'phase.ready': 'Eingeplant',
     'phase.readyFor': 'Eingeplant: {step}',
@@ -194,6 +195,7 @@ export default {
     'inbox.option.cancel': 'Aufgabe abbrechen',
     'inbox.option.recheck': 'Ich habe den Schlüssel eingetragen, erneut prüfen',
     'inbox.option.rewrote': 'Ich habe den Verlauf umgeschrieben, erneut prüfen',
+    'inbox.option.drop': 'Konzeptänderung verwerfen und weitermachen',
     'inbox.answeredAt': 'Beantwortet am {time}',
     'inbox.withdrawnAt': 'Zurückgezogen am {time}. Eine Antwort ist nicht mehr nötig.',
     'inbox.reviewPlan': 'Plan prüfen',
@@ -428,7 +430,7 @@ export default {
         'Die Session schlägt ein neues Konzept für dieses Repository vor. Du entscheidest darüber getrennt von den Teilaufgaben.',
     'plan.concept.reason': 'Begründung',
     'plan.concept.stale':
-        'Das Konzept des Repositorys hat sich geändert, nachdem die Planungs-Session es gelesen hat. Du kannst diese Änderung nicht annehmen. Lehne sie ab oder gib den Plan zurück.',
+        'Die Datei docs/concept.md hat sich im Repository geändert, nachdem die Planungs-Session sie gelesen hat. Du kannst diese Änderung nicht annehmen. Lehne sie ab oder gib den Plan zurück.',
     'plan.concept.diff': 'Änderungen am Konzept',
     'plan.concept.stats': '{added} hinzugefügt, {removed} entfernt',
     'plan.concept.lineAdded': 'Hinzugefügte Zeile',
@@ -467,10 +469,10 @@ export default {
     'repo.colConcept': 'Konzept',
     'repo.addedOn': 'Hinzugefügt am {time}',
     'repo.colState': 'Zustand',
-    'repo.conceptSaved': 'Gespeichert am {time}',
+    'repo.conceptFile': 'docs/concept.md',
     'repo.pauseLabel': '{name} pausieren',
     'repo.openConcept': 'Konzept lesen',
-    'repo.writeConcept': 'Konzept schreiben',
+    'repo.writeConcept': 'Konzept anlegen',
     'repo.remove': 'Entfernen',
     'repo.removeLabel': '{name} entfernen',
     'repo.removeConfirm':
@@ -495,6 +497,8 @@ export default {
       'GitHub meldet dann Checks und Pull Requests, und Argus fragt seltener ab. Die Abfrage bleibt als Rückfall.',
     'repo.hookScopeConfirm':
       'GitHub muss Argus erlauben, Webhooks zu verwalten. Du gehst für eine weitere Autorisierung zu GitHub und kommst hierher zurück.',
+    'repo.hookScopeDenied':
+      'Du hast Argus nicht erlaubt, Webhooks bei GitHub zu verwalten, deshalb wurde kein Webhook angelegt. Die Abfrage läuft weiter. Versuche es erneut und erlaube die Berechtigung.',
     'repo.hookWaiting': 'GitHub hat noch keine signierte Nachricht gesendet. Die Abfrage läuft solange weiter.',
     'repo.hookSilent':
       'GitHub hat seit einem Tag nichts gesendet, während Pull Requests warten. Die Abfrage läuft weiter. Lege den Webhook neu an.',
@@ -524,22 +528,16 @@ export default {
     'concept.missingTitle': 'Dieses Repository gibt es nicht',
     'concept.missingHint': 'Prüfe den Link oder wähle das Repository aus der Liste.',
     'concept.backToRepositories': 'Zurück zu den Repositorys',
-    'concept.emptyTitle': 'Noch kein Konzept',
-    'concept.emptyHint':
-      'Das Konzept sagt, wofür dieses Repository da ist: sein Ziel, seine Grundsätze und die Entscheidungen, die es prägen. Du schreibst es in Markdown. Es liegt hier und nicht im Repository.',
-    'concept.write': 'Konzept schreiben',
-    'concept.edit': 'Bearbeiten',
+    'concept.missing': 'Noch keine Konzeptdatei',
+    'concept.generateHelp':
+      'Das Konzept sagt, wofür dieses Repository da ist: sein Ziel, seine Grundsätze und die Entscheidungen, die es prägen. Es ist die Datei docs/concept.md im Repository. Argus kann aus dem Code und der Dokumentation eine erste Fassung schreiben. Du liest sie im Pull Request wie jede andere Änderung.',
+    'concept.generate': 'Konzept erzeugen',
+    'concept.readOnly': 'Das ist die Datei docs/concept.md des Standard-Branches. Ändere sie über eine Aufgabe.',
+    'concept.source': 'Datei bei GitHub öffnen',
+    'concept.change': 'Über eine Aufgabe ändern',
+    'concept.changeTitle': 'Das Konzept ändern',
+    'concept.tooLarge': 'Die Datei ist zu groß für die Anzeige hier. Öffne sie bei GitHub.',
     'concept.contents': 'Inhalt',
-    'concept.updatedAt': 'Zuletzt geändert am {time}',
-    'concept.neverSaved': 'Noch nie gespeichert',
-    'concept.editorMode': 'Ansicht des Editors',
-    'concept.modeEdit': 'Bearbeiten',
-    'concept.modePreview': 'Vorschau',
-    'concept.unsaved': 'Ungespeicherte Änderungen',
-    'concept.sourceLabel': 'Konzept, Markdown',
-    'concept.previewEmpty': 'Noch nichts zu sehen.',
-    'concept.save': 'Konzept speichern',
-    'concept.discardConfirm': 'Die ungespeicherten Änderungen am Konzept verwerfen?',
 
     // Geräte
     'device.description': 'Die Runner, die die Schritte ausführen, mit ihren Plätzen und Voraussetzungen.',
@@ -859,6 +857,8 @@ export default {
         'GitHub bestätigt die Signatur eines Commits des Pull Requests nicht. Der Merge braucht bestätigte Commits. Eine Sitzung kann das nicht beheben, deshalb wurde keine gestartet.\n{commits}{more}{signingKey}\n\nWenn du es behoben hast, wähle „Ich habe den Schlüssel eingetragen, erneut prüfen“. Argus prüft den Pull Request dann noch einmal. Es prüft nur auf deine Bitte und fragt GitHub nicht ständig ab. | GitHub bestätigt die Signatur von {count} Commits des Pull Requests nicht. Der Merge braucht bestätigte Commits. Eine Sitzung kann das nicht beheben, deshalb wurde keine gestartet.\n{commits}{more}{signingKey}\n\nWenn du es behoben hast, wähle „Ich habe den Schlüssel eingetragen, erneut prüfen“. Argus prüft den Pull Request dann noch einmal. Es prüft nur auf deine Bitte und fragt GitHub nicht ständig ab.',
     'srv.card.subject':
         'Ein Commit des Pull Requests hat einen Betreff, der gegen die Regel der Conventional Commits verstößt:\n{commits}\n\nKeine Sitzung kann einen gepushten Commit umschreiben. Schreibe den Verlauf des Branches so um, dass jeder Betreff `type(scope): subject` folgt, und pushe ihn. Wähle dann „Ich habe den Verlauf umgeschrieben, erneut prüfen“. Oder brich die Aufgabe ab.',
+    'srv.card.conceptStale':
+        'Die Datei docs/concept.md hat sich im Repository geändert, nachdem du die Änderung des Konzepts angenommen hast. Der angenommene Text würde die andere Änderung ohne Konflikt überschreiben, deshalb wurde keine Sitzung gestartet. Verwirf die Konzeptänderung, dann läuft die Aufgabe ohne sie weiter. Oder brich die Aufgabe ab.',
     'srv.finding.commitSubject': '- Commit {sha} hat einen Betreff, der kein Conventional Commit ist: {subject}',
     'srv.sig.commit': '\nCommit {sha}, Grund {reason}. {advice}',
     'srv.sig.noReason': 'kein Grund genannt',
@@ -893,7 +893,9 @@ export default {
     'srv.err.conceptNeedsDecision': 'Der Plan schlägt eine Konzeptänderung vor. Nimm sie an oder lehne sie ab.',
     'srv.err.noConceptChange': 'Der Plan schlägt keine Konzeptänderung vor.',
     'srv.err.conceptStale':
-        'Das Konzept des Repositorys hat sich geändert, nachdem die Planungssitzung es gelesen hat. Die Änderung lässt sich deshalb nicht anwenden. Lehne die Konzeptänderung ab oder gib den Plan zurück.',
+        'Die Datei docs/concept.md hat sich im Repository geändert, nachdem die Planungssitzung sie gelesen hat. Die Änderung lässt sich deshalb nicht anwenden. Lehne die Konzeptänderung ab oder gib den Plan zurück.',
+    'srv.err.conceptCheck': 'Die Datei docs/concept.md konnte nicht von GitHub gelesen werden. Versuche es gleich noch einmal.',
+    'srv.err.conceptExists': 'Das Repository hat schon eine Konzeptdatei, oder eine Aufgabe, die sie schreibt, ist offen.',
     'srv.err.conceptDecision': 'Die Entscheidung zum Konzept passt nicht zum Plan.',
     'srv.err.recordSupersedes': 'Der zu ersetzende Eintrag ist kein angenommener Eintrag desselben Geltungsbereichs.',
     'srv.err.recordPromoted': 'Aus dieser Entscheidung gibt es schon einen Eintrag.',
@@ -925,6 +927,7 @@ export default {
     'srv.event.precheck': 'Vorprüfung',
     'srv.event.signature_failed': 'Signatur fehlgeschlagen',
     'srv.event.subject_failed': 'Commit-Betreff fehlgeschlagen',
+    'srv.event.concept_stale': 'Konzeptdatei geändert',
     'srv.event.review': 'Review',
     'srv.event.action_failed': 'Aktion fehlgeschlagen',
     'srv.event.marked_ready': 'Bereit gesetzt',
@@ -1327,13 +1330,23 @@ export default {
     'repo.advanced.preset': 'Fremdes Repository',
     'repo.advanced.presetHelp':
       'Setzt die Auswahl für ein Repository anderer Leute: Argus schreibt dort keine Dateien, mergt nichts, öffnet keinen Pull Request und überlässt das Ende der Arbeit dir. Du kannst danach jede Auswahl ändern.',
-    'repo.advanced.writeAgentFiles': 'Anweisungsdateien schreiben',
+    'repo.advanced.writeAgentFiles': 'Anweisungsdateien anlegen',
     'repo.advanced.writeAgentFilesHelp': 'Aus: "Dieses Repository vorbereiten" wird abgelehnt und ausgeblendet. Argus legt AGENTS.md, CLAUDE.md und den Skills-Link nicht an.',
     'repo.advanced.writeSkills': 'Skills schreiben',
     'repo.advanced.writeSkillsHelp': 'Aus: Argus lehnt eine Aufgabe ab, deren geplante Pfade unter .agents/skills oder .claude/skills liegen.',
     'repo.advanced.writeDecisions': 'Entscheidungsprotokolle schreiben',
     'repo.advanced.writeConcept': 'Das Konzept schreiben',
-    'repo.advanced.storedHelp': 'Die Auswahl wird für dieses Repository gespeichert.',
+    'repo.advanced.writeDecisionsHelp':
+      'Aus: Pläne für dieses Repository schlagen keinen Entscheidungseintrag vor, ein trotzdem gelieferter Vorschlag wird verworfen, und für das Repository lässt sich kein Eintrag anlegen.',
+    'repo.advanced.writeConceptHelp':
+      'Aus: Pläne für dieses Repository schlagen keine Konzeptänderung vor, ein trotzdem gelieferter Vorschlag wird verworfen, und "Konzept erzeugen" wird abgelehnt und ausgeblendet.',
+    'repo.advanced.changeInstructionFiles': 'Anweisungsdateien ändern',
+    'repo.advanced.changeInstructionFilesHelp':
+      'Aus: Argus lehnt eine Aufgabe ab, deren geplante Pfade eine vorhandene AGENTS.md, eine vorhandene CLAUDE.md oder einen vorhandenen Skills-Link nennen.',
+    'srv.err.conceptOff': 'Die Einstellungen dieses Repositorys erlauben keine Konzeptdatei.',
+    'srv.err.recordsOff': 'Die Einstellungen dieses Repositorys erlauben keine Entscheidungseinträge.',
+    'srv.note.conceptNotAllowed': '{summary} (Eine Konzeptänderung wurde verworfen: Die Einstellungen des Repositorys erlauben keine.)',
+    'srv.note.recordsNotAllowed': '{summary} (Vorschläge für Entscheidungseinträge wurden verworfen: Die Einstellungen des Repositorys erlauben keine.)',
     'repo.advanced.useKnowledge': 'Das Wissen des Repositorys nutzen',
     'repo.advanced.useKnowledgeHelp': 'Aus: Briefings für dieses Repository nennen die Skills nicht, die das Repository selbst enthält. Die Regeln deines Konfigurations-Repositorys bleiben.',
     'repo.advanced.merges': 'Argus mergt',

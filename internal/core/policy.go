@@ -45,15 +45,22 @@ func ValidFork(name string) bool {
 // RepositoryPolicy holds the advanced settings of one repository. The defaults are what Argus
 // did before the settings existed.
 type RepositoryPolicy struct {
-	// WriteAgentFiles allows "Prepare this repository" and any change to AGENTS.md, CLAUDE.md
+	// WriteAgentFiles allows "Prepare this repository" and the creation of AGENTS.md, CLAUDE.md
 	// and the skills link.
 	WriteAgentFiles bool
+	// ChangeInstructionFiles allows a change to an AGENTS.md, a CLAUDE.md or the skills link
+	// that exists already.
+	ChangeInstructionFiles bool
 	// WriteSkills allows changes below .agents/skills and .claude/skills.
 	WriteSkills bool
-	// WriteDecisions and WriteConcept are stored for a later change that reads them.
+	// WriteDecisions allows decision records in the repository. Off: no record is proposed
+	// for it and none is made through the API.
 	WriteDecisions bool
-	WriteConcept   bool
-	// UseRepositoryKnowledge allows briefs to name the skills the repository carries.
+	// WriteConcept allows a concept file in the repository. Off: no concept change is
+	// proposed, applied or generated for it.
+	WriteConcept bool
+	// UseRepositoryKnowledge allows briefs to name the skills and the decision records the
+	// repository carries.
 	UseRepositoryKnowledge bool
 	// ArgusMerges allows Argus to merge a pull request. It has an effect only in the mode ready.
 	ArgusMerges     bool
@@ -65,7 +72,7 @@ type RepositoryPolicy struct {
 
 // DefaultPolicy is the policy of a repository that was never changed.
 func DefaultPolicy() RepositoryPolicy {
-	return RepositoryPolicy{WriteAgentFiles: true, WriteSkills: true, WriteDecisions: true, WriteConcept: true,
+	return RepositoryPolicy{WriteAgentFiles: true, ChangeInstructionFiles: true, WriteSkills: true, WriteDecisions: true, WriteConcept: true,
 		UseRepositoryKnowledge: true, ArgusMerges: true, PullRequestMode: PullRequestReady, BranchDone: BranchDoneOwner}
 }
 

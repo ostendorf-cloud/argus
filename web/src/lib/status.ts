@@ -31,6 +31,7 @@ const reasonKeys: Record<string, MessageKey> = {
   commit_signature: 'reason.commit_signature',
   commit_subject: 'reason.commit_subject',
   branch_ready: 'reason.branch_ready',
+  concept_stale: 'reason.concept_stale',
 }
 
 export function reasonLabel(reason: string): string {
