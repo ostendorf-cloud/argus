@@ -31,9 +31,17 @@ const card = (id: string): Card => ({
   withdrawn_at: null,
 })
 
+const noHook: Repository['webhook'] = {
+  state: 'off',
+  reason_code: '',
+  reason: '',
+  token_kind: 'classic',
+  verified_at: null,
+  last_delivery_at: null,
+}
 const repositories: Repository[] = [
-  { id: 'r1', name: 'acme/app', default_branch: 'main', paused: false, concept_updated_at: '2026-12-05T10:00:00Z', created_at: '2026-12-01T00:00:00Z' },
-  { id: 'r2', name: 'acme/empty', default_branch: 'main', paused: false, concept_updated_at: null, created_at: '2026-12-01T00:00:00Z' },
+  { id: 'r1', name: 'acme/app', default_branch: 'main', paused: false, concept_updated_at: '2026-12-05T10:00:00Z', created_at: '2026-12-01T00:00:00Z', webhook: noHook },
+  { id: 'r2', name: 'acme/empty', default_branch: 'main', paused: false, concept_updated_at: null, created_at: '2026-12-01T00:00:00Z', webhook: noHook },
 ]
 
 const conceptText = '# App concept\n\nIntro.\n\n## Goal\n\nText.\n\n### Detail\n\nMore.\n\n## Pipeline\n\nEnd.\n'
