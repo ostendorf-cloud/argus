@@ -338,6 +338,8 @@ type Repository struct {
 	ProfileLabel string `json:"profile_label"`
 	// Webhook is the state of the webhook of the repository. It is always set.
 	Webhook Webhook `json:"webhook"`
+	// Knowledge is what the index read from the agent files of the repository. It is always set.
+	Knowledge RepoKnowledge `json:"knowledge"`
 }
 
 // The states of Webhook.State.

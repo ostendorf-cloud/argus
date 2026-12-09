@@ -103,6 +103,10 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	route(mux, "DELETE /api/v1/repositories/{id}/webhook", (*wsCtx).deleteWebhook)
 	route(mux, "GET /api/v1/repositories/{id}/concept", (*wsCtx).getConcept)
 	route(mux, "PUT /api/v1/repositories/{id}/concept", (*wsCtx).putConcept)
+	route(mux, "GET /api/v1/repositories/{id}/knowledge", (*wsCtx).getRepoKnowledge)
+	route(mux, "POST /api/v1/repositories/{id}/knowledge/refresh", (*wsCtx).refreshRepoKnowledge)
+	route(mux, "POST /api/v1/repositories/{id}/prepare", (*wsCtx).prepareRepository)
+	route(mux, "GET /api/v1/knowledge", (*wsCtx).listKnowledge)
 	// The configuration repository. The path is not /api/v1/config: that one answers the web
 	// app before the login.
 	route(mux, "GET /api/v1/knowledge/config", (*wsCtx).getConfig)
@@ -146,9 +150,34 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 // ---- conversions --------------------------------------------------------------------
 
 // toRepository converts a repository. p is the profile it uses.
-func toRepository(r store.Repository, p store.Profile, hook api.Webhook) api.Repository {
+func toRepository(r store.Repository, p store.Profile, hook api.Webhook, knowledge api.RepoKnowledge) api.Repository {
 	return api.Repository{ID: r.ID, Name: r.Name, DefaultBranch: r.DefaultBranch, Paused: r.Paused,
-		ConceptUpdatedAt: r.ConceptUpdatedAt, CreatedAt: r.CreatedAt, ProfileID: p.ID, ProfileLabel: p.Label, Webhook: hook}
+		ConceptUpdatedAt: r.ConceptUpdatedAt, CreatedAt: r.CreatedAt, ProfileID: p.ID, ProfileLabel: p.Label, Webhook: hook,
+		Knowledge: knowledge}
+}
+
+// knowledgeViews reads the index rows of the repositories and the open prepare items, for the
+// status marks of the repository list.
+type knowledgeViews struct {
+	s       *wsCtx
+	rows    map[string]store.RepoKnowledge
+	prepare map[string]bool
+}
+
+func (s *wsCtx) knowledgeViews(ctx context.Context) (knowledgeViews, error) {
+	rows, err := s.store.ListRepoKnowledge(ctx)
+	if err != nil {
+		return knowledgeViews{}, err
+	}
+	open, err := s.store.OpenOriginRepositories(ctx, prepareOrigin)
+	if err != nil {
+		return knowledgeViews{}, err
+	}
+	return knowledgeViews{s: s, rows: rows, prepare: open}, nil
+}
+
+func (v knowledgeViews) of(repositoryID string) api.RepoKnowledge {
+	return toRepoKnowledge(v.rows[repositoryID], v.s.repoRefreshing(repositoryID), v.prepare[repositoryID])
 }
 
 func toWorkItem(i store.WorkItemInfo) api.WorkItem {
@@ -383,8 +412,13 @@ func (s *wsCtx) listRepositories(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	know, err := s.knowledgeViews(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, mapSlice(repos, func(repo store.Repository) api.Repository {
-		return toRepository(repo, used[repo.ID], views.of(repo.ID))
+		return toRepository(repo, used[repo.ID], views.of(repo.ID), know.of(repo.ID))
 	}))
 }
 
@@ -414,7 +448,12 @@ func (s *wsCtx) writeRepositoryWith(w http.ResponseWriter, r *http.Request, id, 
 	if hookState != "" {
 		hook.State = hookState
 	}
-	writeJSON(w, http.StatusOK, toRepository(repo, p, hook))
+	know, err := s.knowledgeViews(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toRepository(repo, p, hook, know.of(repo.ID)))
 }
 
 func (s *wsCtx) createRepository(w http.ResponseWriter, r *http.Request) {
@@ -459,6 +498,10 @@ func (s *wsCtx) createRepository(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err)
 			return
 		}
+	}
+	// The files of the repository are read in the background. A failure shows in the list.
+	if repo, err := s.store.GetRepository(r.Context(), id); err == nil {
+		s.startRepoRefresh(context.WithoutCancel(r.Context()), repo, false)
 	}
 	if req.Webhook {
 		// The repository exists whatever becomes of the hook. The answer carries the state.

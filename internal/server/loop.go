@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -102,6 +103,8 @@ func (s *wsCtx) tick(ctx context.Context) {
 	s.cleanup(ctx)
 	// The check of the configuration repository runs in the background, also during a pause.
 	s.startConfigSync(ctx)
+	// So does the read of the agent files of the repositories.
+	s.startRepoKnowledgeSweep(ctx)
 
 	pauses, err := s.store.Pauses(ctx)
 	if err != nil {
@@ -441,13 +444,17 @@ func finding(f precheck.Finding) string {
 // agentConfigNames are the files that steer an agent, wherever they lie in the tree.
 var agentConfigNames = []string{"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json"}
 
+// agentConfigDirs are the directories whose content steers an agent: .claude for the claude
+// CLI, .agents for the skills that a repository carries for every agent.
+var agentConfigDirs = []string{".claude", ".agents"}
+
 // agentConfig reports whether p is configuration an agent session loads by itself: a file
-// with one of the agentConfigNames, or anything inside a directory named .claude. dir is
-// that .claude directory, or empty. Names compare without case, as some file systems do.
+// with one of the agentConfigNames, or anything inside a directory named .claude or .agents.
+// dir is that directory, or empty. Names compare without case, as some file systems do.
 func agentConfig(p string) (dir string, ok bool) {
 	parts := strings.Split(p, "/")
 	for i, part := range parts {
-		if strings.EqualFold(part, ".claude") {
+		if slices.ContainsFunc(agentConfigDirs, func(d string) bool { return strings.EqualFold(part, d) }) {
 			return strings.Join(parts[:i+1], "/"), true
 		}
 	}
@@ -462,7 +469,8 @@ func agentConfig(p string) (dir string, ok bool) {
 // agentConfigFindings lists the files of the diff that change agent configuration without
 // the plan naming them. The reviewer runs in a checkout of the change, so such a file
 // would steer the review of the change that brings it. A planned parent directory is not
-// enough: the plan must name the file itself, or a directory at or below its .claude directory.
+// enough: the plan must name the file itself, or a directory at or below its .claude or
+// .agents directory.
 func agentConfigFindings(raw string, planned []string) []precheck.Finding {
 	diff, err := precheck.Parse(raw)
 	if err != nil {
@@ -614,5 +622,10 @@ func (s *wsCtx) merge(ctx context.Context, item store.WorkItemInfo, repo store.R
 		}
 	}
 	_, err = s.apply(ctx, item.ID, merged)
+	if err == nil {
+		// The merge may have changed the agent files. The read runs in the background.
+		// The context of the item ends with this pass, the read must outlive it.
+		s.startRepoRefresh(context.WithoutCancel(ctx), repo, true)
+	}
 	return err
 }

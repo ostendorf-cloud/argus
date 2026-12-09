@@ -217,6 +217,16 @@ func (g *guardedGitHub) Tarball(ctx context.Context, repo, sha string, limit int
 	return rc, g.check(err)
 }
 
+func (g *guardedGitHub) Tree(ctx context.Context, repo, ref, etag string) (github.TreeResult, error) {
+	t, err := g.GitHub.Tree(ctx, repo, ref, etag)
+	return t, g.check(err)
+}
+
+func (g *guardedGitHub) Blob(ctx context.Context, repo, sha string, limit int64) ([]byte, error) {
+	b, err := g.GitHub.Blob(ctx, repo, sha, limit)
+	return b, g.check(err)
+}
+
 func (g *guardedGitHub) CreateHook(ctx context.Context, repo, hookURL, secret string) (int64, error) {
 	id, err := g.GitHub.CreateHook(ctx, repo, hookURL, secret)
 	return id, g.check(err)
@@ -275,6 +285,12 @@ func (missingGitHub) BranchHead(context.Context, string, string) (string, error)
 func (missingGitHub) Tarball(context.Context, string, string, int64) (io.ReadCloser, error) {
 	return nil, ErrNoGitHubToken
 }
+func (missingGitHub) Tree(context.Context, string, string, string) (github.TreeResult, error) {
+	return github.TreeResult{}, ErrNoGitHubToken
+}
+func (missingGitHub) Blob(context.Context, string, string, int64) ([]byte, error) {
+	return nil, ErrNoGitHubToken
+}
 func (missingGitHub) CreateHook(context.Context, string, string, string) (int64, error) {
 	return 0, ErrNoGitHubToken
 }
@@ -329,6 +345,12 @@ func (u unavailableGitHub) BranchHead(context.Context, string, string) (string, 
 	return "", u.err
 }
 func (u unavailableGitHub) Tarball(context.Context, string, string, int64) (io.ReadCloser, error) {
+	return nil, u.err
+}
+func (u unavailableGitHub) Tree(context.Context, string, string, string) (github.TreeResult, error) {
+	return github.TreeResult{}, u.err
+}
+func (u unavailableGitHub) Blob(context.Context, string, string, int64) ([]byte, error) {
 	return nil, u.err
 }
 func (u unavailableGitHub) CreateHook(context.Context, string, string, string) (int64, error) {
