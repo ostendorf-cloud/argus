@@ -436,13 +436,31 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 	if in.OwnerLocale, err = s.ownerLocale(ctx); err != nil {
 		return nil, err
 	}
-	accepted, rejected, more, err := s.store.BriefADRs(ctx, item.RepositoryID)
+	// The records are read at job time, so a record that was replaced since the plan is not named.
+	records, more, err := s.recordIndex(ctx, item.RepositoryID)
 	if err != nil {
 		return nil, err
 	}
-	in.ADRs, in.ADRsMore = briefADRsOf(accepted), more
+	var jobFiles []api.JobFile
 	if run.Step == core.StepPlan {
-		in.RejectedADRs = rejected
+		in.Records, in.RecordsMore = records, more
+		if in.PendingRecords, err = s.store.ProposalTitles(ctx, item.RepositoryID, "accepted", store.BriefRejectedLimit); err != nil {
+			return nil, err
+		}
+		if in.RejectedRecords, err = s.store.RejectedTitles(ctx, item.RepositoryID); err != nil {
+			return nil, err
+		}
+	} else {
+		in.StepRecords = stepRecords(records, item.Decisions)
+	}
+	if run.Step.Pushes() {
+		pending, err := s.store.PendingWorkItemFiles(ctx, item.ID)
+		if err != nil {
+			return nil, err
+		}
+		if in.Files, jobFiles, err = s.jobFilesOf(ctx, item, pending); err != nil {
+			return nil, err
+		}
 	}
 	// The index is read at job time, so a skill that was removed since the plan is not named.
 	index, err := s.skillIndex(ctx, item.RepositoryID)
@@ -492,6 +510,7 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 		LeaseSeconds:     int(s.cfg.Lease.Seconds()),
 		Git:              api.GitToken{Token: token.Value, ExpiresAt: token.ExpiresAt},
 		Knowledge:        ref,
+		Files:            jobFiles,
 	}
 	if run.Step != core.StepPlan {
 		job.CommitType = commitType(item.CommitType)

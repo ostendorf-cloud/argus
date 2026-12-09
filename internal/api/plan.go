@@ -50,8 +50,9 @@ type Plan struct {
 	// ConceptChange proposes a new concept document for the repository. The owner decides
 	// on it at the plan gate. Nil means the concept stays as it is.
 	ConceptChange *ConceptChange `json:"concept_change,omitempty"`
-	// ADRs proposes architecture decision records of the repository. The owner decides on
-	// each one at the plan gate, apart from the slices.
+	// ADRs proposes decision records of the repository. The owner decides on each one at the
+	// plan gate, apart from the slices. An accepted record becomes a file in the pull
+	// request of the slice that the proposal names.
 	ADRs []ADRProposal `json:"adrs,omitempty"`
 }
 
@@ -81,6 +82,10 @@ type Slice struct {
 	// Skills names the skills the implementer must follow: "global:<name>" or "repo:<name>".
 	// At most MaxSliceSkills. The server drops names that its index does not hold.
 	Skills []string `json:"skills,omitempty"`
+	// Decisions names the decision records the implementer must keep: "ADR-0003" for a record
+	// of the repository and "global ADR-0002" for one of the workspace. At most
+	// MaxSliceDecisions. The server drops names that its index does not hold.
+	Decisions []string `json:"decisions,omitempty"`
 }
 
 // ConceptChange is a proposal for a new concept document.
@@ -209,7 +214,7 @@ func (p Plan) Validate(maxChangedLines int) error {
 			return err
 		}
 	}
-	return validateADRs(p.ADRs)
+	return validateADRs(p.ADRs, keys)
 }
 
 // Validate checks the reason and the text of a concept change.
@@ -297,11 +302,30 @@ func (s Slice) validate(n, maxChangedLines int, keys map[string]bool) error {
 		}
 		seen[k] = true
 	}
+	if len(s.Decisions) > MaxSliceDecisions {
+		return fmt.Errorf("%s names %d decision records, the limit is %d", where, len(s.Decisions), MaxSliceDecisions)
+	}
+	seenRecord := map[string]bool{}
+	for _, d := range s.Decisions {
+		if !DecisionRefRE.MatchString(d) {
+			return fmt.Errorf("%s names the decision record %q, which is not ADR-NNNN or global ADR-NNNN", where, d)
+		}
+		if seenRecord[d] {
+			return fmt.Errorf("%s names the decision record %q twice", where, d)
+		}
+		seenRecord[d] = true
+	}
 	return nil
 }
 
 // SkillRefRE is the form of a skill name in a plan.
 var SkillRefRE = regexp.MustCompile(`^(global|repo):[a-z0-9-]{1,64}$`)
+
+// DecisionRefRE is the form of the name of a decision record in a plan.
+var DecisionRefRE = regexp.MustCompile(`^(global )?ADR-\d{4}$`)
+
+// MaxSliceDecisions is the largest number of decision records the plan names for one slice.
+const MaxSliceDecisions = 8
 
 // validPath accepts a path relative to the repository root.
 func validPath(where, p string) error {

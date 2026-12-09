@@ -42,6 +42,9 @@ type WorkItemInfo struct {
 	ChangeTitle string
 	// Skills are the skills the plan chose for the slice, "global:<name>" or "repo:<name>".
 	Skills []string
+	// Decisions are the decision records the plan named for the slice: "ADR-0003" or
+	// "global ADR-0002".
+	Decisions []string
 	// BranchCreated is true when the push of a run created Branch at GitHub. Only then does
 	// the cleanup of a cancel delete it.
 	BranchCreated bool
@@ -75,7 +78,7 @@ func (i WorkItemInfo) GitHubTitle() string {
 // The lateral joins expose only columns with new names, so workItemColumns stays unambiguous.
 const workItemInfoSelect = `SELECT ` + workItemColumns + `,
 		body, generated_paths, branch, pr_number, feedback, review_notes, ci_wait_since,
-		commit_type, branch_slug, branch_created, summary, change_title, knowledge_skills,
+		commit_type, branch_slug, branch_created, summary, change_title, knowledge_skills, knowledge_decisions,
 		rn.repository_name, u.in_tokens, u.out_tokens, u.read_tokens, u.creation_tokens, u.cost, u.wall,
 		u.cost_kind, ch.children_total, ch.children_done, delete_requested,
 			(cleanup_state IN ('pending', 'verify')), (cleanup_state = 'failed')
@@ -102,7 +105,7 @@ func scanWorkItemInfo(row pgx.Row) (WorkItemInfo, error) {
 	var i WorkItemInfo
 	err := row.Scan(append(x.dest(),
 		&i.Body, &i.GeneratedPaths, &i.Branch, &i.PRNumber, &i.Feedback, &i.ReviewNotes, &i.CIWaitSince,
-		&i.CommitType, &i.BranchSlug, &i.BranchCreated, &i.Summary, &i.ChangeTitle, &i.Skills, &i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
+		&i.CommitType, &i.BranchSlug, &i.BranchCreated, &i.Summary, &i.ChangeTitle, &i.Skills, &i.Decisions, &i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
 		&i.Usage.CacheCreationTokens, &i.Usage.EstimatedCostUSD, &i.Usage.WallSeconds, &i.Usage.CostKind,
 		&i.ChildrenTotal, &i.ChildrenDone, &i.DeleteRequested, &i.CleanupPending, &i.CleanupFailed)...)
 	i.WorkItem = x.item()

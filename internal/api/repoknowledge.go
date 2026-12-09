@@ -10,8 +10,11 @@ const (
 	KnowledgeRepository = "repository"
 )
 
-// The kinds of a knowledge item. Decision records follow in a later change.
-const KnowledgeKindSkill = "skill"
+// The kinds of a knowledge item.
+const (
+	KnowledgeKindSkill    = "skill"
+	KnowledgeKindDecision = "decision"
+)
 
 // The codes of RepoKnowledge.Error. The web app has a text for each.
 const (
@@ -93,6 +96,14 @@ type KnowledgeItem struct {
 	Version string `json:"version"`
 	// Problem says why the skill is never used. It is empty for a skill that is fine.
 	Problem string `json:"problem"`
+	// The rest is set for a decision record. ID opens the record, Name is "ADR-0003" and
+	// Description is the first line of the decision.
+	ID     string `json:"id,omitempty"`
+	Number int    `json:"number,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Status string `json:"status,omitempty"`
+	// Duplicate is true when another file has the number of the record.
+	Duplicate bool `json:"duplicate,omitempty"`
 }
 
 // KnowledgeList is the answer of the search over all knowledge.

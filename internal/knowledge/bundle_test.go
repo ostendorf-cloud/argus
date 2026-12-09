@@ -56,10 +56,11 @@ func TestBuild(t *testing.T) {
 	if bundle.Version != 1 || bundle.Commit != "0123456789abcdef0123456789abcdef01234567" || bundle.Instructions != "# Global rules\n\nBe brief.\n" {
 		t.Fatalf("header: %+v", bundle)
 	}
-	if len(bundle.Skills) != 2 || bundle.Skills[0].Name != "docs" || bundle.Skills[1].Name != "go-style" {
+	// The accepted global record of the tree comes as the generated skill, sorted among the others.
+	if len(bundle.Skills) != 3 || bundle.Skills[0].Name != ReservedSkillName || bundle.Skills[1].Name != "docs" || bundle.Skills[2].Name != "go-style" {
 		t.Fatalf("skills are not sorted by name: %+v", bundle.Skills)
 	}
-	goStyle := bundle.Skills[1]
+	goStyle := bundle.Skills[2]
 	if len(goStyle.Files) != 2 || goStyle.Files[0].Path != "SKILL.md" || goStyle.Files[1].Path != "scripts/c.sh" {
 		t.Fatalf("files: %+v", goStyle.Files)
 	}
@@ -81,7 +82,7 @@ func TestBuild(t *testing.T) {
 	if want := `{"permissions":{"allow":["WebSearch"]},"sandbox":{"network":{"allowedDomains":["proxy.golang.org"]}},"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"${ARGUS_HOOKS}/report.sh now"}]}]}}`; string(bundle.Settings) != want {
 		t.Fatalf("settings:\n%s\nwant\n%s", bundle.Settings, want)
 	}
-	// Records and the codex file are not part of the bundle.
+	// The codex file is not part of the bundle.
 	if bytes.Contains(raw, []byte("config.toml")) {
 		t.Fatal("the bundle holds an unrelated file")
 	}

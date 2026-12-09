@@ -116,7 +116,7 @@ describe('KnowledgeView', () => {
   it('lists the skills of every scope with scope, tags, paths, CI job and version', async () => {
     const view = await mountView('/en-US/knowledge')
     expect(names(view)).toEqual(['go-style', 'broken', 'review'])
-    expect(view.get('[data-test="knowledge-count"]').text()).toBe('3 skills')
+    expect(view.get('[data-test="knowledge-count"]').text()).toBe('3 entries')
     const rows = view.findAll('[data-test="knowledge-row"]')
     const first = rows[0]!
     expect(first.get('[data-test="knowledge-scope-badge"]').text()).toBe('acme/app')
@@ -208,6 +208,34 @@ describe('KnowledgeView', () => {
     await view.get('[data-test="clear-filters"]').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.query).toEqual({})
+  })
+
+  it('lists a decision record with its number, status and a link to its page', async () => {
+    const record: KnowledgeItem = {
+      ...skill('ADR-0003'),
+      kind: 'decision',
+      id: 'rec-3',
+      number: 3,
+      title: 'Use a queue',
+      status: 'accepted',
+      description: 'Put a queue in front.',
+      source_url: 'https://github.com/acme/app/blob/3f9c1d2a8b7e/docs/decisions/0003-use-a-queue.md',
+    }
+    const view = await mountView('/en-US/knowledge?kind=decision', () => ({ items: [record, { ...record, id: 'rec-4', name: 'ADR-0004', status: '', problem: '<b>no front matter</b>', duplicate: true }], tags: [] }))
+    expect(new URL(requests.find((r) => r.url.startsWith('/api/v1/knowledge'))!.url, 'http://test.local').searchParams.get('kind')).toBe('decision')
+    const rows = view.findAll('[data-test="knowledge-row"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.findComponent(RouterLinkStub).props('to')).toBe('/en-US/knowledge/decisions/rec-3')
+    expect(rows[0]!.text()).toContain('ADR-0003')
+    expect(rows[0]!.text()).toContain('Accepted')
+    expect(rows[0]!.text()).toContain('Use a queue')
+    expect(rows[0]!.text()).toContain('Put a queue in front.')
+    // A file that does not read is shown with its problem as text.
+    expect(rows[1]!.get('[data-test="knowledge-problem-text"]').text()).toBe('<b>no front matter</b>')
+    expect(rows[1]!.find('b').exists()).toBe(false)
+    expect(rows[1]!.find('[data-test="knowledge-duplicate"]').exists()).toBe(true)
+    // A tag belongs to a skill.
+    expect(view.get('[data-test="knowledge-tag"]').attributes('disabled')).toBeDefined()
   })
 
   it('says when there is no skill at all and links to the configuration versions', async () => {

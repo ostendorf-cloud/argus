@@ -2,7 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
 import type { ADRChoice, ADRProposal, Plan, PlanApproval, Slice, WorkItemDetail } from '../api/types'
-import { lp, t, tn } from '../i18n'
+import { t, tn } from '../i18n'
 import { MAX_ADR_TITLE, proposalProblem, proposalStateText } from '../lib/adr'
 import { branchName, commitTypes } from '../lib/branch'
 import { diffLines, diffStats, foldDiff } from '../lib/diff'
@@ -40,6 +40,8 @@ interface DraftSlice {
   lines: number | ''
   depends: string[]
   skills: string[]
+  // The names of decision records. The owner does not edit them here, an edit keeps them.
+  decisions: string[]
 }
 
 const editing = ref(false)
@@ -59,6 +61,7 @@ function toDraft(slice: Slice): DraftSlice {
     lines: slice.estimated_lines,
     depends: [...slice.depends_on],
     skills: [...(slice.skills ?? [])],
+    decisions: [...(slice.decisions ?? [])],
   }
 }
 
@@ -88,6 +91,7 @@ function toPlan(): Plan {
       generated_paths: splitLines(slice.generated),
       // No names is left out, like an empty summary.
       ...(slice.skills.length === 0 ? {} : { skills: [...slice.skills] }),
+      ...(slice.decisions.length === 0 ? {} : { decisions: [...slice.decisions] }),
     })),
   }
 }
@@ -108,6 +112,7 @@ function addSlice(): void {
     lines: 100,
     depends: [],
     skills: [],
+    decisions: [],
   })
 }
 
@@ -189,15 +194,34 @@ const adrsOpen = computed(
 )
 const adrPicks = ref<Choice[]>([])
 const adrDrafts = ref<ADRProposal[]>([])
+// The slice whose pull request adds the file of each proposal.
+const adrSlices = ref<string[]>([])
+
+// The keys of the slices that the file can go to: those of the slice edit while it is open.
+const sliceKeys = computed(() =>
+  editing.value ? draft.slices.map((slice) => slice.key) : (plan.value?.slices ?? []).map((slice) => slice.key),
+)
+
+// The slice of a proposal that the plan names, or the first slice.
+function defaultSlice(proposal: ADRProposal): string {
+  const keys = (plan.value?.slices ?? []).map((slice) => slice.key)
+  return proposal.slice && keys.includes(proposal.slice) ? proposal.slice : (keys[0] ?? '')
+}
 
 watch(
   () => [plan.value?.round, adrProposals.value.length] as const,
   () => {
     adrPicks.value = adrProposals.value.map(() => '')
     adrDrafts.value = adrProposals.value.map((proposal) => ({ ...proposal }))
+    adrSlices.value = adrProposals.value.map(defaultSlice)
   },
   { immediate: true },
 )
+
+// A slice that the edit of the slices removed is replaced by the first one that is left.
+watch(sliceKeys, (keys) => {
+  adrSlices.value = adrSlices.value.map((key) => (keys.includes(key) ? key : (keys[0] ?? '')))
+})
 
 function pickAdr(index: number, next: Choice): void {
   adrPicks.value[index] = next
@@ -218,6 +242,8 @@ function adrChoices(): ADRChoice[] {
     const pick = adrPicks.value[index]
     const draft = adrDrafts.value[index]
     if (pick === 'reject') return { decision: 'reject' }
+    const slice = adrSlices.value[index] ?? ''
+    const original = adrProposals.value[index]
     if (pick === 'edit' && draft) {
       return {
         decision: 'accept',
@@ -226,8 +252,13 @@ function adrChoices(): ADRChoice[] {
           context: draft.context.trim(),
           decision: draft.decision.trim(),
           consequences: draft.consequences.trim(),
+          slice,
         },
       }
+    }
+    // Another slice is no edit of the text, but it has to travel with the text.
+    if (original && slice !== defaultSlice(original)) {
+      return { decision: 'accept', proposal: { title: original.title, context: original.context, decision: original.decision, consequences: original.consequences, slice } }
     }
     return { decision: 'accept' }
   })
@@ -589,9 +620,6 @@ function keyFor(index: number, name: string): string {
             <MarkdownText :source="proposal.consequences" />
           </div>
         </template>
-        <RouterLink v-if="adrStates[index]?.state === 'accepted' && adrStates[index]?.id" :to="lp(`/decisions/adrs/${adrStates[index]?.id}`)">
-          {{ t('plan.adr.open') }}
-        </RouterLink>
 
         <template v-if="adrsOpen">
           <div class="segmented" role="group" :aria-label="t('plan.adr.decisionFor', { title: proposal.title })">
@@ -604,6 +632,13 @@ function keyFor(index: number, name: string): string {
             <button type="button" data-test="adr-reject" :aria-pressed="adrPicks[index] === 'reject'" :disabled="busy" @click="pickAdr(index, 'reject')">
               {{ t('plan.adr.reject') }}
             </button>
+          </div>
+          <div v-if="adrPicks[index] !== 'reject' && sliceKeys.length > 1" class="field">
+            <label :for="`adr-${index}-slice`">{{ t('plan.record.slice') }}</label>
+            <select :id="`adr-${index}-slice`" v-model="adrSlices[index]" data-test="adr-slice" :disabled="busy">
+              <option v-for="key in sliceKeys" :key="key" :value="key">{{ key }}</option>
+            </select>
+            <span class="hint">{{ t('plan.record.sliceHint') }}</span>
           </div>
           <div v-if="adrPicks[index] === 'edit' && adrDrafts[index]" class="stack">
             <div class="field">

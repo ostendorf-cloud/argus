@@ -36,9 +36,9 @@ const MaxSlug = 60
 // The three headings that give a record its structure. Text inside a record must not hold a
 // line that equals one of them.
 const (
-	headingContext      = "## Context and Problem Statement"
-	headingDecision     = "## Decision Outcome"
-	headingConsequences = "### Consequences"
+	headingContext      = api.RecordHeadingContext
+	headingDecision     = api.RecordHeadingDecision
+	headingConsequences = api.RecordHeadingConsequences
 )
 
 var (
@@ -146,13 +146,45 @@ func (r Record) Validate() error {
 // The record should pass Validate, otherwise ParseRecord may not read the text back. The
 // output ends with one line feed.
 func RenderRecord(r Record) string {
+	return "---\nstatus: " + r.StatusLine() + "\ndate: " + r.Date + "\n---\n\n" + RecordBody(r)
+}
+
+// RecordBody writes the part of a record after the front matter. It ends with one line feed.
+func RecordBody(r Record) string {
 	var b strings.Builder
-	b.WriteString("---\nstatus: " + r.StatusLine() + "\ndate: " + r.Date + "\n---\n\n")
 	b.WriteString("# " + r.Title + "\n\n")
 	b.WriteString(headingContext + "\n\n" + r.Context + "\n\n")
 	b.WriteString(headingDecision + "\n\n" + r.Decision + "\n\n")
 	b.WriteString(headingConsequences + "\n\n" + r.Consequences + "\n")
 	return b.String()
+}
+
+// Summary is the first line of the decision, at most 300 characters.
+func (r Record) Summary() string {
+	for _, l := range strings.Split(r.Decision, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			if utf8.RuneCountInString(l) > 300 {
+				l = string([]rune(l)[:300])
+			}
+			return l
+		}
+	}
+	return ""
+}
+
+// RenderProposal writes the file of an accepted proposal. The number is not part of the
+// text: the session picks it when it copies the file. The text is trimmed and uses line
+// feeds. It fails when the proposal cannot be written and read back unchanged.
+func RenderProposal(p api.ADRProposal, slug, date string) (string, error) {
+	clean := func(s string) string {
+		return strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n"))
+	}
+	r := Record{Number: 1, Slug: slug, Title: clean(p.Title), Status: StatusAccepted, Date: date,
+		Context: clean(p.Context), Decision: clean(p.Decision), Consequences: clean(p.Consequences)}
+	if err := r.Validate(); err != nil {
+		return "", err
+	}
+	return RenderRecord(r), nil
 }
 
 // ParseRecord reads a record file. path decides Number and Slug and must be

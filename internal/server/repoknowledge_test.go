@@ -699,7 +699,8 @@ func TestTheKnowledgeSearchCoversTheActiveStateAndEveryRepository(t *testing.T) 
 	e.must(http.StatusOK, http.MethodPost, cfgBase+"/states/"+st.ID+"/activate", nil, nil)
 
 	all := e.knowledgeList("")
-	if len(all.Items) != 6 || len(all.Tags) != 3 || all.Tags[0] != "docs" {
+	// Six skills and the file docs/decisions/0001-use-go.md, which is no record and is kept with its problem.
+	if len(all.Items) != 7 || len(all.Tags) != 3 || all.Tags[0] != "docs" {
 		t.Fatalf("all = %s, tags %v", itemNames(all), all.Tags)
 	}
 	// A name hit comes before a body hit.
@@ -721,7 +722,7 @@ func TestTheKnowledgeSearchCoversTheActiveStateAndEveryRepository(t *testing.T) 
 		t.Fatalf("query syntax changed the search: %s", names)
 	}
 	// A query without a word is no filter.
-	if n := len(e.knowledgeList("?q=%27%20%26%20%7C").Items); n != 6 {
+	if n := len(e.knowledgeList("?q=%27%20%26%20%7C").Items); n != 7 {
 		t.Fatalf("a query of punctuation matched %d items", n)
 	}
 	// The global skill of the active state, with its source in the configuration repository.
@@ -730,7 +731,8 @@ func TestTheKnowledgeSearchCoversTheActiveStateAndEveryRepository(t *testing.T) 
 		g.Items[0].SourceURL != "https://github.com/acme/config/blob/"+fakeSHA(1)+"/skills/review/SKILL.md" {
 		t.Fatalf("global = %+v", g.Items)
 	}
-	if n := len(e.knowledgeList("?scope=repository&repository_id=" + repo.ID).Items); n != 5 {
+	if n := len(e.knowledgeList("?scope=repository&repository_id=" + repo.ID).Items); n != 6 {
+		// Five skills and the file docs/decisions/0001-use-go.md.
 		t.Fatalf("repository filter = %d", n)
 	}
 	if names := itemNames(e.knowledgeList("?tag=review")); names != "global:review repository:review" {
@@ -741,7 +743,8 @@ func TestTheKnowledgeSearchCoversTheActiveStateAndEveryRepository(t *testing.T) 
 	if len(p.Items) != 1 || !strings.Contains(p.Items[0].Problem, "directory name") {
 		t.Fatalf("problem = %+v", p.Items)
 	}
-	for _, bad := range []string{"?kind=decision", "?scope=everywhere"} {
+	// Decision records are a kind of their own since the records became files.
+	for _, bad := range []string{"?kind=concept", "?scope=everywhere"} {
 		if status := e.call(e.owner, http.MethodGet, "/api/v1/knowledge"+bad, nil, nil, nil); status != http.StatusBadRequest {
 			t.Errorf("GET %s = %d, want 400", bad, status)
 		}

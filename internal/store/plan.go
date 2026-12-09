@@ -60,14 +60,14 @@ type PlanRow struct {
 }
 
 const planColumns = `id, work_item_id, round, run_id, base_sha, summary, text, slices, state, edited, comment,
-	created_at, decided_at, concept_reason, concept_text, concept_base, concept_state, adrs`
+	created_at, decided_at, concept_reason, concept_text, concept_base, concept_state, records`
 
 func scanPlan(row pgx.Row) (PlanRow, error) {
 	var p PlanRow
-	var slices, adrs []byte
+	var slices, records []byte
 	var reason, text string
 	err := row.Scan(&p.ID, &p.WorkItemID, &p.Round, &p.RunID, &p.BaseSHA, &p.Summary, &p.Plan.Text, &slices,
-		&p.State, &p.Edited, &p.Comment, &p.CreatedAt, &p.DecidedAt, &reason, &text, &p.ConceptBase, &p.ConceptState, &adrs)
+		&p.State, &p.Edited, &p.Comment, &p.CreatedAt, &p.DecidedAt, &reason, &text, &p.ConceptBase, &p.ConceptState, &records)
 	if err != nil {
 		return p, err
 	}
@@ -76,14 +76,14 @@ func scanPlan(row pgx.Row) (PlanRow, error) {
 	if err := json.Unmarshal(slices, &p.Plan.Slices); err != nil {
 		return p, fmt.Errorf("decode the slices of plan %s: %w", p.ID, err)
 	}
-	var slots []adrSlot
-	if err := json.Unmarshal(adrs, &slots); err != nil {
-		return p, fmt.Errorf("decode the ADR proposals of plan %s: %w", p.ID, err)
+	var slots []recordSlot
+	if err := json.Unmarshal(records, &slots); err != nil {
+		return p, fmt.Errorf("decode the record proposals of plan %s: %w", p.ID, err)
 	}
 	p.ADRStates = []api.ADRState{}
 	for _, sl := range slots {
 		p.Plan.ADRs = append(p.Plan.ADRs, sl.ADRProposal)
-		p.ADRStates = append(p.ADRStates, api.ADRState{State: sl.State, ID: sl.ADRID})
+		p.ADRStates = append(p.ADRStates, api.ADRState{State: sl.State})
 	}
 	if p.ConceptState != api.ConceptNone {
 		p.Plan.ConceptChange = &api.ConceptChange{Reason: reason, Text: text}
@@ -133,19 +133,19 @@ func (s *Store) DecidePlanned(ctx context.Context, itemID, runID, baseSHA string
 		if c := p.ConceptChange; c != nil {
 			state, reason, text = api.ConceptProposed, c.Reason, c.Text
 		}
-		slots := make([]adrSlot, 0, len(p.ADRs))
+		slots := make([]recordSlot, 0, len(p.ADRs))
 		for _, a := range p.ADRs {
-			slots = append(slots, adrSlot{ADRProposal: a, State: adrSlotProposed})
+			slots = append(slots, recordSlot{ADRProposal: a, State: recordSlotProposed})
 		}
-		adrs, err := json.Marshal(slots)
+		records, err := json.Marshal(slots)
 		if err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO plan (workspace_id, work_item_id, round, run_id, base_sha, summary, text, slices,
-				concept_reason, concept_text, concept_base, concept_state, adrs)
+				concept_reason, concept_text, concept_base, concept_state, records)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)`,
 			s.workspaceID, itemID, d.Item.PlanRounds, runID, baseSHA, e.Reason, p.Text, slices,
-			reason, text, base, state, string(adrs))
+			reason, text, base, state, string(records))
 		return err
 	})
 	return s.decideResult(d, err, e, itemID)
@@ -164,9 +164,9 @@ type PlanDecision struct {
 	Concept string
 	// ConceptText is the concept to write on accept. Empty means the proposed text.
 	ConceptText string
-	// ADRs holds one choice per ADR proposal of the plan, in order.
-	ADRs []api.ADRChoice
-	// Rewrote is true when the owner edited the concept change or an ADR proposal. It makes
+	// Records holds one decision per record proposal of the plan, in order.
+	Records []PlanRecord
+	// Rewrote is true when the owner edited the concept change or a record proposal. It makes
 	// the decision a decision and not a routine approval. The slices have Edited.
 	Rewrote bool
 }
@@ -200,25 +200,31 @@ func (s *Store) ApprovePlan(ctx context.Context, itemID string, a PlanDecision) 
 		if err != nil {
 			return err
 		}
-		slots, err := s.decideADRs(ctx, tx, d.Item, stored, a)
+		// decideRecords may add a planned path to a slice, so it runs before the slices exist.
+		slots, files, err := s.decideRecords(ctx, tx, d.Item, stored, &a)
 		if err != nil {
 			return err
 		}
-		if err := s.createSlices(ctx, tx, d.Item, a); err != nil {
+		ids, err := s.createSlices(ctx, tx, d.Item, a)
+		if err != nil {
+			return err
+		}
+		// The one place where a record is attached to a slice.
+		if err := s.attachRecords(ctx, tx, d.Item, slots, files, ids); err != nil {
 			return err
 		}
 		slices, err := json.Marshal(a.Plan.Slices)
 		if err != nil {
 			return err
 		}
-		adrs, err := json.Marshal(append([]adrSlot{}, slots...))
+		records, err := json.Marshal(append([]recordSlot{}, slots...))
 		if err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE plan SET state = 'approved', text = $2, slices = $3, edited = $4,
-				concept_state = $5, concept_text = $6, adrs = $7::jsonb, decided_at = now()
+				concept_state = $5, concept_text = $6, records = $7::jsonb, decided_at = now()
 			WHERE id = $1 AND workspace_id = $8`, stored.ID, a.Plan.Text, slices, a.Edited, conceptState,
-			conceptTextOf(stored, a, conceptState), string(adrs), s.workspaceID)
+			conceptTextOf(stored, a, conceptState), string(records), s.workspaceID)
 		return err
 	})
 	return s.decideResult(d, err, e, itemID)
@@ -245,19 +251,19 @@ func (s *Store) RejectPlan(ctx context.Context, itemID string, round int, commen
 				return err
 			}
 		}
-		// The ADR proposals of the round go away with it. They are no record: the next round
+		// The record proposals of the round go away with it. They are no record: the next round
 		// may propose them again.
-		slots := make([]adrSlot, 0, len(stored.Plan.ADRs))
+		slots := make([]recordSlot, 0, len(stored.Plan.ADRs))
 		for _, p := range stored.Plan.ADRs {
-			slots = append(slots, adrSlot{ADRProposal: p, State: adrSlotDiscarded})
+			slots = append(slots, recordSlot{ADRProposal: p, State: recordSlotDiscarded})
 		}
-		adrs, err := json.Marshal(slots)
+		records, err := json.Marshal(slots)
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE plan SET state = 'rejected', comment = $2, concept_state = $3, adrs = $4::jsonb,
+		_, err = tx.Exec(ctx, `UPDATE plan SET state = 'rejected', comment = $2, concept_state = $3, records = $4::jsonb,
 				decided_at = now()
-			WHERE id = $1 AND workspace_id = $5`, stored.ID, comment, state, string(adrs), s.workspaceID)
+			WHERE id = $1 AND workspace_id = $5`, stored.ID, comment, state, string(records), s.workspaceID)
 		return err
 	})
 	return s.decideResult(d, err, e, itemID)
@@ -335,16 +341,17 @@ func conceptTextOf(stored PlanRow, a PlanDecision, state string) string {
 }
 
 // createSlices turns an approved plan into work. The caller holds the work item lock.
-func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkItem, a PlanDecision) error {
+func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkItem, a PlanDecision) (map[string]string, error) {
 	plan := a.Plan
 	if len(plan.Slices) == 1 {
 		sl := plan.Slices[0]
 		_, err := tx.Exec(ctx, `UPDATE work_item SET body = $2, planned_paths = $3, generated_paths = $4,
-				commit_type = $5, branch_slug = $6, summary = $7, change_title = $8, knowledge_skills = $10
+				commit_type = $5, branch_slug = $6, summary = $7, change_title = $8, knowledge_skills = $10,
+				knowledge_decisions = $11
 				WHERE id = $1 AND workspace_id = $9`,
 			parent.ID, a.Bodies[0], nonNil(sl.PlannedPaths), nonNil(sl.GeneratedPaths), sl.Type, sl.Branch, sl.Summary, sl.Title,
-			s.workspaceID, nonNil(sl.Skills))
-		return err
+			s.workspaceID, nonNil(sl.Skills), nonNil(sl.Decisions))
+		return map[string]string{sl.Key: parent.ID}, err
 	}
 	ids := make(map[string]string, len(plan.Slices))
 	now := s.now()
@@ -357,32 +364,32 @@ func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkIte
 			Paused: parent.Paused,
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		ids[sl.Key] = child.ID
 		if _, err := tx.Exec(ctx, `UPDATE work_item SET body = $2, generated_paths = $3, slice_key = $4,
 				paused_by_parent = $5, commit_type = $6, branch_slug = $7, summary = $8, change_title = $9,
-				knowledge_skills = $11
+				knowledge_skills = $11, knowledge_decisions = $12
 				WHERE id = $1 AND workspace_id = $10`,
 			child.ID, a.Bodies[i], nonNil(sl.GeneratedPaths), sl.Key, parent.Paused, sl.Type, sl.Branch, sl.Summary, sl.Title,
-			s.workspaceID, nonNil(sl.Skills)); err != nil {
-			return err
+			s.workspaceID, nonNil(sl.Skills), nonNil(sl.Decisions)); err != nil {
+			return nil, err
 		}
 		if err := appendAudit(ctx, tx, s.workspaceID, child.ID, "sliced", "",
 			fmt.Sprintf("slice %d of %d of %q", i+1, len(plan.Slices), parent.Title),
 			core.NewMsg("audit.sliced", "n", i+1, "total", len(plan.Slices), "title", parent.Title), nil); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for _, sl := range plan.Slices {
 		for _, dep := range sl.DependsOn {
 			if _, err := tx.Exec(ctx, `INSERT INTO work_item_dependency (workspace_id, work_item_id, depends_on_id)
 				VALUES ($1, $2, $3)`, s.workspaceID, ids[sl.Key], ids[dep]); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
-	return nil
+	return ids, nil
 }
 
 func nonNil(in []string) []string {

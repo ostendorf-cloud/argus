@@ -177,6 +177,7 @@ func (s *Store) RemoveRepository(ctx context.Context, id string) error {
 		}
 		// The index of its files is a cache. A repository that is added again is read again.
 		for _, q := range []string{`DELETE FROM repo_skill WHERE repository_id = $1 AND workspace_id = $2`,
+			`DELETE FROM decision_record WHERE repository_id = $1 AND workspace_id = $2`,
 			`DELETE FROM repo_knowledge WHERE repository_id = $1 AND workspace_id = $2`} {
 			if _, err := tx.Exec(ctx, q, id, s.workspaceID); err != nil {
 				return err

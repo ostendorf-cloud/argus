@@ -53,6 +53,11 @@ type File struct {
 	// IndexMode is the mode on the index line, which git writes when the mode did not change.
 	IndexMode      string
 	Added, Removed []Line
+	// AddedCR is true when an added line ended with a carriage return. The lines in Added
+	// are without it, so a byte for byte comparison must read this flag.
+	AddedCR bool
+	// AddedNoEOL is true when a "\ No newline at end of file" marker followed an added line.
+	AddedNoEOL bool
 }
 
 // gitSymlinkMode is the mode of a symbolic link in git.
@@ -310,17 +315,26 @@ func parseHunk(lines []string, start int, f *File) (int, error) {
 			if newLeft == 0 {
 				return 0, fmt.Errorf("line %d: added line beyond the hunk length", i+1)
 			}
+			if strings.HasSuffix(l, "\r") {
+				f.AddedCR = true
+			}
 			f.Added = append(f.Added, Line{Number: newNo, Text: strings.TrimSuffix(l[1:], "\r")})
 			newLeft--
 			newNo++
 		case '\\':
 			// "\ No newline at end of file" belongs to the previous line.
+			if i > start+1 && lines[i-1] != "" && lines[i-1][0] == '+' {
+				f.AddedNoEOL = true
+			}
 		default:
 			return 0, fmt.Errorf("line %d: unexpected line in hunk: %q", i+1, truncate(l, 60))
 		}
 		i++
 	}
 	for i < len(lines) && strings.HasPrefix(lines[i], "\\") {
+		if lines[i-1] != "" && lines[i-1][0] == '+' {
+			f.AddedNoEOL = true
+		}
 		i++
 	}
 	return i, nil

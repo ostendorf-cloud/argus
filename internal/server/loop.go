@@ -592,6 +592,17 @@ func (s *wsCtx) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo 
 		report.Findings = append(report.Findings, config...)
 		report.Gate = core.GateRed
 	}
+	// The attached files are compared byte for byte with the diff.
+	if report.Gate != core.GateUnavailable {
+		attached, err := s.attachedFindings(ctx, item, diff)
+		if err != nil {
+			return err
+		}
+		if len(attached) > 0 {
+			report.Findings = append(report.Findings, attached...)
+			report.Gate = core.GateRed
+		}
+	}
 	if report.Gate != core.GateUnavailable {
 		commits, err := s.gh.Commits(ctx, repo.Name, item.PRNumber)
 		if err != nil && !errors.Is(err, github.ErrTooManyCommits) {

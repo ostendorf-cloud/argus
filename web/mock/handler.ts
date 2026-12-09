@@ -4,14 +4,13 @@
 // Login: the mock starts logged in. After "Log out" the token "argus" logs in again.
 
 import type {
-  ADR,
-  ADREvent,
   ADRState,
   AuditEntry,
   Card,
   CardOption,
   Concept,
   Decision,
+  DecisionRecord,
   Device,
   IdentityProfile,
   KnowledgeItem,
@@ -788,7 +787,7 @@ function decisionRow(row: Omit<Decision, 'repository_id' | 'card_reason'> & { ca
 }
 
 const decisions: Decision[] = [
-  decisionRow({ id: 'dec_1', repository_name: 'acme/argus', work_item_id: 'wi_done', kind: 'adr', adr_id: 'adr_1', question: 'Should the store keep soft deleted work items?', answer: 'No. Delete them, the audit log is enough.', decided_at: ago(4 * DAY - 2.5 * HOUR) }),
+  decisionRow({ id: 'dec_1', repository_name: 'acme/argus', work_item_id: 'wi_done', kind: 'decision', record_work_item_id: 'wi_done', question: 'Should the store keep soft deleted work items?', answer: 'No. Delete them, the audit log is enough.', decided_at: ago(4 * DAY - 2.5 * HOUR) }),
   decisionRow({ id: 'dec_2', repository_name: 'acme/argus', work_item_id: 'wi_cancelled', kind: 'decision', question: 'Is a terminal UI in scope for stage 1?', answer: 'No. The web app is installable as a PWA, that covers the phone.', decided_at: ago(6 * DAY) }),
   decisionRow({ id: 'dec_3', repository_name: 'acme/infrastructure', work_item_id: '', kind: 'decision', question: 'Which region hosts the database?', answer: 'eu-central. Backups stay in the same jurisdiction.', decided_at: ago(10 * DAY) }),
   decisionRow({ id: 'dec_4', repository_name: 'example-org/website', work_item_id: 'wi_question', kind: 'decision', question: 'May the site load fonts from a CDN?', answer: 'No. Everything is served from the own origin.', decided_at: ago(3 * DAY) }),
@@ -796,101 +795,103 @@ const decisions: Decision[] = [
   decisionRow({ id: 'dec_6', repository_name: 'acme/argus', work_item_id: 'wi_done', kind: 'routine', card_reason: 'plan_gate', question: 'plan round 1 of 3, 1 slice: Show the plan.', answer: 'Approved', decided_at: ago(2 * DAY) }),
 ]
 
-// Architecture decision records. The numbers count per scope.
-function adrRow(row: Partial<ADR> & Pick<ADR, 'id' | 'number' | 'title' | 'status' | 'decision'>): ADR {
+// Decision records. They are files in a repository, the numbers count per scope. The mock keeps
+// what the last read of the files would have found.
+function recordRow(row: Partial<DecisionRecord> & Pick<DecisionRecord, 'id' | 'number' | 'title' | 'status' | 'summary' | 'body'>): DecisionRecord {
   const repository = repositories.find((r) => r.id === row.repository_id)
+  const global = !row.repository_id
+  const name = repository?.name ?? 'mock-owner/argus-config'
+  const dir = global ? 'decisions' : 'docs/decisions'
+  const path = `${dir}/${String(row.number).padStart(4, '0')}-${row.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}.md`
+  const version = repository?.knowledge.head_sha ?? '9a8b7c6d5e4f30211203948576a6b5c4d3e2f101'
   return {
-    scope: row.repository_id ? 'repository' : 'global',
+    scope: global ? 'global' : 'repository',
     repository_id: '',
-    repository_name: repository?.name ?? '',
-    context: '',
-    consequences: '',
-    created_at: ago(DAY),
-    updated_at: ago(DAY),
+    repository_name: name,
+    superseded_by: 0,
+    date: '2026-12-01',
+    path,
+    source_url: `https://github.com/${name}/blob/${version}/${path}`,
+    version,
+    problem: '',
+    duplicate: false,
     ...row,
   }
 }
 
-const adrs: ADR[] = [
-  adrRow({
-    id: 'adr_1', number: 1, repository_id: 'repo_argus', title: 'Delete work items, keep the audit log', status: 'accepted',
-    context: 'Soft deleted work items would stay in every list and every query.',
-    decision: 'A deleted work item is gone. The audit log keeps the history.',
-    consequences: 'The usage totals keep their numbers. Nothing can bring a deleted item back.',
-    work_item_id: 'wi_done', decision_id: 'dec_1', created_at: ago(4 * DAY),
+const recordBody = (title: string, context: string, decision: string, consequences: string): string =>
+  `# ${title}\n\n## Context and Problem Statement\n\n${context}\n\n## Decision Outcome\n\n${decision}\n\n### Consequences\n\n${consequences}\n`
+
+const records: DecisionRecord[] = [
+  recordRow({
+    id: 'rec_1', number: 1, repository_id: 'repo_argus', title: 'Delete work items, keep the audit log', status: 'accepted',
+    summary: 'A deleted work item is gone. The audit log keeps the history.',
+    body: recordBody('Delete work items, keep the audit log', 'Soft deleted work items would stay in every list and every query.',
+      'A deleted work item is gone. The audit log keeps the history.',
+      'The usage totals keep their numbers. Nothing can bring a deleted item back.'),
   }),
-  adrRow({
-    id: 'adr_2', number: 2, repository_id: 'repo_argus', title: 'One image per component', status: 'proposed',
-    context: 'The web app and the API could ship in one image.',
-    decision: 'The API and the web app get separate images.',
-    consequences: 'Two builds, but the API image stays small.',
-    created_at: ago(2 * DAY),
+  recordRow({
+    id: 'rec_2', number: 2, repository_id: 'repo_argus', title: 'One image per component', status: 'proposed',
+    summary: 'The API and the web app get separate images.',
+    body: recordBody('One image per component', 'The web app and the API could ship in one image.',
+      'The API and the web app get separate images.', 'Two builds, but the API image stays small.'),
   }),
-  adrRow({
-    id: 'adr_3', number: 1, title: 'Write texts for the owner in the language of the owner', status: 'accepted',
-    context: 'The owner reads questions, plans and summaries every day.',
-    decision: 'Sessions write texts for the owner in the owner language. Everything that reaches GitHub stays English.',
-    consequences: 'The generators of GitHub texts must never use owner text.',
-    created_at: ago(6 * DAY),
+  recordRow({
+    id: 'rec_3', number: 1, title: 'Keep every text of the owner in the owner language', status: 'accepted',
+    summary: 'Sessions write texts for the owner in the owner language.',
+    body: recordBody('Keep every text of the owner in the owner language', 'The owner reads questions, plans and summaries every day.',
+      'Sessions write texts for the owner in the owner language. Everything that reaches GitHub stays English.',
+      'The generators of GitHub texts must never use owner text.'),
   }),
-  adrRow({
-    id: 'adr_4', number: 3, repository_id: 'repo_argus', title: 'Embed the web app in the server image', status: 'rejected',
-    decision: 'Serve the web app from the server binary.', created_at: ago(3 * DAY),
+  recordRow({
+    id: 'rec_4', number: 3, repository_id: 'repo_argus', title: 'Embed the web app in the server image', status: 'rejected',
+    summary: 'Serve the web app from the server binary.',
+    body: recordBody('Embed the web app in the server image', 'One image is simple to run.', 'Serve the web app from the server binary.',
+      'The server image grows with every web change.'),
+  }),
+  recordRow({
+    id: 'rec_5', number: 4, repository_id: 'repo_argus', title: 'A note without front matter', status: '', summary: '', body: '',
+    problem: 'the file must start with a front matter block between two --- lines',
   }),
 ]
 
-const adrEvents: Record<string, ADREvent[]> = {
-  adr_1: [{ at: ago(4 * DAY), status: 'accepted' }],
-  adr_2: [{ at: ago(2 * DAY), status: 'proposed' }],
-  adr_3: [{ at: ago(6 * DAY), status: 'accepted' }],
-  adr_4: [{ at: ago(3 * DAY), status: 'proposed' }, { at: ago(3 * DAY - HOUR), status: 'rejected' }],
-}
-
-function adrView(adr: ADR, withEvents: boolean): ADR {
-  const next = adrs.find((other) => other.supersedes_id === adr.id)
-  const view: ADR = { ...adr }
+function recordView(record: DecisionRecord, withBody: boolean): DecisionRecord {
+  const next = record.superseded_by > 0 ? records.find((other) => other.repository_id === record.repository_id && other.number === record.superseded_by) : undefined
+  const view: DecisionRecord = { ...record }
   if (next) view.superseded_by_id = next.id
-  if (withEvents) view.events = adrEvents[adr.id] ?? []
+  if (!withBody) delete view.body
   return view
 }
 
-function addAdrEvent(id: string, status: string, note = ''): void {
-  adrEvents[id] = [...(adrEvents[id] ?? []), { at: new Date().toISOString(), status, ...(note ? { note } : {}) }]
-}
-
-function createAdr(body: Body, workItemId = ''): ADR | string {
-  const text = (key: string): string => String(body[key] ?? '')
-  const title = text('title').trim()
-  if (title === '' || title.length > 120) return 'the ADR title must have 1 to 120 characters'
-  if (text('decision').trim() === '') return 'the ADR decision must not be empty'
+// The work item that adds a record as a file. The mock does not write the file.
+function createRecord(body: Body): { work_item_id: string } | string {
+  const text = (key: string): string => String(body[key] ?? '').trim()
+  const title = text('title')
+  if (title === '' || title.length > 120) return 'the record title must have 1 to 120 characters'
+  for (const key of ['context', 'decision', 'consequences']) if (text(key) === '') return `the record ${key} must not be empty`
   const repositoryId = text('repository_id')
-  if (repositoryId !== '' && !repositories.some((r) => r.id === repositoryId)) return 'repository_id is unknown'
-  const status = text('status') === 'proposed' ? 'proposed' : 'accepted'
-  const supersedes = text('supersedes_id')
-  if (supersedes !== '') {
-    const old = adrs.find((a) => a.id === supersedes)
-    if (!old || old.status !== 'accepted' || old.repository_id !== repositoryId) return 'the record to replace is not an accepted record of this scope'
-    old.status = 'superseded'
-    addAdrEvent(old.id, 'superseded')
+  if (repositoryId === '' && body.scope !== 'global') return 'name a repository or set the scope to global'
+  const repository = repositories.find((r) => r.id === repositoryId)
+  if (repositoryId !== '' && !repository) return 'repository_id is unknown'
+  const supersedes = typeof body.supersedes === 'number' ? body.supersedes : 0
+  if (supersedes > 0) {
+    const old = records.find((r) => r.repository_id === repositoryId && r.number === supersedes)
+    if (!old || old.status !== 'accepted') return 'the record to replace is not an accepted record of the scope'
   }
-  const number = Math.max(0, ...adrs.filter((a) => a.repository_id === repositoryId).map((a) => a.number)) + 1
   const decisionId = text('decision_id')
-  const row = adrRow({
-    id: nextId('adr'), number, repository_id: repositoryId, title, status, context: text('context'), decision: text('decision'),
-    consequences: text('consequences'), created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-    ...(supersedes ? { supersedes_id: supersedes } : {}),
-    ...(workItemId ? { work_item_id: workItemId } : {}),
-    ...(decisionId ? { decision_id: decisionId } : {}),
-  })
-  adrs.unshift(row)
-  addAdrEvent(row.id, status)
   const source = decisions.find((d) => d.id === decisionId)
-  if (source) {
-    source.kind = 'adr'
-    source.adr_id = row.id
-    row.work_item_id = source.work_item_id
-  }
-  return row
+  if (decisionId !== '' && !source) return 'decision_id names no decision'
+  if (source?.record_work_item_id) return 'the decision is already promoted to a record'
+  const target = repository ?? repositories.find((r) => r.id === 'repo_argus')
+  const item = makeItem({
+    id: nextId('wi'), repository_id: target?.id ?? '', title: `Record decision: ${title}`, body: 'Add one decision record to the repository.',
+    phase: 'ready', next_step: 'implement', commit_type: 'docs', branch_slug: 'decision-record', priority: 1, attempts: 0,
+    created_at: new Date().toISOString(), planned_paths: [repositoryId === '' ? 'decisions' : 'docs/decisions'], generated_paths: [],
+    limits: { ...defaultLimits },
+  })
+  items.push(item)
+  if (source) source.record_work_item_id = item.id
+  return { work_item_id: item.id }
 }
 
 // ---- views of the state -------------------------------------------------------------
@@ -1210,15 +1211,36 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       const scope = query.get('scope') ?? ''
       const repo = query.get('repository_id') ?? ''
       const tag = query.get('tag') ?? ''
+      const kind = query.get('kind') ?? ''
       const all = [...mockGlobalSkills, ...Object.values(mockRepoSkills).flat()]
-      const items = all.filter(
+      const skills = all.filter(
         (s) =>
+          kind !== 'decision' &&
           (scope === '' || s.scope === scope) &&
           (repo === '' || s.repository_id === repo) &&
           (tag === '' || s.tags.includes(tag)) &&
           (q === '' || `${s.name} ${s.description} ${s.tags.join(' ')}`.toLowerCase().includes(q)),
       )
-      return ok({ items, tags: [...new Set(all.flatMap((s) => s.tags))].sort() })
+      // A tag belongs to a skill, so a tag filter leaves the records out.
+      const found =
+        kind === 'skill' || tag !== ''
+          ? []
+          : records
+              .filter(
+                (r) =>
+                  (scope === '' || r.scope === scope) &&
+                  (repo === '' || r.repository_id === repo) &&
+                  (q === '' || `${r.title} ${r.summary}`.toLowerCase().includes(q)),
+              )
+              .map(
+                (r): KnowledgeItem => ({
+                  kind: 'decision', id: r.id, number: r.number, title: r.title, status: r.status, duplicate: r.duplicate,
+                  scope: r.scope === 'global' ? 'global' : 'repository', repository_id: r.repository_id, repository_name: r.repository_name,
+                  name: `ADR-${String(r.number).padStart(4, '0')}`, description: r.summary, tags: [], paths: [], ci_job: '',
+                  source_url: r.source_url, version: r.version, problem: r.problem,
+                }),
+              )
+      return ok({ items: [...skills, ...found], tags: [...new Set(all.flatMap((s) => s.tags))].sort() })
     }
     case 'GET repositories/:id/knowledge':
     case 'POST repositories/:id/knowledge/refresh': {
@@ -1383,19 +1405,20 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       }
       const proposals = info.adrs ?? []
       const choices = Array.isArray(body.adrs) ? (body.adrs as Array<{ decision?: string; proposal?: Record<string, string> }>) : []
-      if (choices.length !== proposals.length) return fail(400, 'decide on every ADR proposal of the plan')
+      if (choices.length !== proposals.length) return fail(400, 'decide on every record proposal of the plan')
       let rewrote = typeof body.concept_text === 'string' && body.concept_text !== '' && body.concept_text !== info.concept_change?.text
       const states: ADRState[] = []
       for (const [index, proposal] of proposals.entries()) {
         const choice = choices[index]
-        if (choice?.decision !== 'accept' && choice?.decision !== 'reject') return fail(400, 'decide on every ADR proposal of the plan')
+        if (choice?.decision !== 'accept' && choice?.decision !== 'reject') return fail(400, 'decide on every record proposal of the plan')
         const accepted = choice.decision === 'accept'
         const text = accepted && choice.proposal ? { ...proposal, ...choice.proposal } : proposal
-        rewrote = rewrote || (accepted && choice.proposal !== undefined && JSON.stringify(text) !== JSON.stringify(proposal))
-        const created = createAdr({ ...text, repository_id: item.repository_id, status: accepted ? 'accepted' : 'rejected' }, item.id)
-        if (typeof created === 'string') return fail(400, created)
-        states.push({ state: accepted ? 'accepted' : 'rejected', id: created.id })
-        audit(item.id, 0, accepted ? 'adr_accepted' : 'adr_rejected', `the owner ${accepted ? 'accepted' : 'rejected'} the ADR proposal: ${proposal.title}`)
+        // The slice is no text: moving the file to another slice is no edit.
+        const { slice: _slice, ...own } = text
+        const { slice: _original, ...before } = proposal
+        rewrote = rewrote || (accepted && choice.proposal !== undefined && JSON.stringify(own) !== JSON.stringify(before))
+        states.push({ state: accepted ? 'accepted' : 'rejected' })
+        audit(item.id, 0, accepted ? 'adr_accepted' : 'adr_rejected', `the owner ${accepted ? 'accepted' : 'rejected'} the record proposal: ${proposal.title}`)
       }
       info.adr_states = states
       const edited = body.plan as { plan?: string; slices?: Slice[] } | undefined
@@ -1463,49 +1486,26 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       return ok([...list].sort((a, b) => b.decided_at.localeCompare(a.decided_at)).slice(0, 100))
     }
 
-    case 'GET adrs': {
+    case 'GET decision-records': {
       const q = (query.get('q') ?? '').toLowerCase()
       const scope = query.get('scope') ?? ''
       const repo = query.get('repo') ?? ''
       const status = query.get('status') ?? ''
-      const list = adrs.filter((a) => {
-        if (scope !== '' && a.scope !== scope) return false
-        if (repo !== '' && a.repository_id !== repo) return false
-        if (status !== '' && a.status !== status) return false
-        return q === '' || `${a.title} ${a.context} ${a.decision} ${a.consequences}`.toLowerCase().includes(q)
+      const list = records.filter((r) => {
+        if (scope !== '' && r.scope !== scope) return false
+        if (repo !== '' && r.repository_id !== repo) return false
+        if (status !== '' && r.status !== status) return false
+        return q === '' || `${r.title} ${r.summary}`.toLowerCase().includes(q)
       })
-      return ok([...list].sort((a, b) => b.created_at.localeCompare(a.created_at)).map((a) => adrView(a, false)))
+      return ok(list.map((r) => recordView(r, false)))
     }
-    case 'POST adrs': {
-      const created = createAdr(body)
-      return typeof created === 'string' ? fail(created.includes('replace') ? 409 : 400, created) : { status: 201, body: adrView(created, true) }
+    case 'POST decision-records': {
+      const created = createRecord(body)
+      return typeof created === 'string' ? fail(created.includes('replace') || created.includes('promoted') ? 409 : 400, created) : { status: 201, body: created }
     }
-    case 'GET adrs/:id': {
-      const found = adrs.find((a) => a.id === id)
-      return found ? ok(adrView(found, true)) : fail(404, 'not found')
-    }
-    case 'PATCH adrs/:id': {
-      const found = adrs.find((a) => a.id === id)
-      if (!found) return fail(404, 'not found')
-      for (const key of ['context', 'decision', 'consequences'] as const) {
-        const value = body[key]
-        if (typeof value === 'string' && value !== found[key]) {
-          if (found.status !== 'proposed') return fail(409, 'only a proposed ADR can change its text, supersede it with a new one')
-          found[key] = value
-        }
-      }
-      if (typeof body.title === 'string' && body.title.trim() !== '') found.title = body.title.trim()
-      found.updated_at = new Date().toISOString()
-      return ok(adrView(found, true))
-    }
-    case 'POST adrs/:id/accept':
-    case 'POST adrs/:id/reject': {
-      const found = adrs.find((a) => a.id === id)
-      if (!found) return fail(404, 'not found')
-      if (found.status !== 'proposed') return fail(409, 'the status of the ADR does not allow this change')
-      found.status = route.endsWith('/accept') ? 'accepted' : 'rejected'
-      addAdrEvent(found.id, found.status)
-      return ok(adrView(found, true))
+    case 'GET decision-records/:id': {
+      const found = records.find((r) => r.id === id)
+      return found ? ok(recordView(found, true)) : fail(404, 'not found')
     }
 
     case 'GET devices':

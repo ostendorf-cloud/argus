@@ -157,9 +157,10 @@ func (s *Store) RepoSkills(ctx context.Context, repositoryID string) ([]RepoSkil
 	return out, nil
 }
 
-// ReplaceRepoKnowledge stores the outcome of a good read: the index row and the full set of
-// skills. Skills that are not in the set go. The repository must exist in the workspace.
-func (s *Store) ReplaceRepoKnowledge(ctx context.Context, repositoryID string, w RepoKnowledgeWrite, skills []RepoSkill) error {
+// ReplaceRepoKnowledge stores the outcome of a good read: the index row, the full set of
+// skills and the full set of decision record files. Skills and records that are not in the
+// sets go. The repository must exist in the workspace.
+func (s *Store) ReplaceRepoKnowledge(ctx context.Context, repositoryID string, w RepoKnowledgeWrite, skills []RepoSkill, records []RecordWrite) error {
 	blobs := w.DecisionBlobs
 	if blobs == nil {
 		blobs = map[string]string{}
@@ -186,6 +187,9 @@ func (s *Store) ReplaceRepoKnowledge(ctx context.Context, repositoryID string, w
 				refreshed_at = EXCLUDED.refreshed_at, error = ''`,
 			s.workspaceID, repositoryID, w.HeadSHA, w.TreeETag, w.HasAgentsMD, w.HasClaudeMD, w.HasSkillsLink, w.AgentsMDLink, w.ClaudeMDLink,
 			w.ConceptBlob, w.ConceptText, string(raw), w.Note, w.At); err != nil {
+			return err
+		}
+		if err := s.replaceRecordsTx(ctx, tx, repositoryID, w.HeadSHA, records); err != nil {
 			return err
 		}
 		names := make([]string, 0, len(skills))
