@@ -23,6 +23,7 @@ import type {
   Usage,
   UsageBucket,
   UsageReport,
+  Webhook,
   WorkItem,
   WorkItemDetail,
   WorkItemRef,
@@ -99,6 +100,16 @@ let defaultLocale = 'en-US'
 export function setMockDefaultLocale(tag: string): void {
   defaultLocale = tag
 }
+
+// Whether the mock server is set up for webhooks (ARGUS_WEBHOOK_URL). A check turns it off.
+let mockWebhooks = true
+export function setMockWebhooks(on: boolean): void {
+  mockWebhooks = on
+}
+
+const noHook = (): Webhook => ({
+  state: 'off', reason_code: '', reason: '', token_kind: 'classic', verified_at: null, last_delivery_at: null,
+})
 // A PUT changes the pause and nothing else.
 const settings = {
   global_pause: false,
@@ -222,14 +233,25 @@ let counter = 100
 const nextId = (prefix: string): string => `${prefix}_${(counter++).toString(36)}`
 
 const repositories: Repository[] = [
-  { id: 'repo_argus', name: 'acme/argus', default_branch: 'main', paused: false, concept_updated_at: ago(2 * DAY), created_at: ago(20 * DAY), profile_id: 'prof_default', profile_label: '' },
-  { id: 'repo_infra', name: 'acme/infrastructure', default_branch: 'main', paused: true, concept_updated_at: ago(9 * DAY), created_at: ago(18 * DAY), profile_id: 'prof_work', profile_label: '' },
-  { id: 'repo_site', name: 'example-org/website', default_branch: 'trunk', paused: false, concept_updated_at: null, created_at: ago(5 * DAY), profile_id: 'prof_default', profile_label: '' },
+  { id: 'repo_argus', name: 'acme/argus', default_branch: 'main', paused: false, concept_updated_at: ago(2 * DAY), created_at: ago(20 * DAY),
+    profile_id: 'prof_default', profile_label: '',
+    webhook: { ...noHook(), state: 'verified', verified_at: ago(19 * DAY), last_delivery_at: ago(5 * MINUTE) } },
+  { id: 'repo_infra', name: 'acme/infrastructure', default_branch: 'main', paused: true, concept_updated_at: ago(9 * DAY), created_at: ago(18 * DAY),
+    profile_id: 'prof_work', profile_label: '',
+    webhook: { ...noHook(), state: 'failed', reason_code: 'permission', reason: 'Not Found' } },
+  { id: 'repo_site', name: 'example-org/website', default_branch: 'trunk', paused: false, concept_updated_at: null, created_at: ago(5 * DAY),
+    profile_id: 'prof_default', profile_label: '', webhook: noHook() },
 ]
 /** A repository with the label of its profile. A deleted profile falls back to the default. */
 const repoView = (r: Repository): Repository => {
   const profile_id = profileOfRepository(r)
   return { ...r, profile_id, profile_label: labelOf(profile_id) }
+}
+
+/** What creating a hook answers: a login with GitHub lacks the scope, any other token works. */
+function hookAfterCreate(): Webhook {
+  const oauth = profile.token?.kind === 'oauth' && !profile.token.scopes.includes('admin:repo_hook')
+  return { ...noHook(), state: oauth ? 'needs_scope' : 'pending', token_kind: profile.token?.kind ?? 'classic' }
 }
 
 const concepts: Record<string, Concept> = {
@@ -967,7 +989,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
 
   if (!path.startsWith('/api/v1/')) return fail(404, `no route ${method} ${path}`)
   // The one route under /api/v1 that needs no session.
-  if (path === '/api/v1/config' && method === 'GET') return ok({ default_locale: defaultLocale })
+  if (path === '/api/v1/config' && method === 'GET') return ok({ default_locale: defaultLocale, webhooks: mockWebhooks })
   if (!loggedIn) return fail(401, 'not logged in')
   if (method !== 'GET' && method !== 'HEAD' && !csrf) return fail(403, 'the header X-Argus-CSRF is missing')
 
@@ -1110,10 +1132,24 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       if (wanted !== '' && !identities.some((entry) => entry.id === wanted)) return fail(400, 'profile_id names no profile')
       const repository: Repository = {
         id: nextId('repo'), name, default_branch: String(body.default_branch || 'main'), paused: false, concept_updated_at: null, created_at: new Date().toISOString(),
-        profile_id: wanted, profile_label: '',
+        profile_id: wanted, profile_label: '', webhook: noHook(),
       }
       repositories.push(repository)
       concepts[repository.id] = { text: '', updated_at: null }
+      if (body.webhook === true && mockWebhooks) repository.webhook = hookAfterCreate()
+      return ok(repoView(repository))
+    }
+    case 'POST repositories/:id/webhook': {
+      if (!mockWebhooks) return { status: 409, body: { error: 'webhooks are off', msg: { key: 'err.webhookOff' } } }
+      const repository = repositories.find((r) => r.id === id)
+      if (!repository) return fail(404, 'not found')
+      repository.webhook = hookAfterCreate()
+      return ok(repoView(repository))
+    }
+    case 'DELETE repositories/:id/webhook': {
+      const repository = repositories.find((r) => r.id === id)
+      if (!repository) return fail(404, 'not found')
+      repository.webhook = noHook()
       return ok(repoView(repository))
     }
     case 'PATCH repositories/:id': {

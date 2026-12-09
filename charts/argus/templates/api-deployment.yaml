@@ -68,6 +68,14 @@ spec:
             - name: ARGUS_DEFAULT_LOCALE
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.webhook.url }}
+            - name: ARGUS_WEBHOOK_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.webhook.poll }}
+            - name: ARGUS_WEBHOOK_POLL
+              value: {{ . | quote }}
+            {{- end }}
             {{- if .Values.github.clientID }}
             - name: ARGUS_GITHUB_CLIENT_ID
               value: {{ .Values.github.clientID | quote }}

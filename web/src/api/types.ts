@@ -115,6 +115,8 @@ export interface ProfileEmails {
 export interface PublicConfig {
   /** A BCP 47 tag such as "en-US". The server reads it from ARGUS_DEFAULT_LOCALE. */
   default_locale: string
+  /** True when the server is set up for webhooks (ARGUS_WEBHOOK_URL). The app hides the option otherwise. */
+  webhooks?: boolean
 }
 
 export interface AuthConfig {
@@ -168,6 +170,25 @@ export interface Repository {
   /** The identity profile the repository uses. Always set. */
   profile_id: string
   profile_label: string
+  webhook: Webhook
+}
+
+/**
+ * The state of the webhook of a repository: off (none), pending (made, no signed delivery yet),
+ * verified, failed (see reason_code), needs_scope (the GitHub login must add a scope) or
+ * no_deliveries (nothing arrived for a day while pull requests wait).
+ */
+export type WebhookState = 'off' | 'pending' | 'verified' | 'failed' | 'needs_scope' | 'no_deliveries'
+
+export interface Webhook {
+  state: WebhookState
+  /** "permission" or "error" for a failed hook. */
+  reason_code: string
+  reason: string
+  /** classic, fine_grained or oauth. */
+  token_kind: string
+  verified_at: string | null
+  last_delivery_at: string | null
 }
 
 export interface NewRepository {
@@ -175,6 +196,8 @@ export interface NewRepository {
   default_branch: string
   /** Empty means the default profile. */
   profile_id?: string
+  /** Asks for the webhook of the repository. */
+  webhook?: boolean
 }
 
 /** A repository the GitHub credentials of the server can reach. */

@@ -42,7 +42,7 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-          # No ARGUS_API_UPSTREAM: the Ingress routes /api, /auth and /runner to the API.
+          # No ARGUS_API_UPSTREAM: the Ingress routes /api, /auth, /runner and /webhooks to the API.
           ports:
             - name: http
               containerPort: 8080

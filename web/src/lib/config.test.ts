@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_LOCALE, getDefaultLocale, setDefaultLocale } from '../i18n'
 import { stubFetch } from '../test/fetch'
-import { CONFIG_TIMEOUT_MS, loadPublicConfig } from './config'
+import { CONFIG_TIMEOUT_MS, loadPublicConfig, serverFeatures } from './config'
 
 let warn: ReturnType<typeof vi.spyOn>
 
@@ -27,6 +27,18 @@ describe('loadPublicConfig', () => {
     expect(requests[0]?.headers).not.toHaveProperty('X-Argus-CSRF')
     expect(getDefaultLocale()).toBe('de-DE')
     expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('takes the webhook switch from the server and keeps it off otherwise', async () => {
+    stubFetch(() => ({ body: { default_locale: 'en-US', webhooks: true } }))
+    await loadPublicConfig()
+    expect(serverFeatures.webhooks).toBe(true)
+    stubFetch(() => ({ body: { default_locale: 'en-US' } }))
+    await loadPublicConfig()
+    expect(serverFeatures.webhooks).toBe(false)
+    stubFetch(() => ({ status: 500 }))
+    await loadPublicConfig()
+    expect(serverFeatures.webhooks).toBe(false)
   })
 
   it('keeps en-US when the server names it', async () => {

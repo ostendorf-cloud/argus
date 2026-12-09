@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -108,6 +109,9 @@ const tokenKeyHelp = "create one with: openssl rand -base64 32"
 //	                                   when the app has no setting yet. Default: see core.DefaultStepSettings.
 //	                                   ARGUS_MODEL_IMPLEMENT also seeds rework. The app changes them later.
 //	ARGUS_TICK 15s, ARGUS_LEASE 90s, ARGUS_MAX_WALL_TIME 45m, ARGUS_CI_GRACE 10m
+//	ARGUS_WEBHOOK_URL                  base URL GitHub can reach, for example https://hooks.example.com. Empty turns the
+//	                                   webhooks off. Only /webhooks/ must be reachable from GitHub. Not the public URL by default.
+//	ARGUS_WEBHOOK_POLL                 poll pause of a waiting item of a repository with a working webhook, default 10m
 //	ARGUS_PUSH_SUBJECT                 VAPID contact, default the public URL
 //	ARGUS_DEFAULT_LOCALE               fallback locale of the web app, language and region, default "en-US"
 //	ARGUS_LOG_FORMAT                   json (default) or text, read by main with ARGUS_LOG_LEVEL
@@ -161,7 +165,14 @@ func loadConfig(getenv func(string) string) (config, error) {
 			Lease:       duration("ARGUS_LEASE", 90*time.Second),
 			MaxWallTime: duration("ARGUS_MAX_WALL_TIME", 45*time.Minute),
 			CIGrace:     duration("ARGUS_CI_GRACE", 10*time.Minute),
+			HookedPoll:  duration("ARGUS_WEBHOOK_POLL", server.DefaultHookedPoll),
+			WebhookURL:  strings.TrimRight(getenv("ARGUS_WEBHOOK_URL"), "/"),
 		},
+	}
+	if u := c.server.WebhookURL; u != "" {
+		if p, err := url.Parse(u); err != nil || (p.Scheme != "https" && p.Scheme != "http") || p.Host == "" {
+			errs = append(errs, errors.New("ARGUS_WEBHOOK_URL is not an http or https URL"))
+		}
 	}
 	c.vault = vaultFromEnv(getenv, &errs)
 	c.auth.GitHub = githubLoginFromEnv(getenv, &errs)

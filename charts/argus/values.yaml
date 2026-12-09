@@ -35,6 +35,23 @@ oidc:
   requiredGroup: ""
   groupsClaim: ""
 
+# Webhooks per repository. Off while url is empty: the app hides the option and polls GitHub.
+# url is the base URL GitHub can reach, for example https://hooks.example.com. It is not the
+# publicURL, which may be reachable from your browser only. Only /webhooks/ must be reachable
+# from GitHub. Without a second Ingress the main ingress carries it, so url is then the
+# external root of that ingress. ingress below makes a second Ingress for /webhooks only.
+webhook:
+  url: ""
+  # The pause between two polls of a waiting pull request whose repository has a working webhook.
+  # Empty means 10m.
+  poll: ""
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: ""
+    tlsSecretName: ""
+
 # Optional settings, passed as ARGUS_<NAME>. Example: MODEL_IMPLEMENT, MODEL_REVIEW, TICK,
 # LEASE, MAX_WALL_TIME, CI_GRACE, PUSH_SUBJECT.
 settings: {}
@@ -87,7 +104,7 @@ frontend:
   affinity: {}
   podAnnotations: {}
 
-# Routes /api, /auth and /runner to the API and everything else to the frontend.
+# Routes /api, /auth, /runner and /webhooks to the API and everything else to the frontend.
 # Without this Ingress, something else must put both services behind one origin the same way.
 ingress:
   enabled: false

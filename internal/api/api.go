@@ -31,6 +31,8 @@
 //	GET    /api/v1/github/repositories         -> GitHubRepositories (?refresh=1 skips the cache of one minute, 502 when GitHub fails)
 //	PATCH  /api/v1/repositories/{id}           RepositoryPatch -> Repository
 //	DELETE /api/v1/repositories/{id}           -> 204 (409 while a work item is not done or cancelled)
+//	POST   /api/v1/repositories/{id}/webhook   -> Repository. Creates the webhook at GitHub (409 with err.webhookOff while ARGUS_WEBHOOK_URL is empty). A GitHub login without the scope answers webhook.state "needs_scope" and changes nothing.
+//	DELETE /api/v1/repositories/{id}/webhook   -> Repository. Removes the webhook at GitHub (?force=1 drops only the row when GitHub refuses)
 //	GET    /api/v1/repositories/{id}/concept   -> Concept
 //	PUT    /api/v1/repositories/{id}/concept   Concept -> Concept
 //	GET    /api/v1/work-items?state=open|all   -> []WorkItem   (default open, newest first, all is capped at 200)
@@ -259,6 +261,9 @@ type PublicConfig struct {
 	// nor the browser names a supported one. A BCP 47 tag such as "en-US". The server reads
 	// it from ARGUS_DEFAULT_LOCALE, default "en-US".
 	DefaultLocale string `json:"default_locale"`
+	// Webhooks is true when ARGUS_WEBHOOK_URL is set: GitHub can reach the server, so a
+	// repository can have a webhook. The web app hides the option otherwise.
+	Webhooks bool `json:"webhooks"`
 }
 
 // AuthConfig tells the login page which ways to log in exist.
@@ -331,14 +336,47 @@ type Repository struct {
 	ProfileID string `json:"profile_id"`
 	// ProfileLabel is the label of that profile.
 	ProfileLabel string `json:"profile_label"`
+	// Webhook is the state of the webhook of the repository. It is always set.
+	Webhook Webhook `json:"webhook"`
+}
+
+// The states of Webhook.State.
+const (
+	WebhookOff          = "off"
+	WebhookPending      = "pending"
+	WebhookVerified     = "verified"
+	WebhookFailed       = "failed"
+	WebhookNeedsScope   = "needs_scope"
+	WebhookNoDeliveries = "no_deliveries"
+)
+
+// Webhook is the state of the optional webhook of a repository. It never holds the URL or the
+// secret.
+type Webhook struct {
+	// State is off (none asked for), pending (made, no signed delivery yet), verified (a signed
+	// delivery came), failed (GitHub refused, see ReasonCode), needs_scope (the GitHub login
+	// lacks the scope, a second authorization adds it) or no_deliveries (the hook delivered
+	// nothing for a day while pull requests wait).
+	State string `json:"state"`
+	// ReasonCode is "permission" or "error" for a failed hook, else empty.
+	ReasonCode string `json:"reason_code"`
+	// Reason is the text GitHub gave for a failed hook.
+	Reason string `json:"reason"`
+	// TokenKind is the kind of the stored token: classic, fine_grained or oauth. The web app
+	// names the permission the kind needs.
+	TokenKind      string     `json:"token_kind"`
+	VerifiedAt     *time.Time `json:"verified_at"`
+	LastDeliveryAt *time.Time `json:"last_delivery_at"`
 }
 
 // NewRepository is the body of POST /repositories. DefaultBranch defaults to "main". ProfileID
-// names the identity profile, empty means the default profile.
+// names the identity profile, empty means the default profile. Webhook asks for the webhook of
+// the repository, see Webhook.
 type NewRepository struct {
 	Name          string `json:"name"`
 	DefaultBranch string `json:"default_branch"`
 	ProfileID     string `json:"profile_id"`
+	Webhook       bool   `json:"webhook"`
 }
 
 // GitHubRepository is a repository the GitHub credentials of the server can reach.

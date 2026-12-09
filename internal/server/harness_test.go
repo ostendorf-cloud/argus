@@ -117,6 +117,42 @@ type fakeGitHub struct {
 	reachable github.RepoList
 	listErr   error
 	listCalls int
+
+	// hooks are the webhooks CreateHook made, hookErr fails it, deleted are the ids DeleteHook
+	// got, deleteHookErr fails it. getPRCalls counts the reads of a pull request.
+	hooks         []fakeHook
+	hookErr       error
+	deletedHooks  []int64
+	deleteHookErr error
+	getPRCalls    int
+}
+
+// fakeHook is a webhook the fake made.
+type fakeHook struct {
+	id        int64
+	repo, url string
+	secret    string
+}
+
+func (f *fakeGitHub) CreateHook(_ context.Context, repo, hookURL, secret string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.hookErr != nil {
+		return 0, f.hookErr
+	}
+	id := int64(100 + len(f.hooks))
+	f.hooks = append(f.hooks, fakeHook{id: id, repo: repo, url: hookURL, secret: secret})
+	return id, nil
+}
+
+func (f *fakeGitHub) DeleteHook(_ context.Context, _ string, hookID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deleteHookErr != nil {
+		return f.deleteHookErr
+	}
+	f.deletedHooks = append(f.deletedHooks, hookID)
+	return nil
 }
 
 func (f *fakeGitHub) ListRepositories(context.Context) (github.RepoList, error) {
@@ -264,6 +300,7 @@ func (f *fakeGitHub) CreateDraftPR(_ context.Context, repo, head, base, title, b
 func (f *fakeGitHub) GetPR(_ context.Context, _ string, number int) (github.PR, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.getPRCalls++
 	if f.prErr != nil {
 		return github.PR{}, f.prErr
 	}
@@ -407,7 +444,10 @@ type device struct {
 
 // newEnv starts a server on a fresh schema with fake GitHub, fake push and a fake
 // clock that starts at the real time, because leases run on the database clock.
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvWith(t, nil) }
+
+// newEnvWith is newEnv with a change to the configuration of the server.
+func newEnvWith(t *testing.T, tweak func(*Config)) *env {
 	t.Helper()
 	url := os.Getenv(envURL)
 	if url == "" {
@@ -455,11 +495,15 @@ func newEnv(t *testing.T) *env {
 	}
 	e := &env{t: t, db: dbh, pool: pool, gh: newFakeGitHub(), clock: &fakeClock{t: time.Now()},
 		push: &fakePush{sent: map[string][]api.PushMessage{}, gone: map[string]bool{}}}
-	e.srv = New(Config{
+	cfgSrv := Config{
 		PublicURL: "https://argus.example/",
 		Tick:      time.Hour, Lease: 90 * time.Second, MaxWallTime: 45 * time.Minute, CIGrace: 10 * time.Minute,
 		PushPublicKey: "vapid-public", Version: "1.2.3",
-	}, Deps{DB: dbh, Push: e.push, Auth: login, Now: e.clock.Now,
+	}
+	if tweak != nil {
+		tweak(&cfgSrv)
+	}
+	e.srv = New(cfgSrv, Deps{DB: dbh, Push: e.push, Auth: login, Now: e.clock.Now,
 		// The fake stands in for GitHub in every workspace. The profile gives the identity, as
 		// in production.
 		GitHubFor:    func(context.Context, string) (GitHub, error) { return e.gh, nil },
