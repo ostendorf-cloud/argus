@@ -58,6 +58,11 @@ for a in "$@"; do
   prev="$a"
 done
 env > "$FAKE_DIR/env"
+# What the session finds in its configuration directory, as the CLI would load it.
+if [ -n "$CLAUDE_CONFIG_DIR" ]; then
+  (cd "$CLAUDE_CONFIG_DIR" && find skills CLAUDE.md .argus-knowledge.json 2>/dev/null | sort) > "$FAKE_DIR/installed"
+  cp "$CLAUDE_CONFIG_DIR/CLAUDE.md" "$FAKE_DIR/claude_md" 2>/dev/null
+fi
 git diff --quiet origin/main...HEAD 2>/dev/null
 [ $? -le 1 ] || { echo "origin/main does not resolve" >&2; exit 9; }
 echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
@@ -247,6 +252,10 @@ type fakeServer struct {
 	revoked bool
 	// version is the answer to GET /runner/v1/version. Nil answers 404.
 	version *api.ServerVersion
+	// bundles are the answers of POST /runner/v1/knowledge by hash. An unknown hash is 404.
+	// bundleCalls records the hash of every request.
+	bundles     map[string][]byte
+	bundleCalls []string
 
 	finished chan api.FinishRequest
 }
@@ -308,6 +317,17 @@ func (f *fakeServer) handle(w http.ResponseWriter, req *http.Request) {
 			resp.Job, f.jobs = &f.jobs[0], f.jobs[1:]
 		}
 		reply(200, resp)
+	case path == "/runner/v1/knowledge":
+		var kr api.KnowledgeRequest
+		_ = json.Unmarshal(body, &kr)
+		f.bundleCalls = append(f.bundleCalls, kr.Hash)
+		raw, ok := f.bundles[kr.Hash]
+		if !ok {
+			reply(404, map[string]string{"error": "no such bundle"})
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(raw)
 	case strings.HasSuffix(path, "/heartbeat"):
 		var h api.HeartbeatRequest
 		_ = json.Unmarshal(body, &h)
@@ -712,15 +732,33 @@ func TestImplementPushesBranch(t *testing.T) {
 	if resolved, err := filepath.EvalSymlinks(claudeDir); err == nil && resolved != claudeDir {
 		dirs = append(dirs, resolved)
 	}
-	var credDeny, credRead string
-	for _, d := range dirs {
-		credDeny += `,"Read(/` + d + `/.credentials.json)","Edit(/` + d + `/.credentials.json)","Edit(/` + d + `/settings.json)","Edit(/` + d + `/settings.local.json)","Edit(/` + d + `/CLAUDE.md)"`
-		credRead += `,"` + d + `/.credentials.json"`
+	var settings settingsOut
+	_, after, _ := strings.Cut(args, "--settings\n")
+	settingsLine, _, _ := strings.Cut(after, "\n")
+	if err := json.Unmarshal([]byte(settingsLine), &settings); err != nil {
+		t.Fatalf("the --settings argument is not JSON: %v\n%s", err, args)
 	}
-	wantSettings := `{"permissions":{"deny":["Bash(git push *)","Read(/` + repos + `/**)","Read(/` + keyPath + `)","Read(/` + configPath + `)","Read(/` + signingPath + `)"` + credDeny + `]},` +
-		`"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,` +
-		`"filesystem":{"denyRead":["` + repos + `","` + keyPath + `","` + configPath + `","` + signingPath + `"` + credRead + `]}}}`
-	for _, want := range []string{"--settings\n" + wantSettings, "--permission-mode\nacceptEdits", "--model\nsonnet", "--effort\nmedium"} {
+	wantDeny := []string{"Bash(git push *)", "Read(/" + repos + "/**)", "Read(/" + keyPath + ")", "Read(/" + configPath + ")", "Read(/" + signingPath + ")"}
+	wantRead := []string{repos, keyPath, configPath, signingPath}
+	for _, d := range dirs {
+		wantDeny = append(wantDeny, "Read(/"+d+"/.credentials.json)", "Edit(/"+d+"/.credentials.json)", "Edit(/"+d+"/settings.json)",
+			"Edit(/"+d+"/settings.local.json)", "Edit(/"+d+"/CLAUDE.md)")
+		wantRead = append(wantRead, d+"/.credentials.json")
+	}
+	for _, rule := range wantDeny {
+		if !slices.Contains(settings.Permissions.Deny, rule) {
+			t.Fatalf("the settings lack the deny rule %q:\n%s", rule, settingsLine)
+		}
+	}
+	for _, path := range wantRead {
+		if !slices.Contains(settings.Sandbox.Filesystem.DenyRead, path) {
+			t.Fatalf("the settings lack the denyRead entry %q:\n%s", path, settingsLine)
+		}
+	}
+	if sb := settings.Sandbox; !sb.Enabled || !sb.FailIfUnavailable || !sb.AutoAllowBashIfSandboxed || sb.AllowUnsandboxedCommands || !settings.DisableSkillShellExecution {
+		t.Fatalf("the floor scalars are wrong:\n%s", settingsLine)
+	}
+	for _, want := range []string{"--permission-mode\nacceptEdits", "--setting-sources\nuser", "--model\nsonnet", "--effort\nmedium"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("session arguments lack %q:\n%s", want, args)
 		}

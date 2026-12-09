@@ -325,6 +325,7 @@ func (w *isoWS) snapshot(t *testing.T) string {
 	addConfig(s.ConfigFiles(ctx, w.cfgState))
 	addConfig(s.ConfigSkills(ctx, w.cfgState))
 	addConfig(s.ConfigBundle(ctx, w.cfgState))
+	addConfig(s.ConfigBundleByHash(ctx, w.cfgHash))
 	add(func() (any, error) {
 		c, h, n, err := s.ActiveKnowledge(ctx)
 		return []any{c, h, n}, err
@@ -876,6 +877,9 @@ func isolationCases() map[string][]isoCase {
 		}), wantOwn}},
 		"ConfigBundle": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
 			return b.ConfigBundle(ctx, a.cfgState)
+		}),
+		"ConfigBundleByHash": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.ConfigBundleByHash(ctx, a.cfgHash)
 		}),
 		"ConfigFiles": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
 			return b.ConfigFiles(ctx, a.cfgState)

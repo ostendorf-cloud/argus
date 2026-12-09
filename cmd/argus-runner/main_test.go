@@ -270,7 +270,7 @@ func TestEnrolCommand(t *testing.T) {
 	if code, _, stderr := invoke("argus-runner", "enrol", "--server", srv.URL, "--force"); code != 0 || got.Token != "env-tok" {
 		t.Fatalf("enrol with the token in the environment: code %d, stderr %q, token %q", code, stderr, got.Token)
 	}
-	if len(got.Inventory.Checks) != 7 {
+	if len(got.Inventory.Checks) != 8 {
 		t.Fatalf("inventory checks = %+v", got.Inventory.Checks)
 	}
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
+	"github.com/ostendorf-cloud/argus/internal/knowledge"
 	"github.com/ostendorf-cloud/argus/internal/scheduler"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
@@ -417,13 +419,18 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 	if err := s.store.SetRunModel(ctx, run.ID, set.Model, set.Effort); err != nil {
 		return nil, err
 	}
-	// The run records the configuration state that is active now. Sessions do not use it yet.
-	commit, hash, _, err := s.store.ActiveKnowledge(ctx)
+	// The run records the configuration state that is active now, and the job names it. The
+	// runner installs exactly that bundle, so the run ran with what it records.
+	commit, hash, size, err := s.store.ActiveKnowledge(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.store.SetRunKnowledge(ctx, run.ID, commit, hash); err != nil {
 		return nil, err
+	}
+	var ref *api.KnowledgeRef
+	if hash != "" {
+		ref = &api.KnowledgeRef{Commit: commit, Hash: hash, Size: size}
 	}
 	in := briefFor(run.Step, item, repo.DefaultBranch, cards)
 	if in.OwnerLocale, err = s.ownerLocale(ctx); err != nil {
@@ -474,6 +481,7 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 		MaxWallSeconds:   int(s.cfg.MaxWallTime.Seconds()),
 		LeaseSeconds:     int(s.cfg.Lease.Seconds()),
 		Git:              api.GitToken{Token: token.Value, ExpiresAt: token.ExpiresAt},
+		Knowledge:        ref,
 	}
 	if run.Step != core.StepPlan {
 		job.CommitType = commitType(item.CommitType)
@@ -484,6 +492,42 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 	}
 	return job, nil
 }
+
+// knowledgeBundle hands out the bundle of a state of the workspace of the device, by the
+// hash that a job named. The answer is the stored bytes, unchanged, so that the runner can
+// check their hash. A hash that is no valid state of this workspace is 404: the store reads
+// only the rows of the workspace, so a device never gets the bundle of another one.
+func (s *wsCtx) knowledgeBundle(w http.ResponseWriter, r *http.Request, _ store.DeviceInfo, body []byte) {
+	var req api.KnowledgeRequest
+	if !parse(w, body, &req) {
+		return
+	}
+	if !bundleHashRE.MatchString(req.Hash) {
+		writeError(w, http.StatusBadRequest, "hash must be 64 lower case hexadecimal characters")
+		return
+	}
+	b, err := s.store.ConfigBundleByHash(r.Context(), req.Hash)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "no such bundle")
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	// The builder caps the bundle. A larger row would be a defect, not an answer to send.
+	if len(b) > knowledge.MaxBundle {
+		s.fail(w, r, fmt.Errorf("the stored bundle %s is larger than %d bytes", req.Hash, knowledge.MaxBundle))
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", fmt.Sprint(len(b)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(b)
+}
+
+var bundleHashRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func (s *wsCtx) heartbeat(w http.ResponseWriter, r *http.Request, dev store.DeviceInfo, body []byte) {
 	var req api.HeartbeatRequest

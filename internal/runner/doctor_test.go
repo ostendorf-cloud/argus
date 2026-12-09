@@ -38,7 +38,7 @@ esac`
 
 func checksByID(t *testing.T, checks []api.Check) map[string]api.Check {
 	t.Helper()
-	want := []string{"git", "claude", "claude_login", "sandbox", "signing", "mise", "container_runtime"}
+	want := []string{"git", "claude", "claude_login", "knowledge", "sandbox", "signing", "mise", "container_runtime"}
 	byID := map[string]api.Check{}
 	for i, c := range checks {
 		if i >= len(want) || c.ID != want[i] {
@@ -95,7 +95,7 @@ func TestDoctorHealthyLinuxDevice(t *testing.T) {
 	}
 
 	inv := CollectInventory(context.Background(), "test", "", state)
-	if inv.GitVersion != "2.47.1" || inv.ClaudeVersion != "2.1.332 (Claude Code)" || inv.MiseVersion != "2026.1.0 linux-x64" || len(inv.Checks) != 7 {
+	if inv.GitVersion != "2.47.1" || inv.ClaudeVersion != "2.1.332 (Claude Code)" || inv.MiseVersion != "2026.1.0 linux-x64" || len(inv.Checks) != 8 {
 		t.Fatalf("inventory = %+v", inv)
 	}
 	if inv.SigningKey != pub || !strings.HasPrefix(pub, "ssh-ed25519 AAAA") {
@@ -165,6 +165,10 @@ func TestDoctorEmptyDevice(t *testing.T) {
 	fakeTools(t, nil)
 	checks := doctor(context.Background(), "linux", "", t.TempDir())
 	for id, c := range checksByID(t, checks) {
+		// An empty configuration directory holds nothing foreign.
+		if id == "knowledge" {
+			continue
+		}
 		if c.OK || c.Version != "" {
 			t.Errorf("%s = %+v, want a failure", id, c)
 		}

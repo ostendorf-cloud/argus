@@ -316,21 +316,24 @@ func TestAProfileChangeDuringTheAssignmentHandsOutNothing(t *testing.T) {
 	}
 }
 
-func TestARunnerOfProtocolOneNeverGetsAJobItCannotSignCorrectly(t *testing.T) {
+// The server serves protocol 3 and above since the knowledge reference, so a runner of
+// protocol 1 or 2 never gets a job, with one key or with two. The branch of the scheduler
+// that keeps a protocol 1 runner from a key it cannot choose stays as a second guard.
+func TestARunnerOfAnOlderProtocolGetsNoJobAtAll(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("legacy")
 	e.useProfile(e.addProfile("Work", workIdentity, keyWork))
 	e.newItem("Legacy with two keys")
-	// A runner of protocol 1 with two keys would sign with the one it likes. It gets nothing.
-	var resp api.PollResponse
-	req := api.PollRequest{Inventory: api.Inventory{Protocol: 1, OS: "darwin", SigningKeys: []string{keyOther, keyWork}}}
-	if status := e.runner(dev, "/runner/v1/poll", req, &resp); status != http.StatusOK || resp.Job != nil {
-		t.Fatalf("poll = %d, job = %+v", status, resp.Job)
-	}
-	// With its single key it gets the job.
-	req = api.PollRequest{Inventory: api.Inventory{Protocol: 1, OS: "darwin", SigningKey: keyWork}}
-	if status := e.runner(dev, "/runner/v1/poll", req, &resp); status != http.StatusOK || resp.Job == nil || resp.Job.SigningKey != keyWork {
-		t.Fatalf("poll = %d, job = %+v", status, resp.Job)
+	for _, protocol := range []int{1, 2} {
+		for _, inv := range []api.Inventory{
+			{Protocol: protocol, OS: "darwin", SigningKeys: []string{keyOther, keyWork}},
+			{Protocol: protocol, OS: "darwin", SigningKey: keyWork},
+		} {
+			var resp api.PollResponse
+			if status := e.runner(dev, "/runner/v1/poll", api.PollRequest{Inventory: inv}, &resp); status != http.StatusUpgradeRequired || resp.Job != nil {
+				t.Fatalf("poll of protocol %d = %d, job = %+v", protocol, status, resp.Job)
+			}
+		}
 	}
 }
 
@@ -359,22 +362,6 @@ func TestARevokedDeviceDoesNotCountAsAnOfferOfTheKey(t *testing.T) {
 	item := e.newItem("Needs the key")
 	if d := e.detail(item.ID); d.WaitMsg == nil {
 		t.Fatal("the item does not wait although only a revoked device offers the key")
-	}
-}
-
-func TestARunnerOfProtocolOneOffersItsOneKey(t *testing.T) {
-	e := newEnv(t)
-	dev := e.enrol("legacy")
-	e.useProfile(e.addProfile("Work", workIdentity, keyWork))
-	e.newItem("Legacy runner")
-	// A runner of protocol 1 sends only signing_key, with the comment it always had.
-	var resp api.PollResponse
-	req := api.PollRequest{Inventory: api.Inventory{Protocol: 1, OS: "darwin", SigningKey: keyWork + " argus-runner"}}
-	if status := e.runner(dev, "/runner/v1/poll", req, &resp); status != http.StatusOK || resp.Job == nil {
-		t.Fatalf("poll = %d, job = %+v", status, resp.Job)
-	}
-	if resp.Job.SigningKey != keyWork {
-		t.Fatalf("job key = %q", resp.Job.SigningKey)
 	}
 }
 

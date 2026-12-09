@@ -84,7 +84,7 @@ func doctor(ctx context.Context, goos, claudePath, stateDir string) []api.Check 
 		mise.Detail = "Install mise so that sessions get the tools a repository pins: " + miseInstall
 	}
 
-	return []api.Check{git, claude, loginCheck(ctx, claudePath, claude.OK, stateDir), sandboxCheck(goos), signingCheck(stateDir), mise, containerCheck(ctx)}
+	return []api.Check{git, claude, loginCheck(ctx, claudePath, claude.OK, stateDir), knowledgeCheck(stateDir), sandboxCheck(goos), signingCheck(stateDir), mise, containerCheck(ctx)}
 }
 
 // ServerProtocolCheck asks the server of an enrolled device which protocols it serves and

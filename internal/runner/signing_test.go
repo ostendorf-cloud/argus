@@ -282,7 +282,10 @@ func TestProvidedSigningKeyIsUsed(t *testing.T) {
 	}
 
 	// The session may not read it.
-	settings := e.runner.sessionSettings()
+	settings, err := e.runner.sessionSettings(nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	// A symlinked temporary directory, as on macOS, adds the resolved path to both lists.
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -559,7 +562,10 @@ func testAgentKeySigns(t *testing.T, agentKeys []string, choose, pub string) {
 			t.Fatalf("the session environment holds %s", kv)
 		}
 	}
-	settings := e.runner.sessionSettings()
+	settings, err := e.runner.sessionSettings(nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(settings, `"Read(/`+sock+`)"`) {
 		t.Fatalf("the settings do not deny %s: %s", sock, settings)
 	}

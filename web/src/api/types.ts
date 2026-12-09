@@ -663,7 +663,7 @@ export interface DeviceKey {
 }
 
 export interface Check {
-  /** git, claude, claude_login, sandbox, signing, mise, container_runtime, or a newer id. */
+  /** git, claude, claude_login, knowledge, sandbox, signing, mise, container_runtime, or a newer id. */
   id: string
   required: boolean
   ok: boolean

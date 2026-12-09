@@ -411,15 +411,15 @@ What exists now:
 - It validates and stores every candidate state with its files and skills. It shows the diff between the active state and a candidate.
 - The user activates a state or rolls back. Loosening changes need their own confirmation. The history records who did it.
 - A run stores the commit of the active state.
+- A job names the active state. The runner downloads the bundle by its hash, verifies it, installs the skills and the `AGENTS.md` (as `CLAUDE.md`) into the configuration directory of the sessions, and runs the session inside the floor. Hooks run from a content addressed copy and only when their hash matches. Sessions at the same time on one device share one installed state.
 
 What follows:
 
-1. The runner downloads the active state, installs it and applies the floor.
-2. The server indexes the knowledge of each target repository, and the app searches all of it.
-3. Briefs name skills and decision records per slice.
-4. Decision records and the concept become files.
+1. The server indexes the knowledge of each target repository, and the app searches all of it.
+2. Briefs name skills and decision records per slice.
+3. Decision records and the concept become files.
 
-Not decided: whether the active state is shown per device, and how a device that runs an old state is handled.
+A job carries the state that was active when the server built it, so a device never runs a state that is older than that. Not decided: whether the active state is shown per device.
 
 ## Owner rules
 
