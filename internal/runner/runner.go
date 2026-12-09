@@ -28,8 +28,9 @@ const (
 // sessionSettings is passed to every session with --settings. It is the merge of the
 // entries of the runner with the settings of the bundle, inside the floor (floor.go). l is
 // the bundle of the job, nil for the empty set, and workDir is the work tree of the session.
-// A violation of the floor is an error and the session does not start.
-func (r *Runner) sessionSettings(l *loadedBundle, workDir string) (string, error) {
+// cacheDir is the build cache of the repository, which the session may write. Empty means
+// none. A violation of the floor is an error and the session does not start.
+func (r *Runner) sessionSettings(l *loadedBundle, workDir, cacheDir string) (string, error) {
 	home, err := floorHome()
 	if err != nil {
 		return "", err
@@ -46,7 +47,16 @@ func (r *Runner) sessionSettings(l *loadedBundle, workDir string) (string, error
 			paths.HookFiles[h.Path] = true
 		}
 	}
-	return mergeSettings(r.baseSettings(home), repo, paths)
+	base := r.baseSettings(home)
+	// The one write path outside the work tree. It comes from the runner, never from the
+	// bundle, and it names the directory of this repository only (F10). The sandbox may match
+	// the resolved path, so both forms are named. The narrower allowRead beats the denyRead of
+	// the cache root, so the caches of other repositories stay unreadable.
+	if cacheDir != "" {
+		base.AllowWrite = resolved(cacheDir)
+		base.AllowRead = resolved(cacheDir)
+	}
+	return mergeSettings(base, repo, paths)
 }
 
 // configDirs is the configuration directory as given and, when it differs, with its symbolic
@@ -77,6 +87,15 @@ func (r *Runner) baseSettings(home string) runnerSettings {
 	deny := []string{"Bash(git push *)", rule(repos + "/**"), rule(key), rule(config), rule(signing)}
 	denyRead := []string{repos, key, config, signing}
 	var denyWrite []string
+	// The build caches of all repositories are unreadable, and the cache of the repository of
+	// the run is allowed again in sessionSettings. Nothing in the cache root is writable.
+	// The file tools get the same by deny rules. A deny rule wins over the allow entries, so
+	// the Read and Edit tools cannot reach the cache of the own repository either. Shell
+	// commands can, and that is where the build tools run.
+	for _, p := range resolved(BuildCacheRoot(r.opts.Dir)) {
+		denyRead = append(denyRead, p)
+		deny = append(deny, rule(p+"/**"), edit(p+"/**"))
+	}
 	// The credential paths of the device are out of reach for the file tools and the sandbox.
 	for _, rel := range credentialPaths {
 		for _, p := range resolved(filepath.Join(home, rel)) {
@@ -168,10 +187,14 @@ func sessionEnv(configDir string, extra []string) []string {
 
 // Options configure a Runner.
 type Options struct {
-	// Dir is the state directory. It holds repos/, work/ and bin/.
-	Dir    string
-	Config Config
-	Key    ed25519.PrivateKey
+	// Dir is the state directory. It holds repos/, work/, bin/ and cache/.
+	Dir string
+	// CacheLimit is the total size of the build caches above which the least recently used
+	// ones are removed at the start of a job. Zero means DefaultCacheLimit, negative means
+	// no limit.
+	CacheLimit int64
+	Config     Config
+	Key        ed25519.PrivateKey
 	// Version is reported in the inventory.
 	Version string
 	// ClaudePath and GitPath are the binaries. Empty means `claude` and `git` from PATH.
@@ -230,6 +253,9 @@ func New(o Options) (*Runner, error) {
 	o.Dir = dir
 	if o.Config.Slots < 1 {
 		o.Config.Slots = 1
+	}
+	if o.CacheLimit == 0 {
+		o.CacheLimit = DefaultCacheLimit
 	}
 	if o.GitPath == "" {
 		o.GitPath = "git"

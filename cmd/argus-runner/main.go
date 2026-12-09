@@ -172,8 +172,15 @@ func runnerLogger(stderr io.Writer) (*slog.Logger, error) {
 	return logging.New(stderr, os.Getenv, format)
 }
 
-func serve(ctx context.Context, skipChecks bool, stderr io.Writer) error {
+func serve(ctx context.Context, skipChecks bool, cacheLimit string, stderr io.Writer) error {
 	log, err := runnerLogger(stderr)
+	if err != nil {
+		return err
+	}
+	if cacheLimit == "" {
+		cacheLimit = os.Getenv(runner.CacheLimitEnv)
+	}
+	limit, err := runner.ParseCacheLimit(cacheLimit)
 	if err != nil {
 		return err
 	}
@@ -210,6 +217,8 @@ func serve(ctx context.Context, skipChecks bool, stderr io.Writer) error {
 		Key:     key,
 		Version: version,
 		Logger:  log,
+
+		CacheLimit: limit,
 	})
 	if err != nil {
 		return err
@@ -229,10 +238,71 @@ func doctor(ctx context.Context, stdout io.Writer) error {
 	}
 	_, _ = fmt.Fprintf(stdout, "argus-runner %s on %s/%s, %d CPU cores\n\n", inv.RunnerVersion, inv.OS, inv.Arch, inv.CPUCores)
 	printChecks(stdout, inv.Checks)
+	// The build caches are no check: they need no action and are not part of the inventory.
+	if root, n, size, err := runner.BuildCacheSummary(dir); err != nil {
+		_, _ = fmt.Fprintf(stdout, "\nBuild caches: %s cannot be read: %v\n", root, err)
+	} else {
+		_, _ = fmt.Fprintf(stdout, "\nBuild caches: %s, %d repositories, %s\n", root, n, runner.FormatSize(size))
+	}
 	if failed := runner.RequiredFailures(inv.Checks); len(failed) > 0 {
 		return fmt.Errorf("%d required check(s) failed", len(failed))
 	}
 	_, _ = fmt.Fprintln(stdout, "\nThis device can run sessions.")
+	return nil
+}
+
+// cacheList prints the build caches of the state directory.
+func cacheList(stdout io.Writer) error {
+	dir, err := runner.StateDir()
+	if err != nil {
+		return err
+	}
+	caches, err := runner.ListBuildCaches(dir)
+	if err != nil {
+		return err
+	}
+	if len(caches) == 0 {
+		_, err := fmt.Fprintf(stdout, "No build caches in %s.\n", runner.BuildCacheRoot(dir))
+		return err
+	}
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "REPOSITORY\tSIZE\tLAST USED\tSTATE")
+	var total int64
+	for _, c := range caches {
+		state := "idle"
+		if c.InUse {
+			state = "in use"
+		}
+		total += c.Size
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", c.Repository, runner.FormatSize(c.Size), c.LastUsed.Local().Format("2006-01-02 15:04"), state)
+	}
+	_, _ = fmt.Fprintf(tw, "total\t%s\t\t\n", runner.FormatSize(total))
+	return tw.Flush()
+}
+
+// cacheClear removes the build cache of one repository or of all. A cache that a running
+// session uses is kept, and the call then fails.
+func cacheClear(repository string, stdout io.Writer) error {
+	dir, err := runner.StateDir()
+	if err != nil {
+		return err
+	}
+	res, err := runner.ClearBuildCaches(dir, repository)
+	for _, c := range res.Cleared {
+		_, _ = fmt.Fprintf(stdout, "cleared %s, %s\n", c.Repository, runner.FormatSize(c.Size))
+	}
+	if err != nil {
+		return err
+	}
+	for _, c := range res.Busy {
+		_, _ = fmt.Fprintf(stdout, "kept %s, %s: a running session uses it\n", c.Repository, runner.FormatSize(c.Size))
+	}
+	if len(res.Busy) > 0 {
+		return fmt.Errorf("%d cache(s) in use by a running session were kept: stop the session or try again later", len(res.Busy))
+	}
+	if len(res.Cleared) == 0 {
+		_, _ = fmt.Fprintln(stdout, "nothing to clear")
+	}
 	return nil
 }
 

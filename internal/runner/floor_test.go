@@ -137,7 +137,7 @@ func TestF2OnlyTypedFieldsPassAndEveryOtherKeyIsRefused(t *testing.T) {
 	l := &loadedBundle{dir: filepath.Join(f.state, "knowledge", strings.Repeat("b", 64))}
 	l.b.Settings = json.RawMessage(`{"env":{"X":"1"}}`)
 	t.Setenv("HOME", f.home)
-	_, err := r.sessionSettings(l, f.work)
+	_, err := r.sessionSettings(l, f.work, "")
 	wantViolation(t, err, "(F2)")
 
 	// A typed document passes and keeps its lists.
@@ -177,7 +177,7 @@ func TestF3AnInstalledSkillTheClaudeMDTheHooksAndTheMarkerCannotBeEdited(t *test
 		"tools/claude/settings.json":  `{"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"${ARGUS_HOOKS}/guard.sh"}]}]}}`,
 	})
 	l := e.install(raw, ref)
-	out, err := e.runner.sessionSettings(l, filepath.Join(e.state, "work", "run-x"))
+	out, err := e.runner.sessionSettings(l, filepath.Join(e.state, "work", "run-x"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func TestF5TheCredentialPathsAreDeniedForReadingWhateverTheRepositorySays(t *tes
 	} {
 		l := &loadedBundle{dir: filepath.Join(e.state, "knowledge", strings.Repeat("c", 64))}
 		l.b.Settings = json.RawMessage(settings)
-		out, err := e.runner.sessionSettings(l, filepath.Join(e.state, "work", "r"))
+		out, err := e.runner.sessionSettings(l, filepath.Join(e.state, "work", "r"), "")
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -451,7 +451,7 @@ func TestTheMergeOrderChecksBeforeItMergesAndTheRunnerEntriesComeFirst(t *testin
 	t.Setenv("HOME", f.home)
 	l := &loadedBundle{dir: filepath.Join(f.state, "knowledge", strings.Repeat("d", 64))}
 	l.b.Settings = json.RawMessage(`{"sandbox":{"filesystem":{"allowWrite":["~/.ssh"]},"enabled":false}}`)
-	_, err := r.sessionSettings(l, f.work)
+	_, err := r.sessionSettings(l, f.work, "")
 	wantViolation(t, err, "(F2)")
 
 	// A bad write entry and a bad hook: the write entry is checked first (F4 before F7).

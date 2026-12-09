@@ -36,6 +36,9 @@ const environmentHelp = `The runner reads these environment variables.
                                 through. Same commands as above.
   ARGUS_SIGNING_KEY             Public key to pick when the agent holds several.
                                 Needs ARGUS_SIGNING_AGENT_SOCKET.
+  ARGUS_CACHE_LIMIT             Size limit of all build caches of the sessions, for
+                                example 20GiB. 0 or none turns it off. Default is
+                                20GiB. Used by run and service install.
   ARGUS_LOG_FORMAT              Log format of run: json or text. Default is text on a
                                 terminal and json otherwise, for example in a
                                 service. An invalid value stops the start.
@@ -95,6 +98,7 @@ Shell completion: "argus-runner completion --help" shows how to set it up for yo
 		signingKeyCommand(),
 		runCommand(),
 		doctorCommand(),
+		cacheCommand(),
 		versionCommand(),
 		agentCommand(),
 		environmentTopic(),
@@ -251,6 +255,7 @@ creates nothing.`,
 
 func runCommand() *cobra.Command {
 	var skipChecks bool
+	var cacheLimit string
 	cmd := &cobra.Command{
 		Use:     "run",
 		GroupID: groupRun,
@@ -259,15 +264,79 @@ func runCommand() *cobra.Command {
 creates the signing key when a device enrolled earlier has none.
 
 It runs the checks of doctor first and refuses to start when a required one fails.
---skip-checks starts anyway. The device must be enrolled first.`,
+--skip-checks starts anyway. The device must be enrolled first.
+
+Sessions get a build cache per repository in the state directory. When all caches
+together exceed --cache-limit at the start of a job, the least recently used caches that
+no session uses are removed.`,
 		Example: `  argus-runner run
-  argus-runner run --skip-checks`,
+  argus-runner run --skip-checks
+  argus-runner run --cache-limit 50GiB`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return serve(cmd.Context(), skipChecks, cmd.ErrOrStderr())
+			return serve(cmd.Context(), skipChecks, cacheLimit, cmd.ErrOrStderr())
 		},
 	}
 	cmd.Flags().BoolVar(&skipChecks, "skip-checks", false, "start although a required check of `doctor` fails")
+	cmd.Flags().StringVar(&cacheLimit, "cache-limit", "", "size limit of all build caches, for example 20GiB, 0 or none for no limit, default is $"+runner.CacheLimitEnv+" or 20GiB")
+	return cmd
+}
+
+func cacheCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "cache",
+		GroupID: groupRun,
+		Short:   "Show or clear the build caches of the sessions",
+		Long: `Manages the build caches of the sessions. Each repository has one cache in the "cache"
+directory of the state directory. It holds the caches of Go, npm, pnpm, pip and cargo. The
+caches in your home directory are never used or changed by a session.
+
+Use list to see the caches and clear to remove them. A cache that a running session uses
+is never removed.`,
+		Example: `  argus-runner cache list
+  argus-runner cache clear acme/widget
+  argus-runner cache clear --all`,
+		Args: cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return showHelpAndFail(cmd, 2)
+			}
+			return usageError{fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath())}
+		},
+	}
+	var all bool
+	clearCmd := &cobra.Command{
+		Use:   "clear (<owner>/<name> | --all)",
+		Short: "Remove the build cache of one repository or of all",
+		Long: `Removes the build cache of one repository, or of all with --all. A cache that a running
+session uses is kept and the command fails: stop the session or try again later. The next
+session of the repository starts with a cold cache.`,
+		Example: `  argus-runner cache clear acme/widget
+  argus-runner cache clear --all`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			switch {
+			case all && len(args) == 1, !all && len(args) == 0:
+				return usageError{errors.New("give one repository or --all")}
+			case all:
+				return cacheClear("", cmd.OutOrStdout())
+			}
+			return cacheClear(args[0], cmd.OutOrStdout())
+		},
+	}
+	clearCmd.Flags().BoolVar(&all, "all", false, "remove the caches of all repositories")
+	cmd.AddCommand(&cobra.Command{
+		Use:   "list",
+		Short: "Show the build caches, their size and whether a session uses them",
+		Long: `Lists the build cache of every repository with its size, the time a session last used it
+and whether a running session uses it now. The last line is the total, which the size limit
+of run is compared with.`,
+		Example: `  argus-runner cache list`,
+		Args:    noArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cacheList(cmd.OutOrStdout())
+		},
+	}, clearCmd)
 	return cmd
 }
 

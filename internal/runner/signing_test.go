@@ -282,7 +282,7 @@ func TestProvidedSigningKeyIsUsed(t *testing.T) {
 	}
 
 	// The session may not read it.
-	settings, err := e.runner.sessionSettings(nil, "")
+	settings, err := e.runner.sessionSettings(nil, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,7 +562,7 @@ func testAgentKeySigns(t *testing.T, agentKeys []string, choose, pub string) {
 			t.Fatalf("the session environment holds %s", kv)
 		}
 	}
-	settings, err := e.runner.sessionSettings(nil, "")
+	settings, err := e.runner.sessionSettings(nil, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
