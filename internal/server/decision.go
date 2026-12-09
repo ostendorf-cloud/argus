@@ -1,22 +1,19 @@
 package server
 
 import (
-	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
-	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
 // decisionKinds maps the kind parameter of the list to the kinds it returns. The default
-// is decision, which includes the decisions promoted to an ADR. Routine approvals are asked
-// for by name. A nil list means every kind.
+// is decision. Routine approvals are asked for by name. A nil list means every kind.
 func decisionKinds(param string) ([]string, bool) {
 	switch param {
 	case "", api.DecisionDecision:
-		return []string{api.DecisionDecision, api.DecisionADR}, true
+		return []string{api.DecisionDecision}, true
 	case api.DecisionRoutine:
 		return []string{api.DecisionRoutine}, true
 	case "all":
@@ -41,108 +38,7 @@ func (s *wsCtx) listDecisions(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, mapSlice(decisions, func(d store.DecisionInfo) api.Decision {
 		return api.Decision{ID: d.ID, RepositoryName: d.RepositoryName, RepositoryID: d.RepositoryID, WorkItemID: d.WorkItemID,
-			WorkItemDeleted: d.WorkItemDeleted, Kind: d.Kind, Question: d.Question, Msg: d.Msg, Answer: d.Answer, CardReason: d.CardReason, ADRID: d.ADRID,
-			DecidedAt: d.DecidedAt}
+			WorkItemDeleted: d.WorkItemDeleted, Kind: d.Kind, Question: d.Question, Msg: d.Msg, Answer: d.Answer, CardReason: d.CardReason,
+			RecordWorkItemID: d.RecordWorkItemID, DecidedAt: d.DecidedAt}
 	}))
-}
-
-func (s *wsCtx) listADRs(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	f := store.ADRFilter{Scope: q.Get("scope"), RepositoryID: q.Get("repo"), Status: q.Get("status"),
-		Query: strings.TrimSpace(q.Get("q"))}
-	switch f.Scope {
-	case "", api.ADRScopeRepository, api.ADRScopeGlobal:
-	default:
-		writeError(w, http.StatusBadRequest, "scope must be repository or global")
-		return
-	}
-	switch f.Status {
-	case "", api.ADRProposed, api.ADRAccepted, api.ADRSuperseded, api.ADRRejected:
-	default:
-		writeError(w, http.StatusBadRequest, "status must be proposed, accepted, superseded or rejected")
-		return
-	}
-	adrs, err := s.store.ListADRs(r.Context(), f)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, adrs)
-}
-
-func (s *wsCtx) getADR(w http.ResponseWriter, r *http.Request) {
-	a, err := s.store.GetADR(r.Context(), r.PathValue("id"))
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, a)
-}
-
-func (s *wsCtx) createADR(w http.ResponseWriter, r *http.Request) {
-	var req api.NewADR
-	if !decode(w, r, &req) {
-		return
-	}
-	if err := req.Validate(); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	a, err := s.store.CreateADR(r.Context(), store.NewADR{NewADR: req})
-	if s.adrFailed(w, r, err) {
-		return
-	}
-	writeJSON(w, http.StatusCreated, a)
-}
-
-func (s *wsCtx) patchADR(w http.ResponseWriter, r *http.Request) {
-	var req api.ADRPatch
-	if !decode(w, r, &req) {
-		return
-	}
-	a, err := s.store.PatchADR(r.Context(), r.PathValue("id"), req)
-	if s.adrFailed(w, r, err) {
-		return
-	}
-	writeJSON(w, http.StatusOK, a)
-}
-
-func (s *wsCtx) acceptADR(w http.ResponseWriter, r *http.Request) {
-	s.setADRStatus(w, r, api.ADRAccepted)
-}
-
-func (s *wsCtx) rejectADR(w http.ResponseWriter, r *http.Request) {
-	s.setADRStatus(w, r, api.ADRRejected)
-}
-
-func (s *wsCtx) setADRStatus(w http.ResponseWriter, r *http.Request, status string) {
-	a, err := s.store.SetADRStatus(r.Context(), r.PathValue("id"), status)
-	if s.adrFailed(w, r, err) {
-		return
-	}
-	writeJSON(w, http.StatusOK, a)
-}
-
-// adrFailed answers a store error of an ADR route and reports whether there was one.
-func (s *wsCtx) adrFailed(w http.ResponseWriter, r *http.Request, err error) bool {
-	var invalid *store.ADRInvalid
-	switch {
-	case err == nil:
-		return false
-	case errors.As(err, &invalid):
-		writeError(w, http.StatusBadRequest, invalid.Error())
-	case errors.Is(err, store.ErrADRState):
-		writeErrorMsg(w, http.StatusConflict, "the status of the ADR does not allow this change", core.NewMsg("err.adrState"))
-	case errors.Is(err, store.ErrADRLocked):
-		writeErrorMsg(w, http.StatusConflict, "only a proposed ADR can change its text, supersede it with a new one", core.NewMsg("err.adrLocked"))
-	case errors.Is(err, store.ErrADRScope):
-		writeErrorMsg(w, http.StatusConflict, "a record can only replace a record of its own scope", core.NewMsg("err.adrScope"))
-	case errors.Is(err, store.ErrADRDecisionRepository):
-		writeError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, store.ErrADRPromoted):
-		writeErrorMsg(w, http.StatusConflict, "the decision is already promoted to an ADR", core.NewMsg("err.adrPromoted"))
-	default:
-		s.fail(w, r, err)
-	}
-	return true
 }

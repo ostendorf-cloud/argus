@@ -198,8 +198,9 @@ type treeFinds struct {
 	agentsLink           bool
 	claudeLink           bool
 	concept              *github.TreeEntry
-	decisions            map[string]string
-	dirs                 map[string]*skillDir
+	// decisions are the files of docs/decisions and the links in it, by path.
+	decisions map[string]github.TreeEntry
+	dirs      map[string]*skillDir
 }
 
 // skillDir is a directory under .agents/skills.
@@ -222,7 +223,7 @@ const skillsDir = ".agents/skills/"
 // findInTree sorts the entries of a tree into what the index cares about. A SKILL.md that is
 // not a regular file, a link for example, is not a skill, so a link is never followed.
 func findInTree(entries []github.TreeEntry) treeFinds {
-	f := treeFinds{decisions: map[string]string{}, dirs: map[string]*skillDir{}}
+	f := treeFinds{decisions: map[string]github.TreeEntry{}, dirs: map[string]*skillDir{}}
 	for i := range entries {
 		e := entries[i]
 		switch {
@@ -234,9 +235,9 @@ func findInTree(entries []github.TreeEntry) treeFinds {
 			f.link = true
 		case e.Path == "docs/concept.md" && regular(e):
 			f.concept = &entries[i]
-		case regular(e) && path.Dir(e.Path) == "docs/decisions" && strings.HasSuffix(e.Path, ".md"):
+		case (regular(e) || link(e)) && path.Dir(e.Path) == knowledge.RecordDir && strings.HasSuffix(e.Path, ".md"):
 			if len(f.decisions) < maxDecisionFiles {
-				f.decisions[e.Path] = e.SHA
+				f.decisions[e.Path] = e
 			}
 		case strings.HasPrefix(e.Path, skillsDir):
 			rel := strings.TrimPrefix(e.Path, skillsDir)
@@ -342,7 +343,14 @@ func (s *wsCtx) indexRepository(ctx context.Context, repo store.Repository, forc
 	}
 
 	w := store.RepoKnowledgeWrite{HeadSHA: head, TreeETag: tree.ETag, HasAgentsMD: finds.agents, HasClaudeMD: finds.claude, AgentsMDLink: finds.agentsLink, ClaudeMDLink: finds.claudeLink,
-		HasSkillsLink: finds.link, DecisionBlobs: finds.decisions, At: s.now()}
+		HasSkillsLink: finds.link, DecisionBlobs: map[string]string{}, At: s.now()}
+	for p, e := range finds.decisions {
+		w.DecisionBlobs[p] = e.SHA
+	}
+	records, err := s.indexRecords(ctx, repo, finds.decisions)
+	if err != nil {
+		return err
+	}
 
 	names := make([]string, 0, len(finds.dirs))
 	for name, d := range finds.dirs {
@@ -383,7 +391,7 @@ func (s *wsCtx) indexRepository(ctx context.Context, repo store.Repository, forc
 		}
 	}
 	// The write is one transaction. A repository removed meanwhile has no row any more.
-	err = s.store.ReplaceRepoKnowledge(ctx, repo.ID, w, skills)
+	err = s.store.ReplaceRepoKnowledge(ctx, repo.ID, w, skills, records)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
@@ -592,34 +600,54 @@ func searchQuery(q string) string {
 	return strings.Join(parts, " & ")
 }
 
-// listKnowledge is the search over the skills of the active configuration state and of every
-// repository. Only skills are indexed so far, so the kind filter allows skill and nothing else.
+// listKnowledge is the search over the skills and the decision records of the active
+// configuration state and of every repository. The kind filter allows skill and decision. A
+// tag belongs to a skill, so a tag filter leaves the records out.
 func (s *wsCtx) listKnowledge(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := store.KnowledgeFilter{Query: searchQuery(q.Get("q")), Scope: q.Get("scope"), RepositoryID: q.Get("repository_id"), Tag: q.Get("tag")}
-	if kind := q.Get("kind"); kind != "" && kind != api.KnowledgeKindSkill {
-		writeError(w, http.StatusBadRequest, "kind must be skill")
+	kind := q.Get("kind")
+	if kind != "" && kind != api.KnowledgeKindSkill && kind != api.KnowledgeKindDecision {
+		writeError(w, http.StatusBadRequest, "kind must be skill or decision")
 		return
 	}
 	if f.Scope != "" && f.Scope != api.KnowledgeGlobal && f.Scope != api.KnowledgeRepository {
 		writeError(w, http.StatusBadRequest, "scope must be global or repository")
 		return
 	}
-	rows, err := s.store.ListKnowledge(r.Context(), f)
+	ctx := r.Context()
+	out := api.KnowledgeList{Items: []api.KnowledgeItem{}}
+	if kind != api.KnowledgeKindDecision {
+		rows, err := s.store.ListKnowledge(ctx, f)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		for _, k := range rows {
+			out.Items = append(out.Items, api.KnowledgeItem{Kind: api.KnowledgeKindSkill, Scope: k.Scope, RepositoryID: k.RepositoryID,
+				RepositoryName: k.RepositoryName, Name: k.Name, Description: k.Description, Tags: nonNil(k.Tags), Paths: nonNil(k.Paths),
+				CIJob: k.CIJob, SourceURL: sourceURL(k.SourceRepository, k.Version, k.Path), Version: k.Version, Problem: k.Problem})
+		}
+	}
+	if kind != api.KnowledgeKindSkill && f.Tag == "" {
+		recs, err := s.store.ListRecords(ctx, store.RecordFilter{Scope: f.Scope, RepositoryID: f.RepositoryID, Query: f.Query})
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		for _, d := range recs {
+			rec := toDecisionRecord(d, false)
+			out.Items = append(out.Items, api.KnowledgeItem{Kind: api.KnowledgeKindDecision, Scope: rec.Scope, RepositoryID: rec.RepositoryID,
+				RepositoryName: rec.RepositoryName, Name: recordRef(rec.Number, rec.Scope == api.RecordScopeGlobal), Description: rec.Summary,
+				Tags: []string{}, Paths: []string{}, SourceURL: rec.SourceURL, Version: rec.Version, Problem: rec.Problem,
+				ID: rec.ID, Number: rec.Number, Title: rec.Title, Status: rec.Status, Duplicate: rec.Duplicate})
+		}
+	}
+	tags, err := s.store.KnowledgeTags(ctx)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	tags, err := s.store.KnowledgeTags(r.Context())
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	out := api.KnowledgeList{Items: make([]api.KnowledgeItem, 0, len(rows)), Tags: nonNil(tags)}
-	for _, k := range rows {
-		out.Items = append(out.Items, api.KnowledgeItem{Kind: api.KnowledgeKindSkill, Scope: k.Scope, RepositoryID: k.RepositoryID,
-			RepositoryName: k.RepositoryName, Name: k.Name, Description: k.Description, Tags: nonNil(k.Tags), Paths: nonNil(k.Paths),
-			CIJob: k.CIJob, SourceURL: sourceURL(k.SourceRepository, k.Version, k.Path), Version: k.Version, Problem: k.Problem})
-	}
+	out.Tags = nonNil(tags)
 	writeJSON(w, http.StatusOK, out)
 }

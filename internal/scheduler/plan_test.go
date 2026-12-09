@@ -253,3 +253,25 @@ func TestApprovedSliceWaitsForAnItemThatStartedImplementingMeanwhile(t *testing.
 		t.Fatalf("got %v", ids(got))
 	}
 }
+
+// A slice with a decision record gets docs/decisions as a planned path. Two such slices never
+// run together, so each takes the highest number plus one from a branch that has the other.
+func TestTwoSlicesWithRecordsNeverRunTogether(t *testing.T) {
+	devices := []core.Device{device("mac", 8, 0, "r1")}
+	a := ready("a", core.PriorityNormal, 30, "internal/store", "docs/decisions")
+	b := ready("b", core.PriorityNormal, 20, "web/src", "docs/decisions")
+	c := ready("c", core.PriorityNormal, 10, "internal/server")
+	if got := ids(Assign([]core.WorkItem{a, b, c}, devices, Pauses{})); !equal(got, []string{"a", "c"}) {
+		t.Fatalf("got %v, want the second slice with a record to wait", got)
+	}
+	// Once the first one runs, the second waits for it.
+	a = started(a, 1)
+	a.Phase = core.PhaseRunning
+	if got := ids(Assign([]core.WorkItem{a, b}, devices, Pauses{})); len(got) != 0 {
+		t.Fatalf("B started beside A: %v", got)
+	}
+	a.Phase = core.PhaseDone
+	if got := ids(Assign([]core.WorkItem{b}, devices, Pauses{})); !equal(got, []string{"b"}) {
+		t.Fatalf("got %v", got)
+	}
+}
