@@ -21,6 +21,7 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/commitrules"
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/session"
+	"github.com/ostendorf-cloud/argus/internal/sshkey"
 )
 
 const (
@@ -67,6 +68,11 @@ func validateJob(job api.Job) error {
 	}
 	if err := validateIdentity(job.Identity); err != nil {
 		return err
+	}
+	if job.SigningKey != "" {
+		if n, ok := sshkey.Normalize(job.SigningKey); !ok || n != job.SigningKey {
+			return errors.New("job has a signing key that is not a public key line without comment")
+		}
 	}
 	switch job.Step {
 	case stepImplement, stepRework:
@@ -279,7 +285,7 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	// A device that cannot sign fails before a session spends anything. Only a step that
 	// pushes signs.
 	if job.Step == stepImplement || job.Step == stepRework {
-		if _, err := SigningKey(r.opts.Dir); err != nil {
+		if _, err := signingKeyFor(ctx, r.opts.Dir, job.SigningKey); err != nil {
 			return fail("%v, so its commits cannot be signed.%s", err, signingFix())
 		}
 		// git signs with ssh-keygen, and a missing tool must show before tokens are spent.

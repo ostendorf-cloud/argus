@@ -592,7 +592,6 @@ func TestAgentModeFailsClosed(t *testing.T) {
 		{"chosen key not in agent", holdsOther, pub, "does not hold the key"},
 		{"chosen key in agent without keys", empty, pub, "does not hold the key"},
 		{"agent without keys", empty, "", "holds no key"},
-		{"several keys, none chosen", holdsBoth, "", "holds 2 keys and none is chosen"},
 		{"key that is no public key", holdsBoth, "not a key", "not an OpenSSH public key"},
 		{"private key as the chosen key", holdsBoth, "-----BEGIN OPENSSH PRIVATE KEY-----", "not an OpenSSH public key"},
 	} {
@@ -630,12 +629,15 @@ func TestAgentModeFailsClosed(t *testing.T) {
 			}
 		})
 	}
-	// The several keys are listed with type, fingerprint and comment, so the owner can pick.
+	// An agent with several keys and no choice offers all of them, the first is the default.
 	t.Setenv(SigningKeyEnv, "")
 	t.Setenv(AgentSocketEnv, holdsBoth)
-	_, err := SigningKey(t.TempDir())
-	if err == nil || !strings.Contains(err.Error(), "ssh-ed25519 SHA256:") || !strings.Contains(err.Error(), "agent") || !strings.Contains(err.Error(), fingerprint(other)) {
-		t.Fatalf("SigningKey with two keys: %v", err)
+	offered, err := SigningKeys(t.TempDir())
+	if err != nil || len(offered) != 2 {
+		t.Fatalf("SigningKeys with two keys: %v, %v", offered, err)
+	}
+	if offered[0].Pub == offered[1].Pub || !strings.Contains(offered[0].Pub+offered[1].Pub, strings.Fields(other)[1]) {
+		t.Fatalf("offered keys = %+v", offered)
 	}
 	// Choosing a key of the agent works, so the cases above fail for their reason.
 	for _, key := range []string{pub, other} {

@@ -33,6 +33,13 @@ type fakeGitHub struct {
 	emails []Email
 	// orgCalls counts the calls of GET /user/orgs.
 	orgCalls int
+	// keyScopes are the scopes of the token for the signing key routes. A route without the scope
+	// answers 404 like GitHub. keys are the signing keys of the account, keyRefusal the text of
+	// a 422 for the next POST, keyPosts the bodies of the POSTs it took.
+	keyScopes  []string
+	keys       []SigningKey
+	keyRefusal string
+	keyPosts   []map[string]string
 	// apiStatus overrides the status of the API routes when not zero.
 	apiStatus int
 	// next is a counter for new tokens.
@@ -47,6 +54,8 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	mux.HandleFunc("GET /user", f.userRoute)
 	mux.HandleFunc("GET /user/emails", f.emailsRoute)
 	mux.HandleFunc("GET /user/orgs", f.orgsRoute)
+	mux.HandleFunc("GET /user/ssh_signing_keys", f.listKeysRoute)
+	mux.HandleFunc("POST /user/ssh_signing_keys", f.addKeyRoute)
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
 	return f

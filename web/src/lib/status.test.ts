@@ -49,4 +49,16 @@ describe('plan statuses', () => {
       'Queued for implement',
     )
   })
+
+  it('says that no device offers the signing key of the profile', () => {
+    const wait_msg = { key: 'wait.noKeyDevice', params: { profile: 'Work', fingerprint: 'SHA256:abc' } }
+    const item = { phase: 'ready', next_step: 'implement', card_reason: '', waits_for: [], wait_msg }
+    expect(statusText(item)).toBe(
+      'Waiting for a device with the signing key SHA256:abc of the profile "Work". Enrol a device that offers it, or change the profile of the repository.',
+    )
+    // A message the app does not know falls back to the plain sentence.
+    expect(statusText({ ...item, wait_msg: { key: 'wait.newer' } })).toBe(
+      'Waiting for a device that offers the signing key of the profile',
+    )
+  })
 })

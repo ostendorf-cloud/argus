@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
-import type { Device, EnrolmentToken } from '../api/types'
+import type { Device, EnrolmentToken, SigningKeyStatus } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
 import DeviceCard from '../components/DeviceCard.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -17,6 +17,7 @@ import { enrolCommands } from '../lib/project'
 import { reportError } from '../state'
 
 const devices = ref<Device[] | null>(null)
+const keyStates = ref<SigningKeyStatus[]>([])
 const enrolment = ref<EnrolmentToken | null>(null)
 const deviceName = ref('')
 const copied = ref<'install' | 'manual' | null>(null)
@@ -27,6 +28,13 @@ async function load(): Promise<void> {
     devices.value = await api.devices()
   } catch (cause) {
     reportError(cause)
+    return
+  }
+  // The state of the keys in the GitHub account is a hint. The page works without it.
+  try {
+    keyStates.value = (await api.signingKeys()).keys
+  } catch {
+    keyStates.value = []
   }
 }
 
@@ -110,7 +118,13 @@ async function copy(which: 'install' | 'manual'): Promise<void> {
       </EmptyState>
 
       <div v-else class="device-grid">
-        <DeviceCard v-for="device in shown" :key="device.id" :device="device" @changed="refresh" />
+        <DeviceCard
+          v-for="device in shown"
+          :key="device.id"
+          :device="device"
+          :key-states="keyStates"
+          @changed="refresh"
+        />
       </div>
     </template>
   </div>

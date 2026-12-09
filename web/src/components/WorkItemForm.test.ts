@@ -14,8 +14,8 @@ const noHook: Repository['webhook'] = {
   last_delivery_at: null,
 }
 const repositories: Repository[] = [
-  { id: 'r1', name: 'acme/app', default_branch: 'main', paused: false, concept_updated_at: null, created_at: '2026-12-01T00:00:00Z', webhook: noHook },
-  { id: 'r2', name: 'acme/infra', default_branch: 'main', paused: true, concept_updated_at: null, created_at: '2026-12-01T00:00:00Z', webhook: noHook },
+  { id: 'r1', name: 'acme/app', default_branch: 'main', paused: false, concept_updated_at: null, created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook },
+  { id: 'r2', name: 'acme/infra', default_branch: 'main', paused: true, concept_updated_at: null, created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook },
 ]
 
 const created = { id: 'wi-new', title: 'Add a thing' } as WorkItem

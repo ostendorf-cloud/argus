@@ -112,9 +112,6 @@ type Deps struct {
 	// GitHubFor overrides the GitHub client of a workspace. Tests use it. Nil means the client
 	// of the token in the vault. It returns ErrNoGitHubToken for a workspace without a token.
 	GitHubFor func(ctx context.Context, workspaceID string) (GitHub, error)
-	// IdentityFor overrides the author and committer of the commits of a workspace. Nil means
-	// the name and email of the profile.
-	IdentityFor func(ctx context.Context, workspaceID string) (api.GitIdentity, error)
 	// Freshen refreshes the OAuth token of the workspace when it is about to expire, see
 	// ghoauth.Tokens.Fresh. It runs before the GitHub client of a workspace is made. A
 	// temporary error is logged and the old token is used. Nil means no token expires.
@@ -125,8 +122,12 @@ type Deps struct {
 	// AccountEmails lists the verified email addresses of the GitHub account of a token. Nil
 	// means Sign in with GitHub is not configured.
 	AccountEmails func(ctx context.Context, token string) ([]ghoauth.Email, error)
-	Push          Pusher
-	Auth          Auth
+	// AccountSigningKeys lists the signing keys of the GitHub account of a token, and
+	// AddSigningKey registers one. Nil means Sign in with GitHub is not configured.
+	AccountSigningKeys func(ctx context.Context, token string) ([]ghoauth.SigningKey, error)
+	AddSigningKey      func(ctx context.Context, token, title, key string) error
+	Push               Pusher
+	Auth               Auth
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 	// Log nil means slog.Default.
@@ -139,11 +140,12 @@ type Server struct {
 	cfg         Config
 	db          *store.DB
 	githubFor   func(ctx context.Context, workspaceID string) (GitHub, error)
-	identityFor func(ctx context.Context, workspaceID string) (api.GitIdentity, error)
 	inspect     func(ctx context.Context, token string) (github.TokenInfo, error)
 	freshen     func(ctx context.Context, workspaceID string) error
 	checkList   func(ctx context.Context) error
 	emails      func(ctx context.Context, token string) ([]ghoauth.Email, error)
+	signingKeys func(ctx context.Context, token string) ([]ghoauth.SigningKey, error)
+	addKey      func(ctx context.Context, token, title, key string) error
 	push        Pusher
 	auth        Auth
 	now         func() time.Time
@@ -168,6 +170,9 @@ type Server struct {
 type wsMemory struct {
 	// assignMu serialises the assignment of work items to the devices of the workspace.
 	assignMu sync.Mutex
+	// afterAssign runs between the decision of the scheduler and the read of the profile. Tests
+	// use it to change the profile in that window. Nil in production.
+	afterAssign func()
 	// reachable caches the list of the repositories GitHub offers for a short time.
 	reachable reachableCache
 	// configSyncing is set while a check of the configuration repository runs. It is a flag and
@@ -248,18 +253,9 @@ func New(cfg Config, d Deps) *Server {
 			return newGitHub(token)
 		}
 	}
-	if d.IdentityFor == nil {
-		db := d.DB
-		d.IdentityFor = func(ctx context.Context, workspaceID string) (api.GitIdentity, error) {
-			p, err := db.Workspace(workspaceID).Profile(ctx)
-			if errors.Is(err, store.ErrNotFound) {
-				return api.GitIdentity{}, nil
-			}
-			return api.GitIdentity{Name: p.GitName, Email: p.GitEmail}, err
-		}
-	}
-	return &Server{cfg: cfg, db: d.DB, githubFor: d.GitHubFor, identityFor: d.IdentityFor, inspect: d.InspectToken,
-		freshen: d.Freshen, checkList: d.CheckAllowlist, emails: d.AccountEmails, push: d.Push,
+	return &Server{cfg: cfg, db: d.DB, githubFor: d.GitHubFor, inspect: d.InspectToken,
+		freshen: d.Freshen, checkList: d.CheckAllowlist, emails: d.AccountEmails,
+		signingKeys: d.AccountSigningKeys, addKey: d.AddSigningKey, push: d.Push,
 		auth: d.Auth, now: d.Now, log: d.Log, memories: map[string]*wsMemory{}}
 }
 

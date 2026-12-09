@@ -1,5 +1,6 @@
 import type { Check, Device, WorkItem } from '../api/types'
 import { t, type MessageKey } from '../i18n'
+import { serverText } from './servertext'
 
 // The server sends stable keys. A key the app does not know is shown as it came.
 function lookup(table: Record<string, MessageKey>, value: string): string {
@@ -43,7 +44,7 @@ export function isContinueReason(reason: string): boolean {
 /** Phase and next step as one readable status. */
 export function statusText(
   item: Pick<WorkItem, 'phase' | 'next_step' | 'card_reason'> &
-    Partial<Pick<WorkItem, 'waits_for' | 'children_total' | 'children_done'>>,
+    Partial<Pick<WorkItem, 'waits_for' | 'children_total' | 'children_done' | 'wait_msg'>>,
 ): string {
   const step = item.next_step ? stepLabel(item.next_step) : ''
   switch (item.phase) {
@@ -53,6 +54,8 @@ export function statusText(
       if (item.waits_for && item.waits_for.length > 0) {
         return t('phase.waitingDependencies', { count: item.waits_for.length })
       }
+      // No device offers the signing key of the profile. The server says which one.
+      if (item.wait_msg) return serverText(item.wait_msg, t('phase.waitingForKey'))
       return step ? t('phase.readyFor', { step }) : t('phase.ready')
     case 'waiting_children':
       return t('phase.waitingChildren', { done: item.children_done ?? 0, total: item.children_total ?? 0 })

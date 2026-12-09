@@ -202,7 +202,14 @@ func CollectInventory(ctx context.Context, version, claudePath, stateDir string)
 		Checks:        Doctor(ctx, claudePath, stateDir),
 	}
 	// An empty key tells the server that the device has none.
-	inv.SigningKey, _ = SigningKey(stateDir)
+	// SigningKey stays the first key for servers of protocol 1.
+	if keys, err := SigningKeys(stateDir); err == nil {
+		for _, k := range keys {
+			// A key without comment is what the server stores and compares.
+			inv.SigningKeys = append(inv.SigningKeys, strings.Join(strings.Fields(k.Pub)[:2], " "))
+		}
+		inv.SigningKey = keys[0].Pub
+	}
 	for _, c := range inv.Checks {
 		switch c.ID {
 		case "git":

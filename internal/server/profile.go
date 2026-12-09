@@ -12,6 +12,7 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/ghoauth"
 	"github.com/ostendorf-cloud/argus/internal/github"
+	"github.com/ostendorf-cloud/argus/internal/sshkey"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
@@ -42,7 +43,24 @@ func (s *wsCtx) profile(ctx context.Context) (api.Profile, error) {
 	if err != nil {
 		return api.Profile{}, err
 	}
-	out := api.Profile{GitName: p.GitName, GitEmail: p.GitEmail, Confirmed: p.Confirmed}
+	out := api.Profile{GitName: p.GitName, GitEmail: p.GitEmail, Confirmed: p.Confirmed, Profiles: []api.IdentityProfile{}}
+	list, err := s.store.ListProfiles(ctx)
+	if err != nil {
+		return api.Profile{}, err
+	}
+	used, err := s.store.RepositoryProfiles(ctx)
+	if err != nil {
+		return api.Profile{}, err
+	}
+	counts := map[string]int{}
+	for _, u := range used {
+		counts[u.ID]++
+	}
+	for _, ip := range list {
+		out.Profiles = append(out.Profiles, api.IdentityProfile{ID: ip.ID, Label: ip.Label, GitName: ip.GitName, GitEmail: ip.GitEmail,
+			SigningKey: ip.SigningKey, Fingerprint: sshkey.Fingerprint(ip.SigningKey), Default: ip.Default, Confirmed: ip.Confirmed,
+			Repositories: counts[ip.ID]})
+	}
 	rec, err := s.store.TokenRecord(ctx)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -78,8 +96,7 @@ func (s *wsCtx) putProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	id := api.GitIdentity{Name: strings.TrimSpace(req.GitName), Email: strings.TrimSpace(req.GitEmail)}
 	if isGitHubUser(r) {
-		// Name and email are not free text: the name is the account's, the email is one of
-		// its verified addresses.
+		// The name is free text. The email is one of the verified addresses of the account.
 		var ok bool
 		if id, ok = s.githubIdentity(w, r, id); !ok {
 			return
@@ -102,6 +119,29 @@ func isGitHubUser(r *http.Request) bool {
 	return ok && u.Kind == store.UserGitHub
 }
 
+// accountToken opens the stored token of the user for a call to the account API. It answers the
+// request and returns false when no token can be used.
+func (s *wsCtx) accountToken(w http.ResponseWriter, r *http.Request) (string, bool) {
+	// The same rule as for every call to GitHub: a token past its end that could not be
+	// refreshed is never sent. The context was bound after the refresh, so a token that is
+	// read here is the fresh one.
+	if s.expired != nil {
+		s.log.Warn("the account cannot be asked, the token is expired", "workspace", s.id, "error", s.expired)
+		writeErrorMsg(w, http.StatusBadGateway, "GitHub did not answer, try again", core.NewMsg("err.githubUnreachable"))
+		return "", false
+	}
+	token, err := s.store.Token(r.Context())
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrOpen) {
+		writeErrorMsg(w, http.StatusConflict, "sign in with GitHub again", core.NewMsg("err.signInAgain"))
+		return "", false
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return "", false
+	}
+	return token, true
+}
+
 // verifiedEmails asks GitHub for the verified addresses of the account of the stored token. It
 // answers the request and returns false on a failure.
 func (s *wsCtx) verifiedEmails(w http.ResponseWriter, r *http.Request) ([]ghoauth.Email, bool) {
@@ -109,21 +149,8 @@ func (s *wsCtx) verifiedEmails(w http.ResponseWriter, r *http.Request) ([]ghoaut
 		writeErrorMsg(w, http.StatusConflict, "Sign in with GitHub is not configured", core.NewMsg("err.notGitHubUser"))
 		return nil, false
 	}
-	// The same rule as for every call to GitHub: a token past its end that could not be
-	// refreshed is never sent. The context was bound after the refresh, so a token that is
-	// read here is the fresh one.
-	if s.expired != nil {
-		s.log.Warn("the email addresses cannot be listed, the token is expired", "workspace", s.id, "error", s.expired)
-		writeErrorMsg(w, http.StatusBadGateway, "GitHub did not answer, try again", core.NewMsg("err.githubUnreachable"))
-		return nil, false
-	}
-	token, err := s.store.Token(r.Context())
-	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrOpen) {
-		writeErrorMsg(w, http.StatusConflict, "sign in with GitHub again", core.NewMsg("err.signInAgain"))
-		return nil, false
-	}
-	if err != nil {
-		s.fail(w, r, err)
+	token, ok := s.accountToken(w, r)
+	if !ok {
 		return nil, false
 	}
 	list, err := s.emails(r.Context(), token)
@@ -139,18 +166,20 @@ func (s *wsCtx) verifiedEmails(w http.ResponseWriter, r *http.Request) ([]ghoaut
 	return list, true
 }
 
-// githubIdentity checks the identity a GitHub user asks for. The name stays the one of the
-// account, the email must be a verified address of it. It answers the request and returns
-// false when the identity is refused.
+// githubIdentity checks the identity a GitHub user asks for. The email must be a verified
+// address of the account, the name is free. It answers the request and returns false when the
+// identity is refused.
 func (s *wsCtx) githubIdentity(w http.ResponseWriter, r *http.Request, want api.GitIdentity) (api.GitIdentity, bool) {
 	p, err := s.store.Profile(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
 		return api.GitIdentity{}, false
 	}
-	if want.Name != "" && want.Name != p.GitName {
-		writeErrorMsg(w, http.StatusBadRequest, "the name comes from the GitHub account", core.NewMsg("err.identityFixed"))
-		return api.GitIdentity{}, false
+	// The name is free text, checked by the rule for a commit identity. Without one the stored
+	// name stays. Only the email is bound to the account.
+	name := want.Name
+	if name == "" {
+		name = p.GitName
 	}
 	list, ok := s.verifiedEmails(w, r)
 	if !ok {
@@ -158,7 +187,7 @@ func (s *wsCtx) githubIdentity(w http.ResponseWriter, r *http.Request, want api.
 	}
 	for _, e := range list {
 		if strings.EqualFold(e.Email, want.Email) {
-			return api.GitIdentity{Name: p.GitName, Email: e.Email}, true
+			return api.GitIdentity{Name: name, Email: e.Email}, true
 		}
 	}
 	writeErrorMsg(w, http.StatusBadRequest, "that address is not a verified address of the GitHub account", core.NewMsg("err.emailNotVerified"))

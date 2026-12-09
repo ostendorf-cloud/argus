@@ -48,6 +48,8 @@ const repositories: Repository[] = [
     paused: false,
     concept_updated_at: null,
     created_at: '2026-11-01T00:00:00Z',
+    profile_id: 'p1',
+    profile_label: 'Personal',
     webhook: { state: 'off', reason_code: '', reason: '', token_kind: 'classic', verified_at: null, last_delivery_at: null },
   },
 ]

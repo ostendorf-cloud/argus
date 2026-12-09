@@ -1,13 +1,13 @@
 import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Repository, Webhook } from '../api/types'
+import type { IdentityProfile, Profile, Repository, Webhook } from '../api/types'
 import { setLocale } from '../i18n'
 import { serverFeatures } from '../lib/config'
 import { clearErrors, errors } from '../state'
 import { stubFetch, type Reply } from '../test/fetch'
 import RepositoriesView from './RepositoriesView.vue'
 
-function repository(id: string, name: string, webhook: Partial<Webhook> = {}): Repository {
+function repository(id: string, name: string, webhook: Partial<Webhook> = {}, profileId = 'p1'): Repository {
   return {
     id,
     name,
@@ -15,6 +15,8 @@ function repository(id: string, name: string, webhook: Partial<Webhook> = {}): R
     paused: false,
     concept_updated_at: null,
     created_at: '2026-12-01T00:00:00Z',
+    profile_id: profileId,
+    profile_label: profileId === 'p1' ? 'Personal' : 'Work',
     webhook: {
       state: 'off',
       reason_code: '',
@@ -25,6 +27,28 @@ function repository(id: string, name: string, webhook: Partial<Webhook> = {}): R
       ...webhook,
     },
   }
+}
+
+function identity(id: string, label: string, isDefault: boolean): IdentityProfile {
+  return {
+    id,
+    label,
+    git_name: 'Ada',
+    git_email: `${id}@example.org`,
+    signing_key: '',
+    fingerprint: '',
+    default: isDefault,
+    confirmed: true,
+    repositories: 0,
+  }
+}
+
+// The Work profile comes first in the list on purpose: the default is not the first entry.
+const profile: Profile = {
+  git_name: 'Ada',
+  git_email: 'p1@example.org',
+  token: null,
+  profiles: [identity('p2', 'Work', false), identity('p1', 'Personal', true)],
 }
 
 let wrapper: VueWrapper | null = null
@@ -42,6 +66,7 @@ function server(onDelete: () => Reply | undefined = () => undefined) {
   let repositories = [repository('r1', 'acme/app'), repository('r2', 'acme/site')]
   return stubFetch((request) => {
     if (request.method === 'GET' && request.url === '/api/v1/repositories') return { body: repositories }
+    if (request.method === 'GET' && request.url === '/api/v1/profile') return { body: profile }
     const match = /^\/api\/v1\/repositories\/([^/]+)$/.exec(request.url)
     if (request.method === 'DELETE' && match) {
       const override = onDelete()
@@ -70,6 +95,7 @@ describe('RepositoriesView add', () => {
   function addServer(list: Reply) {
     return stubFetch((request) => {
       if (request.method === 'GET' && request.url === '/api/v1/repositories') return { body: [] }
+      if (request.method === 'GET' && request.url === '/api/v1/profile') return { body: profile }
       if (request.url.startsWith('/api/v1/github/repositories')) return list
       if (request.method === 'POST' && request.url === '/api/v1/repositories') {
         return { body: repository('r9', (request.body as { name: string }).name) }
@@ -99,7 +125,45 @@ describe('RepositoriesView add', () => {
     await flushPromises()
     const posts = requests.filter((r) => r.method === 'POST')
     expect(posts).toHaveLength(1)
-    expect(posts[0]?.body).toEqual({ name: 'acme/app', default_branch: 'trunk' })
+    // The default profile is preselected, although it is the second entry of the list.
+    expect(posts[0]?.body).toEqual({ name: 'acme/app', default_branch: 'trunk', profile_id: 'p1' })
+  })
+
+  it('offers the profiles with the default preselected and sends the chosen one', async () => {
+    const { requests } = addServer({ body: { repositories: [], truncated: false } })
+    const view = mountView()
+    await flushPromises()
+    await view.get('[data-test="add-repository"]').trigger('click')
+    await flushPromises()
+    const select = view.get('[data-test="new-repository-profile"]')
+    expect(select.findAll('option').map((option) => option.text())).toEqual(['Work', 'Personal (default)'])
+    expect((select.element as HTMLSelectElement).value).toBe('p1')
+    await select.setValue('p2')
+    await view.get('#repo-name').setValue('acme/typed')
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(requests.filter((r) => r.method === 'POST')[0]?.body).toEqual({ name: 'acme/typed', default_branch: '', profile_id: 'p2' })
+  })
+
+  it('changes the profile of a repository from its row', async () => {
+    const { requests } = stubFetch((request) => {
+      if (request.url === '/api/v1/repositories') return { body: [repository('r1', 'acme/app')] }
+      if (request.url === '/api/v1/profile') return { body: profile }
+      if (request.method === 'PATCH' && request.url === '/api/v1/repositories/r1') {
+        return { body: repository('r1', 'acme/app', {}, 'p2') }
+      }
+      return { status: 404, body: { error: 'not found' } }
+    })
+    const view = mountView()
+    await flushPromises()
+    const select = view.get('[data-test="repository-profile"]')
+    expect((select.element as HTMLSelectElement).value).toBe('p1')
+    await select.setValue('p2')
+    await flushPromises()
+    const patches = requests.filter((r) => r.method === 'PATCH')
+    expect(patches).toHaveLength(1)
+    expect(patches[0]?.body).toEqual({ profile_id: 'p2' })
+    expect(errors).toHaveLength(0)
   })
 
   it('still adds a typed name when GitHub fails', async () => {
@@ -112,7 +176,7 @@ describe('RepositoriesView add', () => {
     await view.get('#repo-name').setValue('acme/typed')
     await view.get('form').trigger('submit')
     await flushPromises()
-    expect(requests.filter((r) => r.method === 'POST')[0]?.body).toEqual({ name: 'acme/typed', default_branch: '' })
+    expect(requests.filter((r) => r.method === 'POST')[0]?.body).toEqual({ name: 'acme/typed', default_branch: '', profile_id: 'p1' })
     expect(errors).toHaveLength(0)
   })
 })
@@ -161,6 +225,7 @@ describe('RepositoriesView webhook', () => {
   function hookServer(repositories: Repository[], hookReply: (id: string) => Reply) {
     return stubFetch((request) => {
       if (request.method === 'GET' && request.url === '/api/v1/repositories') return { body: repositories }
+      if (request.method === 'GET' && request.url === '/api/v1/profile') return { body: profile }
       if (request.url.startsWith('/api/v1/github/repositories')) return { body: { repositories: [], truncated: false } }
       const match = /^\/api\/v1\/repositories\/([^/]+)\/webhook(\?force=1)?$/.exec(request.url)
       if (match && request.method === 'POST') return hookReply(match[1] as string)
@@ -198,6 +263,7 @@ describe('RepositoriesView webhook', () => {
     expect(requests.filter((r) => r.method === 'POST')[0]?.body).toEqual({
       name: 'acme/hooked',
       default_branch: '',
+      profile_id: 'p1',
       webhook: true,
     })
   })
@@ -212,7 +278,7 @@ describe('RepositoriesView webhook', () => {
     await view.get('#repo-name').setValue('acme/plain')
     await view.get('form').trigger('submit')
     await flushPromises()
-    expect(requests.filter((r) => r.method === 'POST')[0]?.body).toEqual({ name: 'acme/plain', default_branch: '' })
+    expect(requests.filter((r) => r.method === 'POST')[0]?.body).toEqual({ name: 'acme/plain', default_branch: '', profile_id: 'p1' })
   })
 
   it('shows the state and the actions of each hook', async () => {

@@ -122,7 +122,7 @@ func (d *DB) loginOnce(ctx context.Context, in Identity, now time.Time, hook log
 		if _, err := tx.Exec(ctx, `INSERT INTO user_workspace (user_id, workspace_id) VALUES ($1, $2)`, u.ID, u.WorkspaceID); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO profile (user_id) VALUES ($1)`, u.ID); err != nil {
+		if _, err = tx.Exec(ctx, `INSERT INTO profile (user_id, is_default) VALUES ($1, true)`, u.ID); err != nil {
 			return err
 		}
 		if hook != nil {
@@ -245,15 +245,6 @@ func (d *DB) PurgeSessions(ctx context.Context, now time.Time) (int64, error) {
 
 // ---- profile and token vault, one user per workspace ---------------------------------
 
-// Profile is the identity of the commits Argus makes for the user of the workspace.
-type Profile struct {
-	GitName  string
-	GitEmail string
-	// Confirmed is true once the user saved the identity. Only a GitHub user needs it.
-	Confirmed bool
-	UpdatedAt time.Time
-}
-
 // TokenRecord is what the vault keeps beside the sealed token. It is what GitHub reported
 // when the token was stored.
 type TokenRecord struct {
@@ -276,33 +267,6 @@ func (s *Store) userID(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("user of workspace %s: %w", s.workspaceID, notFound(err))
 	}
 	return id, nil
-}
-
-// Profile returns the profile of the user of the workspace.
-func (s *Store) Profile(ctx context.Context) (Profile, error) {
-	var p Profile
-	err := s.pool.QueryRow(ctx, `SELECT p.git_name, p.git_email, p.confirmed_at IS NOT NULL, p.updated_at
-		FROM profile p JOIN user_workspace w ON w.user_id = p.user_id
-		WHERE w.workspace_id = $1`, s.workspaceID).Scan(&p.GitName, &p.GitEmail, &p.Confirmed, &p.UpdatedAt)
-	if err != nil {
-		return Profile{}, fmt.Errorf("get profile: %w", notFound(err))
-	}
-	p.UpdatedAt = p.UpdatedAt.UTC()
-	return p, nil
-}
-
-// SetProfile stores the author name and email and marks the profile confirmed. The caller
-// validates them.
-func (s *Store) SetProfile(ctx context.Context, name, email string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE profile SET git_name = $2, git_email = $3, confirmed_at = now(), updated_at = now()
-		WHERE user_id = (SELECT user_id FROM user_workspace WHERE workspace_id = $1)`, s.workspaceID, name, email)
-	if err != nil {
-		return fmt.Errorf("set profile: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("set profile: %w", ErrNotFound)
-	}
-	return nil
 }
 
 // tokenAAD binds a sealed token to its row and field.
@@ -397,14 +361,14 @@ func (s *Store) DeleteToken(ctx context.Context) error {
 	return nil
 }
 
-// SetupComplete reports whether the profile has the author name and email and the vault has a
-// token. Without all three the server refuses to create repositories and work items.
+// SetupComplete reports whether the default profile has the author name and email and the
+// vault has a token. Without all three the server refuses to create repositories and work items.
 func (s *Store) SetupComplete(ctx context.Context) (bool, error) {
 	var ok bool
 	err := s.pool.QueryRow(ctx, `SELECT EXISTS (
 		SELECT 1 FROM user_workspace w
 		JOIN app_user u ON u.id = w.user_id
-		JOIN profile p ON p.user_id = w.user_id AND p.git_name <> '' AND p.git_email <> ''
+		JOIN profile p ON p.user_id = w.user_id AND p.is_default AND p.git_name <> '' AND p.git_email <> ''
 			AND (u.kind <> 'github' OR p.confirmed_at IS NOT NULL)
 		JOIN user_token t ON t.user_id = w.user_id
 		WHERE w.workspace_id = $1)`, s.workspaceID).Scan(&ok)
