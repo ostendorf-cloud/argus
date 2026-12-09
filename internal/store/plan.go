@@ -352,6 +352,25 @@ func (s *Store) attachConcept(ctx context.Context, tx pgx.Tx, itemID, text, base
 	return err
 }
 
+// RepositoriesWithPendingConcept returns the ids of the repositories that have a ready work
+// item with a pending concept file and no branch yet. The server reads these repositories
+// again before it assigns work.
+func (s *Store) RepositoriesWithPendingConcept(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT w.repository_id FROM work_item_file f
+		JOIN work_item w ON w.id = f.work_item_id AND w.workspace_id = f.workspace_id
+		WHERE f.workspace_id = $1 AND f.kind = 'concept' AND f.state = 'pending'
+			AND w.phase = 'ready' AND NOT w.branch_created AND w.deleted_at IS NULL`, s.workspaceID)
+	out, err := collect(rows, err, func(row pgx.Row) (string, error) {
+		var id string
+		err := row.Scan(&id)
+		return id, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the repositories with a pending concept file: %w", err)
+	}
+	return out, nil
+}
+
 // DropConceptFiles marks the pending concept file of a work item as dropped and removes
 // docs/concept.md from its planned paths. The work item then goes on without the concept
 // change. It reports whether a file was dropped.

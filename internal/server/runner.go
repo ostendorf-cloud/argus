@@ -233,6 +233,8 @@ func (s *Server) serverVersion(w http.ResponseWriter, _ *http.Request) {
 // It returns nil when there is nothing to do. One mutex makes the read of the queue and
 // the start of the step one unit, as scheduler.Assign demands.
 func (s *wsCtx) nextJob(ctx context.Context, deviceID string) (*api.Job, error) {
+	// GitHub is read before the lock is taken, so a slow answer holds up this poll only.
+	s.readPendingConcepts(ctx)
 	s.assignMu.Lock()
 	defer s.assignMu.Unlock()
 
@@ -315,10 +317,37 @@ func (s *wsCtx) nextJob(ctx context.Context, deviceID string) (*api.Job, error) 
 	return job, nil
 }
 
+// conceptReadTimeout bounds the read of one repository before an assignment.
+const conceptReadTimeout = 20 * time.Second
+
+// readPendingConcepts reads again the repositories whose work items carry a concept file that
+// is not written yet and have no branch, so the index is current when conceptStale compares. A
+// failed or slow read is logged and leaves the index as it is. It runs without the assignment
+// lock.
+func (s *wsCtx) readPendingConcepts(ctx context.Context) {
+	ids, err := s.store.RepositoriesWithPendingConcept(ctx)
+	if err != nil {
+		s.log.Error("list the repositories with a pending concept file", "error", err)
+		return
+	}
+	for _, id := range ids {
+		repo, err := s.store.GetRepository(ctx, id)
+		if err != nil {
+			continue
+		}
+		rctx, cancel := context.WithTimeout(ctx, conceptReadTimeout)
+		if err := s.refreshRecords(rctx, repo); err != nil {
+			s.log.Warn("read docs/concept.md before an assignment", "repository", repo.Name, "error", err)
+		}
+		cancel()
+	}
+}
+
 // conceptStale checks the pending concept file of a work item that has no branch yet against
-// docs/concept.md of the default branch, read now. When the blob is not the one the owner
-// decided against, the work item gets the card concept_stale and conceptStale reports true.
-// Another work item cannot change the file in between: the lock of the assignment is held.
+// the blob of docs/concept.md in the index. readPendingConcepts read the repository just
+// before. When the blob is not the one the owner decided against, the work item gets the card
+// concept_stale and conceptStale reports true. It calls no GitHub, so it may run under the
+// lock of the assignment.
 func (s *wsCtx) conceptStale(ctx context.Context, item store.WorkItemInfo, repo store.Repository) (bool, error) {
 	pending, err := s.store.PendingWorkItemFiles(ctx, item.ID)
 	if err != nil {
@@ -333,9 +362,9 @@ func (s *wsCtx) conceptStale(ctx context.Context, item store.WorkItemInfo, repo 
 	if file == nil {
 		return false, nil
 	}
-	k, err := s.freshConcept(ctx, repo.ID)
+	k, err := s.store.GetRepoKnowledge(ctx, repo.ID)
 	if err != nil {
-		return false, fmt.Errorf("read docs/concept.md of %s: %w", repo.Name, err)
+		return false, fmt.Errorf("read the index of %s: %w", repo.Name, err)
 	}
 	// The read turns the file to written when the same bytes reached the default branch.
 	if k.ConceptBlob == file.BaseBlob || k.ConceptBlob == file.BlobSHA {

@@ -756,6 +756,9 @@ func isolationCases() map[string][]isoCase {
 		"ConceptBlob": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
 			return b.ConceptBlob(ctx, a.repo)
 		}),
+		"RepositoriesWithPendingConcept": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
+			return b.RepositoriesWithPendingConcept(ctx)
+		}), wantEmpty}},
 		"DropConceptFiles": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			_, err := b.DropConceptFiles(ctx, a.recItem.ID)
 			return err

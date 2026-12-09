@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/core"
@@ -931,6 +933,50 @@ func TestTheConceptFileOfTheBranchIsComparedByBlob(t *testing.T) {
 				t.Fatalf("feedback = %q, want %q", d.Feedback, tc.want)
 			}
 		})
+	}
+}
+
+func TestASlowGitHubDoesNotHoldTheAssignmentLock(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	other := e.enrol("laptop")
+	e.acceptedConceptItem(dev)
+	e.newItem("Plain item")
+
+	block, entered := make(chan struct{}), make(chan struct{}, 1)
+	var once sync.Once
+	release := func() { once.Do(func() { close(block) }) }
+	t.Cleanup(release)
+	e.gh.editTree("acme/app", func(t *fakeRepoTree) { t.block, t.entered = block, entered })
+
+	// The first poll reads the repository before it takes the lock, and GitHub does not answer.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var resp api.PollResponse
+		e.runner(dev, "/runner/v1/poll", currentPoll, &resp)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read of the repository did not start")
+	}
+	mem := e.srv.memoryOf(e.store.WorkspaceID())
+	if !mem.assignMu.TryLock() {
+		t.Fatal("a slow read of GitHub holds the lock of the assignment")
+	}
+	mem.assignMu.Unlock()
+
+	// Another device still gets work meanwhile.
+	var resp api.PollResponse
+	if status := e.runner(other, "/runner/v1/poll", currentPoll, &resp); status != http.StatusOK || resp.Job == nil {
+		t.Fatalf("poll of the other device = %d %+v, want a job", status, resp)
+	}
+	release()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the first poll did not end")
 	}
 }
 
