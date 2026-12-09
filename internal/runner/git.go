@@ -41,9 +41,13 @@ const (
 	gitTimeout = 15 * time.Minute
 	// originSpec keeps the branches of GitHub under origin/ in the cache. cloneSpec copies
 	// them into the clone of a run, where `origin/<base>` must resolve for the agent.
-	originSpec  = "+refs/heads/*:refs/remotes/origin/*"
-	cloneSpec   = "+refs/remotes/origin/*:refs/remotes/origin/*"
-	excludeLine = "/" + outDirName + "/"
+	originSpec = "+refs/heads/*:refs/remotes/origin/*"
+	cloneSpec  = "+refs/remotes/origin/*:refs/remotes/origin/*"
+	// forkSpec keeps the branches of the fork of a job under fork/ in the cache, and
+	// cloneForkSpec copies them into the clone, so a review finds the commit it looks at.
+	forkSpec      = "+refs/heads/*:refs/remotes/fork/*"
+	cloneForkSpec = "+refs/remotes/fork/*:refs/remotes/fork/*"
+	excludeLine   = "/" + outDirName + "/"
 	// gitHost is the only host a job may name and the only host that gets the credential.
 	gitHost   = "https://github.com/"
 	headerKey = "http." + gitHost + ".extraheader"
@@ -186,6 +190,30 @@ func (r *Runner) remote(job api.Job) (string, error) {
 	return job.CloneURL, nil
 }
 
+// pushRemote is the URL the branch of the job is fetched from and pushed to: the fork the job
+// names, or the repository itself. Like remote, it names a repository on GitHub and nothing
+// else. The runner pushes nowhere that the job does not name.
+func (r *Runner) pushRemote(job api.Job) (string, error) {
+	if job.PushRepository == "" {
+		return r.remote(job)
+	}
+	if err := validPushRepository(job); err != nil {
+		return "", err
+	}
+	if r.opts.CloneBase != "" {
+		return r.opts.CloneBase + "/" + job.PushRepository + ".git", nil
+	}
+	return gitHost + job.PushRepository + ".git", nil
+}
+
+// branchRef is the ref in the cache that holds the branch of the job as the remote has it.
+func branchRef(job api.Job) string {
+	if job.PushRepository != "" {
+		return "refs/remotes/fork/" + job.Branch
+	}
+	return "refs/remotes/origin/" + job.Branch
+}
+
 func (r *Runner) cachePath(repository string) string {
 	return filepath.Join(r.opts.Dir, "repos", filepath.FromSlash(repository)+".git")
 }
@@ -245,6 +273,16 @@ func (r *Runner) prepare(ctx context.Context, job api.Job) (string, error) {
 	if _, err := r.git(ctx, inCache, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+job.BaseBranch); err != nil {
 		return "", fmt.Errorf("base branch %q does not exist on the remote", job.BaseBranch)
 	}
+	// The branches of the fork come in the same cache. The base always comes from the repository.
+	if job.Step != stepPlan && job.PushRepository != "" {
+		forkRemote, err := r.pushRemote(job)
+		if err != nil {
+			return "", err
+		}
+		if _, err := r.git(ctx, gitCall{dir: cache, token: job.Git.Token}, "fetch", "--quiet", "--prune", "--no-tags", "--", forkRemote, forkSpec); err != nil {
+			return "", err
+		}
+	}
 	// A review looks at the commit of the job. A plan reads the default branch. Both stay
 	// detached, so nothing can be committed to a branch.
 	detached := job.Step == stepReview || job.Step == stepPlan
@@ -253,7 +291,7 @@ func (r *Runner) prepare(ctx context.Context, job api.Job) (string, error) {
 	case job.Step == stepPlan:
 		start = "refs/remotes/origin/" + job.BaseBranch
 	case job.Step != stepReview:
-		start = "refs/remotes/origin/" + job.Branch
+		start = branchRef(job)
 		if _, err := r.git(ctx, inCache, "show-ref", "--verify", "--quiet", start); err != nil {
 			start = "refs/remotes/origin/" + job.BaseBranch
 		} else if job.CreateBranch {
@@ -276,7 +314,11 @@ func (r *Runner) prepare(ctx context.Context, job api.Job) (string, error) {
 		return "", err
 	}
 	clone := gitCall{dir: filepath.Join(wt, ".git"), workTree: wt, local: true}
-	if _, err := r.git(ctx, clone, "fetch", "--quiet", "--no-tags", "--", cache, cloneSpec); err != nil {
+	specs := []string{cloneSpec}
+	if job.Step != stepPlan && job.PushRepository != "" {
+		specs = append(specs, cloneForkSpec)
+	}
+	if _, err := r.git(ctx, clone, append([]string{"fetch", "--quiet", "--no-tags", "--", cache}, specs...)...); err != nil {
 		return "", err
 	}
 	// origin names GitHub without a credential, never the cache.
