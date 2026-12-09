@@ -762,7 +762,7 @@ type Inventory struct {
 
 // Check is one requirement of a device, as `argus-runner doctor` found it.
 type Check struct {
-	// ID is a stable key: git, claude, claude_login, sandbox, signing, mise, container_runtime.
+	// ID is a stable key: git, claude, claude_login, knowledge, sandbox, signing, mise, container_runtime.
 	// The web app translates the label from it and falls back to the ID for an unknown one.
 	ID string `json:"id"`
 	// Required is false for an optional capability such as a container runtime.
