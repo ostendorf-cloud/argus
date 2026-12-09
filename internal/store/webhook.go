@@ -153,11 +153,11 @@ func (s *Store) DeleteWebhook(ctx context.Context, repositoryID string) error {
 	return nil
 }
 
-// RecordWebhookDelivery remembers a delivery id. It returns false when the id is known, so the
-// delivery is a repeat and does nothing.
-func (s *Store) RecordWebhookDelivery(ctx context.Context, deliveryID string) (bool, error) {
+// RecordWebhookDelivery remembers a delivery id received at the given time. It returns false
+// when the id is known, so the delivery is a repeat and does nothing.
+func (s *Store) RecordWebhookDelivery(ctx context.Context, deliveryID string, at time.Time) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `INSERT INTO webhook_delivery (delivery_id, workspace_id, received_at) VALUES ($1, $2, $3)
-		ON CONFLICT (delivery_id) DO NOTHING`, deliveryID, s.workspaceID, s.now())
+		ON CONFLICT (delivery_id) DO NOTHING`, deliveryID, s.workspaceID, at)
 	if err != nil {
 		return false, fmt.Errorf("record webhook delivery: %w", err)
 	}
@@ -166,9 +166,9 @@ func (s *Store) RecordWebhookDelivery(ctx context.Context, deliveryID string) (b
 
 // TouchWebhook notes a signed delivery: the hook exists and works, so it is verified. A ping
 // can arrive before the id of the hook is stored, so the id is not required here.
-func (s *Store) TouchWebhook(ctx context.Context, repositoryID string) error {
+func (s *Store) TouchWebhook(ctx context.Context, repositoryID string, at time.Time) error {
 	return s.webhookUpdate(ctx, repositoryID, `last_delivery_at = $3, verified_at = COALESCE(verified_at, $3),
-		state = 'verified', reason_code = '', reason = ''`, s.now())
+		state = 'verified', reason_code = '', reason = ''`, at)
 }
 
 // WebhookRoute is what the receiver needs to check and route a delivery.

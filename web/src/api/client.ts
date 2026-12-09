@@ -180,6 +180,12 @@ export const api = {
     request<Repository>('PATCH', `${v1}/repositories/${id(repositoryId)}`, body),
   removeRepository: (repositoryId: string) =>
     request<void>('DELETE', `${v1}/repositories/${id(repositoryId)}`),
+  /** Creates the webhook. A GitHub login without the scope answers the state needs_scope. */
+  createWebhook: (repositoryId: string) =>
+    request<Repository>('POST', `${v1}/repositories/${id(repositoryId)}/webhook`),
+  /** Removes the webhook at GitHub. force drops only the row when GitHub refuses. */
+  removeWebhook: (repositoryId: string, force = false) =>
+    request<Repository>('DELETE', `${v1}/repositories/${id(repositoryId)}/webhook${force ? '?force=1' : ''}`),
   concept: (repositoryId: string) =>
     request<Concept>('GET', `${v1}/repositories/${id(repositoryId)}/concept`),
   putConcept: (repositoryId: string, body: Concept) =>

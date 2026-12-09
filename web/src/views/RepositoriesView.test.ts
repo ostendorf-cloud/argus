@@ -1,12 +1,13 @@
 import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Repository } from '../api/types'
+import type { Repository, Webhook } from '../api/types'
 import { setLocale } from '../i18n'
+import { serverFeatures } from '../lib/config'
 import { clearErrors, errors } from '../state'
 import { stubFetch, type Reply } from '../test/fetch'
 import RepositoriesView from './RepositoriesView.vue'
 
-function repository(id: string, name: string): Repository {
+function repository(id: string, name: string, webhook: Partial<Webhook> = {}): Repository {
   return {
     id,
     name,
@@ -14,6 +15,15 @@ function repository(id: string, name: string): Repository {
     paused: false,
     concept_updated_at: null,
     created_at: '2026-12-01T00:00:00Z',
+    webhook: {
+      state: 'off',
+      reason_code: '',
+      reason: '',
+      token_kind: 'classic',
+      verified_at: null,
+      last_delivery_at: null,
+      ...webhook,
+    },
   }
 }
 
@@ -46,6 +56,7 @@ function server(onDelete: () => Reply | undefined = () => undefined) {
 beforeEach(() => {
   clearErrors()
   setLocale('en')
+  serverFeatures.webhooks = false
 })
 
 afterEach(() => {
@@ -142,5 +153,159 @@ describe('RepositoriesView remove', () => {
     await flushPromises()
     expect(errors.map((notice) => notice.message)).toEqual([text])
     expect(view.findAll('[data-test="remove-repository"]')).toHaveLength(2)
+  })
+})
+
+describe('RepositoriesView webhook', () => {
+  /** A fake server. hookReply answers the create call. */
+  function hookServer(repositories: Repository[], hookReply: (id: string) => Reply) {
+    return stubFetch((request) => {
+      if (request.method === 'GET' && request.url === '/api/v1/repositories') return { body: repositories }
+      if (request.url.startsWith('/api/v1/github/repositories')) return { body: { repositories: [], truncated: false } }
+      const match = /^\/api\/v1\/repositories\/([^/]+)\/webhook(\?force=1)?$/.exec(request.url)
+      if (match && request.method === 'POST') return hookReply(match[1] as string)
+      if (match && request.method === 'DELETE') {
+        return { body: repository(match[1] as string, 'acme/app') }
+      }
+      if (request.method === 'POST' && request.url === '/api/v1/repositories') {
+        return { body: repository('r9', (request.body as { name: string }).name) }
+      }
+      return { status: 404, body: { error: 'not found' } }
+    })
+  }
+
+  it('hides the option and the column while the server has no webhooks', async () => {
+    hookServer([repository('r1', 'acme/app')], () => ({ status: 500 }))
+    const view = mountView()
+    await flushPromises()
+    expect(view.find('[data-test="webhook-cell"]').exists()).toBe(false)
+    await view.get('[data-test="add-repository"]').trigger('click')
+    await flushPromises()
+    expect(view.find('[data-test="webhook-checkbox"]').exists()).toBe(false)
+  })
+
+  it('asks for the webhook when the box is ticked', async () => {
+    serverFeatures.webhooks = true
+    const { requests } = hookServer([], () => ({ status: 500 }))
+    const view = mountView()
+    await flushPromises()
+    await view.get('[data-test="add-repository"]').trigger('click')
+    await flushPromises()
+    await view.get('#repo-name').setValue('acme/hooked')
+    await view.get('[data-test="webhook-checkbox"]').setValue(true)
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(requests.filter((r) => r.method === 'POST')[0]?.body).toEqual({
+      name: 'acme/hooked',
+      default_branch: '',
+      webhook: true,
+    })
+  })
+
+  it('does not ask for a webhook when the box stays empty', async () => {
+    serverFeatures.webhooks = true
+    const { requests } = hookServer([], () => ({ status: 500 }))
+    const view = mountView()
+    await flushPromises()
+    await view.get('[data-test="add-repository"]').trigger('click')
+    await flushPromises()
+    await view.get('#repo-name').setValue('acme/plain')
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(requests.filter((r) => r.method === 'POST')[0]?.body).toEqual({ name: 'acme/plain', default_branch: '' })
+  })
+
+  it('shows the state and the actions of each hook', async () => {
+    serverFeatures.webhooks = true
+    hookServer(
+      [
+        repository('r1', 'acme/off'),
+        repository('r2', 'acme/ok', { state: 'verified' }),
+        repository('r3', 'acme/silent', { state: 'no_deliveries' }),
+      ],
+      () => ({ status: 500 }),
+    )
+    const view = mountView()
+    await flushPromises()
+    const cells = view.findAll('[data-test="webhook-cell"]')
+    expect(cells).toHaveLength(3)
+    expect(cells[0]?.find('[data-test="webhook-create"]').exists()).toBe(true)
+    expect(cells[1]?.get('[data-test="webhook-state"]').text()).toBe('Verified')
+    expect(cells[1]?.find('[data-test="webhook-remove"]').exists()).toBe(true)
+    expect(cells[1]?.find('[data-test="webhook-recreate"]').exists()).toBe(false)
+    expect(cells[2]?.get('[data-test="webhook-state"]').text()).toBe('No deliveries')
+    expect(cells[2]?.find('[data-test="webhook-recreate"]').exists()).toBe(true)
+  })
+
+  it('names the permission a token of each kind needs', async () => {
+    serverFeatures.webhooks = true
+    hookServer(
+      [
+        repository('r1', 'acme/classic', { state: 'failed', reason_code: 'permission', token_kind: 'classic' }),
+        repository('r2', 'acme/fine', { state: 'failed', reason_code: 'permission', token_kind: 'fine_grained' }),
+      ],
+      () => ({ status: 500 }),
+    )
+    const view = mountView()
+    await flushPromises()
+    const help = view.findAll('[data-test="webhook-help"]').map((h) => h.text())
+    expect(help[0]).toContain('admin:repo_hook')
+    expect(help[1]).toContain('"Webhooks" with read and write')
+    expect(help[0]).toContain('Polling goes on')
+  })
+
+  it('creates a hook with a click and shows the answer', async () => {
+    serverFeatures.webhooks = true
+    const { requests } = hookServer([repository('r1', 'acme/app')], (id) => ({
+      body: repository(id, 'acme/app', { state: 'pending' }),
+    }))
+    const view = mountView()
+    await flushPromises()
+    await view.get('[data-test="webhook-create"]').trigger('click')
+    await flushPromises()
+    const post = requests.find((r) => r.method === 'POST')
+    expect(post?.url).toBe('/api/v1/repositories/r1/webhook')
+    expect(post?.headers['X-Argus-CSRF']).toBe('1')
+    expect(view.get('[data-test="webhook-state"]').text()).toBe('Waiting for GitHub')
+  })
+
+  it('removes a hook with a click', async () => {
+    serverFeatures.webhooks = true
+    const { requests } = hookServer([repository('r1', 'acme/app', { state: 'verified' })], () => ({ status: 500 }))
+    const view = mountView()
+    await flushPromises()
+    await view.get('[data-test="webhook-remove"]').trigger('click')
+    await flushPromises()
+    expect(requests.some((r) => r.method === 'DELETE' && r.url === '/api/v1/repositories/r1/webhook')).toBe(true)
+    expect(view.find('[data-test="webhook-create"]').exists()).toBe(true)
+  })
+
+  it('sends the user through the second authorization when the scope is missing', async () => {
+    serverFeatures.webhooks = true
+    hookServer([repository('r1', 'acme/app')], (id) => ({
+      body: repository(id, 'acme/app', { state: 'needs_scope', token_kind: 'oauth' }),
+    }))
+    const assign = vi.fn()
+    vi.stubGlobal('location', { ...window.location, assign, search: '', pathname: '/en-US/repositories' })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const view = mountView()
+    await flushPromises()
+    await view.get('[data-test="webhook-create"]').trigger('click')
+    await flushPromises()
+    expect(assign).toHaveBeenCalledTimes(1)
+    const target = String(assign.mock.calls[0]?.[0])
+    expect(target.startsWith('/auth/github/scope?scope=admin%3Arepo_hook&next=')).toBe(true)
+    expect(decodeURIComponent(target)).toContain('/repositories?webhook=r1')
+  })
+
+  it('creates the hook after the way back from the second authorization', async () => {
+    serverFeatures.webhooks = true
+    const { requests } = hookServer([repository('r1', 'acme/app')], (id) => ({
+      body: repository(id, 'acme/app', { state: 'pending' }),
+    }))
+    vi.stubGlobal('location', { ...window.location, assign: vi.fn(), search: '?webhook=r1', pathname: '/en-US/repositories' })
+    mountView()
+    await flushPromises()
+    expect(requests.filter((r) => r.method === 'POST' && r.url === '/api/v1/repositories/r1/webhook')).toHaveLength(1)
   })
 })

@@ -63,7 +63,7 @@ func TestWebhookLifecycle(t *testing.T) {
 	}
 
 	// A ping can come before the id is stored. The id then does not reset the state.
-	if err := s.TouchWebhook(ctx, repo); err != nil {
+	if err := s.TouchWebhook(ctx, repo, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetWebhookCreated(ctx, repo, 77); err != nil {
@@ -109,11 +109,11 @@ func TestWebhookDeliveriesAreRememberedAndPurged(t *testing.T) {
 	d := newTestDB(t)
 	ctx := context.Background()
 	s := d.Workspace(DefaultWorkspaceID)
-	fresh, err := s.RecordWebhookDelivery(ctx, "guid-1")
+	fresh, err := s.RecordWebhookDelivery(ctx, "guid-1", time.Now())
 	if err != nil || !fresh {
 		t.Fatalf("first delivery: %v, %v", fresh, err)
 	}
-	if fresh, err = s.RecordWebhookDelivery(ctx, "guid-1"); err != nil || fresh {
+	if fresh, err = s.RecordWebhookDelivery(ctx, "guid-1", time.Now()); err != nil || fresh {
 		t.Fatalf("a redelivery counts as fresh: %v, %v", fresh, err)
 	}
 	if n, err := d.PurgeWebhookDeliveries(ctx, time.Now().Add(-time.Hour)); err != nil || n != 0 {
@@ -122,7 +122,7 @@ func TestWebhookDeliveriesAreRememberedAndPurged(t *testing.T) {
 	if n, err := d.PurgeWebhookDeliveries(ctx, time.Now().Add(time.Hour)); err != nil || n != 1 {
 		t.Fatalf("purge: %d, %v", n, err)
 	}
-	if fresh, err = s.RecordWebhookDelivery(ctx, "guid-1"); err != nil || !fresh {
+	if fresh, err = s.RecordWebhookDelivery(ctx, "guid-1", time.Now()); err != nil || !fresh {
 		t.Fatalf("a purged id is new again: %v, %v", fresh, err)
 	}
 }

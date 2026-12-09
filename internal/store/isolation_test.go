@@ -206,7 +206,7 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 	w.hookKey = hook.Key
 	must(s.SetWebhookCreated(ctx, w.repo, 1000))
 	w.delivery = "delivery-" + tag
-	fresh, err := s.RecordWebhookDelivery(ctx, w.delivery)
+	fresh, err := s.RecordWebhookDelivery(ctx, w.delivery, now)
 	must(err)
 	if !fresh {
 		t.Fatalf("workspace %s: the first delivery is a repeat", id)
@@ -506,7 +506,7 @@ func isolationCases() map[string][]isoCase {
 		"ListWebhooks": {{plain((*Store).ListWebhooks), wantOwn}},
 		"RecordWebhookDelivery": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
 			// The id is known to A. B never sees it as its own: the answer is "a repeat".
-			return b.RecordWebhookDelivery(ctx, a.delivery)
+			return b.RecordWebhookDelivery(ctx, a.delivery, now)
 		}), wantEmpty}},
 		"SetWebhookCreated": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetWebhookCreated(ctx, a.repo, 7)
@@ -515,7 +515,7 @@ func isolationCases() map[string][]isoCase {
 			return b.SetWebhookFailed(ctx, a.repo, WebhookReasonError, "changed")
 		}),
 		"TouchWebhook": missing(func(ctx context.Context, b *Store, a *isoWS) error {
-			return b.TouchWebhook(ctx, a.repo)
+			return b.TouchWebhook(ctx, a.repo, now)
 		}),
 		"CreateWorkItem": {{val(func(ctx context.Context, b *Store, a *isoWS) (core.WorkItem, error) {
 			return b.CreateWorkItem(ctx, core.WorkItem{RepositoryID: a.repo, Title: "x"})

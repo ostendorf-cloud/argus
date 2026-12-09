@@ -1,6 +1,10 @@
 // What the app asks the server before anyone is logged in.
+import { reactive } from 'vue'
 import type { PublicConfig } from '../api/types'
 import { DEFAULT_LOCALE, setDefaultLocale } from '../i18n'
+
+/** What the server said about the installation. The values are the safe ones until it answers. */
+export const serverFeatures = reactive({ webhooks: false })
 
 /** The start of the app waits for the server this long and no longer. */
 export const CONFIG_TIMEOUT_MS = 2000
@@ -33,9 +37,12 @@ export async function loadPublicConfig(timeoutMs = CONFIG_TIMEOUT_MS): Promise<v
     const config: unknown = await fetchConfig(timeoutMs)
     const wanted =
       config && typeof config === 'object' ? (config as { default_locale?: unknown }).default_locale : undefined
+    serverFeatures.webhooks =
+      !!config && typeof config === 'object' && (config as { webhooks?: unknown }).webhooks === true
     if (setDefaultLocale(wanted)) return
     reason = `the server names the default locale ${JSON.stringify(wanted)}, which this app does not have`
   } catch (cause) {
+    serverFeatures.webhooks = false
     reason = `the configuration of the server could not be loaded (${cause instanceof Error ? cause.message : String(cause)})`
   }
   setDefaultLocale(DEFAULT_LOCALE)

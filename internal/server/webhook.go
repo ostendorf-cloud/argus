@@ -103,7 +103,8 @@ func (s *Server) receiveWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := s.db.Workspace(route.WorkspaceID)
-	fresh, err := st.RecordWebhookDelivery(ctx, delivery)
+	now := s.now()
+	fresh, err := st.RecordWebhookDelivery(ctx, delivery, now)
 	if err != nil {
 		s.log.Error("webhook: record the delivery", "workspace", route.WorkspaceID, "error", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -114,7 +115,7 @@ func (s *Server) receiveWebhook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if err := st.TouchWebhook(ctx, route.RepositoryID); err != nil {
+	if err := st.TouchWebhook(ctx, route.RepositoryID, now); err != nil {
 		s.log.Error("webhook: note the delivery", "workspace", route.WorkspaceID, "error", err)
 	}
 	hint, known := parseHint(r.Header.Get("X-GitHub-Event"), body)
