@@ -474,6 +474,20 @@ func (s *Store) ConfigBundle(ctx context.Context, stateID string) ([]byte, error
 	return b, nil
 }
 
+// ConfigBundleByHash returns the exact bytes of the bundle with this hash, from a valid state
+// of this workspace. Another workspace's state, an invalid state and an unknown hash get
+// ErrNotFound. Equal bundles of two states are the same bytes, so any row will do.
+func (s *Store) ConfigBundleByHash(ctx context.Context, hash string) ([]byte, error) {
+	var b []byte
+	err := s.pool.QueryRow(ctx, `SELECT bundle FROM config_state
+		WHERE workspace_id = $1 AND bundle_hash = $2 AND valid ORDER BY fetched_at DESC LIMIT 1`,
+		s.workspaceID, hash).Scan(&b)
+	if err != nil {
+		return nil, fmt.Errorf("get the bundle %s: %w", hash, notFound(err))
+	}
+	return b, nil
+}
+
 // ActivateConfigState moves the pointers. Activation makes the state active and the old active
 // state the previous one. A rollback makes the previous state active and the old active state
 // the previous one. The move, the check of what the caller compared with and the history row
