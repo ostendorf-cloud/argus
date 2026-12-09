@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 )
 
@@ -98,6 +99,50 @@ func TestExactlyOneProfileIsTheDefault(t *testing.T) {
 	}
 	if err := s.DeleteProfile(ctx, def.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("delete twice: %v", err)
+	}
+}
+
+// Two switches of the default at once both succeed, one after the other, and one default remains.
+func TestConcurrentDefaultSwitchesBothSucceed(t *testing.T) {
+	s, _ := profileFixture(t)
+	ctx := context.Background()
+	var ids []string
+	for _, label := range []string{"A", "B", "C"} {
+		id, err := s.CreateProfile(ctx, ProfileFields{Label: label, GitName: "Ada", GitEmail: "ada@" + label + ".example"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	for round := range 20 {
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for i := range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errs[i] = s.SetDefaultProfile(ctx, ids[(round+i)%3])
+			}()
+		}
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("round %d, switch %d: %v", round, i, err)
+			}
+		}
+		list, err := s.ListProfiles(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defaults := 0
+		for _, p := range list {
+			if p.Default {
+				defaults++
+			}
+		}
+		if defaults != 1 {
+			t.Fatalf("round %d: %d defaults", round, defaults)
+		}
 	}
 }
 

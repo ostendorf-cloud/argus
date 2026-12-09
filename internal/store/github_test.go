@@ -119,6 +119,32 @@ func TestLoginGitHubKeepsAChosenEmailWhileItIsVerified(t *testing.T) {
 	}
 }
 
+func TestLoginGitHubFillsTheNameOnlyWhileItIsEmpty(t *testing.T) {
+	d := newTestDB(t)
+	ctx := context.Background()
+	in := ghLogin("311", "erin")
+	u := loginGH(t, d, in)
+	ws := d.Workspace(u.WorkspaceID)
+	p, _ := ws.Profile(ctx)
+	if p.GitName != "Name of erin" {
+		t.Fatalf("the first sign-in did not fill the name: %+v", p)
+	}
+	// The user sets an own name. Later sign-ins, also with a new account name and with a lost
+	// address, leave it alone.
+	if err := ws.SetProfile(ctx, "Erin Own", p.GitEmail); err != nil {
+		t.Fatal(err)
+	}
+	in.Name = "Renamed at GitHub"
+	loginGH(t, d, in)
+	gone := in
+	gone.Emails = []string{"other@example.com"}
+	gone.DefaultEmail = "other@example.com"
+	loginGH(t, d, gone)
+	if p, _ = ws.Profile(ctx); p.GitName != "Erin Own" {
+		t.Fatalf("a sign-in overwrote the name: %+v", p)
+	}
+}
+
 func TestLoginGitHubReactivatesARemovedUserAndAReauthWorkspace(t *testing.T) {
 	d := newTestDB(t)
 	ctx := context.Background()

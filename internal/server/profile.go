@@ -96,8 +96,7 @@ func (s *wsCtx) putProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	id := api.GitIdentity{Name: strings.TrimSpace(req.GitName), Email: strings.TrimSpace(req.GitEmail)}
 	if isGitHubUser(r) {
-		// Name and email are not free text: the name is the account's, the email is one of
-		// its verified addresses.
+		// The name is free text. The email is one of the verified addresses of the account.
 		var ok bool
 		if id, ok = s.githubIdentity(w, r, id); !ok {
 			return
@@ -167,18 +166,20 @@ func (s *wsCtx) verifiedEmails(w http.ResponseWriter, r *http.Request) ([]ghoaut
 	return list, true
 }
 
-// githubIdentity checks the identity a GitHub user asks for. The name stays the one of the
-// account, the email must be a verified address of it. It answers the request and returns
-// false when the identity is refused.
+// githubIdentity checks the identity a GitHub user asks for. The email must be a verified
+// address of the account, the name is free. It answers the request and returns false when the
+// identity is refused.
 func (s *wsCtx) githubIdentity(w http.ResponseWriter, r *http.Request, want api.GitIdentity) (api.GitIdentity, bool) {
 	p, err := s.store.Profile(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
 		return api.GitIdentity{}, false
 	}
-	if want.Name != "" && want.Name != p.GitName {
-		writeErrorMsg(w, http.StatusBadRequest, "the name comes from the GitHub account", core.NewMsg("err.identityFixed"))
-		return api.GitIdentity{}, false
+	// The name is free text, checked by the rule for a commit identity. Without one the stored
+	// name stays. Only the email is bound to the account.
+	name := want.Name
+	if name == "" {
+		name = p.GitName
 	}
 	list, ok := s.verifiedEmails(w, r)
 	if !ok {
@@ -186,7 +187,7 @@ func (s *wsCtx) githubIdentity(w http.ResponseWriter, r *http.Request, want api.
 	}
 	for _, e := range list {
 		if strings.EqualFold(e.Email, want.Email) {
-			return api.GitIdentity{Name: p.GitName, Email: e.Email}, true
+			return api.GitIdentity{Name: name, Email: e.Email}, true
 		}
 	}
 	writeErrorMsg(w, http.StatusBadRequest, "that address is not a verified address of the GitHub account", core.NewMsg("err.emailNotVerified"))

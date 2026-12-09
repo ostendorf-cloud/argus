@@ -162,7 +162,10 @@ async function send(answer: string): Promise<void> {
             :disabled="busy"
             @click="registerAndRecheck"
           >
-            {{ t('inbox.registerKey') }}
+            <span>{{ t('inbox.registerKey') }}</span>
+            <span class="small muted block" data-test="register-key-detail">{{
+              t('inbox.registerKeyFor', { fingerprint: registerKey.fingerprint, label: registerKey.profile_label })
+            }}</span>
           </button>
         </li>
         <li>

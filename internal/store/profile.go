@@ -156,10 +156,22 @@ func (s *Store) DeleteProfile(ctx context.Context, id string) error {
 func (s *Store) SetDefaultProfile(ctx context.Context, id string) error {
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		var userID string
-		err := tx.QueryRow(ctx, `SELECT p.user_id FROM profile p JOIN user_workspace w ON w.user_id = p.user_id
-			WHERE w.workspace_id = $1 AND p.id = $2 FOR UPDATE OF p`, s.workspaceID, id).Scan(&userID)
+		err := tx.QueryRow(ctx, `SELECT w.user_id FROM user_workspace w WHERE w.workspace_id = $1
+			AND EXISTS (SELECT 1 FROM profile p WHERE p.id = $2 AND p.user_id = w.user_id)`, s.workspaceID, id).Scan(&userID)
 		if err != nil {
 			return notFound(err)
+		}
+		// The row of the user is the lock of all its default switches. Two switches at once run
+		// one after the other, so the unique index never sees two defaults.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM app_user WHERE id = $1 FOR UPDATE`, userID); err != nil {
+			return err
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM profile WHERE id = $1 AND user_id = $2)`, id, userID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrNotFound
 		}
 		// The unique index allows one default, so the old one goes first.
 		if _, err := tx.Exec(ctx, `UPDATE profile SET is_default = false WHERE user_id = $1 AND is_default AND id <> $2`, userID, id); err != nil {

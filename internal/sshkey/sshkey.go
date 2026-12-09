@@ -6,6 +6,7 @@ package sshkey
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"slices"
 	"strings"
 )
@@ -28,10 +29,24 @@ func Normalize(line string) (string, bool) {
 	if !slices.ContainsFunc(types, func(p string) bool { return strings.HasPrefix(fields[0], p) }) {
 		return "", false
 	}
-	if blob, err := base64.StdEncoding.DecodeString(fields[1]); err != nil || len(blob) == 0 {
+	blob, err := base64.StdEncoding.DecodeString(fields[1])
+	if err != nil || !blobType(blob, fields[0]) {
 		return "", false
 	}
 	return fields[0] + " " + fields[1], true
+}
+
+// blobType reports whether the first string of the key blob, a 4 byte big endian length and
+// that many bytes, is the declared type. A line whose type and blob disagree is no key.
+func blobType(blob []byte, declared string) bool {
+	if len(blob) < 4 {
+		return false
+	}
+	n := binary.BigEndian.Uint32(blob)
+	if uint64(n) != uint64(len(declared)) || uint64(len(blob)) < 4+uint64(n) {
+		return false
+	}
+	return string(blob[4:4+n]) == declared
 }
 
 // Same reports whether two lines name the same key.

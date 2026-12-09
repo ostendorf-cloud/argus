@@ -93,10 +93,14 @@ func (d *DB) LoginGitHub(ctx context.Context, in GitHubLogin, now time.Time) (Us
 				keep = email != ""
 			}
 		}
+		// The name of the account fills the default profile only while it has no name. A name
+		// the user set is never overwritten by a sign-in.
 		if keep {
-			_, err = tx.Exec(ctx, `UPDATE profile SET git_name = $2, updated_at = now() WHERE user_id = $1 AND is_default`, u.ID, in.Name)
+			_, err = tx.Exec(ctx, `UPDATE profile SET git_name = CASE WHEN git_name = '' THEN $2 ELSE git_name END, updated_at = now()
+				WHERE user_id = $1 AND is_default`, u.ID, in.Name)
 		} else {
-			_, err = tx.Exec(ctx, `UPDATE profile SET git_name = $2, git_email = $3, confirmed_at = NULL, updated_at = now() WHERE user_id = $1 AND is_default`,
+			_, err = tx.Exec(ctx, `UPDATE profile SET git_name = CASE WHEN git_name = '' THEN $2 ELSE git_name END,
+				git_email = $3, confirmed_at = NULL, updated_at = now() WHERE user_id = $1 AND is_default`,
 				u.ID, in.Name, in.DefaultEmail)
 		}
 		if err != nil {

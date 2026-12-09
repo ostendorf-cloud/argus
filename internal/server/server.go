@@ -163,6 +163,9 @@ type Server struct {
 type wsMemory struct {
 	// assignMu serialises the assignment of work items to the devices of the workspace.
 	assignMu sync.Mutex
+	// afterAssign runs between the decision of the scheduler and the read of the profile. Tests
+	// use it to change the profile in that window. Nil in production.
+	afterAssign func()
 	// reachable caches the list of the repositories GitHub offers for a short time.
 	reachable reachableCache
 	// The rest is the memory of the reconcile loop. Only the pass of the workspace touches it.

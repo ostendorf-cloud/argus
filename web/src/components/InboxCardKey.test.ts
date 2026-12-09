@@ -64,7 +64,9 @@ describe('InboxCard register the key', () => {
       return { status: 404, body: { error: 'not found' } }
     })
     const view = mountCard(signatureCard(offer))
-    expect(view.get('[data-test="register-key"]').text()).toBe('Register the key and check again')
+    expect(view.get('[data-test="register-key"]').text()).toContain('Register the key and check again')
+    // The button names the key it would add and the profile it belongs to.
+    expect(view.get('[data-test="register-key-detail"]').text()).toBe('Key SHA256:abc of the profile "Work"')
     // The other options stay.
     expect(view.findAll('[data-test="option"]')).toHaveLength(2)
 
@@ -101,6 +103,7 @@ describe('InboxCard register the key', () => {
   it('is in German', () => {
     setLocale('de-DE')
     const view = mountCard(signatureCard(offer))
-    expect(view.get('[data-test="register-key"]').text()).toBe('Schlüssel registrieren und erneut prüfen')
+    expect(view.get('[data-test="register-key"]').text()).toContain('Schlüssel registrieren und erneut prüfen')
+    expect(view.get('[data-test="register-key-detail"]').text()).toBe('Schlüssel SHA256:abc des Profils „Work“')
   })
 })

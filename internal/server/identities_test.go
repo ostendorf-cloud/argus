@@ -279,6 +279,61 @@ func TestAWorkItemGoesOnlyToADeviceThatOffersTheKeyOfItsProfile(t *testing.T) {
 	}
 }
 
+// A profile that changes between the decision of the scheduler and the build of the job must
+// not give a job that names a key the device was never checked for.
+func TestAProfileChangeDuringTheAssignmentHandsOutNothing(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	work := e.addProfile("Work", workIdentity, keyWork)
+	e.useProfile(work)
+	item := e.newItem("Racing")
+	wsID := e.store.WorkspaceID()
+	mem := e.srv.memoryOf(wsID)
+	// The owner moves the profile to another key after the scheduler picked this device.
+	mem.afterAssign = func() {
+		mem.afterAssign = nil
+		e.must(http.StatusOK, http.MethodPut, "/api/v1/profile/identities/"+work,
+			api.IdentityProfileInput{Label: "Work", GitName: workIdentity.Name, GitEmail: workIdentity.Email, SigningKey: keyOther}, nil)
+	}
+	if job := e.pollWith(dev, keyWork); job != nil {
+		t.Fatalf("a job came out of a stale decision: %+v", job)
+	}
+	d := e.state(item.ID, "ready", "implement")
+	if len(d.Runs) != 0 || d.Attempts != 0 {
+		t.Fatalf("the assignment was not released: runs %d, attempts %d", len(d.Runs), d.Attempts)
+	}
+	// The next poll decides again: the device offers the old key only, so the item waits.
+	if job := e.pollWith(dev, keyWork); job != nil {
+		t.Fatalf("a device without the new key got %+v", job)
+	}
+	if d := e.detail(item.ID); d.WaitMsg == nil {
+		t.Fatal("the item does not say that it waits for the new key")
+	}
+	// A device that offers the new key takes it, and the job names that key.
+	job := e.pollWith(e.enrol("other"), keyOther)
+	if job == nil || job.SigningKey != keyOther {
+		t.Fatalf("job = %+v", job)
+	}
+}
+
+func TestARunnerOfProtocolOneNeverGetsAJobItCannotSignCorrectly(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("legacy")
+	e.useProfile(e.addProfile("Work", workIdentity, keyWork))
+	e.newItem("Legacy with two keys")
+	// A runner of protocol 1 with two keys would sign with the one it likes. It gets nothing.
+	var resp api.PollResponse
+	req := api.PollRequest{Inventory: api.Inventory{Protocol: 1, OS: "darwin", SigningKeys: []string{keyOther, keyWork}}}
+	if status := e.runner(dev, "/runner/v1/poll", req, &resp); status != http.StatusOK || resp.Job != nil {
+		t.Fatalf("poll = %d, job = %+v", status, resp.Job)
+	}
+	// With its single key it gets the job.
+	req = api.PollRequest{Inventory: api.Inventory{Protocol: 1, OS: "darwin", SigningKey: keyWork}}
+	if status := e.runner(dev, "/runner/v1/poll", req, &resp); status != http.StatusOK || resp.Job == nil || resp.Job.SigningKey != keyWork {
+		t.Fatalf("poll = %d, job = %+v", status, resp.Job)
+	}
+}
+
 func TestAPlanStepNeedsNoKey(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("plain")
@@ -695,7 +750,10 @@ func TestOwnerAndOIDCUsersCannotRegisterKeys(t *testing.T) {
 // ---- the signature card offers the registration -------------------------------------
 
 func TestTheSignatureCardOffersToRegisterTheKeyOfTheProfile(t *testing.T) {
-	e, m, work, _ := keyEnv(t, "repo", "user:email", "write:ssh_signing_key")
+	e, m, work, laptop := keyEnv(t, "repo", "user:email", "write:ssh_signing_key")
+	// The device of keyEnv offers the key too. It is revoked, so that the device below gets the
+	// job and not whichever of the two the scheduler prefers.
+	m.must(http.StatusOK, http.MethodPost, "/api/v1/devices/"+laptop+"/revoke", nil, nil)
 	// The identity of the GitHub user is complete.
 	m.must(http.StatusOK, http.MethodPut, "/api/v1/profile", api.ProfileUpdate{GitEmail: ghPrimary.Email}, nil)
 	var repo api.Repository

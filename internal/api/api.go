@@ -143,8 +143,8 @@ type Profile struct {
 }
 
 // ProfileUpdate is the body of PUT /profile. Both fields are checked like the identity of a
-// commit. For a user who signed in with GitHub the name comes from the account: GitName must be
-// empty or the name of the account, and GitEmail must be a verified address of the account.
+// commit. The name is free text for every login way. For a user who signed in with GitHub an
+// empty GitName keeps the stored name, and GitEmail must be a verified address of the account.
 type ProfileUpdate struct {
 	GitName  string `json:"git_name"`
 	GitEmail string `json:"git_email"`

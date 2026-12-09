@@ -1028,7 +1028,6 @@ export default {
     'srv.err.tokenInvalid': 'Das sieht nicht wie ein GitHub-Token aus.',
     'srv.err.githubUnreachable': 'GitHub hat nicht geantwortet. Versuche es gleich noch einmal.',
     'srv.err.identityInvalid': 'Der Name oder die E-Mail ist nicht gültig: {reason}',
-    'srv.err.identityFixed': 'Der Name stammt aus deinem GitHub-Konto und lässt sich hier nicht ändern.',
     'srv.err.emailNotVerified': 'Diese Adresse ist keine bestätigte Adresse deines GitHub-Kontos.',
     'srv.err.tokenFromLogin':
       'Das Token eines GitHub-Nutzers stammt aus der Anmeldung. Melde dich neu an, um es zu erneuern.',
@@ -1112,6 +1111,7 @@ export default {
     'device.keyUnknown': 'Registrierungsstand unbekannt',
     'device.keyRegisterButton': 'Diesen Schlüssel als Signaturschlüssel zu meinem GitHub-Konto hinzufügen',
     'inbox.registerKey': 'Schlüssel registrieren und erneut prüfen',
+    'inbox.registerKeyFor': 'Schlüssel {fingerprint} des Profils „{label}“',
     'inbox.registerKeyUnavailable':
       'Argus kann den Schlüssel nicht registrieren: Die Anmeldung hat den Scope write:ssh_signing_key nicht erteilt. Registriere ihn von Hand, oder melde dich neu an und erlaube ihn.',
     'phase.waitingForKey': 'Wartet auf ein Gerät, das den Signaturschlüssel des Profils anbietet',

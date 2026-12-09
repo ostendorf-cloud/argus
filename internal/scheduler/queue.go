@@ -19,6 +19,9 @@ type Assignment struct {
 	WorkItemID string
 	DeviceID   string
 	Step       core.StepType
+	// SigningKey is the key the device was checked for: the signing key of the work item at
+	// the time of the decision. Empty when the item needs none.
+	SigningKey string
 }
 
 // Order returns the work items in the order they should start:
@@ -89,7 +92,7 @@ func Assign(items []core.WorkItem, devices []core.Device, pauses Pauses) []Assig
 		if !w.Started() && w.Next != core.StepPlan {
 			holders = append(holders, w)
 		}
-		out = append(out, Assignment{WorkItemID: w.ID, DeviceID: device, Step: w.Next})
+		out = append(out, Assignment{WorkItemID: w.ID, DeviceID: device, Step: w.Next, SigningKey: w.SigningKey})
 	}
 	return out
 }
