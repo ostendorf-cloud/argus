@@ -221,9 +221,17 @@ export interface RepoKnowledgeDetail extends RepoKnowledge {
   skills: RepoSkill[]
 }
 
-/** One skill in the Knowledge view. Text from a repository: render it as text only. */
+/**
+ * One skill or one decision record in the Knowledge view. Text from a repository: render it as
+ * text only. A record has an id, a number, a title and a status, and its name reads "ADR-0003".
+ */
 export interface KnowledgeItem {
-  kind: 'skill'
+  kind: 'skill' | 'decision'
+  id?: string
+  number?: number
+  title?: string
+  status?: string
+  duplicate?: boolean
   scope: 'global' | 'repository'
   repository_id: string
   repository_name: string
@@ -447,6 +455,8 @@ export interface Slice {
   generated_paths: string[]
   /** Skills the implementer must follow: `global:<name>` or `repo:<name>`. Absent means none. */
   skills?: string[]
+  /** Decision records the implementer must keep: `ADR-0003` or `global ADR-0002`. Absent means none. */
+  decisions?: string[]
 }
 
 /** A proposal for a new concept document of the repository. */
@@ -581,8 +591,8 @@ export interface Answer {
   answer: string
 }
 
-/** routine: a fixed option. decision: the owner wrote or changed something. adr: promoted to a record. */
-export type DecisionKind = 'routine' | 'decision' | 'adr'
+/** routine: a fixed option. decision: the owner wrote or changed something. */
+export type DecisionKind = 'routine' | 'decision'
 
 export interface Decision {
   id: string
@@ -598,76 +608,76 @@ export interface Decision {
   answer: string
   /** Why the card of the answer was opened. */
   card_reason: CardReason | string
-  /** The record the decision was promoted to. Absent when it was not. */
-  adr_id?: string
+  /** The work item that adds the record the decision was promoted to. Absent when it was not. */
+  record_work_item_id?: string
   decided_at: string
 }
 
-export type ADRStatus = 'proposed' | 'accepted' | 'superseded' | 'rejected'
-export type ADRScope = 'repository' | 'global'
+export type RecordStatus = 'proposed' | 'accepted' | 'superseded' | 'rejected' | 'deprecated'
+export type RecordScope = 'repository' | 'global'
 
-/** The text of a record. The plan proposes it and the owner writes it. */
+/** The text of a record. The plan proposes it and the owner writes it. Records are English. */
 export interface ADRProposal {
   title: string
   context: string
   decision: string
   consequences: string
+  /** The key of the slice whose pull request adds the file. Empty means the first slice. */
+  slice?: string
 }
 
-export interface ADREvent {
-  at: string
-  status: ADRStatus | string
-  /** The id of the record that superseded this one, for the status superseded. */
-  note?: string
-}
-
-/** An architecture decision record. */
-export interface ADR extends ADRProposal {
+/** A decision record file as the index read it. The file is the truth, this is a cache of it. */
+export interface DecisionRecord {
   id: string
-  /** Counts per scope: one sequence per repository and one for the workspace. */
-  number: number
-  scope: ADRScope | string
+  scope: RecordScope | string
   /** Empty for a global record. */
   repository_id: string
+  /** The repository of the file. For a global record it is the configuration repository. */
   repository_name: string
-  status: ADRStatus | string
-  supersedes_id?: string
+  number: number
+  title: string
+  /** Empty when the file does not parse. */
+  status: RecordStatus | ''
+  superseded_by: number
   superseded_by_id?: string
-  work_item_id?: string
-  /** The title of the source work item. Absent when it is deleted. */
-  work_item_title?: string
-  /** True when the source work item was deleted: show it as text, without a link. */
-  work_item_deleted?: boolean
-  decision_id?: string
-  created_at: string
-  updated_at: string
-  /** Only the detail has them. */
-  events?: ADREvent[]
+  date: string
+  /** The first line of the decision. */
+  summary: string
+  /** The Markdown after the front matter. Only the detail has it. */
+  body?: string
+  path: string
+  source_url: string
+  /** The commit the file was read at. */
+  version: string
+  /** Why the file does not parse. Text from a repository: render it as text only. */
+  problem: string
+  /** True when another file has the same number. */
+  duplicate: boolean
 }
 
-export interface NewADR extends ADRProposal {
-  /** Empty means global. */
-  repository_id: string
-  /** proposed or accepted. Empty means accepted. */
-  status?: 'proposed' | 'accepted' | ''
-  /** An accepted record of the same scope that the new one replaces. */
-  supersedes_id?: string
+/** The body of POST /decision-records. It creates a work item that adds the file. */
+export interface NewDecisionRecord {
+  title: string
+  context: string
+  decision: string
+  consequences: string
+  /** Empty with scope global. */
+  repository_id?: string
+  /** global for a record of the configuration repository. */
+  scope?: 'global' | ''
+  /** The number of an accepted record of the same scope that the new one replaces. */
+  supersedes?: number
   /** A decision to promote. */
   decision_id?: string
 }
 
-/** A proposed record may change every field. Any other record may only change the title. */
-export interface ADRPatch {
-  title?: string
-  context?: string
-  decision?: string
-  consequences?: string
+export interface DecisionRecordCreated {
+  work_item_id: string
 }
 
-/** The state of one ADR proposal of a plan. */
+/** The state of one record proposal of a plan. */
 export interface ADRState {
   state: 'proposed' | 'accepted' | 'rejected' | 'discarded' | string
-  id?: string
 }
 
 export interface ADRChoice {

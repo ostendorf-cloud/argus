@@ -605,9 +605,47 @@ describe('PlanGate, ADR proposals', () => {
     const body = posts(requests)[0]?.body as { adrs: { decision: string; proposal?: Record<string, string> }[] }
     expect(body.adrs[0]).toEqual({
       decision: 'accept',
-      proposal: { ...ADR_ONE, decision: 'Put a durable queue in front.' },
+      proposal: { ...ADR_ONE, decision: 'Put a durable queue in front.', slice: 'a' },
     })
     expect(body.adrs[1]).toEqual({ decision: 'reject' })
+  })
+
+  it('offers the slices of the plan and sends the slice that the owner picks', async () => {
+    const { requests } = server()
+    const gate = mountGate(item(withAdrs({ adrs: [ADR_ONE], adr_states: [{ state: 'proposed' }] })))
+    await flushPromises()
+    const select = gate.find<HTMLSelectElement>('[data-test="adr-slice"]')
+    expect(select.findAll('option').map((option) => option.text())).toEqual(['a', 'b'])
+    expect(select.element.value).toBe('a')
+    await gate.find('[data-test="adr-accept"]').trigger('click')
+    await select.setValue('b')
+    await gate.find('[data-test="plan-approve"]').trigger('click')
+    await flushPromises()
+    // The text stays as it was. Only the slice travels with it.
+    expect(posts(requests)[0]?.body).toEqual({ round: 1, adrs: [{ decision: 'accept', proposal: { ...ADR_ONE, slice: 'b' } }] })
+  })
+
+  it('starts at the slice that the plan names for a proposal', async () => {
+    const { requests } = server()
+    const gate = mountGate(item(withAdrs({ adrs: [{ ...ADR_ONE, slice: 'b' }], adr_states: [{ state: 'proposed' }] })))
+    await flushPromises()
+    expect(gate.find<HTMLSelectElement>('[data-test="adr-slice"]').element.value).toBe('b')
+    await gate.find('[data-test="adr-accept"]').trigger('click')
+    await gate.find('[data-test="plan-approve"]').trigger('click')
+    await flushPromises()
+    expect(posts(requests)[0]?.body).toEqual({ round: 1, adrs: [{ decision: 'accept' }] })
+  })
+
+  it('offers no slice for a plan with one slice and none for a rejected proposal', async () => {
+    server()
+    const one = mountGate(item(planInfo({ slices: [slice('a')], adrs: [ADR_ONE], adr_states: [{ state: 'proposed' }] })))
+    await flushPromises()
+    expect(one.find('[data-test="adr-slice"]').exists()).toBe(false)
+    one.unmount()
+    const gate = mountGate(item(withAdrs({ adrs: [ADR_ONE], adr_states: [{ state: 'proposed' }] })))
+    await flushPromises()
+    await gate.find('[data-test="adr-reject"]').trigger('click')
+    expect(gate.find('[data-test="adr-slice"]').exists()).toBe(false)
   })
 
   it('blocks an edited proposal without a decision text', async () => {
@@ -619,22 +657,28 @@ describe('PlanGate, ADR proposals', () => {
     expect(gate.find('[data-test="plan-approve"]').attributes('disabled')).toBeDefined()
   })
 
-  it('tells the owner what became of each proposal and links an accepted one', async () => {
+  it('tells the owner what became of each proposal', async () => {
     server()
     const gate = mountGate(
-      item(
-        withAdrs({
-          state: 'approved',
-          adr_states: [{ state: 'accepted', id: 'adr-9' }, { state: 'rejected', id: 'adr-10' }],
-        }),
-        { card_reason: '' },
-      ),
+      item(withAdrs({ state: 'approved', adr_states: [{ state: 'accepted' }, { state: 'rejected' }] }), { card_reason: '' }),
     )
     await flushPromises()
     const cards = gate.findAll('[data-test="plan-adr"]')
     expect(cards[0]?.text()).toContain('Accepted')
     expect(cards[1]?.text()).toContain('Rejected')
-    expect(cards[0]?.findComponent(RouterLinkStub).props('to')).toBe('/en-US/decisions/adrs/adr-9')
     expect(cards[0]?.find('[data-test="adr-accept"]').exists()).toBe(false)
+    expect(cards[0]?.find('[data-test="adr-slice"]').exists()).toBe(false)
+  })
+
+  it('keeps the decision records of a slice when the owner edits the slices', async () => {
+    const { requests } = server()
+    const withNames = planInfo({ slices: [slice('a', { decisions: ['ADR-0003', 'global ADR-0001'] })] })
+    const gate = mountGate(item(withNames))
+    await flushPromises()
+    await gate.find('[data-test="plan-edit"]').trigger('click')
+    await gate.find('[data-test="plan-approve"]').trigger('click')
+    await flushPromises()
+    const plan = posts(requests)[0]?.body as { plan: { slices: { decisions?: string[] }[] } }
+    expect(plan.plan.slices[0]?.decisions).toEqual(['ADR-0003', 'global ADR-0001'])
   })
 })

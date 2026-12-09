@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// Search over the skills of the active configuration state and of every repository. The
-// text of a skill comes from a repository that other people can write to: this view shows
-// it as plain text, never as markup, and the server has capped it.
+// Search over the skills and the decision records of the active configuration state and of
+// every repository. The text of a skill or a record comes from a repository that other people
+// can write to: this view shows it as plain text, never as markup, and the server has capped it.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
@@ -11,9 +11,11 @@ import EmptyState from '../components/EmptyState.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import { lp, t, tn } from '../i18n'
+import { adrStatusText } from '../lib/adr'
 import { shortCommit } from '../lib/format'
 import {
   hasActiveKnowledgeFilter,
+  knowledgeKinds,
   knowledgeParams,
   knowledgeScopes,
   parseKnowledgeFilters,
@@ -98,6 +100,10 @@ function safeUrl(url: string): string {
 function where(item: KnowledgeItem): string {
   return item.scope === 'global' ? t('knowledge.scope.global') : item.repository_name
 }
+
+function rowKey(item: KnowledgeItem): string {
+  return `${item.kind}/${item.scope}/${item.repository_id}/${item.name}`
+}
 </script>
 
 <template>
@@ -123,6 +129,18 @@ function where(item: KnowledgeItem): string {
           data-test="knowledge-search"
           @input="update({ q: search })"
         />
+      </div>
+      <div class="field">
+        <label for="kf-kind">{{ t('knowledge.kindLabel') }}</label>
+        <select
+          id="kf-kind"
+          :value="filters.kind"
+          data-test="knowledge-kind"
+          @change="update({ kind: ($event.target as HTMLSelectElement).value as KnowledgeFilters['kind'] })"
+        >
+          <option value="">{{ t('knowledge.anyKind') }}</option>
+          <option v-for="kind in knowledgeKinds" :key="kind" :value="kind">{{ t(`knowledge.kind.${kind}`) }}</option>
+        </select>
       </div>
       <div class="field">
         <label for="kf-scope">{{ t('knowledge.scopeLabel') }}</label>
@@ -156,6 +174,7 @@ function where(item: KnowledgeItem): string {
         <select
           id="kf-tag"
           :value="filters.tag"
+          :disabled="filters.kind === 'decision'"
           data-test="knowledge-tag"
           @change="update({ tag: ($event.target as HTMLSelectElement).value })"
         >
@@ -183,7 +202,7 @@ function where(item: KnowledgeItem): string {
 
     <template v-else>
       <p class="muted small num" data-test="knowledge-count" aria-live="polite">
-        {{ tn('count.skills', list.items.length) }}
+        {{ tn('count.knowledge', list.items.length) }}
       </p>
       <div class="table-card">
         <table class="data">
@@ -197,8 +216,20 @@ function where(item: KnowledgeItem): string {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="item in list.items" :key="`${item.scope}/${item.repository_id}/${item.name}`" data-test="knowledge-row">
-              <th scope="row">
+            <tr v-for="item in list.items" :key="rowKey(item)" data-test="knowledge-row">
+              <th v-if="item.kind === 'decision'" scope="row" data-test="knowledge-record">
+                <RouterLink class="primary" :to="lp(`/knowledge/decisions/${item.id ?? ''}`)" data-test="knowledge-record-link">{{
+                  item.name
+                }}</RouterLink>
+                <span v-if="item.status" class="badge" :class="item.status === 'accepted' ? 'good' : ''">{{ adrStatusText(item.status) }}</span>
+                <span v-if="item.problem !== ''" class="badge bad" data-test="knowledge-problem" :title="item.problem">
+                  {{ t('knowledge.problem') }}
+                </span>
+                <span v-if="item.duplicate" class="badge bad" data-test="knowledge-duplicate">{{ t('records.duplicateBadge') }}</span>
+                <span v-if="item.problem !== ''" class="sub" data-test="knowledge-problem-text">{{ item.problem }}</span>
+                <span v-else class="sub">{{ item.title }}</span>
+              </th>
+              <th v-else scope="row">
                 <a
                   v-if="safeUrl(item.source_url) !== ''"
                   class="primary"
@@ -221,7 +252,10 @@ function where(item: KnowledgeItem): string {
                   where(item)
                 }}</span>
               </td>
-              <td :data-label="t('knowledge.colApplies')">
+              <td v-if="item.kind === 'decision'" :data-label="t('knowledge.colApplies')">
+                <span class="sub">{{ item.description }}</span>
+              </td>
+              <td v-else :data-label="t('knowledge.colApplies')">
                 <span v-if="item.tags.length > 0" class="row tags" data-test="knowledge-tags">
                   <span v-for="tag in item.tags" :key="tag" class="badge">{{ tag }}</span>
                 </span>
@@ -229,7 +263,8 @@ function where(item: KnowledgeItem): string {
                 <span v-if="item.tags.length === 0 && item.paths.length === 0" class="muted">{{ t('knowledge.always') }}</span>
               </td>
               <td :data-label="t('knowledge.colCiJob')" class="nowrap">
-                <span v-if="item.ci_job !== ''" class="mono">{{ item.ci_job }}</span>
+                <span v-if="item.kind === 'decision'" class="muted">{{ t('knowledge.noCiJob') }}</span>
+                <span v-else-if="item.ci_job !== ''" class="mono">{{ item.ci_job }}</span>
                 <span v-else class="muted">{{ t('knowledge.noCiJob') }}</span>
               </td>
               <td :data-label="t('knowledge.colVersion')" class="nowrap">

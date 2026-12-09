@@ -125,7 +125,7 @@ describe('request', () => {
     await api.decisions({ q: 'a b&c' })
     await api.decisions()
     await api.decisions({ kind: 'routine', repo: 'r/1' })
-    await api.adrs({ scope: 'global', status: 'accepted', q: 'x' })
+    await api.knowledge({ kind: 'decision', scope: 'global', q: 'x' })
     await api.workItem('a/b')
     expect(requests.map((r) => r.url)).toEqual([
       '/api/v1/cards?state=all',
@@ -133,7 +133,7 @@ describe('request', () => {
       '/api/v1/decisions?q=a%20b%26c',
       '/api/v1/decisions',
       '/api/v1/decisions?kind=routine&repo=r%2F1',
-      '/api/v1/adrs?scope=global&status=accepted&q=x',
+      '/api/v1/knowledge?kind=decision&scope=global&q=x',
       '/api/v1/work-items/a%2Fb',
     ])
   })
