@@ -112,6 +112,12 @@ func (s *wsCtx) checkUpstream(ctx context.Context, item store.WorkItemInfo, repo
 	if status != "behind" && status != "identical" {
 		return nil
 	}
-	_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventLanded, SHA: item.HeadSHA})
-	return err
+	if _, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventLanded, SHA: item.HeadSHA}); err != nil {
+		return err
+	}
+	// The work item is done, so its time of the last check is not needed any more.
+	s.upstreamMu.Lock()
+	delete(s.upstreamAt, item.ID)
+	s.upstreamMu.Unlock()
+	return nil
 }
