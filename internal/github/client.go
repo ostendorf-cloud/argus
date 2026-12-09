@@ -126,6 +126,12 @@ func (e *apiError) Unwrap() error {
 		return ErrNotFound
 	case http.StatusUnauthorized:
 		return ErrUnauthorized
+	case http.StatusTooManyRequests:
+		return ErrRateLimited
+	case http.StatusForbidden:
+		if strings.Contains(strings.ToLower(e.message), "rate limit") {
+			return ErrRateLimited
+		}
 	}
 	return nil
 }

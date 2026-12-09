@@ -9,6 +9,9 @@ import { t } from '../i18n'
 /** How many matches the list shows at most. A longer list is narrowed by typing. */
 const SHOWN = 100
 
+// allowAdded lets a repository that Argus has already be picked. The configuration
+// repository can be one.
+const props = withDefaults(defineProps<{ allowAdded?: boolean }>(), { allowAdded: false })
 const emit = defineEmits<{ pick: [repository: GitHubRepository] }>()
 
 const items = ref<GitHubRepository[] | null>(null)
@@ -45,7 +48,7 @@ const matches = computed(() => {
 const shown = computed(() => matches.value.slice(0, SHOWN))
 
 function pickable(item: GitHubRepository): boolean {
-  return !item.archived && !item.added
+  return !item.archived && (props.allowAdded || !item.added)
 }
 
 watch(shown, (list) => {

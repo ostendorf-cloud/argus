@@ -20,6 +20,7 @@ import {
   formatDuration,
   formatInt,
   formatTokens,
+  shortCommit,
   totalTokens,
 } from '../lib/format'
 import { runModelLabel } from '../lib/model'
@@ -520,6 +521,14 @@ async function retryCleanup(): Promise<void> {
                 <th scope="row">
                   {{ stepLabel(run.step) }}
                   <span class="sub muted small num">{{ formatDateTime(run.started_at) }}</span>
+                  <span
+                    v-if="run.config_commit"
+                    class="sub muted small mono"
+                    :title="run.config_commit"
+                    data-test="run-config-commit"
+                  >
+                    {{ t('run.configCommit', { commit: shortCommit(run.config_commit) }) }}
+                  </span>
                 </th>
                 <td>
                   <span class="badge" :class="runTone(run.status)">{{ runLabel(run.status) }}</span>
@@ -588,6 +597,9 @@ async function retryCleanup(): Promise<void> {
               <div class="meta">
                 <span>{{ entry.run.device_name || entry.run.device_id || t('workItem.noDevice') }}</span>
                 <span>{{ runModelLabel(entry.run) }}</span>
+                <span v-if="entry.run.config_commit" class="mono" :title="entry.run.config_commit">{{
+                  t('run.configCommit', { commit: shortCommit(entry.run.config_commit) })
+                }}</span>
                 <span class="num">{{
                   formatDuration(runSeconds(entry.run.started_at, entry.run.finished_at, entry.run.usage.wall_seconds))
                 }}</span>

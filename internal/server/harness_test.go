@@ -118,6 +118,9 @@ type fakeGitHub struct {
 	listErr   error
 	listCalls int
 
+	// configs are the configuration repositories, see configfake_test.go.
+	configs map[string]*fakeConfigRepo
+
 	// hooks are the webhooks CreateHook made, hookErr fails it, deleted are the ids DeleteHook
 	// got, deleteHookErr fails it. getPRCalls counts the reads of a pull request.
 	hooks         []fakeHook

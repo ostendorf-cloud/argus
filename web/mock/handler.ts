@@ -28,6 +28,7 @@ import type {
   WorkItemDetail,
   WorkItemRef,
 } from '../src/api/types'
+import { configActiveCommit, configHandle } from './config.ts'
 
 export interface MockResponse {
   status: number
@@ -430,6 +431,8 @@ function makeRun(item: { id: string }, step: string, startedAgo: number, status:
     model: step === 'review' ? 'claude-sonnet-5' : 'claude-fable-5-2',
     effort: step === 'review' ? 'high' : 'medium',
     model_used: running ? '' : step === 'review' ? 'claude-sonnet-5' : 'claude-fable-5-2',
+    // A cancelled run of the old laptop started before a version was active.
+    config_commit: status === 'cancelled' ? '' : configActiveCommit(),
     status,
     started_at: ago(startedAgo),
     finished_at: running ? null : ago(Math.max(0, startedAgo - wall * 1000)),
@@ -995,6 +998,8 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
 
   const parts = path.slice('/api/v1/'.length).split('/').map(decodeURIComponent)
   const [resource, id, action, sub] = parts
+  const configAnswer = configHandle(method, parts, body)
+  if (configAnswer) return configAnswer
   const route =
     resource === 'push'
       ? `${method} push/${id ?? ''}`

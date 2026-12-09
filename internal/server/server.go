@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
@@ -47,6 +49,11 @@ type GitHub interface {
 	CommentPR(ctx context.Context, repo string, number int, body string) error
 	DeleteBranch(ctx context.Context, repo, branch string) error
 	BranchExists(ctx context.Context, repo, branch string) (bool, error)
+	// Repo, Tags, BranchHead and Tarball read the configuration repository.
+	Repo(ctx context.Context, repo string) (github.RepoInfo, error)
+	Tags(ctx context.Context, repo, etag string) (github.TagList, error)
+	BranchHead(ctx context.Context, repo, branch string) (string, error)
+	Tarball(ctx context.Context, repo, sha string, limit int64) (io.ReadCloser, error)
 	CreateHook(ctx context.Context, repo, hookURL, secret string) (int64, error)
 	DeleteHook(ctx context.Context, repo string, hookID int64) error
 }
@@ -168,6 +175,9 @@ type wsMemory struct {
 	afterAssign func()
 	// reachable caches the list of the repositories GitHub offers for a short time.
 	reachable reachableCache
+	// configSyncing is set while a check of the configuration repository runs. It is a flag and
+	// no lock: nothing waits on it, a second check simply does not start.
+	configSyncing atomic.Bool
 	// The rest is the memory of the reconcile loop. Only the pass of the workspace touches it.
 	// greenSeen maps a work item to the head commit CI was green for in the pass before.
 	greenSeen map[string]string

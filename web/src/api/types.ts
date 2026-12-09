@@ -453,6 +453,8 @@ export interface Run {
   effort: string
   /** The model id the session stream reported. Empty before the first message. */
   model_used: string
+  /** The commit of the active configuration state when the run started. Empty when none was active. */
+  config_commit: string
   /** running, succeeded, failed, lost, over_budget or cancelled. */
   status: string
   started_at: string
@@ -745,4 +747,112 @@ export interface PushMessage {
   title: string
   body: string
   url: string
+}
+
+// The configuration repository and its versions. They mirror internal/api/config.go.
+
+export interface ConfigRef {
+  name: string
+  /** "tag" or "head". */
+  kind: string
+}
+
+export interface ConfigProblem {
+  path?: string
+  line?: number
+  message: string
+  warning?: boolean
+}
+
+export interface ConfigState {
+  id: string
+  commit_sha: string
+  refs: ConfigRef[]
+  ref_name: string
+  /** True when no tag names the commit: only the head of the default branch, or no ref at all. */
+  untagged: boolean
+  fetched_at: string
+  /** False for a state with an error in a file. It can never be activated. */
+  valid: boolean
+  problems: ConfigProblem[]
+  description: string
+  skill_count: number
+  has_instructions: boolean
+  hook_count: number
+}
+
+export interface ConfigActivation {
+  id: string
+  kind: 'activate' | 'rollback'
+  commit_sha: string
+  ref_name: string
+  from_commit_sha: string
+  at: string
+  user_id: string
+  loosening_count: number
+}
+
+export interface ConfigOverview {
+  /** "owner/repo", empty when none is named. */
+  repository: string
+  active: ConfigState | null
+  previous: ConfigState | null
+  candidates: ConfigState[]
+  checked_at: string | null
+  check_error: string
+  /** "unreachable", "token" or "failed". Empty after a good check. */
+  check_error_kind: '' | 'unreachable' | 'token' | 'failed'
+  history: ConfigActivation[]
+  /** True when the repository has more than 100 tags. Argus reads the first 100 that GitHub lists. */
+  tags_truncated: boolean
+  /** True while a check runs. */
+  syncing: boolean
+}
+
+export interface ConfigSkill {
+  name: string
+  description: string
+  tags: string[]
+  paths: string[]
+  ci_job: string
+  file_count: number
+  bytes: number
+}
+
+export interface ConfigFile {
+  path: string
+  size: number
+  binary: boolean
+}
+
+export interface ConfigStateDetail extends ConfigState {
+  skills: ConfigSkill[]
+  files: ConfigFile[]
+}
+
+export interface FileDiff {
+  path: string
+  status: 'added' | 'removed' | 'changed'
+  old: string
+  new: string
+  /** True when a side has content that is not shown: a binary file, or one above the cap. */
+  omitted: boolean
+  binary: boolean
+}
+
+export interface LooseItem {
+  /** network-allow-added, network-deny-removed, permission-allow-added, permission-deny-removed,
+   * write-allow-added, write-deny-removed, read-deny-removed, hook-added, hook-removed,
+   * hook-file-added, hook-file-removed or hook-file-changed. */
+  kind: string
+  value: string
+}
+
+export interface ConfigDiff {
+  /** The commit of the active state the diff is against, empty on a first activation. */
+  against: string
+  files: FileDiff[]
+  loosening: LooseItem[]
+  /** What the owner sends back to confirm exactly this list. Empty when the list is. */
+  loosening_token: string
 }

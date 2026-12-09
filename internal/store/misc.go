@@ -161,6 +161,15 @@ func (s *Store) RemoveRepository(ctx context.Context, id string) error {
 		if open {
 			return ErrRepositoryBusy
 		}
+		// The configuration repository stays until the user names another one or clears it.
+		var isConfig bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM config_repo
+			WHERE workspace_id = $1 AND repository_id = $2)`, s.workspaceID, id).Scan(&isConfig); err != nil {
+			return err
+		}
+		if isConfig {
+			return ErrRepositoryIsConfig
+		}
 		// The hook of a removed repository is gone at GitHub or was tried to. The row goes with it.
 		if _, err := tx.Exec(ctx, `DELETE FROM repository_webhook WHERE repository_id = $1 AND workspace_id = $2`,
 			id, s.workspaceID); err != nil {

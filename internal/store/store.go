@@ -38,6 +38,8 @@ var (
 	ErrExists = errors.New("already exists")
 	// ErrRepositoryBusy means the repository has a work item that is not done or cancelled.
 	ErrRepositoryBusy = errors.New("repository has work items that are not finished")
+	// ErrRepositoryIsConfig means the repository is the configuration repository of the workspace.
+	ErrRepositoryIsConfig = errors.New("repository is the configuration repository")
 	// ErrAlreadyAnswered means the card has an answer.
 	ErrAlreadyAnswered = errors.New("card is already answered")
 )

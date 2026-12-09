@@ -13,6 +13,7 @@ import {
   formatTokens,
   formatUSD,
   initials,
+  shortCommit,
   splitLines,
   totalTokens,
 } from './format'
@@ -207,6 +208,11 @@ describe('helpers', () => {
     ['', '', '?'],
   ])('makes initials of "%s" and "%s"', (name, email, expected) => {
     expect(initials(name, email)).toBe(expected)
+  })
+
+  it('shortens a commit to seven characters', () => {
+    expect(shortCommit('3f9a1c2e8b7d4a6f5e0c9b8a7d6e5f4a3b2c1d0e')).toBe('3f9a1c2')
+    expect(shortCommit('')).toBe('')
   })
 
   it('splits paths, one per line, and drops blanks', () => {
