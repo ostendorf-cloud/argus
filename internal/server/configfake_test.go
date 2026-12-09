@@ -31,6 +31,9 @@ type fakeConfigRepo struct {
 	// block holds Repo until it is closed or the context ends. entered is told when a call blocks.
 	block   chan struct{}
 	entered chan struct{}
+	// panicInRepo makes Repo panic. repoErr makes it fail with that error.
+	panicInRepo bool
+	repoErr     error
 
 	// The counters of the calls.
 	repoCalls     int
@@ -104,7 +107,14 @@ func (f *fakeGitHub) Repo(ctx context.Context, repo string) (github.RepoInfo, er
 	f.mu.Lock()
 	r.repoCalls++
 	block, entered, branch := r.block, r.entered, r.defaultBranch
+	doPanic, failure := r.panicInRepo, r.repoErr
 	f.mu.Unlock()
+	if doPanic {
+		panic("secret content of a repository")
+	}
+	if failure != nil {
+		return github.RepoInfo{}, failure
+	}
 	if block != nil {
 		select {
 		case entered <- struct{}{}:

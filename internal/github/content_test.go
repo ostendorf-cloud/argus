@@ -36,6 +36,26 @@ func TestRepoReadsTheDefaultBranch(t *testing.T) {
 	}
 }
 
+func TestRateLimitAnswersAreNamed(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/octo/a", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, 403, map[string]any{"message": "API rate limit exceeded for user"})
+	})
+	mux.HandleFunc("GET /repos/octo/b", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, 429, map[string]any{"message": "slow down"})
+	})
+	mux.HandleFunc("GET /repos/octo/c", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, 403, map[string]any{"message": "Resource not accessible"})
+	})
+	c := tokenClient(t, mux)
+	for repo, want := range map[string]bool{"octo/a": true, "octo/b": true, "octo/c": false} {
+		_, err := c.Repo(context.Background(), repo)
+		if err == nil || errors.Is(err, ErrRateLimited) != want {
+			t.Errorf("Repo(%s) = %v, want rate limited %v", repo, err, want)
+		}
+	}
+}
+
 func TestTagsUseTheETagAndTakeNothingOnA304(t *testing.T) {
 	var seen []string
 	mux := http.NewServeMux()

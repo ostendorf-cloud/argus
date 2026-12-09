@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime/debug"
 	"sort"
 	"time"
 	"unicode/utf8"
@@ -83,6 +84,22 @@ func (s *wsCtx) syncConfigNow(ctx context.Context) (ran bool) {
 func (s *wsCtx) syncConfig(ctx context.Context, repo store.ConfigRepo, force bool) {
 	ctx, cancel := context.WithTimeout(ctx, configSyncTimeout)
 	defer cancel()
+	// The check reads files of a repository that other people can write to. A panic in it must
+	// not end the server. The log gets the type of the value and the stack, never its content.
+	defer func() {
+		rec := recover()
+		if rec == nil {
+			return
+		}
+		s.log.Error("the check of the configuration repository panicked", "workspace", s.id,
+			"type", fmt.Sprintf("%T", rec), "stack", string(debug.Stack()))
+		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer rcancel()
+		failed := store.ConfigCheck{At: s.now(), Kind: api.ConfigErrFailed, Err: "the check failed unexpectedly"}
+		if err := s.store.RecordConfigCheck(rctx, repo.Repository, failed); err != nil && !errors.Is(err, store.ErrConfigRepoChanged) {
+			s.log.Error("store the check of the configuration repository", "workspace", s.id, "error", err)
+		}
+	}()
 	check, err := s.checkConfigRepo(ctx, repo, force)
 	check.At = s.now()
 	if err != nil {
@@ -454,8 +471,14 @@ func (s *wsCtx) putConfigRepository(w http.ResponseWriter, r *http.Request) {
 		writeErrorMsg(w, http.StatusConflict, "finish the setup first: the profile needs a GitHub token", core.NewMsg("err.setupIncomplete"))
 		return
 	case err != nil:
+		// The text of GitHub stays in the log. The answer has a fixed text.
 		s.log.Warn("read the configuration repository at GitHub failed", "repository", req.Repository, "error", err)
-		writeError(w, http.StatusBadGateway, "GitHub did not answer: "+err.Error())
+		if errors.Is(err, github.ErrRateLimited) {
+			writeErrorMsg(w, http.StatusServiceUnavailable, "GitHub limits the requests of your token for now, try again later",
+				core.NewMsg("err.githubRateLimited"))
+			return
+		}
+		writeErrorMsg(w, http.StatusBadGateway, "GitHub did not answer, try again in a moment", core.NewMsg("err.githubUnreachable"))
 		return
 	}
 	// Use the name as GitHub spells it, so a different case does not make a second repository.

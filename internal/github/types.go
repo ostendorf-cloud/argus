@@ -140,5 +140,8 @@ var ErrMergeBlocked = errors.New("merge blocked")
 // ErrNotFound means the repository, pull request or commit does not exist or is not visible.
 var ErrNotFound = errors.New("not found on GitHub")
 
+// ErrRateLimited means GitHub answered 429, or 403 with a rate limit message.
+var ErrRateLimited = errors.New("GitHub rate limit reached")
+
 // ErrUnauthorized means GitHub answered 401: the token is invalid, expired or revoked.
 var ErrUnauthorized = errors.New("GitHub rejects the token")

@@ -1169,6 +1169,7 @@ export default {
     'srv.err.configNoPrevious': 'Es gibt keine vorherige Version, zu der du zurückgehen kannst.',
     'srv.err.configRepoInUse':
       'Das ist dein Konfigurations-Repository. Benenne zuerst ein anderes oder entferne die Einstellung in deinem Profil.',
+    'srv.err.githubRateLimited': 'GitHub begrenzt gerade die Anfragen deines Tokens. Versuche es später noch einmal.',
     'srv.err.configMoved': 'Die aktive Version hat sich inzwischen geändert. Lade die Seite neu.',
     'srv.err.configRepoUnreachable': 'GitHub zeigt {repository} deinem Token nicht.',
 } satisfies MessageSchema

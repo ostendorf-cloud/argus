@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -755,6 +756,67 @@ func TestTheLoopChecksEveryFiveMinutes(t *testing.T) {
 	e.srv.Wait()
 	if calls() != base+1 {
 		t.Fatalf("calls = %d, want %d after five minutes", calls(), base+1)
+	}
+}
+
+func TestAPanicInACheckLeavesTheServerAliveAndShowsTheError(t *testing.T) {
+	var logged bytes.Buffer
+	e := newEnv(t)
+	e.srv.log = slog.New(slog.NewTextHandler(&logged, nil))
+	e.configRepo(1, nil, map[int]map[string]string{1: validConfigFiles(nil)})
+	e.nameConfigRepo()
+	e.gh.editConfig(cfgRepoName, func(r *fakeConfigRepo) { r.panicInRepo = true })
+
+	// The pass of the loop starts the check in the background. The panic ends only the check.
+	e.clock.Add(6 * time.Minute)
+	e.tick()
+	e.srv.Wait()
+	ov := e.overview()
+	if ov.Syncing || ov.CheckErrorKind != api.ConfigErrFailed || ov.CheckError != "the check failed unexpectedly" {
+		t.Fatalf("overview after the panic = %+v", ov)
+	}
+	if strings.Contains(logged.String(), "secret content") || !strings.Contains(logged.String(), "panicked") {
+		t.Fatalf("log = %q, want the panic named and its content left out", logged.String())
+	}
+	// The button path survives it too, and the flag is free for the next check.
+	if ov := e.checkConfig(); ov.Syncing || ov.CheckError != "the check failed unexpectedly" {
+		t.Fatalf("overview after the button = %+v", ov)
+	}
+	e.gh.editConfig(cfgRepoName, func(r *fakeConfigRepo) { r.panicInRepo = false })
+	if ov := e.checkConfig(); ov.CheckError != "" || len(ov.Candidates) != 1 {
+		t.Fatalf("overview after the repair = %+v", ov)
+	}
+}
+
+func TestAFailureOfGitHubWhileNamingTheRepositoryHasAFixedText(t *testing.T) {
+	var logged bytes.Buffer
+	e := newEnv(t)
+	e.srv.log = slog.New(slog.NewTextHandler(&logged, nil))
+	e.configRepo(1, nil, map[int]map[string]string{1: validConfigFiles(nil)})
+	for _, tc := range []struct {
+		err    error
+		status int
+		key    string
+	}{
+		{fmt.Errorf("github: GET /repos/x: status 500: upstream detail %w", errBoom), http.StatusBadGateway, "err.githubUnreachable"},
+		{fmt.Errorf("github: status 403: upstream detail %w", github.ErrRateLimited), http.StatusServiceUnavailable, "err.githubRateLimited"},
+	} {
+		e.gh.editConfig(cfgRepoName, func(r *fakeConfigRepo) { r.repoErr = tc.err })
+		req, _ := http.NewRequest(http.MethodPut, e.url+cfgBase+"/repository", strings.NewReader(`{"repository":"`+cfgRepoName+`"}`))
+		req.Header.Set("X-Argus-CSRF", "1")
+		resp, err := e.owner.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.status || errKey(body) != tc.key || strings.Contains(fmt.Sprint(body["error"]), "upstream detail") {
+			t.Errorf("answer = %d %v, want %d %s without the upstream text", resp.StatusCode, body, tc.status, tc.key)
+		}
+	}
+	if !strings.Contains(logged.String(), "upstream detail") {
+		t.Error("the upstream text is not in the server log")
 	}
 }
 
