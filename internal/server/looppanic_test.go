@@ -63,11 +63,18 @@ func TestAPanicInOneWorkspaceTickDoesNotStopTheOthers(t *testing.T) {
 	if got, err := good.GetRun(ctx, run.ID); err != nil || got.Status != store.RunLost {
 		t.Fatalf("the pass of the other workspace did not run: %+v, err = %v", got, err)
 	}
-	out := e.logs.String()
-	if !strings.Contains(out, "panicked") || !strings.Contains(out, "workspace=bad") {
-		t.Fatalf("the panic was not logged with its workspace: %s", out)
+	// Other goroutines log too, for example the read of repository files, which logs a stack
+	// on purpose. Only the line of the tick counts here.
+	var line string
+	for _, l := range strings.Split(e.logs.String(), "\n") {
+		if strings.Contains(l, "tick: the pass of a workspace panicked") {
+			line = l
+		}
 	}
-	if strings.Contains(out, "goroutine ") {
-		t.Errorf("the log carries a stack: %s", out)
+	if line == "" || !strings.Contains(line, "workspace=bad") {
+		t.Fatalf("the panic of the tick was not logged with its workspace: %s", e.logs.String())
+	}
+	if strings.Contains(line, "goroutine ") || strings.Contains(line, "stack") {
+		t.Errorf("the line of the tick carries a stack: %s", line)
 	}
 }

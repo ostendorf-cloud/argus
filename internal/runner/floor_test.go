@@ -301,11 +301,20 @@ func TestF4PathsAreComparedWithoutCaseWhereTheVolumeIgnoresIt(t *testing.T) {
 	if _, _, err := f.merge(t, entry(strings.ToUpper(f.work)+"/Build")); err != nil {
 		t.Errorf("the work tree in capitals: %v", err)
 	}
-	// Where case matters, a name that differs in case is another name.
+	// Where case matters, a name that differs in case is another name. The work tree in
+	// capitals is then no work tree, and the entry is outside the allowed paths. On a volume
+	// that ignores case the operating system makes them one, so this half runs on Linux only.
 	if runtime.GOOS == "linux" {
 		caseFold = false
-		if _, _, err := f.merge(t, entry("/ETC/ssl")); err != nil {
-			t.Errorf("without case folding: %v", err)
+		if _, _, err := f.merge(t, entry(strings.ToUpper(f.work)+"/Build")); err == nil || !strings.Contains(err.Error(), "(F4)") {
+			t.Errorf("the work tree in capitals without case folding: %v", err)
+		}
+		if _, _, err := f.merge(t, entry(f.work+"/Build")); err != nil {
+			t.Errorf("the work tree in its own case without case folding: %v", err)
+		}
+		// An entry outside the work tree is refused in any case, with or without folding.
+		if _, _, err := f.merge(t, entry("/ETC/ssl")); err == nil || !strings.Contains(err.Error(), "(F4)") {
+			t.Errorf("an entry outside the work tree without case folding: %v", err)
 		}
 	}
 }
