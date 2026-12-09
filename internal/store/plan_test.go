@@ -11,6 +11,7 @@ import (
 	"github.com/ostendorf-cloud/argus/db"
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/precheck"
 	"github.com/ostendorf-cloud/argus/internal/scheduler"
 )
 
@@ -33,8 +34,8 @@ func bodiesOf(p api.Plan) []string {
 	return out
 }
 
-// planFixture creates a repository with a concept and a work item whose plan run just ended:
-// the item is running its plan step and the run holds the hash of the concept.
+// planFixture creates a repository whose index holds a concept file and a work item whose plan
+// run just ended: the item is running its plan step.
 type planFix struct {
 	s       *Store
 	repo    string
@@ -42,6 +43,28 @@ type planFix struct {
 	item    core.WorkItem
 	run     Run
 	concept string
+}
+
+// setConcept stores a read of the repository whose docs/concept.md has the text. An empty
+// text means the file does not exist.
+func (f *planFix) setConcept(t *testing.T, text string) {
+	t.Helper()
+	w := RepoKnowledgeWrite{HeadSHA: "head", At: time.Now().UTC()}
+	if text != "" {
+		w.ConceptBlob, w.ConceptText = precheck.GitBlobSHA(text), text
+	}
+	if err := f.s.ReplaceRepoKnowledge(context.Background(), f.repo, w, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.concept = text
+}
+
+// blob is the blob of the concept file the index holds now.
+func (f *planFix) blob() string {
+	if f.concept == "" {
+		return ""
+	}
+	return precheck.GitBlobSHA(f.concept)
 }
 
 func newPlanFix(t *testing.T) *planFix {
@@ -56,11 +79,8 @@ func newPlanFix(t *testing.T) *planFix {
 	if err != nil {
 		t.Fatal(err)
 	}
-	concept := "# Concept\n\nOld text.\n"
-	if err := s.SetConcept(ctx, repo, concept); err != nil {
-		t.Fatal(err)
-	}
-	f := &planFix{s: s, repo: repo, device: device, concept: concept}
+	f := &planFix{s: s, repo: repo, device: device}
+	f.setConcept(t, "# Concept\n\nOld text.\n")
 	f.item = f.newItem(t, "idea")
 	f.run = f.startRun(t, f.item.ID)
 	return f
@@ -87,16 +107,13 @@ func (f *planFix) startRun(t *testing.T, itemID string) Run {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.SetRunConceptBase(ctx, run.ID, ConceptHash(f.concept)); err != nil {
-		t.Fatal(err)
-	}
 	return run
 }
 
 func (f *planFix) planned(t *testing.T, p api.Plan) scheduler.Decision {
 	t.Helper()
 	e := scheduler.Event{Kind: scheduler.EventPlanned, Slices: len(p.Slices), Reason: "summary", SHA: "base"}
-	d, err := f.s.DecidePlanned(context.Background(), f.item.ID, f.run.ID, "base", e, p)
+	d, err := f.s.DecidePlanned(context.Background(), f.item.ID, f.run.ID, "base", f.blob(), e, p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,13 +126,19 @@ func (f *planFix) approve(t *testing.T, p api.Plan, round int) error {
 	return err
 }
 
-func (f *planFix) conceptNow(t *testing.T) string {
+// conceptFile returns the concept file attached to the item, or nil.
+func (f *planFix) conceptFile(t *testing.T, itemID string) *WorkItemFile {
 	t.Helper()
-	c, err := f.s.GetConcept(context.Background(), f.repo)
+	files, err := f.s.WorkItemFiles(context.Background(), itemID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return c
+	for i := range files {
+		if files[i].Kind == FileKindConcept {
+			return &files[i]
+		}
+	}
+	return nil
 }
 
 func TestMigrationAppliesOnAStage1Database(t *testing.T) {
@@ -191,7 +214,7 @@ func TestDecidePlannedIsAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := scheduler.Event{Kind: scheduler.EventPlanned, Slices: 1, Reason: "x"}
-	if _, err := f.s.DecidePlanned(ctx, f.item.ID, f.run.ID, "base", e, planOf(slice("a"))); err == nil {
+	if _, err := f.s.DecidePlanned(ctx, f.item.ID, f.run.ID, "base", f.blob(), e, planOf(slice("a"))); err == nil {
 		t.Fatal("a second round 1 must fail")
 	}
 	got, err := f.s.GetWorkItem(ctx, f.item.ID)
@@ -547,15 +570,12 @@ func TestConceptChangeIsStoredWithThePlan(t *testing.T) {
 	}
 	c := row.Plan.ConceptChange
 	if row.ConceptState != api.ConceptProposed || c == nil || c.Reason != "The idea adds a part." ||
-		c.Text != "# Concept\n\nNew text.\n" || row.ConceptBase != ConceptHash(f.concept) {
+		c.Text != "# Concept\n\nNew text.\n" || row.ConceptBaseBlob != f.blob() || row.ConceptBaseBlob == "" {
 		t.Fatalf("plan row: %+v", row)
-	}
-	if got := f.conceptNow(t); got != f.concept {
-		t.Fatalf("a proposal must not write the concept: %q", got)
 	}
 }
 
-func TestAcceptingTheConceptChangeWritesItWithAnAuditEntry(t *testing.T) {
+func TestAcceptingTheConceptChangeAttachesTheFileToTheFirstSliceWithAnAuditEntry(t *testing.T) {
 	f := newPlanFix(t)
 	ctx := context.Background()
 	p := conceptPlan("# Concept\n\nNew text.\n")
@@ -564,12 +584,21 @@ func TestAcceptingTheConceptChangeWritesItWithAnAuditEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := f.conceptNow(t); got != "# Concept\n\nNew text.\n" {
-		t.Fatalf("concept: %q", got)
+	children, err := f.s.ListChildren(ctx, f.item.ID)
+	if err != nil || len(children) != 2 {
+		t.Fatalf("children = %+v, %v", children, err)
 	}
-	repos, _ := f.s.ListRepositories(ctx)
-	if repos[0].ConceptUpdatedAt == nil {
-		t.Fatal("the update time of the concept is not set")
+	first, second := children[0], children[1]
+	file := f.conceptFile(t, first.ID)
+	if file == nil || file.Content != "# Concept\n\nNew text.\n" || file.Target != ConceptPath || file.Slug != "concept" ||
+		file.State != "pending" || file.BaseBlob != f.blob() || file.BlobSHA != precheck.GitBlobSHA("# Concept\n\nNew text.\n") {
+		t.Fatalf("file = %+v", file)
+	}
+	if !slices.Contains(first.PlannedPaths, ConceptPath) {
+		t.Fatalf("planned paths of the first slice: %v", first.PlannedPaths)
+	}
+	if f.conceptFile(t, second.ID) != nil || slices.Contains(second.PlannedPaths, ConceptPath) {
+		t.Fatalf("the second slice carries the concept: %+v", second)
 	}
 	row, _ := f.s.LatestPlan(ctx, f.item.ID)
 	if row.ConceptState != api.ConceptAccepted {
@@ -585,6 +614,86 @@ func TestAcceptingTheConceptChangeWritesItWithAnAuditEntry(t *testing.T) {
 	}
 }
 
+func TestAConceptChangeOfASingleSliceIsAttachedToTheItemItself(t *testing.T) {
+	f := newPlanFix(t)
+	ctx := context.Background()
+	p := conceptPlan("# Concept\n\nNew text.\n")
+	p.Slices = p.Slices[:1]
+	f.planned(t, p)
+	if _, err := f.s.ApprovePlan(ctx, f.item.ID, PlanDecision{Round: 1, Plan: p, Bodies: bodiesOf(p), Concept: api.ConceptAccept}); err != nil {
+		t.Fatal(err)
+	}
+	if file := f.conceptFile(t, f.item.ID); file == nil || file.Content != "# Concept\n\nNew text.\n" {
+		t.Fatalf("file = %+v", file)
+	}
+	got, _ := f.s.GetWorkItem(ctx, f.item.ID)
+	if !slices.Contains(got.PlannedPaths, ConceptPath) {
+		t.Fatalf("planned paths: %v", got.PlannedPaths)
+	}
+}
+
+func TestAConceptFileTakesTheNameConceptBeforeARecordOfThatName(t *testing.T) {
+	f := newPlanFix(t)
+	ctx := context.Background()
+	p := planOf(slice("a"))
+	p.ConceptChange = &api.ConceptChange{Reason: "r", Text: "# Concept\n\nNew.\n"}
+	p.ADRs = []api.ADRProposal{{Title: "Concept", Context: "c", Decision: "d", Consequences: "e"}}
+	f.planned(t, p)
+	_, err := f.s.ApprovePlan(ctx, f.item.ID, PlanDecision{Round: 1, Plan: p, Bodies: bodiesOf(p), Concept: api.ConceptAccept,
+		Records: []PlanRecord{{Accept: true, Proposal: p.ADRs[0], Slice: "a", Slug: "concept", Content: "record\n"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := f.s.WorkItemFiles(ctx, f.item.ID)
+	if err != nil || len(files) != 2 || files[0].Kind != FileKindConcept || files[0].Slug != "concept" || files[1].Slug != "concept-2" {
+		t.Fatalf("files = %+v, %v", files, err)
+	}
+}
+
+func TestDroppingTheConceptFileRemovesThePathAndIsRepeatable(t *testing.T) {
+	f := newPlanFix(t)
+	ctx := context.Background()
+	p := conceptPlan("# Concept\n\nNew text.\n")
+	f.planned(t, p)
+	if _, err := f.s.ApprovePlan(ctx, f.item.ID, PlanDecision{Round: 1, Plan: p, Bodies: bodiesOf(p), Concept: api.ConceptAccept}); err != nil {
+		t.Fatal(err)
+	}
+	children, _ := f.s.ListChildren(ctx, f.item.ID)
+	dropped, err := f.s.DropConceptFiles(ctx, children[0].ID)
+	if err != nil || !dropped {
+		t.Fatalf("dropped = %v, %v", dropped, err)
+	}
+	if f.conceptFile(t, children[0].ID) != nil {
+		t.Fatal("the dropped file is still wanted")
+	}
+	got, _ := f.s.GetWorkItem(ctx, children[0].ID)
+	if slices.Contains(got.PlannedPaths, ConceptPath) {
+		t.Fatalf("planned paths: %v", got.PlannedPaths)
+	}
+	if dropped, err := f.s.DropConceptFiles(ctx, children[0].ID); err != nil || dropped {
+		t.Fatalf("second drop = %v, %v", dropped, err)
+	}
+}
+
+func TestAReadOfTheRepositoryTurnsTheConceptFileWritten(t *testing.T) {
+	f := newPlanFix(t)
+	ctx := context.Background()
+	p := conceptPlan("# Concept\n\nNew text.\n")
+	f.planned(t, p)
+	if _, err := f.s.ApprovePlan(ctx, f.item.ID, PlanDecision{Round: 1, Plan: p, Bodies: bodiesOf(p), Concept: api.ConceptAccept}); err != nil {
+		t.Fatal(err)
+	}
+	children, _ := f.s.ListChildren(ctx, f.item.ID)
+	f.setConcept(t, "# Concept\n\nOther text.\n")
+	if pending, _ := f.s.PendingWorkItemFiles(ctx, children[0].ID); len(pending) != 1 {
+		t.Fatalf("another text must not turn the file written: %+v", pending)
+	}
+	f.setConcept(t, "# Concept\n\nNew text.\n")
+	if pending, _ := f.s.PendingWorkItemFiles(ctx, children[0].ID); len(pending) != 0 {
+		t.Fatalf("pending = %+v", pending)
+	}
+}
+
 func TestAcceptingAnEditedConceptWritesTheEdit(t *testing.T) {
 	f := newPlanFix(t)
 	ctx := context.Background()
@@ -595,8 +704,9 @@ func TestAcceptingAnEditedConceptWritesTheEdit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := f.conceptNow(t); got != "# Concept\n\nEdited.\n" {
-		t.Fatalf("concept: %q", got)
+	children, _ := f.s.ListChildren(ctx, f.item.ID)
+	if file := f.conceptFile(t, children[0].ID); file == nil || file.Content != "# Concept\n\nEdited.\n" {
+		t.Fatalf("file = %+v", file)
 	}
 	row, _ := f.s.LatestPlan(ctx, f.item.ID)
 	if row.Plan.ConceptChange.Text != "# Concept\n\nEdited.\n" {
@@ -620,8 +730,9 @@ func TestRejectingTheConceptChangeKeepsTheConceptAndApprovesThePlan(t *testing.T
 	if d.Item.Phase != core.PhaseWaitingChildren {
 		t.Fatalf("phase: %s", d.Item.Phase)
 	}
-	if got := f.conceptNow(t); got != f.concept {
-		t.Fatalf("concept: %q", got)
+	children, _ := f.s.ListChildren(ctx, f.item.ID)
+	if f.conceptFile(t, children[0].ID) != nil {
+		t.Fatal("a rejected change attached a file")
 	}
 	row, _ := f.s.LatestPlan(ctx, f.item.ID)
 	if row.ConceptState != api.ConceptRejected || row.State != "approved" {
@@ -634,9 +745,7 @@ func TestAChangedConceptStopsTheAcceptAndRollsEverythingBack(t *testing.T) {
 	ctx := context.Background()
 	p := conceptPlan("# Concept\n\nNew text.\n")
 	f.planned(t, p)
-	if err := f.s.SetConcept(ctx, f.repo, "# Concept\n\nSomeone else wrote this.\n"); err != nil {
-		t.Fatal(err)
-	}
+	f.setConcept(t, "# Concept\n\nSomeone else wrote this.\n")
 	_, err := f.s.ApprovePlan(ctx, f.item.ID, PlanDecision{Round: 1, Plan: p, Bodies: bodiesOf(p), Concept: api.ConceptAccept})
 	if !errors.Is(err, ErrConceptStale) {
 		t.Fatalf("got %v", err)
@@ -647,8 +756,8 @@ func TestAChangedConceptStopsTheAcceptAndRollsEverythingBack(t *testing.T) {
 	if got.CardReason != core.CardPlanGate || len(children) != 0 || row.State != "proposed" {
 		t.Fatalf("the failed accept left state behind: %+v %d %+v", got, len(children), row)
 	}
-	if f.conceptNow(t) != "# Concept\n\nSomeone else wrote this.\n" {
-		t.Fatal("the concept of the other writer was overwritten")
+	if files, _ := f.s.WorkItemFiles(ctx, f.item.ID); len(files) != 0 {
+		t.Fatalf("the failed accept attached files: %+v", files)
 	}
 
 	// The owner can reject the change and approve the plan.
@@ -699,14 +808,21 @@ func TestSendingThePlanBackDiscardsTheConceptChange(t *testing.T) {
 	if row.ConceptState != api.ConceptRejected || row.State != "rejected" {
 		t.Fatalf("row: %+v", row)
 	}
-	if got := f.conceptNow(t); got != f.concept {
-		t.Fatalf("concept: %q", got)
+	if files, _ := f.s.WorkItemFiles(ctx, f.item.ID); len(files) != 0 {
+		t.Fatalf("files = %+v", files)
 	}
 }
 
-func TestConceptHashIsStable(t *testing.T) {
-	first, again := ConceptHash("a"), ConceptHash("a")
-	if first != again || first == ConceptHash("b") || len(ConceptHash("")) != 64 {
-		t.Fatal("hash is not a stable SHA-256")
+func TestAConceptThatDidNotExistAcceptsAgainstAnEmptyBlob(t *testing.T) {
+	f := newPlanFix(t)
+	ctx := context.Background()
+	f.setConcept(t, "")
+	p := conceptPlan("# Concept\n\nFirst.\n")
+	f.planned(t, p)
+	// The file appears before the owner decides.
+	f.setConcept(t, "# Concept\n\nSomeone was faster.\n")
+	_, err := f.s.ApprovePlan(ctx, f.item.ID, PlanDecision{Round: 1, Plan: p, Bodies: bodiesOf(p), Concept: api.ConceptAccept})
+	if !errors.Is(err, ErrConceptStale) {
+		t.Fatalf("got %v", err)
 	}
 }

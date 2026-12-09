@@ -721,8 +721,9 @@ func TestEditedConceptTextMakesTheApprovalADecisionButTheProposedTextDoesNot(t *
 			if len(ds) != 1 || ds[0].Kind != tc.kind {
 				t.Fatalf("decisions = %+v, want kind %s", ds, tc.kind)
 			}
-			if e.concept() != tc.text {
-				t.Fatalf("concept = %q", e.concept())
+			d := e.detail(item.ID)
+			if file := e.conceptFileOf(d.Children[0].ID); file == nil || file.Content != tc.text {
+				t.Fatalf("file = %+v", file)
 			}
 		})
 	}

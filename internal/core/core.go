@@ -160,6 +160,9 @@ const (
 	// CardSubject means a pushed commit of the pull request has a subject that is no
 	// Conventional Commit. No session can rewrite a pushed commit, so the owner does.
 	CardSubject CardReason = "commit_subject"
+	// CardConceptStale means docs/concept.md changed in the repository after the owner accepted
+	// a change of it. The change would undo the other edit, so the owner drops it or cancels.
+	CardConceptStale CardReason = "concept_stale"
 )
 
 // Keys of the options the server puts on its own cards. The web app translates them. An
@@ -169,7 +172,14 @@ const (
 	OptionCancel   = "cancel"
 	OptionRecheck  = "recheck"
 	OptionRewrote  = "rewrote"
+	// OptionDropConcept answers a concept_stale card: the work item goes on without the
+	// concept change.
+	OptionDropConcept = "drop"
 )
+
+// DropConceptLabel is the text of the answer OptionDropConcept. The server accepts no other
+// answer on a concept_stale card.
+const DropConceptLabel = "Drop the concept change and continue"
 
 // CardOption is one answer an owner card offers.
 type CardOption struct {
@@ -194,6 +204,8 @@ func FixedOptions(reason CardReason) []CardOption {
 		return []CardOption{{Key: OptionRecheck, Label: "I registered the key, check again"}, cancel}
 	case CardSubject:
 		return []CardOption{{Key: OptionRewrote, Label: "I rewrote the history, check again"}, cancel}
+	case CardConceptStale:
+		return []CardOption{{Key: OptionDropConcept, Label: DropConceptLabel}, cancel}
 	}
 	return nil
 }

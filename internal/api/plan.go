@@ -22,9 +22,9 @@ const (
 	MaxPlanText = 20000
 	// MaxSlices is the largest number of slices of one plan.
 	MaxSlices = 12
-	// MaxConceptBytes is the largest concept document of a repository, and so the largest
-	// text of a concept change.
-	MaxConceptBytes = 200000
+	// MaxConceptBytes is the largest text of a concept change. An accepted text goes to the
+	// session as a job file, so it is at most MaxJobFile.
+	MaxConceptBytes = MaxJobFile
 	// MaxConceptReason is the longest reason of a concept change in characters.
 	MaxConceptReason = 2000
 	// MaxPlanComment is the longest comment of a rejected plan in characters.
@@ -125,8 +125,8 @@ type PlanInfo struct {
 	// ConceptState is none, proposed, accepted or rejected. The proposal itself is
 	// Plan.ConceptChange.
 	ConceptState string `json:"concept_state"`
-	// ConceptStale is true while the proposal is open and the concept of the repository is
-	// no longer the one the plan session read.
+	// ConceptStale is true while the proposal is open and docs/concept.md of the repository
+	// is no longer the file the plan session read, as far as the index shows.
 	ConceptStale bool `json:"concept_stale"`
 	// ADRStates holds one state per proposal of Plan.ADRs, in the same order.
 	ADRStates []ADRState `json:"adr_states"`

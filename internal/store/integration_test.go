@@ -15,6 +15,7 @@ import (
 
 	"github.com/ostendorf-cloud/argus/db"
 	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/precheck"
 	"github.com/ostendorf-cloud/argus/internal/scheduler"
 	"github.com/ostendorf-cloud/argus/internal/secretbox"
 )
@@ -797,21 +798,23 @@ func TestDecideOwnerAnsweredClosesCardWithAnswer(t *testing.T) {
 	}
 }
 
-func TestConceptAndPauses(t *testing.T) {
+func TestConceptBlobAndPauses(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 	repo, _, w := fixture(t, s)
 
-	if text, err := s.GetConcept(ctx, repo); err != nil || text != "" {
-		t.Fatalf("concept = %q, err = %v", text, err)
+	// A repository that was never read has no concept file.
+	if blob, err := s.ConceptBlob(ctx, repo); err != nil || blob != "" {
+		t.Fatalf("blob = %q, err = %v", blob, err)
 	}
-	if err := s.SetConcept(ctx, repo, "# Concept"); err != nil {
+	read := RepoKnowledgeWrite{HeadSHA: "head", ConceptBlob: precheck.GitBlobSHA("# Concept"), ConceptText: "# Concept", At: time.Now().UTC()}
+	if err := s.ReplaceRepoKnowledge(ctx, repo, read, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if text, _ := s.GetConcept(ctx, repo); text != "# Concept" {
-		t.Fatalf("concept = %q", text)
+	if blob, _ := s.ConceptBlob(ctx, repo); blob != precheck.GitBlobSHA("# Concept") {
+		t.Fatalf("blob = %q", blob)
 	}
-	if err := s.SetConcept(ctx, "missing", "x"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.ConceptBlob(ctx, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("want ErrNotFound, got %v", err)
 	}
 

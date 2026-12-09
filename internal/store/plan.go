@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,19 +18,16 @@ var (
 	// ErrPlanStale means the work item is not at a plan gate, or the round of the request
 	// is not the open one.
 	ErrPlanStale = errors.New("the plan is not open at this round")
-	// ErrConceptStale means the concept of the repository changed after the plan session
+	// ErrConceptStale means docs/concept.md changed in the repository after the plan session
 	// read it. The owner can reject the change or send the plan back.
-	ErrConceptStale = errors.New("the concept changed since the plan session read it")
+	ErrConceptStale = errors.New("the concept file changed since the plan session read it")
 	// ErrConceptDecision means the plan proposes a concept change and the request does not
 	// say accept or reject, or it decides on a change that does not exist.
 	ErrConceptDecision = errors.New("the concept decision does not fit the plan")
 )
 
-// ConceptHash is the hash a concept document is known by: SHA-256, hex.
-func ConceptHash(text string) string {
-	sum := sha256.Sum256([]byte(text))
-	return hex.EncodeToString(sum[:])
-}
+// ConceptPath is the file that holds the concept of a repository.
+const ConceptPath = "docs/concept.md"
 
 // PlanRow is one round of the plan of a work item.
 type PlanRow struct {
@@ -52,22 +47,23 @@ type PlanRow struct {
 	DecidedAt *time.Time
 	// ConceptState is none, proposed, accepted or rejected.
 	ConceptState string
-	// ConceptBase is the hash of the concept the plan session read.
-	ConceptBase string
+	// ConceptBaseBlob is the blob of docs/concept.md that the plan session read. Empty means
+	// the file did not exist.
+	ConceptBaseBlob string
 	// ADRStates holds one state per proposal of Plan.ADRs: proposed, accepted, rejected or
 	// discarded.
 	ADRStates []api.ADRState
 }
 
 const planColumns = `id, work_item_id, round, run_id, base_sha, summary, text, slices, state, edited, comment,
-	created_at, decided_at, concept_reason, concept_text, concept_base, concept_state, records`
+	created_at, decided_at, concept_reason, concept_text, concept_base_blob, concept_state, records`
 
 func scanPlan(row pgx.Row) (PlanRow, error) {
 	var p PlanRow
 	var slices, records []byte
 	var reason, text string
 	err := row.Scan(&p.ID, &p.WorkItemID, &p.Round, &p.RunID, &p.BaseSHA, &p.Summary, &p.Plan.Text, &slices,
-		&p.State, &p.Edited, &p.Comment, &p.CreatedAt, &p.DecidedAt, &reason, &text, &p.ConceptBase, &p.ConceptState, &records)
+		&p.State, &p.Edited, &p.Comment, &p.CreatedAt, &p.DecidedAt, &reason, &text, &p.ConceptBaseBlob, &p.ConceptState, &records)
 	if err != nil {
 		return p, err
 	}
@@ -101,20 +97,10 @@ func (s *Store) LatestPlan(ctx context.Context, workItemID string) (PlanRow, err
 	return p, nil
 }
 
-// SetRunConceptBase stores the hash of the concept the session of a plan run was given.
-func (s *Store) SetRunConceptBase(ctx context.Context, runID, hash string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE run SET concept_base = $3 WHERE id = $1 AND workspace_id = $2`,
-		runID, s.workspaceID, hash)
-	if err != nil {
-		return fmt.Errorf("set concept base of run %s: %w", runID, err)
-	}
-	return nil
-}
-
 // DecidePlanned applies EventPlanned and stores the plan of the run as a new round, in one
-// transaction. A concept change of the plan is stored as proposed, with the hash of the
-// concept the session of the run read.
-func (s *Store) DecidePlanned(ctx context.Context, itemID, runID, baseSHA string, e scheduler.Event, p api.Plan) (scheduler.Decision, error) {
+// transaction. A concept change of the plan is stored as proposed, with the blob of
+// docs/concept.md that the index of the repository showed when the plan ended.
+func (s *Store) DecidePlanned(ctx context.Context, itemID, runID, baseSHA, conceptBaseBlob string, e scheduler.Event, p api.Plan) (scheduler.Decision, error) {
 	slices, err := json.Marshal(p.Slices)
 	if err != nil {
 		return scheduler.Decision{}, fmt.Errorf("encode the slices: %w", err)
@@ -123,11 +109,6 @@ func (s *Store) DecidePlanned(ctx context.Context, itemID, runID, baseSHA string
 	err = s.inTx(ctx, func(tx pgx.Tx) (err error) {
 		if d, err = s.applyInTx(ctx, tx, itemID, e); err != nil {
 			return err
-		}
-		var base string
-		if err := tx.QueryRow(ctx, `SELECT concept_base FROM run WHERE id = $1 AND workspace_id = $2`,
-			runID, s.workspaceID).Scan(&base); err != nil {
-			return notFound(err)
 		}
 		state, reason, text := api.ConceptNone, "", ""
 		if c := p.ConceptChange; c != nil {
@@ -142,10 +123,10 @@ func (s *Store) DecidePlanned(ctx context.Context, itemID, runID, baseSHA string
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO plan (workspace_id, work_item_id, round, run_id, base_sha, summary, text, slices,
-				concept_reason, concept_text, concept_base, concept_state, records)
+				concept_reason, concept_text, concept_base_blob, concept_state, records)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)`,
 			s.workspaceID, itemID, d.Item.PlanRounds, runID, baseSHA, e.Reason, p.Text, slices,
-			reason, text, base, state, string(records))
+			reason, text, conceptBaseBlob, state, string(records))
 		return err
 	})
 	return s.decideResult(d, err, e, itemID)
@@ -196,7 +177,7 @@ func (s *Store) ApprovePlan(ctx context.Context, itemID string, a PlanDecision) 
 		if err != nil {
 			return err
 		}
-		conceptState, err := s.decideConcept(ctx, tx, d.Item, stored, a)
+		conceptState, conceptText, err := s.decideConcept(ctx, tx, d.Item, stored, a)
 		if err != nil {
 			return err
 		}
@@ -208,6 +189,13 @@ func (s *Store) ApprovePlan(ctx context.Context, itemID string, a PlanDecision) 
 		ids, err := s.createSlices(ctx, tx, d.Item, a)
 		if err != nil {
 			return err
+		}
+		// The one place where the concept file is attached to a slice: the first slice of the
+		// plan. It comes first, so the file keeps the name concept.md.
+		if conceptText != "" {
+			if err := s.attachConcept(ctx, tx, ids[a.Plan.Slices[0].Key], conceptText, stored.ConceptBaseBlob); err != nil {
+				return err
+			}
 		}
 		// The one place where a record is attached to a slice.
 		if err := s.attachRecords(ctx, tx, d.Item, slots, files, ids); err != nil {
@@ -281,41 +269,36 @@ func (s *Store) lockOpenPlan(ctx context.Context, tx pgx.Tx, itemID string, roun
 }
 
 // decideConcept applies the owner's decision on a concept change and returns the new
-// concept state of the plan. The caller holds the work item lock. Accept writes the concept
-// of the repository and an audit entry on the work item.
-func (s *Store) decideConcept(ctx context.Context, tx pgx.Tx, item core.WorkItem, stored PlanRow, a PlanDecision) (string, error) {
+// concept state of the plan and, for an accept, the text of the file to attach. The caller
+// holds the work item lock. Accept compares the blob of docs/concept.md in the index with the
+// blob the plan session read and writes an audit entry. The file reaches the repository
+// through the pull request of the first slice, see attachConcept.
+func (s *Store) decideConcept(ctx context.Context, tx pgx.Tx, item core.WorkItem, stored PlanRow, a PlanDecision) (state, text string, err error) {
 	if stored.ConceptState != api.ConceptProposed {
 		if a.Concept != "" || a.ConceptText != "" {
-			return "", ErrConceptDecision
+			return "", "", ErrConceptDecision
 		}
-		return stored.ConceptState, nil
+		return stored.ConceptState, "", nil
 	}
 	switch a.Concept {
 	case api.ConceptReject:
 		if a.ConceptText != "" {
-			return "", ErrConceptDecision
+			return "", "", ErrConceptDecision
 		}
 		err := appendAudit(ctx, tx, s.workspaceID, item.ID, "concept_rejected", "", "the owner rejected the concept change",
 			core.NewMsg("audit.conceptRejected"), nil)
-		return api.ConceptRejected, err
+		return api.ConceptRejected, "", err
 	case api.ConceptAccept:
 	default:
-		return "", ErrConceptDecision
+		return "", "", ErrConceptDecision
 	}
-	text := conceptTextOf(stored, a, api.ConceptAccepted)
-	var current string
-	err := tx.QueryRow(ctx, `SELECT concept FROM repository WHERE id = $1 AND workspace_id = $2 AND removed_at IS NULL FOR UPDATE`,
-		item.RepositoryID, s.workspaceID).Scan(&current)
+	text = conceptTextOf(stored, a, api.ConceptAccepted)
+	current, err := s.conceptBlobTx(ctx, tx, item.RepositoryID)
 	if err != nil {
-		return "", notFound(err)
+		return "", "", err
 	}
-	if ConceptHash(current) != stored.ConceptBase {
-		return "", ErrConceptStale
-	}
-	if _, err := tx.Exec(ctx, `UPDATE repository SET concept = $2, concept_updated_at = $3
-		WHERE id = $1 AND workspace_id = $4`,
-		item.RepositoryID, text, s.now(), s.workspaceID); err != nil {
-		return "", err
+	if current != stored.ConceptBaseBlob {
+		return "", "", ErrConceptStale
 	}
 	note := "the owner accepted the concept change: " + stored.Plan.ConceptChange.Reason
 	key := "audit.conceptAccepted"
@@ -325,7 +308,72 @@ func (s *Store) decideConcept(ctx context.Context, tx pgx.Tx, item core.WorkItem
 	}
 	err = appendAudit(ctx, tx, s.workspaceID, item.ID, "concept_updated", "", note,
 		core.NewMsg(key, "reason", stored.Plan.ConceptChange.Reason), nil)
-	return api.ConceptAccepted, err
+	return api.ConceptAccepted, text, err
+}
+
+// conceptBlobTx returns the blob of docs/concept.md in the index of a repository, empty when
+// the file does not exist or the repository was never read.
+func (s *Store) conceptBlobTx(ctx context.Context, tx pgx.Tx, repositoryID string) (string, error) {
+	var locked string
+	if err := tx.QueryRow(ctx, `SELECT id FROM repository WHERE id = $1 AND workspace_id = $2 AND removed_at IS NULL FOR SHARE`,
+		repositoryID, s.workspaceID).Scan(&locked); err != nil {
+		return "", notFound(err)
+	}
+	var blob string
+	err := tx.QueryRow(ctx, `SELECT concept_blob FROM repo_knowledge WHERE repository_id = $1 AND workspace_id = $2`,
+		repositoryID, s.workspaceID).Scan(&blob)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return blob, err
+}
+
+// ConceptBlob returns the blob of docs/concept.md that the index of a repository holds.
+func (s *Store) ConceptBlob(ctx context.Context, repositoryID string) (string, error) {
+	var blob string
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		blob, err = s.conceptBlobTx(ctx, tx, repositoryID)
+		return err
+	})
+	return blob, err
+}
+
+// attachConcept attaches the accepted concept text to the work item of a slice as a file for
+// docs/concept.md, and adds that path to the planned paths of the slice. The server compares
+// the pull request with the file. baseBlob is the blob the owner decided against. This is the
+// only place where the concept file is attached.
+func (s *Store) attachConcept(ctx context.Context, tx pgx.Tx, itemID, text, baseBlob string) error {
+	if _, err := tx.Exec(ctx, `UPDATE work_item SET planned_paths = array_append(planned_paths, $3::text)
+		WHERE id = $1 AND workspace_id = $2 AND NOT ($3::text = ANY(planned_paths))`, itemID, s.workspaceID, ConceptPath); err != nil {
+		return err
+	}
+	_, err := s.addWorkItemFile(ctx, tx, itemID, NewWorkItemFile{Kind: FileKindConcept, Target: ConceptPath, Slug: "concept",
+		Content: text, BaseBlob: baseBlob})
+	return err
+}
+
+// DropConceptFiles marks the pending concept file of a work item as dropped and removes
+// docs/concept.md from its planned paths. The work item then goes on without the concept
+// change. It reports whether a file was dropped.
+func (s *Store) DropConceptFiles(ctx context.Context, itemID string) (bool, error) {
+	dropped := false
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		var locked string
+		if err := tx.QueryRow(ctx, `SELECT id FROM work_item WHERE id = $1 AND workspace_id = $2 AND deleted_at IS NULL FOR UPDATE`,
+			itemID, s.workspaceID).Scan(&locked); err != nil {
+			return notFound(err)
+		}
+		tag, err := tx.Exec(ctx, `UPDATE work_item_file SET state = 'dropped'
+			WHERE work_item_id = $1 AND workspace_id = $2 AND kind = 'concept' AND state = 'pending'`, itemID, s.workspaceID)
+		if err != nil {
+			return err
+		}
+		dropped = tag.RowsAffected() > 0
+		_, err = tx.Exec(ctx, `UPDATE work_item SET planned_paths = array_remove(planned_paths, $3::text)
+			WHERE id = $1 AND workspace_id = $2`, itemID, s.workspaceID, ConceptPath)
+		return err
+	})
+	return dropped, err
 }
 
 // conceptTextOf returns the concept text to keep on the plan row: the text of the owner on

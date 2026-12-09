@@ -13,6 +13,7 @@ import (
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/precheck"
 )
 
 var (
@@ -284,7 +285,12 @@ type WorkItemFile struct {
 	Supersedes int
 	// DecisionID is the owner decision that was promoted to the record, empty otherwise.
 	DecisionID string
-	CreatedAt  time.Time
+	// BaseBlob is the blob of docs/concept.md that a concept file was decided against. Empty
+	// for a decision file and for a concept that did not exist. BlobSHA is the git blob sha
+	// of Content.
+	BaseBlob  string
+	BlobSHA   string
+	CreatedAt time.Time
 }
 
 // File kinds of a work item file.
@@ -301,13 +307,15 @@ type NewWorkItemFile struct {
 	Content    string
 	Supersedes int
 	DecisionID string
+	BaseBlob   string
 }
 
-const workItemFileColumns = `id, work_item_id, kind, target, slug, content, sha256, state, supersedes, COALESCE(decision_id, ''), created_at`
+const workItemFileColumns = `id, work_item_id, kind, target, slug, content, sha256, state, supersedes, COALESCE(decision_id, ''), base_blob, blob_sha, created_at`
 
 func scanWorkItemFile(row pgx.Row) (WorkItemFile, error) {
 	var f WorkItemFile
-	err := row.Scan(&f.ID, &f.WorkItemID, &f.Kind, &f.Target, &f.Slug, &f.Content, &f.SHA256, &f.State, &f.Supersedes, &f.DecisionID, &f.CreatedAt)
+	err := row.Scan(&f.ID, &f.WorkItemID, &f.Kind, &f.Target, &f.Slug, &f.Content, &f.SHA256, &f.State, &f.Supersedes, &f.DecisionID,
+		&f.BaseBlob, &f.BlobSHA, &f.CreatedAt)
 	f.CreatedAt = f.CreatedAt.UTC()
 	return f, err
 }
@@ -335,8 +343,9 @@ func (s *Store) addWorkItemFile(ctx context.Context, tx pgx.Tx, workItemID strin
 		workItemID, s.workspaceID).Scan(&locked); err != nil {
 		return WorkItemFile{}, notFound(err)
 	}
-	rows, err := tx.Query(ctx, `SELECT slug FROM work_item_file WHERE work_item_id = $1 AND workspace_id = $2 AND kind = $3 AND state <> 'dropped'`,
-		workItemID, s.workspaceID, n.Kind)
+	// A job names each file by its slug whatever its kind, so the slugs of all kinds are one set.
+	rows, err := tx.Query(ctx, `SELECT slug FROM work_item_file WHERE work_item_id = $1 AND workspace_id = $2 AND state <> 'dropped'`,
+		workItemID, s.workspaceID)
 	taken, err := collect(rows, err, func(row pgx.Row) (string, error) {
 		var v string
 		err := row.Scan(&v)
@@ -356,9 +365,10 @@ func (s *Store) addWorkItemFile(ctx context.Context, tx pgx.Tx, workItemID strin
 	}
 	sum := sha256.Sum256([]byte(n.Content))
 	f, err := scanWorkItemFile(tx.QueryRow(ctx, `INSERT INTO work_item_file (workspace_id, work_item_id, kind, target, slug, content, sha256,
-			supersedes, decision_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING `+workItemFileColumns,
-		s.workspaceID, workItemID, n.Kind, n.Target, slug, n.Content, hex.EncodeToString(sum[:]), n.Supersedes, nilIfEmpty(n.DecisionID)))
+			supersedes, decision_id, base_blob, blob_sha)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING `+workItemFileColumns,
+		s.workspaceID, workItemID, n.Kind, n.Target, slug, n.Content, hex.EncodeToString(sum[:]), n.Supersedes, nilIfEmpty(n.DecisionID),
+		n.BaseBlob, precheck.GitBlobSHA(n.Content)))
 	if err != nil {
 		return WorkItemFile{}, err
 	}

@@ -1094,7 +1094,7 @@ func TestRepositoriesConceptAndValidation(t *testing.T) {
 	e.must(http.StatusBadRequest, http.MethodPost, "/api/v1/repositories", api.NewRepository{Name: "acme/app", DefaultBranch: "--force"}, nil)
 	var repo api.Repository
 	e.must(http.StatusOK, http.MethodPost, "/api/v1/repositories", api.NewRepository{Name: "acme/app", DefaultBranch: "trunk"}, &repo)
-	if repo.Name != "acme/app" || repo.DefaultBranch != "trunk" || repo.Paused || repo.ConceptUpdatedAt != nil {
+	if repo.Name != "acme/app" || repo.DefaultBranch != "trunk" || repo.Paused {
 		t.Fatalf("repository = %+v", repo)
 	}
 	e.must(http.StatusConflict, http.MethodPost, "/api/v1/repositories", api.NewRepository{Name: "acme/app"}, nil)
@@ -1108,12 +1108,8 @@ func TestRepositoriesConceptAndValidation(t *testing.T) {
 
 	var concept api.Concept
 	e.must(http.StatusOK, http.MethodGet, "/api/v1/repositories/"+repo.ID+"/concept", nil, &concept)
-	if concept.Text != "" || concept.UpdatedAt != nil {
+	if concept.Text != "" || concept.Exists || concept.SourceURL != "" {
 		t.Fatalf("empty concept = %+v", concept)
-	}
-	e.must(http.StatusOK, http.MethodPut, "/api/v1/repositories/"+repo.ID+"/concept", api.Concept{Text: "# Concept"}, &concept)
-	if concept.Text != "# Concept" || concept.UpdatedAt == nil {
-		t.Fatalf("concept = %+v", concept)
 	}
 	e.must(http.StatusNotFound, http.MethodGet, "/api/v1/repositories/missing/concept", nil, nil)
 
@@ -1177,8 +1173,8 @@ func TestRepositoriesConceptAndValidation(t *testing.T) {
 	if status := e.call(e.owner, http.MethodPut, "/api/v1/settings", "text", nil, edit); status != http.StatusBadRequest {
 		t.Fatalf("wrong JSON type = %d, want 400", status)
 	}
-	if status := e.call(e.owner, http.MethodPut, "/api/v1/repositories/"+repo.ID+"/concept",
-		api.Concept{Text: strings.Repeat("x", maxBody)}, nil, edit); status != http.StatusRequestEntityTooLarge {
+	if status := e.call(e.owner, http.MethodPatch, "/api/v1/repositories/"+repo.ID,
+		map[string]string{"default_branch": strings.Repeat("x", maxBody)}, nil, edit); status != http.StatusRequestEntityTooLarge {
 		t.Fatalf("large body = %d, want 413", status)
 	}
 }

@@ -238,9 +238,44 @@ func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, r
 		}
 		out = append(out, precheck.CheckAttached(d, attached, taken)...)
 	}
+	concept, err := s.conceptFindings(ctx, item, repo, d, files)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, concept...), nil
+}
+
+// conceptFindings compares the concept file of the branch with the attached text. The diff
+// shows only the changed lines of a replaced file, so the file is read from the tree of the head
+// commit and its blob is compared with the blob of the attached text.
+func (s *wsCtx) conceptFindings(ctx context.Context, item store.WorkItemInfo, repo store.Repository, d precheck.Diff, files []store.WorkItemFile) ([]precheck.Finding, error) {
+	var out []precheck.Finding
+	for _, f := range files {
+		if f.Kind != store.FileKindConcept {
+			continue
+		}
+		if item.HeadSHA == "" {
+			return nil, errors.New("the work item has no head commit to read the concept file from")
+		}
+		tree, err := s.gh.Tree(ctx, repo.Name, item.HeadSHA, "")
+		if err != nil {
+			return nil, err
+		}
+		if tree.Truncated {
+			out = append(out, precheck.Finding{Check: precheck.CheckAttachedFile, Severity: precheck.SeverityRed, File: f.Target,
+				Message: "the tree of the branch is too large to check the concept file"})
+			continue
+		}
+		var head precheck.ConceptFile
+		for _, e := range tree.Entries {
+			if e.Path == f.Target && e.Type == "blob" {
+				head = precheck.ConceptFile{Exists: true, Blob: e.SHA, Mode: e.Mode}
+			}
+		}
+		out = append(out, precheck.CheckConceptFile(d, f.Target, f.Content, head)...)
+	}
 	return out, nil
 }
-//CONCEPT-PLACEHOLDER
 
 // recordChoiceError is a request that does not fit the record proposals of a plan.
 type recordChoiceError struct {

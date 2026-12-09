@@ -269,6 +269,17 @@ func (s *wsCtx) nextJob(ctx context.Context, deviceID string) (*api.Job, error) 
 			return nil, nil
 		}
 	}
+	// A concept file that was decided against another version of docs/concept.md would undo the
+	// other edit without a git conflict. The owner decides, and no run exists yet.
+	if a.Step.Pushes() && !item.BranchCreated {
+		stale, err := s.conceptStale(ctx, item, repo)
+		if err != nil {
+			return nil, err
+		}
+		if stale {
+			return nil, nil
+		}
+	}
 	// The token comes before the run: while GitHub is down no step starts, and no item
 	// burns an attempt. Only a session that pushes gets a token that can write.
 	tokenCtx, cancel := context.WithTimeout(ctx, tokenTimeout)
@@ -302,6 +313,40 @@ func (s *wsCtx) nextJob(ctx context.Context, deviceID string) (*api.Job, error) 
 		return nil, err
 	}
 	return job, nil
+}
+
+// conceptStale checks the pending concept file of a work item that has no branch yet against
+// docs/concept.md of the default branch, read now. When the blob is not the one the owner
+// decided against, the work item gets the card concept_stale and conceptStale reports true.
+// Another work item cannot change the file in between: the lock of the assignment is held.
+func (s *wsCtx) conceptStale(ctx context.Context, item store.WorkItemInfo, repo store.Repository) (bool, error) {
+	pending, err := s.store.PendingWorkItemFiles(ctx, item.ID)
+	if err != nil {
+		return false, err
+	}
+	var file *store.WorkItemFile
+	for i := range pending {
+		if pending[i].Kind == store.FileKindConcept {
+			file = &pending[i]
+		}
+	}
+	if file == nil {
+		return false, nil
+	}
+	k, err := s.freshConcept(ctx, repo.ID)
+	if err != nil {
+		return false, fmt.Errorf("read docs/concept.md of %s: %w", repo.Name, err)
+	}
+	// The read turns the file to written when the same bytes reached the default branch.
+	if k.ConceptBlob == file.BaseBlob || k.ConceptBlob == file.BlobSHA {
+		return false, nil
+	}
+	reason := "docs/concept.md changed in the repository after the owner accepted the concept change"
+	e := scheduler.Event{Kind: scheduler.EventConceptStale, Reason: reason, Msg: core.NewMsg("card.conceptStale")}
+	if _, err := s.apply(ctx, item.ID, e); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // assignment asks the scheduler what starts now and returns the first step it gives to
@@ -490,7 +535,7 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 		}
 	}
 	if run.Step == core.StepPlan {
-		if err := s.planBriefInput(ctx, &in, run, item); err != nil {
+		if err := s.planBriefInput(ctx, &in, item); err != nil {
 			return nil, err
 		}
 	}

@@ -192,6 +192,17 @@ func (s *Store) ReplaceRepoKnowledge(ctx context.Context, repositoryID string, w
 		if err := s.replaceRecordsTx(ctx, tx, repositoryID, w.HeadSHA, records); err != nil {
 			return err
 		}
+		// A concept file that Argus attached turns written when the file of the default branch
+		// has its blob.
+		if w.ConceptBlob != "" {
+			if _, err := tx.Exec(ctx, `UPDATE work_item_file f SET state = 'written'
+				FROM work_item i
+				WHERE f.workspace_id = $1 AND f.state = 'pending' AND f.kind = 'concept' AND f.blob_sha = $3
+					AND i.id = f.work_item_id AND i.workspace_id = f.workspace_id AND i.repository_id = $2`,
+				s.workspaceID, repositoryID, w.ConceptBlob); err != nil {
+				return err
+			}
+		}
 		names := make([]string, 0, len(skills))
 		for _, k := range skills {
 			names = append(names, k.Name)

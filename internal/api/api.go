@@ -33,8 +33,8 @@
 //	DELETE /api/v1/repositories/{id}           -> 204 (409 while a work item is not done or cancelled)
 //	POST   /api/v1/repositories/{id}/webhook   -> Repository. Creates the webhook at GitHub (409 with err.webhookOff while ARGUS_WEBHOOK_URL is empty). A GitHub login without the scope answers webhook.state "needs_scope" and changes nothing.
 //	DELETE /api/v1/repositories/{id}/webhook   -> Repository. Removes the webhook at GitHub (?force=1 drops only the row when GitHub refuses)
-//	GET    /api/v1/repositories/{id}/concept   -> Concept
-//	PUT    /api/v1/repositories/{id}/concept   Concept -> Concept
+//	GET    /api/v1/repositories/{id}/concept   -> Concept (read-only: the text of docs/concept.md from the index of the repository)
+//	POST   /api/v1/repositories/{id}/concept/generate  -> WorkItem (409 with err.conceptExists when the file exists or such a work item is open)
 //	GET    /api/v1/work-items?state=open|all   -> []WorkItem   (default open, newest first, all is capped at 200)
 //	POST   /api/v1/work-items                  NewWorkItem -> WorkItem (409 with err.setupIncomplete as above)
 //	GET    /api/v1/work-items/{id}             -> WorkItemDetail
@@ -323,12 +323,11 @@ type GitIdentity struct {
 
 // Repository is a connected GitHub repository. Name is "owner/repo".
 type Repository struct {
-	ID               string     `json:"id"`
-	Name             string     `json:"name"`
-	DefaultBranch    string     `json:"default_branch"`
-	Paused           bool       `json:"paused"`
-	ConceptUpdatedAt *time.Time `json:"concept_updated_at"`
-	CreatedAt        time.Time  `json:"created_at"`
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	DefaultBranch string    `json:"default_branch"`
+	Paused        bool      `json:"paused"`
+	CreatedAt     time.Time `json:"created_at"`
 	// ProfileID is the identity profile the repository uses. It is always set: a repository
 	// without a profile of its own shows the default profile.
 	ProfileID string `json:"profile_id"`
@@ -404,10 +403,14 @@ type RepositoryPatch struct {
 	ProfileID *string `json:"profile_id"`
 }
 
-// Concept is the concept document of a repository, Markdown.
+// Concept is the concept file docs/concept.md of a repository as the index shows it. The text
+// is data from the repository. It is empty when the file does not exist or is too large to be
+// kept. Exists is true when the file exists.
 type Concept struct {
-	Text      string     `json:"text"`
-	UpdatedAt *time.Time `json:"updated_at"`
+	Text      string `json:"text"`
+	SourceURL string `json:"source_url"`
+	HeadSHA   string `json:"head_sha"`
+	Exists    bool   `json:"exists"`
 }
 
 // Limits mirror core.Limits. A zero field in a request means the default.

@@ -5,7 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/ostendorf-cloud/argus/db"
+	"github.com/ostendorf-cloud/argus/internal/core"
 )
 
 // newTestDBBefore connects to a fresh test database and applies the migrations before the one
@@ -217,6 +220,73 @@ func TestWorkspaceMigrationOnADatabaseFilledAtTheLastMigration(t *testing.T) {
 	}
 	if _, err := d.pool.Exec(ctx, `UPDATE workspace SET state = 'gone'`); err == nil {
 		t.Fatal("the database must refuse an unknown workspace state")
+	}
+}
+
+// TestConceptFileMigrationDropsTheStoredConcept checks migration 0023: the concept text and the
+// bases of the concept leave the schema, a repository keeps its row, and a card can have the
+// reason concept_stale.
+func TestConceptFileMigrationDropsTheStoredConcept(t *testing.T) {
+	d, migs := newTestDBBefore(t, "0023")
+	ctx := context.Background()
+	columns := func(table string) map[string]bool {
+		rows, err := d.pool.Query(ctx, `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`, table)
+		got, err := collect(rows, err, func(row pgx.Row) (string, error) {
+			var c string
+			err := row.Scan(&c)
+			return c, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, c := range got {
+			out[c] = true
+		}
+		return out
+	}
+	if !columns("repository")["concept"] || !columns("run")["concept_base"] || !columns("plan")["concept_base"] {
+		t.Fatal("the old schema lacks the concept columns, the test checks nothing")
+	}
+	if _, err := d.pool.Exec(ctx, `INSERT INTO workspace (id, name) VALUES ($1, 'default') ON CONFLICT DO NOTHING`, DefaultWorkspaceID); err != nil {
+		t.Fatal(err)
+	}
+	var repo string
+	if err := d.pool.QueryRow(ctx, `INSERT INTO repository (workspace_id, name, concept) VALUES ($1, 'org/app', '# Old concept') RETURNING id`,
+		DefaultWorkspaceID).Scan(&repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.applyMigrations(ctx, migs[indexOfMigration(t, migs, "0023"):]); err != nil {
+		t.Fatalf("migration 0023: %v", err)
+	}
+	for table, gone := range map[string][]string{
+		"repository": {"concept", "concept_updated_at"}, "run": {"concept_base"}, "plan": {"concept_base"},
+	} {
+		have := columns(table)
+		for _, c := range gone {
+			if have[c] {
+				t.Errorf("%s.%s is still there", table, c)
+			}
+		}
+	}
+	if !columns("plan")["concept_base_blob"] || !columns("work_item_file")["base_blob"] || !columns("work_item_file")["blob_sha"] {
+		t.Fatal("the new columns are missing")
+	}
+	var name string
+	if err := d.pool.QueryRow(ctx, `SELECT name FROM repository WHERE id = $1`, repo).Scan(&name); err != nil || name != "org/app" {
+		t.Fatalf("the repository did not survive: %q, %v", name, err)
+	}
+	// The card reason of the new card is allowed, an unknown one is not.
+	s := d.Workspace(DefaultWorkspaceID)
+	item, err := s.CreateWorkItem(ctx, core.WorkItem{RepositoryID: repo, Title: "t", Phase: core.PhaseReady, Next: core.StepImplement, Limits: core.DefaultLimits()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `UPDATE work_item SET card_reason = 'concept_stale' WHERE id = $1`, item.ID); err != nil {
+		t.Fatalf("concept_stale: %v", err)
+	}
+	if _, err := d.pool.Exec(ctx, `UPDATE work_item SET card_reason = 'other' WHERE id = $1`, item.ID); err == nil {
+		t.Fatal("an unknown card reason was accepted")
 	}
 }
 

@@ -102,7 +102,7 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	route(mux, "POST /api/v1/repositories/{id}/webhook", (*wsCtx).postWebhook)
 	route(mux, "DELETE /api/v1/repositories/{id}/webhook", (*wsCtx).deleteWebhook)
 	route(mux, "GET /api/v1/repositories/{id}/concept", (*wsCtx).getConcept)
-	route(mux, "PUT /api/v1/repositories/{id}/concept", (*wsCtx).putConcept)
+	route(mux, "POST /api/v1/repositories/{id}/concept/generate", (*wsCtx).generateConcept)
 	route(mux, "GET /api/v1/repositories/{id}/knowledge", (*wsCtx).getRepoKnowledge)
 	route(mux, "POST /api/v1/repositories/{id}/knowledge/refresh", (*wsCtx).refreshRepoKnowledge)
 	route(mux, "POST /api/v1/repositories/{id}/prepare", (*wsCtx).prepareRepository)
@@ -149,7 +149,7 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 // toRepository converts a repository. p is the profile it uses.
 func toRepository(r store.Repository, p store.Profile, hook api.Webhook, knowledge api.RepoKnowledge) api.Repository {
 	return api.Repository{ID: r.ID, Name: r.Name, DefaultBranch: r.DefaultBranch, Paused: r.Paused,
-		ConceptUpdatedAt: r.ConceptUpdatedAt, CreatedAt: r.CreatedAt, ProfileID: p.ID, ProfileLabel: p.Label, Webhook: hook,
+		CreatedAt: r.CreatedAt, ProfileID: p.ID, ProfileLabel: p.Label, Webhook: hook,
 		Knowledge: knowledge}
 }
 
@@ -576,33 +576,6 @@ func (s *wsCtx) removeRepository(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *wsCtx) getConcept(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	repo, err := s.store.GetRepository(r.Context(), id)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	text, err := s.store.GetConcept(r.Context(), id)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, api.Concept{Text: text, UpdatedAt: repo.ConceptUpdatedAt})
-}
-
-func (s *wsCtx) putConcept(w http.ResponseWriter, r *http.Request) {
-	var req api.Concept
-	if !decode(w, r, &req) {
-		return
-	}
-	if err := s.store.SetConcept(r.Context(), r.PathValue("id"), req.Text); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	s.getConcept(w, r)
-}
-
 // ---- work items ---------------------------------------------------------------------
 
 func (s *wsCtx) listWorkItems(w http.ResponseWriter, r *http.Request) {
@@ -797,11 +770,11 @@ func (s *wsCtx) planDetail(ctx context.Context, item store.WorkItemInfo, d *api.
 			Edited: row.Edited, Comment: row.Comment, CreatedAt: row.CreatedAt, DecidedAt: row.DecidedAt,
 			Plan: normalisePlan(row.Plan), ConceptState: row.ConceptState, ADRStates: row.ADRStates}
 		if row.ConceptState == api.ConceptProposed {
-			concept, err := s.store.GetConcept(ctx, item.RepositoryID)
+			blob, err := s.store.ConceptBlob(ctx, item.RepositoryID)
 			if err != nil {
 				return err
 			}
-			info.ConceptStale = store.ConceptHash(concept) != row.ConceptBase
+			info.ConceptStale = blob != row.ConceptBaseBlob
 		}
 		d.Plan = info
 	case !errors.Is(err, store.ErrNotFound):
@@ -1045,6 +1018,18 @@ func (s *wsCtx) answerCard(w http.ResponseWriter, r *http.Request) {
 	if card.Reason == string(core.CardPlanGate) {
 		writeErrorMsg(w, http.StatusConflict, "answer a plan gate with approve or reject", core.NewMsg("err.answerPlanGate"))
 		return
+	}
+	// The only way on from a stale concept is to drop the change. The drop comes first and is
+	// safe to repeat, so a failed answer can be sent again.
+	if card.Reason == string(core.CardConceptStale) && card.AnsweredAt == nil && card.WithdrawnAt == nil {
+		if strings.TrimSpace(req.Answer) != core.DropConceptLabel {
+			writeError(w, http.StatusBadRequest, "answer with the option that drops the concept change, or cancel the work item")
+			return
+		}
+		if _, err := s.store.DropConceptFiles(ctx, card.WorkItemID); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 	}
 	d, err := s.store.AnswerCard(ctx, id, req.Answer)
 	switch {
