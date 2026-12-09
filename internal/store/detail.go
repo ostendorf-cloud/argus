@@ -276,9 +276,11 @@ type RunInfo struct {
 	DeviceName string
 	// Model and Effort are what the server asked the session for. ModelUsed is the id the
 	// session stream reported, empty until the first message.
-	Model         string
-	Effort        string
-	ModelUsed     string
+	Model     string
+	Effort    string
+	ModelUsed string
+	// ConfigCommit is the commit of the active configuration state when the run started.
+	ConfigCommit  string
 	ContextTokens int64
 	// Result is the structured result of the step as JSON.
 	Result          []byte
@@ -286,7 +288,7 @@ type RunInfo struct {
 	CancelRequested bool
 }
 
-const runInfoSelect = `SELECT ` + runColumns + `, model, effort, model_used, context_tokens, result, error, cancel_requested,
+const runInfoSelect = `SELECT ` + runColumns + `, model, effort, model_used, config_commit, context_tokens, result, error, cancel_requested,
 		dn.device_name
 	FROM run
 	JOIN LATERAL (SELECT d.name AS device_name FROM device d WHERE d.id = run.device_id) dn ON true`
@@ -295,7 +297,7 @@ func scanRunInfo(row pgx.Row) (RunInfo, error) {
 	var i RunInfo
 	var step, status string
 	err := row.Scan(append(runDest(&i.Run, &step, &status),
-		&i.Model, &i.Effort, &i.ModelUsed, &i.ContextTokens, &i.Result, &i.Error, &i.CancelRequested, &i.DeviceName)...)
+		&i.Model, &i.Effort, &i.ModelUsed, &i.ConfigCommit, &i.ContextTokens, &i.Result, &i.Error, &i.CancelRequested, &i.DeviceName)...)
 	runFix(&i.Run, step, status)
 	return i, err
 }
