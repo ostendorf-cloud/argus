@@ -5,7 +5,7 @@ import type { KnowledgeItem, KnowledgeList, Repository } from '../api/types'
 import { setLocale } from '../i18n'
 import { clearErrors } from '../state'
 import { stubFetch, type Recorded } from '../test/fetch'
-import { noKnowledge } from '../test/knowledge'
+import { defaultPolicy, noKnowledge } from '../test/knowledge'
 import KnowledgeView from './KnowledgeView.vue'
 
 function skill(name: string, fields: Partial<KnowledgeItem> = {}): KnowledgeItem {
@@ -51,6 +51,7 @@ function repository(id: string, name: string): Repository {
     profile_label: 'Personal',
     webhook: { state: 'off', reason_code: '', reason: '', token_kind: 'classic', verified_at: null, last_delivery_at: null },
     knowledge: noKnowledge,
+    policy: defaultPolicy,
   }
 }
 

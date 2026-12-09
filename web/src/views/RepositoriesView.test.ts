@@ -5,7 +5,7 @@ import { setLocale } from '../i18n'
 import { serverFeatures } from '../lib/config'
 import { clearErrors, errors } from '../state'
 import { stubFetch, type Reply } from '../test/fetch'
-import { noKnowledge, readKnowledge } from '../test/knowledge'
+import { defaultPolicy, noKnowledge, readKnowledge } from '../test/knowledge'
 import RepositoriesView from './RepositoriesView.vue'
 
 function repository(id: string, name: string, webhook: Partial<Webhook> = {}, profileId = 'p1'): Repository {
@@ -28,6 +28,7 @@ function repository(id: string, name: string, webhook: Partial<Webhook> = {}, pr
       ...webhook,
     },
     knowledge: noKnowledge,
+    policy: defaultPolicy,
   }
 }
 

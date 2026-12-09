@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Repository, WorkItem } from '../api/types'
 import { clearErrors, errors } from '../state'
 import { stubFetch } from '../test/fetch'
-import { noKnowledge } from '../test/knowledge'
+import { defaultPolicy, noKnowledge } from '../test/knowledge'
 import WorkItemForm from './WorkItemForm.vue'
 
 const noHook: Repository['webhook'] = {
@@ -15,8 +15,8 @@ const noHook: Repository['webhook'] = {
   last_delivery_at: null,
 }
 const repositories: Repository[] = [
-  { id: 'r1', name: 'acme/app', default_branch: 'main', paused: false, concept_updated_at: null, created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook, knowledge: noKnowledge },
-  { id: 'r2', name: 'acme/infra', default_branch: 'main', paused: true, concept_updated_at: null, created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook, knowledge: noKnowledge },
+  { id: 'r1', name: 'acme/app', default_branch: 'main', paused: false, concept_updated_at: null, created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook, knowledge: noKnowledge, policy: defaultPolicy },
+  { id: 'r2', name: 'acme/infra', default_branch: 'main', paused: true, concept_updated_at: null, created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook, knowledge: noKnowledge, policy: defaultPolicy },
 ]
 
 const created = { id: 'wi-new', title: 'Add a thing' } as WorkItem
