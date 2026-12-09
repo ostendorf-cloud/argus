@@ -61,8 +61,20 @@ func (s *Server) Tick(ctx context.Context) {
 			s.log.Error("tick: workspace skipped", "workspace", w.ID, "error", err)
 			continue
 		}
-		ws.tick(ctx)
+		s.safeTick(ctx, ws)
 	}
+}
+
+// safeTick runs the pass of one workspace. A panic in it is logged and ends the pass of this
+// workspace only. The log line carries the workspace and the panic value, never a request,
+// a token or a stack of arguments.
+func (s *Server) safeTick(ctx context.Context, ws *wsCtx) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.log.Error("tick: the pass of a workspace panicked", "workspace", ws.id, "panic", fmt.Sprint(r))
+		}
+	}()
+	ws.tick(ctx)
 }
 
 // sessionPurgeEvery is how often the loop deletes the login sessions that have expired.
