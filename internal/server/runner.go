@@ -237,7 +237,26 @@ func (s *wsCtx) nextJob(ctx context.Context, deviceID string) (*api.Job, error) 
 	s.readPendingConcepts(ctx)
 	s.assignMu.Lock()
 	defer s.assignMu.Unlock()
+	// An item that got a stale concept card is out of the queue now. The poll goes on to the
+	// next ready item and loses no job for it.
+	for range maxSkippedItems {
+		job, err := s.assignOne(ctx, deviceID)
+		if !errors.Is(err, errItemSkipped) {
+			return job, err
+		}
+	}
+	return nil, nil
+}
 
+// maxSkippedItems bounds how many items one poll may skip.
+const maxSkippedItems = 8
+
+// errItemSkipped says that the item of the assignment got a card instead of a run.
+var errItemSkipped = errors.New("the work item was skipped")
+
+// assignOne starts the first step the scheduler gives to the device. The caller holds the lock
+// of the assignment.
+func (s *wsCtx) assignOne(ctx context.Context, deviceID string) (*api.Job, error) {
 	a, err := s.assignment(ctx, deviceID)
 	if err != nil || a == nil {
 		return nil, err
@@ -279,7 +298,7 @@ func (s *wsCtx) nextJob(ctx context.Context, deviceID string) (*api.Job, error) 
 			return nil, err
 		}
 		if stale {
-			return nil, nil
+			return nil, errItemSkipped
 		}
 	}
 	// The token comes before the run: while GitHub is down no step starts, and no item
@@ -320,6 +339,12 @@ func (s *wsCtx) nextJob(ctx context.Context, deviceID string) (*api.Job, error) 
 // conceptReadTimeout bounds the read of one repository before an assignment.
 const conceptReadTimeout = 20 * time.Second
 
+// conceptPassTimeout bounds all reads of one pass, and maxConceptReads the repositories of it.
+const (
+	conceptPassTimeout = 30 * time.Second
+	maxConceptReads    = 5
+)
+
 // readPendingConcepts reads again the repositories whose work items carry a concept file that
 // is not written yet and have no branch, so the index is current when conceptStale compares. A
 // failed or slow read is logged and leaves the index as it is. It runs without the assignment
@@ -330,7 +355,16 @@ func (s *wsCtx) readPendingConcepts(ctx context.Context) {
 		s.log.Error("list the repositories with a pending concept file", "error", err)
 		return
 	}
+	// One pass reads a few repositories for a short time at most. The rest waits for the next pass.
+	if len(ids) > maxConceptReads {
+		ids = ids[:maxConceptReads]
+	}
+	ctx, stop := context.WithTimeout(ctx, conceptPassTimeout)
+	defer stop()
 	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
 		repo, err := s.store.GetRepository(ctx, id)
 		if err != nil {
 			continue

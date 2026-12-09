@@ -1022,6 +1022,19 @@ func (s *wsCtx) answerCard(w http.ResponseWriter, r *http.Request) {
 	// The only way on from a stale concept is to drop the change. The drop comes first and is
 	// safe to repeat, so a failed answer can be sent again.
 	if card.Reason == string(core.CardConceptStale) && card.AnsweredAt == nil && card.WithdrawnAt == nil {
+		if strings.TrimSpace(req.Answer) == core.CancelLabel {
+			// The cancel option works through this route too. The cancel withdraws the card.
+			if err := s.cancel(ctx, card.WorkItemID); err != nil {
+				s.fail(w, r, err)
+				return
+			}
+			if card, err = s.store.GetCard(ctx, id); err != nil {
+				s.fail(w, r, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, toCard(card))
+			return
+		}
 		if strings.TrimSpace(req.Answer) != core.DropConceptLabel {
 			writeError(w, http.StatusBadRequest, "answer with the option that drops the concept change, or cancel the work item")
 			return

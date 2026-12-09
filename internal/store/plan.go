@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -343,12 +344,15 @@ func (s *Store) ConceptBlob(ctx context.Context, repositoryID string) (string, e
 // the pull request with the file. baseBlob is the blob the owner decided against. This is the
 // only place where the concept file is attached.
 func (s *Store) attachConcept(ctx context.Context, tx pgx.Tx, itemID, text, baseBlob string) error {
-	if _, err := tx.Exec(ctx, `UPDATE work_item SET planned_paths = array_append(planned_paths, $3::text)
-		WHERE id = $1 AND workspace_id = $2 AND NOT ($3::text = ANY(planned_paths))`, itemID, s.workspaceID, ConceptPath); err != nil {
+	// The file remembers whether it added the path, so a drop leaves a path alone that the plan
+	// named itself.
+	tag, err := tx.Exec(ctx, `UPDATE work_item SET planned_paths = array_append(planned_paths, $3::text)
+		WHERE id = $1 AND workspace_id = $2 AND NOT ($3::text = ANY(planned_paths))`, itemID, s.workspaceID, ConceptPath)
+	if err != nil {
 		return err
 	}
-	_, err := s.addWorkItemFile(ctx, tx, itemID, NewWorkItemFile{Kind: FileKindConcept, Target: ConceptPath, Slug: "concept",
-		Content: text, BaseBlob: baseBlob})
+	_, err = s.addWorkItemFile(ctx, tx, itemID, NewWorkItemFile{Kind: FileKindConcept, Target: ConceptPath, Slug: "concept",
+		Content: text, BaseBlob: baseBlob, PathAdded: tag.RowsAffected() > 0})
 	return err
 }
 
@@ -356,10 +360,15 @@ func (s *Store) attachConcept(ctx context.Context, tx pgx.Tx, itemID, text, base
 // item with a pending concept file and no branch yet. The server reads these repositories
 // again before it assigns work.
 func (s *Store) RepositoriesWithPendingConcept(ctx context.Context) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT DISTINCT w.repository_id FROM work_item_file f
+	// The repository that was read longest ago comes first, so a pass that reads only some of
+	// them reaches the others in the next pass.
+	rows, err := s.pool.Query(ctx, `SELECT w.repository_id FROM work_item_file f
 		JOIN work_item w ON w.id = f.work_item_id AND w.workspace_id = f.workspace_id
+		LEFT JOIN repo_knowledge k ON k.repository_id = w.repository_id AND k.workspace_id = f.workspace_id
 		WHERE f.workspace_id = $1 AND f.kind = 'concept' AND f.state = 'pending'
-			AND w.phase = 'ready' AND NOT w.branch_created AND w.deleted_at IS NULL`, s.workspaceID)
+			AND w.phase = 'ready' AND NOT w.branch_created AND w.deleted_at IS NULL
+		GROUP BY w.repository_id
+		ORDER BY MIN(COALESCE(k.refreshed_at, 'epoch'::timestamptz)), w.repository_id`, s.workspaceID)
 	out, err := collect(rows, err, func(row pgx.Row) (string, error) {
 		var id string
 		err := row.Scan(&id)
@@ -382,12 +391,21 @@ func (s *Store) DropConceptFiles(ctx context.Context, itemID string) (bool, erro
 			itemID, s.workspaceID).Scan(&locked); err != nil {
 			return notFound(err)
 		}
-		tag, err := tx.Exec(ctx, `UPDATE work_item_file SET state = 'dropped'
-			WHERE work_item_id = $1 AND workspace_id = $2 AND kind = 'concept' AND state = 'pending'`, itemID, s.workspaceID)
+		rows, err := tx.Query(ctx, `UPDATE work_item_file SET state = 'dropped'
+			WHERE work_item_id = $1 AND workspace_id = $2 AND kind = 'concept' AND state = 'pending'
+			RETURNING path_added`, itemID, s.workspaceID)
+		added, err := collect(rows, err, func(row pgx.Row) (bool, error) {
+			var v bool
+			err := row.Scan(&v)
+			return v, err
+		})
 		if err != nil {
 			return err
 		}
-		dropped = tag.RowsAffected() > 0
+		dropped = len(added) > 0
+		if !slices.Contains(added, true) {
+			return nil
+		}
 		_, err = tx.Exec(ctx, `UPDATE work_item SET planned_paths = array_remove(planned_paths, $3::text)
 			WHERE id = $1 AND workspace_id = $2`, itemID, s.workspaceID, ConceptPath)
 		return err

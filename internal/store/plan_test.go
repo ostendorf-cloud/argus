@@ -675,6 +675,25 @@ func TestDroppingTheConceptFileRemovesThePathAndIsRepeatable(t *testing.T) {
 	}
 }
 
+func TestDroppingTheConceptFileKeepsAPathThatThePlanNamed(t *testing.T) {
+	f := newPlanFix(t)
+	ctx := context.Background()
+	p := conceptPlan("# Concept\n\nNew text.\n")
+	p.Slices[0].PlannedPaths = append(p.Slices[0].PlannedPaths, ConceptPath)
+	f.planned(t, p)
+	if _, err := f.s.ApprovePlan(ctx, f.item.ID, PlanDecision{Round: 1, Plan: p, Bodies: bodiesOf(p), Concept: api.ConceptAccept}); err != nil {
+		t.Fatal(err)
+	}
+	children, _ := f.s.ListChildren(ctx, f.item.ID)
+	if dropped, err := f.s.DropConceptFiles(ctx, children[0].ID); err != nil || !dropped {
+		t.Fatalf("dropped = %v, %v", dropped, err)
+	}
+	got, _ := f.s.GetWorkItem(ctx, children[0].ID)
+	if !slices.Contains(got.PlannedPaths, ConceptPath) {
+		t.Fatalf("the path of the plan was removed: %v", got.PlannedPaths)
+	}
+}
+
 func TestAReadOfTheRepositoryTurnsTheConceptFileWritten(t *testing.T) {
 	f := newPlanFix(t)
 	ctx := context.Background()

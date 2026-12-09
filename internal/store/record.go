@@ -308,6 +308,8 @@ type NewWorkItemFile struct {
 	Supersedes int
 	DecisionID string
 	BaseBlob   string
+	// PathAdded says that attaching the file added its target to the planned paths.
+	PathAdded bool
 }
 
 const workItemFileColumns = `id, work_item_id, kind, target, slug, content, sha256, state, supersedes, COALESCE(decision_id, ''), base_blob, blob_sha, created_at`
@@ -365,10 +367,10 @@ func (s *Store) addWorkItemFile(ctx context.Context, tx pgx.Tx, workItemID strin
 	}
 	sum := sha256.Sum256([]byte(n.Content))
 	f, err := scanWorkItemFile(tx.QueryRow(ctx, `INSERT INTO work_item_file (workspace_id, work_item_id, kind, target, slug, content, sha256,
-			supersedes, decision_id, base_blob, blob_sha)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING `+workItemFileColumns,
+			supersedes, decision_id, base_blob, blob_sha, path_added)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING `+workItemFileColumns,
 		s.workspaceID, workItemID, n.Kind, n.Target, slug, n.Content, hex.EncodeToString(sum[:]), n.Supersedes, nilIfEmpty(n.DecisionID),
-		n.BaseBlob, precheck.GitBlobSHA(n.Content)))
+		n.BaseBlob, precheck.GitBlobSHA(n.Content), n.PathAdded))
 	if err != nil {
 		return WorkItemFile{}, err
 	}

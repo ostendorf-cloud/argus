@@ -178,8 +178,11 @@ const (
 )
 
 // DropConceptLabel is the text of the answer OptionDropConcept. The server accepts no other
-// answer on a concept_stale card.
+// answer on a concept_stale card but CancelLabel.
 const DropConceptLabel = "Drop the concept change and continue"
+
+// CancelLabel is the text of the option OptionCancel.
+const CancelLabel = "Cancel the work item"
 
 // CardOption is one answer an owner card offers.
 type CardOption struct {
@@ -196,7 +199,7 @@ type CardOption struct {
 // card so the pull request is checked again.
 func FixedOptions(reason CardReason) []CardOption {
 	cont := CardOption{Key: OptionContinue, Label: "Continue"}
-	cancel := CardOption{Key: OptionCancel, Label: "Cancel the work item"}
+	cancel := CardOption{Key: OptionCancel, Label: CancelLabel}
 	switch reason {
 	case CardBudget, CardAttempts, CardUnavailable, CardReworkCap:
 		return []CardOption{cont, cancel}

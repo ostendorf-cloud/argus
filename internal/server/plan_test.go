@@ -936,10 +936,69 @@ func TestTheConceptFileOfTheBranchIsComparedByBlob(t *testing.T) {
 	}
 }
 
-func TestASlowGitHubDoesNotHoldTheAssignmentLock(t *testing.T) {
+// staleCard returns the open concept_stale card of an item, or nil.
+func (e *env) staleCards(id string) []api.Card {
+	e.t.Helper()
+	var out []api.Card
+	for _, c := range e.detail(id).Cards {
+		if c.Reason == "concept_stale" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func TestAStaleItemDoesNotCostThePollItsJobAndGetsOneCardOnly(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("mac")
 	other := e.enrol("laptop")
+	item := e.acceptedConceptItem(dev)
+	plain := e.newItem("Plain item")
+	e.setConceptFile("# Concept\n\nSomeone else.\n")
+
+	// The first poll skips the stale item and still hands out the next ready item.
+	job := e.job(dev)
+	if job.WorkItemID != plain.ID {
+		t.Fatalf("job for %s, want the plain item %s", job.WorkItemID, plain.ID)
+	}
+	if cards := e.staleCards(item.ID); len(cards) != 1 {
+		t.Fatalf("cards = %+v", cards)
+	}
+	// A second pass opens no second card for the same item.
+	var resp api.PollResponse
+	if status := e.runner(other, "/runner/v1/poll", currentPoll, &resp); status != http.StatusOK || resp.Job != nil {
+		t.Fatalf("poll = %d %+v", status, resp)
+	}
+	if cards := e.staleCards(item.ID); len(cards) != 1 {
+		t.Fatalf("cards after a second pass = %+v", cards)
+	}
+	e.state(item.ID, "waiting_owner", "implement")
+}
+
+func TestTheCancelOptionOfTheStaleCardCancelsThroughTheAnswerRoute(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	item := e.acceptedConceptItem(dev)
+	e.setConceptFile("# Concept\n\nSomeone else.\n")
+	e.noJob(dev)
+	cards := e.staleCards(item.ID)
+	if len(cards) != 1 {
+		t.Fatalf("cards = %+v", cards)
+	}
+	var out api.Card
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/cards/"+cards[0].ID+"/answer", api.Answer{Answer: core.CancelLabel}, &out)
+	if out.WithdrawnAt == nil {
+		t.Fatalf("card = %+v", out)
+	}
+	if d := e.detail(item.ID); d.Phase != "cancelled" {
+		t.Fatalf("phase = %s", d.Phase)
+	}
+	e.noJob(dev)
+}
+
+func TestASlowGitHubDoesNotHoldTheAssignmentLock(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
 	e.acceptedConceptItem(dev)
 	e.newItem("Plain item")
 
@@ -947,6 +1006,8 @@ func TestASlowGitHubDoesNotHoldTheAssignmentLock(t *testing.T) {
 	var once sync.Once
 	release := func() { once.Do(func() { close(block) }) }
 	t.Cleanup(release)
+	// The reads that the repository start has begun must be over, or they would use the block.
+	e.srv.Wait()
 	e.gh.editTree("acme/app", func(t *fakeRepoTree) { t.block, t.entered = block, entered })
 
 	// The first poll reads the repository before it takes the lock, and GitHub does not answer.
@@ -967,10 +1028,11 @@ func TestASlowGitHubDoesNotHoldTheAssignmentLock(t *testing.T) {
 	}
 	mem.assignMu.Unlock()
 
-	// Another device still gets work meanwhile.
+	// A second poll still assigns work meanwhile. It is the same device as the blocked poll,
+	// because the scheduler hands the items of one repository to one device.
 	var resp api.PollResponse
-	if status := e.runner(other, "/runner/v1/poll", currentPoll, &resp); status != http.StatusOK || resp.Job == nil {
-		t.Fatalf("poll of the other device = %d %+v, want a job", status, resp)
+	if status := e.runner(dev, "/runner/v1/poll", currentPoll, &resp); status != http.StatusOK || resp.Job == nil {
+		t.Fatalf("second poll = %d %+v, want a job", status, resp)
 	}
 	release()
 	select {

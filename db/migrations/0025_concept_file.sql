@@ -18,6 +18,9 @@ ALTER TABLE plan ADD COLUMN concept_base_blob text NOT NULL DEFAULT '';
 -- read of the repository can tell that the file arrived.
 ALTER TABLE work_item_file ADD COLUMN base_blob text NOT NULL DEFAULT '';
 ALTER TABLE work_item_file ADD COLUMN blob_sha text NOT NULL DEFAULT '';
+-- True when attaching the file added its target to the planned paths of the work item. A drop
+-- removes the path only then, so a path the plan named itself stays.
+ALTER TABLE work_item_file ADD COLUMN path_added boolean NOT NULL DEFAULT false;
 
 -- The concept file changed in the repository after the owner accepted a concept change. The
 -- owner drops the change or cancels the work item.

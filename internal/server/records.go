@@ -272,6 +272,15 @@ func (s *wsCtx) conceptFindings(ctx context.Context, item store.WorkItemInfo, re
 				head = precheck.ConceptFile{Exists: true, Blob: e.SHA, Mode: e.Mode}
 			}
 		}
+		// The diff and the tree must be of one commit. The pull request must still have the head
+		// the tree was read at. When it moved, the check fails and runs again for the new head.
+		pr, err := s.gh.GetPR(ctx, repo.Name, item.PRNumber)
+		if err != nil {
+			return nil, err
+		}
+		if pr.HeadSHA != item.HeadSHA {
+			return nil, fmt.Errorf("the head of the pull request moved from %s to %s during the check", item.HeadSHA, pr.HeadSHA)
+		}
 		out = append(out, precheck.CheckConceptFile(d, f.Target, f.Content, head)...)
 	}
 	return out, nil
