@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/ostendorf-cloud/argus/internal/core"
 )
 
 // ---- repositories -------------------------------------------------------------------
@@ -25,15 +27,20 @@ type Repository struct {
 	// ProfileID is the identity profile the repository was given. Empty means the default
 	// profile of the user, whichever it is.
 	ProfileID string
+	// Policy holds the advanced settings of the repository.
+	Policy core.RepositoryPolicy
 }
 
-const repositoryColumns = `id, name, default_branch, paused, concept_updated_at, created_at, COALESCE(profile_id, '')`
+const repositoryColumns = `id, name, default_branch, paused, concept_updated_at, created_at, COALESCE(profile_id, ''),
+	` + policyColumns
 
 func scanRepository(row pgx.Row) (Repository, error) {
 	var r Repository
-	err := row.Scan(&r.ID, &r.Name, &r.DefaultBranch, &r.Paused, &r.ConceptUpdatedAt, &r.CreatedAt, &r.ProfileID)
+	var p policyScan
+	err := row.Scan(append([]any{&r.ID, &r.Name, &r.DefaultBranch, &r.Paused, &r.ConceptUpdatedAt, &r.CreatedAt, &r.ProfileID}, p.dest()...)...)
 	r.ConceptUpdatedAt = utcPtr(r.ConceptUpdatedAt)
 	r.CreatedAt = r.CreatedAt.UTC()
+	r.Policy = p.policy()
 	return r, err
 }
 

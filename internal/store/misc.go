@@ -123,7 +123,10 @@ func (s *Store) CreateRepository(ctx context.Context, name string) (string, erro
 	var id string
 	err := s.pool.QueryRow(ctx, `INSERT INTO repository (workspace_id, name) VALUES ($1, $2)
 		ON CONFLICT (workspace_id, name) DO UPDATE
-			SET removed_at = NULL, paused = false, default_branch = 'main', profile_id = NULL
+			SET removed_at = NULL, paused = false, default_branch = 'main', profile_id = NULL,
+				write_agent_files = true, write_skills = true, write_decisions = true, write_concept = true,
+				use_repository_knowledge = true, argus_merges = true, pull_request_mode = 'ready',
+				branch_done = 'owner', fork = ''
 			WHERE repository.removed_at IS NOT NULL
 		RETURNING id`,
 		s.workspaceID, name).Scan(&id)

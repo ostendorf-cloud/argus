@@ -867,6 +867,13 @@ func isolationCases() map[string][]isoCase {
 			return err
 		}),
 		"RepositoryProfiles": {{plain((*Store).RepositoryProfiles), wantOwn}},
+		"RepositoryPolicy": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, err := b.RepositoryPolicy(ctx, a.repo)
+			return err
+		}),
+		"SetRepositoryPolicy": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetRepositoryPolicy(ctx, a.repo, core.DefaultPolicy())
+		}),
 		"DeleteToken": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.DeleteToken(ctx)
 		}), wantOwn}},
