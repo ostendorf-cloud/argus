@@ -34,7 +34,7 @@ func TestSearchRanksANameHitBeforeABodyHit(t *testing.T) {
 		skillRow("a-release-notes", "How to write release notes", "terraform terraform terraform", "docs"),
 		skillRow("terraform-style", "Format files", "Run the formatter.", "infra"),
 		skillRow("tag-only", "Unrelated", "nothing", "terraform"),
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestTheSkillIndexOfARepositoryLeavesOutASkillWithAProblem(t *testing.T) {
 	bad := skillRow("broken", "A broken skill", "b2")
 	bad.Problem = "the file is larger than 64 KiB"
 	w := RepoKnowledgeWrite{HeadSHA: cfgSHA(1), At: time.Now()}
-	if err := s.ReplaceRepoKnowledge(ctx, repo, w, []RepoSkill{bad, good}); err != nil {
+	if err := s.ReplaceRepoKnowledge(ctx, repo, w, []RepoSkill{bad, good}, nil); err != nil {
 		t.Fatal(err)
 	}
 	index, err := s.RepoSkillIndex(ctx, repo)
@@ -143,7 +143,7 @@ func TestAReplaceKeepsOnlyTheNewSkillsAndACheckKeepsTheRows(t *testing.T) {
 		ConceptText: "# Concept", DecisionBlobs: map[string]string{"docs/decisions/0001-a.md": "b1"}, At: now}
 	bad := skillRow("broken", "d", "")
 	bad.Problem = "the file is larger than 64 KiB"
-	if err := s.ReplaceRepoKnowledge(ctx, repo, w, []RepoSkill{skillRow("one", "d", "b"), bad}); err != nil {
+	if err := s.ReplaceRepoKnowledge(ctx, repo, w, []RepoSkill{skillRow("one", "d", "b"), bad}, nil); err != nil {
 		t.Fatal(err)
 	}
 	k, _ = s.GetRepoKnowledge(ctx, repo)
@@ -166,7 +166,7 @@ func TestAReplaceKeepsOnlyTheNewSkillsAndACheckKeepsTheRows(t *testing.T) {
 		t.Fatalf("after a good check = %+v", k)
 	}
 	// A second read with fewer skills drops the others.
-	if err := s.ReplaceRepoKnowledge(ctx, repo, w, []RepoSkill{skillRow("two", "d", "b")}); err != nil {
+	if err := s.ReplaceRepoKnowledge(ctx, repo, w, []RepoSkill{skillRow("two", "d", "b")}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if skills, _ := s.RepoSkills(ctx, repo); len(skills) != 1 || skills[0].Name != "two" {
@@ -187,7 +187,7 @@ func TestAReplaceKeepsOnlyTheNewSkillsAndACheckKeepsTheRows(t *testing.T) {
 	if _, err := s.GetRepoKnowledge(ctx, repo); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetRepoKnowledge after the removal = %v", err)
 	}
-	if err := s.ReplaceRepoKnowledge(ctx, repo, w, nil); !errors.Is(err, ErrNotFound) {
+	if err := s.ReplaceRepoKnowledge(ctx, repo, w, nil, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ReplaceRepoKnowledge after the removal = %v", err)
 	}
 	if err := s.RecordRepoCheck(ctx, repo, RepoCheck{At: now}); !errors.Is(err, ErrNotFound) {

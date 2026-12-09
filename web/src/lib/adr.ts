@@ -23,6 +23,8 @@ export function adrStatusText(status: string): string {
       return t('adr.status.superseded')
     case 'rejected':
       return t('adr.status.rejected')
+    case 'deprecated':
+      return t('adr.status.deprecated')
     default:
       return status
   }
@@ -79,10 +81,23 @@ export function emptyProposal(): ADRProposal {
   return { title: '', context: '', decision: '', consequences: '' }
 }
 
-/** True when the text fits the limits the server checks: a title and a decision, both bounded. */
-export function proposalProblem(draft: ADRProposal): 'title' | 'decision' | 'long' | null {
+/** The headings of the record format. A text must not hold a line that equals one of them. */
+const recordHeadings = ['## Context and Problem Statement', '## Decision Outcome', '### Consequences']
+
+/**
+ * The first problem of a record text, or null. The text becomes a file, so the title and the
+ * three texts are all required and no line may be a heading of the record format. The server
+ * checks the same limits.
+ */
+export function proposalProblem(
+  draft: ADRProposal,
+): 'title' | 'context' | 'decision' | 'consequences' | 'long' | 'heading' | null {
   if (draft.title.trim() === '' || draft.title.length > MAX_ADR_TITLE) return 'title'
+  if (draft.context.trim() === '') return 'context'
   if (draft.decision.trim() === '') return 'decision'
-  if ([draft.context, draft.decision, draft.consequences].some((text) => text.length > MAX_ADR_TEXT)) return 'long'
+  if (draft.consequences.trim() === '') return 'consequences'
+  const texts = [draft.context, draft.decision, draft.consequences]
+  if (texts.some((text) => text.length > MAX_ADR_TEXT)) return 'long'
+  if (texts.some((text) => text.split('\n').some((line) => recordHeadings.includes(line.trimEnd())))) return 'heading'
   return null
 }

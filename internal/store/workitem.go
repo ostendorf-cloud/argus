@@ -243,6 +243,12 @@ func (s *Store) saveDecision(ctx context.Context, tx pgx.Tx, e scheduler.Event, 
 			return err
 		}
 	}
+	// A cancelled work item never adds its files.
+	if w.Phase == core.PhaseCancelled {
+		if err := s.dropFiles(ctx, tx, w.ID); err != nil {
+			return err
+		}
+	}
 	for _, a := range d.Actions {
 		if a.Kind != scheduler.ActionOpenCard {
 			if err := appendAudit(ctx, tx, s.workspaceID, w.ID, "action:"+string(a.Kind), a.SHA, a.Reason, a.Msg, at); err != nil {

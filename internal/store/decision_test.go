@@ -125,7 +125,7 @@ func TestAnsweredCardsBecomeDecisionsOfTheRightKind(t *testing.T) {
 	if err != nil || len(routine) != 1 || routine[0].Answer != "Continue" || routine[0].CardReason != string(core.CardBudget) {
 		t.Fatalf("routine decisions: %+v, %v", routine, err)
 	}
-	real, err := s.ListDecisions(ctx, DecisionFilter{Kinds: []string{api.DecisionDecision, api.DecisionADR}, Query: "postgresql"})
+	real, err := s.ListDecisions(ctx, DecisionFilter{Kinds: []string{api.DecisionDecision}, Query: "postgresql"})
 	if err != nil || len(real) != 1 || real[0].Answer != "PostgreSQL" {
 		t.Fatalf("decisions of the decision kind: %+v, %v", real, err)
 	}

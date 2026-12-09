@@ -12,33 +12,24 @@ describe('parseDecisionFilters', () => {
     expect(parseDecisionFilters({})).toEqual(emptyDecisionFilters())
   })
 
-  it('reads the tab, the repository, the text and the status of a record', () => {
-    expect(parseDecisionFilters({ tab: 'adrs', repo: 'r1', q: 'queue', status: 'accepted' })).toEqual({
-      tab: 'adrs',
+  it('reads the tab, the repository and the text', () => {
+    expect(parseDecisionFilters({ tab: 'approvals', repo: 'r1', q: 'queue' })).toEqual({
+      tab: 'approvals',
       repo: 'r1',
       q: 'queue',
-      status: 'accepted',
     })
   })
 
+  it('keeps the tab of the records, which points to the Knowledge view', () => {
+    expect(parseDecisionFilters({ tab: 'adrs' }).tab).toBe('adrs')
+  })
+
   it('treats a value it does not know as unset', () => {
-    expect(parseDecisionFilters({ tab: 'x', status: 'old' })).toEqual(emptyDecisionFilters())
+    expect(parseDecisionFilters({ tab: 'x' })).toEqual(emptyDecisionFilters())
   })
 
   it('takes the first of a repeated value', () => {
     expect(parseDecisionFilters({ q: ['a', 'b'] }).q).toBe('a')
-  })
-
-  it('keeps the global scope and the status on the ADR tab only', () => {
-    expect(parseDecisionFilters({ tab: 'adrs', repo: 'global', status: 'proposed' })).toMatchObject({
-      repo: 'global',
-      status: 'proposed',
-    })
-    expect(parseDecisionFilters({ tab: 'approvals', repo: 'global', status: 'proposed' })).toMatchObject({
-      repo: '',
-      status: '',
-    })
-    expect(parseDecisionFilters({ repo: 'global' }).repo).toBe('')
   })
 })
 
@@ -49,20 +40,12 @@ describe('toDecisionQuery', () => {
   })
 
   it('writes what is set', () => {
-    expect(toDecisionQuery({ tab: 'adrs', repo: 'global', q: 'x', status: 'accepted' })).toEqual({
-      tab: 'adrs',
-      repo: 'global',
-      q: 'x',
-      status: 'accepted',
-    })
-    expect(toDecisionQuery({ tab: 'approvals', repo: 'r1', q: '', status: 'accepted' })).toEqual({
-      tab: 'approvals',
-      repo: 'r1',
-    })
+    expect(toDecisionQuery({ tab: 'approvals', repo: 'r1', q: 'x' })).toEqual({ tab: 'approvals', repo: 'r1', q: 'x' })
+    expect(toDecisionQuery({ tab: 'adrs', repo: '', q: '' })).toEqual({ tab: 'adrs' })
   })
 
   it('round trips', () => {
-    const filters = { tab: 'adrs', repo: 'r1', q: 'a b', status: 'rejected' } as const
+    const filters = { tab: 'approvals', repo: 'r1', q: 'a b' } as const
     expect(parseDecisionFilters(toDecisionQuery(filters))).toEqual(filters)
   })
 })

@@ -1,0 +1,398 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/commitrules"
+	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/github"
+	"github.com/ostendorf-cloud/argus/internal/knowledge"
+	"github.com/ostendorf-cloud/argus/internal/precheck"
+	"github.com/ostendorf-cloud/argus/internal/store"
+)
+
+// recordFilePath matches a file that is a decision record by its name.
+var recordFilePath = regexp.MustCompile(`^(?:docs/decisions|decisions)/(\d{4})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$`)
+
+// recordWriteOf indexes one record file. A file that does not parse is kept with its problem.
+// The text of the file is data from a repository that other people write to: it is trimmed
+// to valid text and capped before it is stored.
+func recordWriteOf(path, blob string, src []byte) store.RecordWrite {
+	sum := sha256.Sum256(src)
+	w := store.RecordWrite{Path: path, BlobSHA: blob, ContentSHA256: hex.EncodeToString(sum[:])}
+	if m := recordFilePath.FindStringSubmatch(path); m != nil {
+		w.Number, _ = strconv.Atoi(m[1])
+		w.Slug = m[2]
+	}
+	rec, err := knowledge.ParseRecord(path, src)
+	if err != nil {
+		w.Problem = capRunes(cleanText(err.Error()), maxProblemRunes)
+		return w
+	}
+	w.Title = cleanText(rec.Title)
+	w.Status, w.SupersededBy, w.Date = rec.Status, rec.SupersededBy, rec.Date
+	w.Summary = cleanText(rec.Summary())
+	w.Body = cleanText(knowledge.RecordBody(rec))
+	return w
+}
+
+// recordProblem is a row for a file that cannot be read at all.
+func recordProblem(path, blob, problem string) store.RecordWrite {
+	w := store.RecordWrite{Path: path, BlobSHA: blob, Problem: problem}
+	if m := recordFilePath.FindStringSubmatch(path); m != nil {
+		w.Number, _ = strconv.Atoi(m[1])
+		w.Slug = m[2]
+	}
+	return w
+}
+
+// recordWriteOfRow keeps a row of the cache for a file whose blob did not change.
+func recordWriteOfRow(r store.RecordRow) store.RecordWrite {
+	return store.RecordWrite{Path: r.Path, BlobSHA: r.BlobSHA, ContentSHA256: r.ContentSHA256, Number: r.Number, Slug: r.Slug,
+		Title: r.Title, Status: r.Status, SupersededBy: r.SupersededBy, Date: r.Date, Summary: r.Summary, Body: r.Body, Problem: r.Problem}
+}
+
+// indexRecords reads the record files of a repository. A file whose blob is as stored needs no
+// call. Names in the directory that are no record name are no record and are skipped.
+func (s *wsCtx) indexRecords(ctx context.Context, repo store.Repository, finds map[string]github.TreeEntry) ([]store.RecordWrite, error) {
+	old, err := s.store.RecordFiles(ctx, repo.ID)
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]string, 0, len(finds))
+	for p := range finds {
+		if recordFilePath.MatchString(p) {
+			paths = append(paths, p)
+		}
+	}
+	sort.Strings(paths)
+	out := make([]store.RecordWrite, 0, len(paths))
+	for _, p := range paths {
+		e := finds[p]
+		if !regular(e) {
+			out = append(out, recordProblem(p, e.SHA, "the file is a link, links are not followed"))
+			continue
+		}
+		if o, ok := old[p]; ok && o.BlobSHA == e.SHA {
+			out = append(out, recordWriteOfRow(o))
+			continue
+		}
+		if e.Size > knowledge.MaxRecordFile {
+			out = append(out, recordProblem(p, e.SHA, fmt.Sprintf("the file is larger than %d KiB", knowledge.MaxRecordFile>>10)))
+			continue
+		}
+		b, err := s.gh.Blob(ctx, repo.Name, e.SHA, knowledge.MaxRecordFile)
+		if errors.Is(err, github.ErrTooLarge) {
+			out = append(out, recordProblem(p, e.SHA, fmt.Sprintf("the file is larger than %d KiB", knowledge.MaxRecordFile>>10)))
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, recordWriteOf(p, e.SHA, b))
+	}
+	return out, nil
+}
+
+// globalRecordsOf reads the records of a state of the configuration repository from the
+// files that were stored with the state.
+func globalRecordsOf(files []store.ConfigFileRow) []store.RecordWrite {
+	var out []store.RecordWrite
+	for _, f := range files {
+		if !recordFilePath.MatchString(f.Path) || !strings.HasPrefix(f.Path, knowledge.GlobalRecordDir+"/") {
+			continue
+		}
+		if f.Binary || f.Content == nil {
+			out = append(out, recordProblem(f.Path, "", "the file is not text or is too large to read"))
+			continue
+		}
+		out = append(out, recordWriteOf(f.Path, "", f.Content))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+
+// ---- the owner API ------------------------------------------------------------------
+
+// toDecisionRecord maps a row of the cache. The text is left out unless withBody is set.
+func toDecisionRecord(r store.RecordRow, withBody bool) api.DecisionRecord {
+	out := api.DecisionRecord{ID: r.ID, Scope: api.RecordScopeRepository, RepositoryID: r.RepositoryID, RepositoryName: r.RepositoryName,
+		Number: r.Number, Title: r.Title, Status: r.Status, SupersededBy: r.SupersededBy, SupersededByID: r.SupersededByID,
+		Date: r.Date, Summary: r.Summary, Path: r.Path, SourceURL: sourceURL(r.SourceRepository, r.CommitSHA, r.Path),
+		Version: r.CommitSHA, Problem: r.Problem, Duplicate: r.Duplicate}
+	if r.RepositoryID == "" {
+		out.Scope = api.RecordScopeGlobal
+		out.RepositoryName = r.SourceRepository
+	}
+	if withBody {
+		out.Body = r.Body
+	}
+	return out
+}
+
+func (s *wsCtx) listDecisionRecords(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := store.RecordFilter{Scope: q.Get("scope"), RepositoryID: q.Get("repo"), Status: q.Get("status"), Query: searchQuery(q.Get("q"))}
+	switch f.Scope {
+	case "", api.RecordScopeRepository, api.RecordScopeGlobal:
+	default:
+		writeError(w, http.StatusBadRequest, "scope must be repository or global")
+		return
+	}
+	switch f.Status {
+	case "", knowledge.StatusProposed, knowledge.StatusAccepted, knowledge.StatusSuperseded, knowledge.StatusRejected, knowledge.StatusDeprecated:
+	default:
+		writeError(w, http.StatusBadRequest, "status must be proposed, accepted, superseded, rejected or deprecated")
+		return
+	}
+	rows, err := s.store.ListRecords(r.Context(), f)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mapSlice(rows, func(x store.RecordRow) api.DecisionRecord { return toDecisionRecord(x, false) }))
+}
+
+func (s *wsCtx) getDecisionRecord(w http.ResponseWriter, r *http.Request) {
+	row, err := s.store.GetRecord(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toDecisionRecord(row, true))
+}
+
+// attachedFindings compares the diff of a pull request with the files that the server attached
+// to its work item. A file is checked while it is pending. The numbers on the base branch come
+// from the cache of the record files.
+func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, raw string) ([]precheck.Finding, error) {
+	files, err := s.store.PendingWorkItemFiles(ctx, item.ID)
+	if err != nil || len(files) == 0 {
+		return nil, err
+	}
+	d, err := precheck.Parse(raw)
+	if err != nil {
+		// CheckRaw reported the diff already.
+		return nil, nil
+	}
+	var out []precheck.Finding
+	for _, global := range []bool{false, true} {
+		var attached []precheck.Attached
+		scope := item.RepositoryID
+		if global {
+			scope = ""
+		}
+		for _, f := range files {
+			if f.Kind != store.FileKindDecision || (f.Target == store.GlobalDecisionsPath) != global {
+				continue
+			}
+			a := precheck.Attached{Target: f.Target, Slug: f.Slug, Content: f.Content, Supersedes: f.Supersedes}
+			if f.Supersedes > 0 {
+				if old, err := s.store.RecordByNumber(ctx, scope, f.Supersedes); err == nil {
+					a.OldPath, a.OldStatus = old.Path, old.Status
+				} else if !errors.Is(err, store.ErrNotFound) {
+					return nil, err
+				}
+			}
+			attached = append(attached, a)
+		}
+		if len(attached) == 0 {
+			continue
+		}
+		taken, err := s.store.RecordNumbers(ctx, scope)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, precheck.CheckAttached(d, attached, taken)...)
+	}
+	return out, nil
+}
+
+// recordChoiceError is a request that does not fit the record proposals of a plan.
+type recordChoiceError struct {
+	text string
+	msg  *core.Msg
+}
+
+func (e *recordChoiceError) Error() string { return e.text }
+
+func needsDecision() *recordChoiceError {
+	m := core.NewMsg("err.adrNeedsDecision")
+	return &recordChoiceError{text: "decide on every record proposal of the plan", msg: &m}
+}
+
+// sameText reports whether two proposals hold the same text. The slice is no text.
+func sameText(a, b api.ADRProposal) bool {
+	a.Slice, b.Slice = "", ""
+	return a == b
+}
+
+// planRecords checks the choices of the owner on the record proposals of a plan and renders
+// the file of every accepted one. The file holds the text the owner saw, so an edit of the
+// owner is in it. rewrote says that the owner changed a text. date is the day of the approval.
+func planRecords(plan api.Plan, stored []api.ADRProposal, choices []api.ADRChoice, date string) (out []store.PlanRecord, rewrote bool, err error) {
+	switch {
+	case len(stored) == 0 && len(choices) > 0:
+		m := core.NewMsg("err.noADRProposals")
+		return nil, false, &recordChoiceError{text: "the plan proposes no record", msg: &m}
+	case len(stored) > 0 && len(choices) != len(stored):
+		return nil, false, needsDecision()
+	case len(plan.Slices) == 0:
+		return nil, false, errors.New("the plan has no slice")
+	}
+	keys := make(map[string]bool, len(plan.Slices))
+	for _, sl := range plan.Slices {
+		keys[sl.Key] = true
+	}
+	for i, c := range choices {
+		p := stored[i]
+		switch c.Decision {
+		case api.ADRAccept:
+			if c.Proposal != nil {
+				if err := c.Proposal.Validate(); err != nil {
+					return nil, false, &recordChoiceError{text: err.Error()}
+				}
+				if !sameText(*c.Proposal, p) {
+					rewrote = true
+				}
+				p = *c.Proposal
+			}
+			key := p.Slice
+			if key == "" {
+				key = plan.Slices[0].Key
+			}
+			if !keys[key] {
+				return nil, false, &recordChoiceError{text: fmt.Sprintf("the slice %q of a record is no slice of the plan", key)}
+			}
+			slug := knowledge.Slug(p.Title)
+			content, err := knowledge.RenderProposal(p, slug, date)
+			if err != nil {
+				return nil, false, &recordChoiceError{text: err.Error()}
+			}
+			out = append(out, store.PlanRecord{Accept: true, Proposal: p, Slice: key, Slug: slug, Content: content})
+		case api.ADRReject:
+			if c.Proposal != nil {
+				return nil, false, &recordChoiceError{text: "a record proposal that is rejected takes no text"}
+			}
+			out = append(out, store.PlanRecord{Proposal: p})
+		default:
+			return nil, false, needsDecision()
+		}
+	}
+	return out, rewrote, nil
+}
+
+// recordBranchSlug is the branch slug of the work item of a record.
+func recordBranchSlug(slug string) string {
+	out := commitrules.CutSlug("decision-"+slug, commitrules.MaxSlug)
+	if !commitrules.ValidSlug(out) {
+		return "decision-record"
+	}
+	return out
+}
+
+// recordWorkItemBody is the body of the work item of a record. The text of the record itself
+// travels as the attached file.
+func recordWorkItemBody(dir string, supersedes int) string {
+	body := "Add one decision record to `" + dir + "/`. The file is attached to this job and holds the exact text.\n\nChange no other file."
+	if supersedes > 0 {
+		body += fmt.Sprintf(" The record %04d is replaced: only its status line changes.", supersedes)
+	}
+	return body + "\n"
+}
+
+// createDecisionRecord is the route "New record" and "Promote". It makes a work item that adds
+// the record as a file. A global record goes to the configuration repository and takes effect
+// when its state is activated.
+func (s *wsCtx) createDecisionRecord(w http.ResponseWriter, r *http.Request) {
+	if !s.requireSetup(w, r) {
+		return
+	}
+	var req api.NewDecisionRecord
+	if !decode(w, r, &req) {
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx := r.Context()
+	repositoryID, dir, scopeRepo := req.RepositoryID, knowledge.RecordDir, req.RepositoryID
+	if req.Scope == api.RecordScopeGlobal {
+		cfg, err := s.store.GetConfigRepo(ctx)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && cfg.RepositoryID == "") {
+			writeErrorMsg(w, http.StatusConflict, "no configuration repository is set, so a global record has no place to go", core.NewMsg("err.noConfigRepo"))
+			return
+		}
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		repositoryID, dir, scopeRepo = cfg.RepositoryID, knowledge.GlobalRecordDir, ""
+	} else if _, err := s.store.GetRepository(ctx, repositoryID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusBadRequest, "repository_id names no repository")
+			return
+		}
+		s.fail(w, r, err)
+		return
+	}
+	if req.DecisionID != "" {
+		d, err := s.store.GetDecision(ctx, req.DecisionID)
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusBadRequest, "decision_id names no decision")
+			return
+		}
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if req.Scope != api.RecordScopeGlobal && d.RepositoryID != repositoryID {
+			writeError(w, http.StatusBadRequest, "the decision belongs to another repository than the record")
+			return
+		}
+	}
+	if req.Supersedes > 0 {
+		old, err := s.store.RecordByNumber(ctx, scopeRepo, req.Supersedes)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.fail(w, r, err)
+			return
+		}
+		if err != nil || old.Status != knowledge.StatusAccepted {
+			writeErrorMsg(w, http.StatusConflict, "the record to replace is not an accepted record of the scope", core.NewMsg("err.recordSupersedes"))
+			return
+		}
+	}
+	slug := knowledge.Slug(req.Title)
+	content, err := knowledge.RenderProposal(req.ADRProposal, slug, s.now().UTC().Format("2006-01-02"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	title := strings.TrimSpace(req.Title)
+	item, err := s.store.CreateRecordWorkItem(ctx, store.RecordWorkItem{
+		RepositoryID: repositoryID, Title: "Record decision: " + title, ChangeTitle: "record decision: " + cutWords(oneLine(title), 48),
+		Body: recordWorkItemBody(dir, req.Supersedes), Target: dir, BranchSlug: recordBranchSlug(slug),
+		File: store.NewWorkItemFile{Kind: store.FileKindDecision, Target: dir, Slug: slug, Content: content,
+			Supersedes: req.Supersedes, DecisionID: req.DecisionID},
+	})
+	switch {
+	case errors.Is(err, store.ErrRecordPromoted):
+		writeErrorMsg(w, http.StatusConflict, "the decision is already promoted to a record", core.NewMsg("err.recordPromoted"))
+		return
+	case err != nil:
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, api.DecisionRecordCreated{WorkItemID: item.ID})
+}

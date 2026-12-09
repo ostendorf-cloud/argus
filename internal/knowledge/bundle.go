@@ -61,7 +61,8 @@ func Build(tree Tree) (api.KnowledgeBundle, []byte, string, error) {
 		}
 	}
 	// Only what goes into the bundle counts: the instructions, the settings, the skill files
-	// and the hook files. Decision records and other tool files do not.
+	// and the hook files. Other tool files do not. The generated skill of the decision records
+	// has caps of its own, and the size of the finished bundle is checked below.
 	total := len(st.Instructions) + len(st.SettingsJSON)
 	for _, sk := range st.Skills {
 		for _, b := range sk.Files {
@@ -103,6 +104,11 @@ func Build(tree Tree) (api.KnowledgeBundle, []byte, string, error) {
 			bs.Files = append(bs.Files, newBundleFile(rel, mode, content))
 		}
 		bundle.Skills = append(bundle.Skills, bs)
+	}
+	// The accepted global records reach a session as one generated skill.
+	if sk, ok := decisionsSkill(st.Records); ok {
+		bundle.Skills = append(bundle.Skills, sk)
+		sort.Slice(bundle.Skills, func(i, j int) bool { return bundle.Skills[i].Name < bundle.Skills[j].Name })
 	}
 	names := make([]string, 0, len(st.Hooks))
 	for n := range st.Hooks {

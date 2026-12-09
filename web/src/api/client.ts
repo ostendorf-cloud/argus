@@ -1,6 +1,4 @@
 import type {
-  ADR,
-  ADRPatch,
   Answer,
   AuthConfig,
   Card,
@@ -9,6 +7,8 @@ import type {
   ConfigOverview,
   ConfigStateDetail,
   Decision,
+  DecisionRecord,
+  DecisionRecordCreated,
   Device,
   DevicePatch,
   EnrolmentToken,
@@ -16,7 +16,7 @@ import type {
   KnowledgeList,
   Me,
   Msg,
-  NewADR,
+  NewDecisionRecord,
   NewRepository,
   NewWorkItem,
   PauseRequest,
@@ -131,16 +131,9 @@ const id = (value: string): string => encodeURIComponent(value)
 export type ListState = 'open' | 'all'
 
 export interface DecisionQuery {
-  /** decision (the default, with the promoted ones), routine or all. */
+  /** decision (the default), routine or all. */
   kind?: 'decision' | 'routine' | 'all'
   repo?: string
-  q?: string
-}
-
-export interface ADRQuery {
-  scope?: 'repository' | 'global'
-  repo?: string
-  status?: string
   q?: string
 }
 
@@ -208,8 +201,8 @@ export const api = {
   /** Makes the work item that adds the agent files. The server answers 409 while one is open. */
   prepareRepository: (repositoryId: string) =>
     request<WorkItem>('POST', `${v1}/repositories/${id(repositoryId)}/prepare`),
-  /** The skills of the active configuration state and of every repository. */
-  knowledge: (filters: { q?: string; scope?: string; repository_id?: string; tag?: string }) => {
+  /** The skills and the decision records of the active configuration state and of every repository. */
+  knowledge: (filters: { q?: string; scope?: string; repository_id?: string; tag?: string; kind?: string }) => {
     const query = Object.entries(filters)
       .filter(([, value]) => typeof value === 'string' && value.trim() !== '')
       .map(([key, value]) => `${key}=${encodeURIComponent(String(value))}`)
@@ -259,15 +252,13 @@ export const api = {
   answerCard: (cardId: string, body: Answer) =>
     request<Card>('POST', `${v1}/cards/${id(cardId)}/answer`, body),
 
-  /** Kind decision, the default, includes the decisions promoted to a record. */
   decisions: (filter: DecisionQuery = {}) => list<Decision>(`${v1}/decisions${queryString(filter)}`),
 
-  adrs: (filter: ADRQuery = {}) => list<ADR>(`${v1}/adrs${queryString(filter)}`),
-  adr: (adrId: string) => request<ADR>('GET', `${v1}/adrs/${id(adrId)}`),
-  addAdr: (body: NewADR) => request<ADR>('POST', `${v1}/adrs`, body),
-  patchAdr: (adrId: string, body: ADRPatch) => request<ADR>('PATCH', `${v1}/adrs/${id(adrId)}`, body),
-  acceptAdr: (adrId: string) => request<ADR>('POST', `${v1}/adrs/${id(adrId)}/accept`),
-  rejectAdr: (adrId: string) => request<ADR>('POST', `${v1}/adrs/${id(adrId)}/reject`),
+  /** The cache of the record files. The files are the truth. */
+  decisionRecord: (recordId: string) => request<DecisionRecord>('GET', `${v1}/decision-records/${id(recordId)}`),
+  /** Makes the work item that adds a record as a file. */
+  addDecisionRecord: (body: NewDecisionRecord) =>
+    request<DecisionRecordCreated>('POST', `${v1}/decision-records`, body),
 
   devices: () => list<Device>(`${v1}/devices`),
   limits: () => list<RateLimit>(`${v1}/limits`),

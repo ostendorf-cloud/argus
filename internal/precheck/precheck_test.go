@@ -428,7 +428,8 @@ index 1..2 100644
 +new
 \ No newline at end of file
 `,
-			want: []File{{OldPath: "f", NewPath: "f", Status: StatusModified, Added: []Line{{1, "new"}}, Removed: []Line{{1, "old"}}}},
+			// The marker after the added line is kept, a byte for byte comparison needs it.
+			want: []File{{OldPath: "f", NewPath: "f", Status: StatusModified, Added: []Line{{1, "new"}}, Removed: []Line{{1, "old"}}, AddedNoEOL: true}},
 		},
 		{
 			name: "removed line that looks like a file header",
@@ -553,7 +554,7 @@ rename to "t\303\266b.go"
 		{
 			name: "crlf line endings",
 			in:   "diff --git a/f b/f\r\nindex 1..2 100644\r\n--- a/f\r\n+++ b/f\r\n@@ -1 +1 @@\r\n-a\r\n+b\r\n",
-			want: []File{{OldPath: "f", NewPath: "f", Status: StatusModified, Added: []Line{{1, "b"}}, Removed: []Line{{1, "a"}}}},
+			want: []File{{OldPath: "f", NewPath: "f", Status: StatusModified, Added: []Line{{1, "b"}}, Removed: []Line{{1, "a"}}, AddedCR: true}},
 		},
 	}
 	for _, tc := range cases {

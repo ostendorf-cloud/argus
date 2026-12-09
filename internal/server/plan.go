@@ -95,7 +95,17 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 		}
 		e.Reason += " (Skills that the index does not hold were dropped from the plan: " + names + ".)"
 	}
-	p.ADRs = s.freshADRs(ctx, before, p.ADRs)
+	// A record name that the index does not hold never reaches the owner either.
+	if records, _, err := s.recordIndex(ctx, before.RepositoryID); err != nil {
+		s.log.Error("read the records of the plan", "work_item", before.ID, "error", err)
+	} else if dropped := dropUnknownDecisions(&p, records); len(dropped) > 0 {
+		names := strings.Join(dropped, ", ")
+		if e.Msg.Key == "" {
+			e.Msg = core.NewMsg("note.decisionsDropped", "summary", e.Reason, "names", names)
+		}
+		e.Reason += " (Decision records that the index does not hold were dropped from the plan: " + names + ".)"
+	}
+	p.ADRs = s.freshRecords(ctx, before, p.ADRs)
 	d, err := s.store.DecidePlanned(ctx, before.ID, run.ID, e.SHA, e, p)
 	if err != nil {
 		s.log.Warn("plan not stored, step counts as failed", "work_item", before.ID, "error", err)
@@ -106,25 +116,43 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 	s.after(ctx, before, e, d)
 }
 
-// freshADRs drops the proposals of a plan whose title is the title of a record the owner
-// rejected for the repository, or of an accepted one the brief showed. The brief asks the
-// session not to propose them again, and this keeps a session that ignores it from asking
-// the owner twice. A failed read keeps the proposals.
-func (s *wsCtx) freshADRs(ctx context.Context, item core.WorkItem, in []api.ADRProposal) []api.ADRProposal {
+// freshRecords drops the proposals of a plan whose title is the title of a record the owner
+// rejected for the repository, or of an accepted one that the brief showed or that waits for
+// its file. The brief asks the session not to propose them again, and this keeps a session
+// that ignores it from asking the owner twice. A failed read keeps the proposals.
+func (s *wsCtx) freshRecords(ctx context.Context, item core.WorkItem, in []api.ADRProposal) []api.ADRProposal {
 	if len(in) == 0 {
 		return in
 	}
-	accepted, rejected, _, err := s.store.BriefADRs(ctx, item.RepositoryID)
-	if err != nil {
-		s.log.Error("read the ADRs of the plan", "work_item", item.ID, "error", err)
-		return in
+	own, global, _, err := s.store.BriefRecords(ctx, item.RepositoryID)
+	if err == nil {
+		var rejected, pending []string
+		if rejected, err = s.store.RejectedTitles(ctx, item.RepositoryID); err == nil {
+			pending, err = s.store.ProposalTitles(ctx, item.RepositoryID, "accepted", store.BriefRejectedLimit)
+		}
+		if err == nil {
+			return dropKnownTitles(in, own, global, rejected, pending)
+		}
 	}
+	s.log.Error("read the records of the plan", "work_item", item.ID, "error", err)
+	return in
+}
+
+// dropKnownTitles removes the proposals whose title equals a title the owner decided on or an
+// accepted record already has, ignoring case and outer white space.
+func dropKnownTitles(in []api.ADRProposal, own, global []store.RecordRow, rejected, pending []string) []api.ADRProposal {
 	known := map[string]bool{}
+	norm := func(t string) string { return strings.ToLower(strings.TrimSpace(t)) }
 	for _, t := range rejected {
-		known[strings.ToLower(strings.TrimSpace(t))] = true
+		known[norm(t)] = true
 	}
-	for _, a := range accepted {
-		known[strings.ToLower(strings.TrimSpace(a.Title))] = true
+	for _, t := range pending {
+		known[norm(t)] = true
+	}
+	for _, group := range [][]store.RecordRow{own, global} {
+		for _, r := range group {
+			known[norm(r.Title)] = true
+		}
 	}
 	var out []api.ADRProposal
 	for _, p := range in {
@@ -223,37 +251,17 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 		writeErrorMsg(w, http.StatusBadRequest, "the plan proposes no concept change", core.NewMsg("err.noConceptChange"))
 		return
 	}
-	switch {
-	case len(row.Plan.ADRs) == 0 && len(req.ADRs) > 0:
-		writeErrorMsg(w, http.StatusBadRequest, "the plan proposes no ADR", core.NewMsg("err.noADRProposals"))
-		return
-	case len(row.Plan.ADRs) > 0 && len(req.ADRs) != len(row.Plan.ADRs):
-		writeErrorMsg(w, http.StatusBadRequest, "decide on every ADR proposal of the plan", core.NewMsg("err.adrNeedsDecision"))
-		return
-	}
-	for i, c := range req.ADRs {
-		switch c.Decision {
-		case api.ADRAccept:
-			if c.Proposal == nil {
-				continue
-			}
-			if err := c.Proposal.Validate(); err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			if *c.Proposal != row.Plan.ADRs[i] {
-				rewrote = true
-			}
-		case api.ADRReject:
-			if c.Proposal != nil {
-				writeError(w, http.StatusBadRequest, "an ADR proposal that is rejected takes no text")
-				return
-			}
-		default:
-			writeErrorMsg(w, http.StatusBadRequest, "decide on every ADR proposal of the plan", core.NewMsg("err.adrNeedsDecision"))
-			return
+	records, recordsRewrote, err := planRecords(plan, row.Plan.ADRs, req.ADRs, s.now().UTC().Format("2006-01-02"))
+	if err != nil {
+		var bad *recordChoiceError
+		if errors.As(err, &bad) && bad.msg != nil {
+			writeErrorMsg(w, http.StatusBadRequest, bad.text, *bad.msg)
+		} else {
+			writeError(w, http.StatusBadRequest, err.Error())
 		}
+		return
 	}
+	rewrote = rewrote || recordsRewrote
 
 	full, err := s.store.GetWorkItemInfo(ctx, item.ID)
 	if err != nil {
@@ -262,15 +270,11 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	d, err := s.store.ApprovePlan(ctx, item.ID, store.PlanDecision{
 		Round: row.Round, Plan: plan, Edited: edited, Bodies: renderSliceBodies(plan, full.Title, full.Body),
-		Concept: req.Concept, ConceptText: req.ConceptText, ADRs: req.ADRs, Rewrote: rewrote,
+		Concept: req.Concept, ConceptText: req.ConceptText, Records: records, Rewrote: rewrote,
 	})
-	var invalid *store.ADRInvalid
 	switch {
-	case errors.Is(err, store.ErrADRDecision):
-		writeErrorMsg(w, http.StatusBadRequest, "the ADR decisions do not fit the plan", core.NewMsg("err.adrNeedsDecision"))
-		return
-	case errors.As(err, &invalid):
-		writeError(w, http.StatusBadRequest, invalid.Error())
+	case errors.Is(err, store.ErrRecordDecision):
+		writeErrorMsg(w, http.StatusBadRequest, "the record decisions do not fit the plan", core.NewMsg("err.adrNeedsDecision"))
 		return
 	case errors.Is(err, store.ErrPlanStale):
 		writeErrorMsg(w, http.StatusConflict, "the plan was decided in the meantime, reload the page", core.NewMsg("err.planDecided"))
@@ -345,6 +349,9 @@ func normalisePlan(p api.Plan) api.Plan {
 		}
 		if s.Skills == nil {
 			s.Skills = []string{}
+		}
+		if s.Decisions == nil {
+			s.Decisions = []string{}
 		}
 		out.Slices = append(out.Slices, s)
 	}

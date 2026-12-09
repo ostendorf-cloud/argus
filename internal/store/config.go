@@ -154,6 +154,9 @@ type ConfigActivateParams struct {
 	Loosening json.RawMessage
 	UserID    string
 	At        time.Time
+	// Records are the global decision records of the state, read from its files. The
+	// activation replaces the global records with them in the same transaction.
+	Records []RecordWrite
 }
 
 // GetConfigRepo returns the configuration repository of the workspace, or ErrNotFound.
@@ -227,6 +230,10 @@ func (s *Store) ClearConfigRepo(ctx context.Context) error {
 // clearConfig deletes the pointers first, as they name states.
 func (s *Store) clearConfig(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM config_repo WHERE workspace_id = $1`, s.workspaceID); err != nil {
+		return err
+	}
+	// The global records came from a state that is gone now.
+	if _, err := tx.Exec(ctx, `DELETE FROM decision_record WHERE workspace_id = $1 AND repository_id IS NULL`, s.workspaceID); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `DELETE FROM config_state WHERE workspace_id = $1`, s.workspaceID)
@@ -542,11 +549,14 @@ func (s *Store) ActivateConfigState(ctx context.Context, p ConfigActivateParams)
 			WHERE workspace_id = $1`, s.workspaceID, target, active); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO config_activation (workspace_id, repository, commit_sha, ref_name, from_commit_sha,
+		if _, err = tx.Exec(ctx, `INSERT INTO config_activation (workspace_id, repository, commit_sha, ref_name, from_commit_sha,
 				kind, loosening, user_id, at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)`,
-			s.workspaceID, repository, commit, refName, from, p.Kind, jsonOr(p.Loosening, "[]"), p.UserID, p.At)
-		return err
+			s.workspaceID, repository, commit, refName, from, p.Kind, jsonOr(p.Loosening, "[]"), p.UserID, p.At); err != nil {
+			return err
+		}
+		// The files always win: the global records are the records of the active state.
+		return s.replaceRecordsTx(ctx, tx, "", commit, p.Records)
 	})
 	if err != nil {
 		return ConfigRepo{}, fmt.Errorf("activate a configuration state: %w", err)

@@ -9,9 +9,9 @@ import {
   t,
   type MessageKey,
 } from './i18n'
-import AdrView from './views/AdrView.vue'
 import ConceptView from './views/ConceptView.vue'
 import ConfigVersionView from './views/ConfigVersionView.vue'
+import DecisionRecordView from './views/DecisionRecordView.vue'
 import DecisionsView from './views/DecisionsView.vue'
 import DevicesView from './views/DevicesView.vue'
 import InboxView from './views/InboxView.vue'
@@ -67,14 +67,19 @@ const pages: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.usage' },
   },
   { path: 'decisions', name: 'decisions', component: DecisionsView, meta: { titleKey: 'nav.decisions' } },
+  // The old address of a record. The records are files now and live in the Knowledge view.
   {
     path: 'decisions/adrs/:id',
-    name: 'adr',
-    component: AdrView,
-    props: (route) => ({ id: String(route.params.id) }),
-    meta: { titleKey: 'nav.adr' },
+    redirect: (to) => `/${String(to.params.locale)}/knowledge/decisions/${String(to.params.id)}`,
   },
   { path: 'knowledge', name: 'knowledge', component: KnowledgeView, meta: { titleKey: 'nav.knowledge' } },
+  {
+    path: 'knowledge/decisions/:id',
+    name: 'decision-record',
+    component: DecisionRecordView,
+    props: (route) => ({ id: String(route.params.id) }),
+    meta: { titleKey: 'nav.decisionRecord' },
+  },
   {
     path: 'knowledge/config',
     name: 'config-versions',

@@ -46,16 +46,24 @@ describe('draftFromDecision', () => {
 })
 
 describe('proposalProblem', () => {
-  const ok = { title: 'T', context: '', decision: 'D', consequences: '' }
+  const ok = { title: 'T', context: 'C', decision: 'D', consequences: 'Q' }
 
-  it('accepts a title and a decision', () => {
+  it('accepts a title and the three texts', () => {
     expect(proposalProblem(ok)).toBeNull()
   })
 
   it('names the first problem', () => {
     expect(proposalProblem({ ...ok, title: ' ' })).toBe('title')
     expect(proposalProblem({ ...ok, title: 'x'.repeat(MAX_ADR_TITLE + 1) })).toBe('title')
+    expect(proposalProblem({ ...ok, context: '' })).toBe('context')
     expect(proposalProblem({ ...ok, decision: '' })).toBe('decision')
+    expect(proposalProblem({ ...ok, consequences: ' ' })).toBe('consequences')
     expect(proposalProblem({ ...ok, context: 'x'.repeat(MAX_ADR_TEXT + 1) })).toBe('long')
+  })
+
+  it('refuses a line that is a heading of the record format', () => {
+    expect(proposalProblem({ ...ok, context: 'text\n## Decision Outcome\nmore' })).toBe('heading')
+    expect(proposalProblem({ ...ok, consequences: '### Consequences  ' })).toBe('heading')
+    expect(proposalProblem({ ...ok, decision: 'a ## Decision Outcome inside a line' })).toBeNull()
   })
 })

@@ -44,13 +44,10 @@
 //	POST   /api/v1/work-items/{id}/plan/reject   PlanRejection -> WorkItem
 //	GET    /api/v1/cards?state=open|all        -> []Card       (default open, oldest first)
 //	POST   /api/v1/cards/{id}/answer           Answer -> Card
-//	GET    /api/v1/decisions?kind=&q=&repo=    -> []Decision   (newest first, capped at 100; kind is decision (default, includes adr), routine or all)
-//	GET    /api/v1/adrs?scope=&repo=&status=&q= -> []ADR       (newest first, capped at 200; scope is repository or global)
-//	POST   /api/v1/adrs                        NewADR -> ADR   (also promotes a decision and replaces an accepted record)
-//	GET    /api/v1/adrs/{id}                   -> ADR          (with its events)
-//	PATCH  /api/v1/adrs/{id}                   ADRPatch -> ADR (title only unless the record is proposed)
-//	POST   /api/v1/adrs/{id}/accept            -> ADR          (a proposed record)
-//	POST   /api/v1/adrs/{id}/reject            -> ADR          (a proposed record)
+//	GET    /api/v1/decisions?kind=&q=&repo=    -> []Decision   (newest first, capped at 100; kind is decision (default), routine or all)
+//	GET    /api/v1/decision-records?scope=&repo=&status=&q= -> []DecisionRecord (read-only cache of the record files, capped at 200; scope is repository or global)
+//	GET    /api/v1/decision-records/{id}       -> DecisionRecord (with its body)
+//	POST   /api/v1/decision-records            NewDecisionRecord -> DecisionRecordCreated (a work item that adds the file; also promotes a decision and replaces an accepted record)
 //	GET    /api/v1/devices                     -> []Device
 //	PATCH  /api/v1/devices/{id}                DevicePatch -> Device
 //	POST   /api/v1/devices/{id}/revoke         -> Device
@@ -799,11 +796,14 @@ type PushMessage struct {
 //	3  the job carries a reference to the active configuration state (Job.Knowledge) and the
 //	   route POST /runner/v1/knowledge hands out its bundle. A runner of protocol 2 or lower
 //	   would run a session without the knowledge that the run claims.
-const ProtocolVersion = 3
+//	4  the job carries files (Job.Files) that the runner writes below the out directory of the
+//	   session. A runner of protocol 3 would start the session without the files that the
+//	   brief tells it to copy.
+const ProtocolVersion = 4
 
 // MinRunnerProtocol is the oldest runner protocol this server still serves. It was raised
-// to 3 with the knowledge reference, because an older runner would run without it.
-const MinRunnerProtocol = 3
+// to 4 with the job files, because an older runner would run without them.
+const MinRunnerProtocol = 4
 
 // Reasons of a protocol mismatch, as ProtocolRefusal.Reason and Device.Protocol.State say them.
 const (
@@ -989,6 +989,10 @@ type Job struct {
 	// Nil means no configuration repository is active: the runner then installs the empty
 	// set. The runner fetches the bundle with POST /runner/v1/knowledge.
 	Knowledge *KnowledgeRef `json:"knowledge,omitempty"`
+	// Files are written by the runner to <out>/files/<name> before the session starts, at
+	// most MaxJobFiles of at most MaxJobFile bytes. The brief tells the session to copy
+	// them into the work tree unchanged.
+	Files []JobFile `json:"files,omitempty"`
 }
 
 // KnowledgeRequest is the body of POST /runner/v1/knowledge. Hash is the bundle hash of a

@@ -18,7 +18,7 @@ import (
 //
 //   - A plan sent back is a decision: the comment is the owner's own text.
 //   - A plan approved is routine, unless the owner edited the plan, the concept change or an
-//     ADR proposal.
+//     record proposal.
 //   - Any other answer is routine when it is the label of a fixed option of the server, such
 //     as "Continue" on a budget card. A free text answer and a chosen option of a question of
 //     a session are decisions.
@@ -56,9 +56,10 @@ type DecisionInfo struct {
 	Msg        *core.Msg
 	Answer     string
 	CardReason string
-	// ADRID is the record the decision was promoted to, empty when it was not.
-	ADRID     string
-	DecidedAt time.Time
+	// RecordWorkItemID is the work item that adds the record the decision was promoted to,
+	// empty when it was not promoted or that work item was cancelled or deleted.
+	RecordWorkItemID string
+	DecidedAt        time.Time
 }
 
 // DecisionFilter narrows ListDecisions.
@@ -72,18 +73,20 @@ type DecisionFilter struct {
 }
 
 const decisionSelect = `SELECT d.id, d.repository_id, p.name, d.work_item_id, d.kind, d.question, c.msg, d.answer,
-		c.reason, COALESCE(a.id, ''), d.decided_at, w.deleted_at IS NOT NULL
+		c.reason, COALESCE(a.work_item_id, ''), d.decided_at, w.deleted_at IS NOT NULL
 	FROM decision d JOIN repository p ON p.id = d.repository_id
 	JOIN work_item w ON w.id = d.work_item_id
 	JOIN card c ON c.id = d.card_id
-	LEFT JOIN LATERAL (SELECT id FROM adr WHERE decision_id = d.id AND status <> 'rejected'
-		ORDER BY created_at, id LIMIT 1) a ON true`
+	LEFT JOIN LATERAL (SELECT f.work_item_id FROM work_item_file f
+		JOIN work_item i ON i.id = f.work_item_id AND i.workspace_id = f.workspace_id
+		WHERE f.decision_id = d.id AND f.workspace_id = d.workspace_id AND f.state <> 'dropped' AND i.deleted_at IS NULL
+		ORDER BY f.seq LIMIT 1) a ON true`
 
 func scanDecision(row pgx.Row) (DecisionInfo, error) {
 	var d DecisionInfo
 	var raw []byte
 	err := row.Scan(&d.ID, &d.RepositoryID, &d.RepositoryName, &d.WorkItemID, &d.Kind, &d.Question, &raw, &d.Answer,
-		&d.CardReason, &d.ADRID, &d.DecidedAt, &d.WorkItemDeleted)
+		&d.CardReason, &d.RecordWorkItemID, &d.DecidedAt, &d.WorkItemDeleted)
 	d.Msg = decodeMsg(raw)
 	d.DecidedAt = d.DecidedAt.UTC()
 	return d, err
