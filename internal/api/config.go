@@ -76,6 +76,9 @@ type ConfigOverview struct {
 	CheckError     string             `json:"check_error"`
 	CheckErrorKind string             `json:"check_error_kind"`
 	History        []ConfigActivation `json:"history"`
+	// TagsTruncated is true when the repository has more than 100 tags. Argus reads the
+	// first 100 that GitHub lists.
+	TagsTruncated bool `json:"tags_truncated"`
 	// Syncing is true while a check runs.
 	Syncing bool `json:"syncing"`
 }

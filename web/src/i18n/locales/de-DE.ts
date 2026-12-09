@@ -1074,6 +1074,8 @@ export default {
       'GitHub zeigt dieses Repository deinem Token nicht. Die aktive Version bleibt, wie sie ist.',
     'config.checkError.token': 'Es gibt kein brauchbares GitHub-Token. Die aktive Version bleibt, wie sie ist.',
     'config.checkError.failed': 'Die letzte Prüfung ist fehlgeschlagen: {reason} Die aktive Version bleibt, wie sie ist.',
+    'config.tagsTruncated':
+      'Das Repository hat mehr als 100 Tags. Argus liest die ersten 100, die GitHub auflistet, deshalb fehlen einige Tags.',
     'config.candidates': 'Gefundene Versionen',
     'config.noCandidates':
       'Keine weitere Version gefunden. Setze einen Tag auf einen Commit oder pushe auf den Standard-Branch und prüfe dann erneut.',

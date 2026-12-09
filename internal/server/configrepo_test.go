@@ -195,19 +195,45 @@ func TestACheckUsesTheETagAndFetchesNothingForKnownCommits(t *testing.T) {
 		t.Fatalf("first check downloaded %v, want two archives", got)
 	}
 
-	ov := e.checkConfig()
+	// The pass of the loop sends the ETag.
+	e.clock.Add(6 * time.Minute)
+	e.tick()
+	e.srv.Wait()
+	ov := e.overview()
 	if got := e.tarballs(); len(got) != 2 {
 		t.Fatalf("second check downloaded again: %v", got)
 	}
-	var etags []string
-	e.gh.seenConfig(cfgRepoName, func(r *fakeConfigRepo) { etags = append(etags, r.tagsETagsSeen...) })
-	if len(etags) != 2 || etags[0] != "" || etags[1] != `"tags-1"` {
-		t.Fatalf("ETags sent = %q, want none first and the stored one second", etags)
+	etags := func() (out []string) {
+		e.gh.seenConfig(cfgRepoName, func(r *fakeConfigRepo) { out = append(out, r.tagsETagsSeen...) })
+		return out
+	}
+	if got := etags(); len(got) != 2 || got[0] != "" || got[1] != `"tags-1"` {
+		t.Fatalf("ETags sent = %q, want none first and the stored one second", got)
 	}
 	// The tag stays in the list although GitHub answered 304.
 	if s := e.mustState(ov, 1); s.RefName != "v1" || len(s.Refs) != 1 || s.Refs[0].Kind != "tag" {
 		t.Fatalf("tag state after a 304 = %+v", s)
 	}
+
+	// A tag removed from a later page leaves the first page and its ETag as they are. The
+	// loop does not see it. The button reads the whole list and does.
+	e.gh.editConfig(cfgRepoName, func(r *fakeConfigRepo) { r.tags = nil })
+	e.clock.Add(6 * time.Minute)
+	e.tick()
+	e.srv.Wait()
+	if s := e.mustState(e.overview(), 1); len(s.Refs) != 1 {
+		t.Fatalf("the loop dropped a tag behind a 304: %+v", s)
+	}
+	e.checkConfig()
+	if got := etags(); len(got) != 4 || got[3] != "" {
+		t.Fatalf("ETags sent = %q, want the button to send none", got)
+	}
+	if _, ok := stateOf(e.overview(), 1); ok {
+		t.Fatal("the button kept a tag that GitHub does not list any more")
+	}
+	e.configRepo(2, map[string]int{"v1": 1}, nil)
+	e.gh.editConfig(cfgRepoName, func(r *fakeConfigRepo) { r.tagsETag = `"tags-1"` })
+	ov = e.checkConfig()
 
 	// A new commit on the head is a new candidate, and the old head stays known.
 	e.gh.editConfig(cfgRepoName, func(r *fakeConfigRepo) {
@@ -223,6 +249,33 @@ func TestACheckUsesTheETagAndFetchesNothingForKnownCommits(t *testing.T) {
 	}
 	if _, ok := stateOf(ov, 2); ok {
 		t.Error("the old head still shows as a candidate although no ref names it")
+	}
+}
+
+func TestOnlyTheFirstHundredTagsAreReadAndTheOverviewSaysSo(t *testing.T) {
+	e := newEnv(t)
+	e.gh.editConfig(cfgRepoName, func(r *fakeConfigRepo) {
+		r.tagsETag = `"many"`
+		for i := range 120 {
+			r.tags = append(r.tags, github.Tag{Name: fmt.Sprintf("t%03d", i), SHA: fakeSHA(1)})
+		}
+		r.trees[fakeSHA(1)] = validConfigFiles(nil)
+	})
+	ov := e.nameConfigRepo()
+	if !ov.TagsTruncated || len(e.mustState(ov, 1).Refs) != github.MaxTags {
+		t.Fatalf("overview = truncated %v, %d refs, want true and %d", ov.TagsTruncated, len(e.mustState(ov, 1).Refs), github.MaxTags)
+	}
+	// A pass of the loop with an unchanged first page keeps the note.
+	e.clock.Add(6 * time.Minute)
+	e.tick()
+	e.srv.Wait()
+	if !e.overview().TagsTruncated {
+		t.Fatal("a 304 dropped the note that tags are left out")
+	}
+	// Fewer tags, read by the button, clear it.
+	e.gh.editConfig(cfgRepoName, func(r *fakeConfigRepo) { r.tags = r.tags[:5] })
+	if ov := e.checkConfig(); ov.TagsTruncated {
+		t.Fatal("the note stays although all tags are read")
 	}
 }
 

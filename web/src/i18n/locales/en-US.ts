@@ -1069,6 +1069,7 @@ export default {
     'GitHub does not show this repository to your token. The active version stays as it is.',
   'config.checkError.token': 'There is no usable GitHub token. The active version stays as it is.',
   'config.checkError.failed': 'The last check failed: {reason} The active version stays as it is.',
+  'config.tagsTruncated': 'The repository has more than 100 tags. Argus reads the first 100 that GitHub lists, so some tags are not shown.',
   'config.candidates': 'Versions found',
   'config.noCandidates': 'No other version found. Tag a commit or push to the default branch, then check again.',
   'config.refTag': 'Tag {name}',

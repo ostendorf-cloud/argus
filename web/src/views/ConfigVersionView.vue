@@ -99,6 +99,9 @@ const errorText = computed(() => {
           }}
         </p>
         <p v-if="errorText !== ''" class="form-error" role="alert" data-test="config-check-error">{{ errorText }}</p>
+        <p v-if="overview.tags_truncated" class="muted small" data-test="config-tags-truncated">
+          {{ t('config.tagsTruncated') }}
+        </p>
       </section>
 
       <section class="card stack" aria-labelledby="config-active" data-test="config-active">

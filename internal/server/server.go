@@ -51,7 +51,7 @@ type GitHub interface {
 	BranchExists(ctx context.Context, repo, branch string) (bool, error)
 	// Repo, Tags, BranchHead and Tarball read the configuration repository.
 	Repo(ctx context.Context, repo string) (github.RepoInfo, error)
-	Tags(ctx context.Context, repo, etag string) (tags []github.Tag, newETag string, notModified bool, err error)
+	Tags(ctx context.Context, repo, etag string) (github.TagList, error)
 	BranchHead(ctx context.Context, repo, branch string) (string, error)
 	Tarball(ctx context.Context, repo, sha string, limit int64) (io.ReadCloser, error)
 }

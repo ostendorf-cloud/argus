@@ -41,8 +41,8 @@ func TestTagsUseTheETagAndTakeNothingOnA304(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/octo/widget/tags", func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Header.Get("If-None-Match"))
-		if r.URL.Query().Get("per_page") != "30" {
-			t.Errorf("per_page = %q, want 30", r.URL.Query().Get("per_page"))
+		if r.URL.Query().Get("per_page") != "100" {
+			t.Errorf("per_page = %q, want 100", r.URL.Query().Get("per_page"))
 		}
 		if r.Header.Get("If-None-Match") == `"v1"` {
 			w.WriteHeader(http.StatusNotModified)
@@ -56,16 +56,48 @@ func TestTagsUseTheETagAndTakeNothingOnA304(t *testing.T) {
 		})
 	})
 	c := tokenClient(t, mux)
-	tags, etag, notModified, err := c.Tags(context.Background(), testRepo, "")
-	if err != nil || notModified || etag != `"v1"` || len(tags) != 2 || tags[0] != (Tag{Name: "v2", SHA: sha2Hex}) {
-		t.Fatalf("first Tags = %+v, %q, %v, %v", tags, etag, notModified, err)
+	first, err := c.Tags(context.Background(), testRepo, "")
+	if err != nil || first.NotModified || first.Truncated || first.ETag != `"v1"` || len(first.Tags) != 2 || first.Tags[0] != (Tag{Name: "v2", SHA: sha2Hex}) {
+		t.Fatalf("first Tags = %+v, %v", first, err)
 	}
-	tags, etag, notModified, err = c.Tags(context.Background(), testRepo, etag)
-	if err != nil || !notModified || etag != `"v1"` || len(tags) != 0 {
-		t.Fatalf("second Tags = %+v, %q, %v, %v", tags, etag, notModified, err)
+	second, err := c.Tags(context.Background(), testRepo, first.ETag)
+	if err != nil || !second.NotModified || second.ETag != `"v1"` || len(second.Tags) != 0 {
+		t.Fatalf("second Tags = %+v, %v", second, err)
 	}
 	if len(seen) != 2 || seen[0] != "" || seen[1] != `"v1"` {
 		t.Fatalf("If-None-Match of the two requests = %q", seen)
+	}
+}
+
+func TestTagsReadTheFirstHundredAndSayWhenMoreExist(t *testing.T) {
+	page := func(n int) []map[string]any {
+		out := make([]map[string]any, n)
+		for i := range out {
+			out[i] = map[string]any{"name": "t" + strconv.Itoa(i), "commit": map[string]any{"sha": sha1Hex}}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		second    int
+		truncated bool
+	}{{0, false}, {1, true}} {
+		var requests []string
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /repos/octo/widget/tags", func(w http.ResponseWriter, r *http.Request) {
+			requests = append(requests, r.URL.Query().Get("page"))
+			if r.URL.Query().Get("page") == "2" {
+				writeJSON(t, w, 200, page(tc.second))
+				return
+			}
+			writeJSON(t, w, 200, page(100))
+		})
+		got, err := tokenClient(t, mux).Tags(context.Background(), testRepo, "")
+		if err != nil || len(got.Tags) != 100 || got.Truncated != tc.truncated {
+			t.Fatalf("second page of %d: Tags = %d tags, truncated %v, %v", tc.second, len(got.Tags), got.Truncated, err)
+		}
+		if len(requests) != 2 || requests[0] != "1" || requests[1] != "2" {
+			t.Fatalf("pages asked = %v", requests)
+		}
 	}
 }
 

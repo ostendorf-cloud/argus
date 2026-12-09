@@ -35,6 +35,7 @@ function overview(fields: Partial<ConfigOverview> = {}): ConfigOverview {
     check_error: '',
     check_error_kind: '',
     history: [],
+    tags_truncated: false,
     syncing: false,
     ...fields,
   }
@@ -274,6 +275,15 @@ describe('ConfigVersionView', () => {
       view.unmount()
       wrapper = null
     }
+  })
+
+  it('says when the repository has more tags than Argus reads', async () => {
+    const view = await mountView({ overview: overview({ tags_truncated: true }) })
+    expect(view.get('[data-test="config-tags-truncated"]').text()).toContain('more than 100 tags')
+    view.unmount()
+    wrapper = null
+    const other = await mountView({ overview: overview() })
+    expect(other.find('[data-test="config-tags-truncated"]').exists()).toBe(false)
   })
 
   it('lists the history with the loosening count', async () => {

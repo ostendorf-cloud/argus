@@ -12,8 +12,8 @@ import (
 	"strings"
 )
 
-// tagsPerPage is how many tags Tags asks for. Only the first page is read.
-const tagsPerPage = 30
+// MaxTags is how many tags Tags returns, and the page size it asks for.
+const MaxTags = 100
 
 // maxRedirects is how many redirects Tarball follows.
 const maxRedirects = 3
@@ -76,25 +76,27 @@ func (c *Client) Repo(ctx context.Context, repo string) (RepoInfo, error) {
 	return RepoInfo(out), nil
 }
 
-// Tags lists the first tags of the repository, with the commit each names. etag is the
-// ETag of the last answer, or empty. When the list is unchanged GitHub answers 304, which
-// costs no rate limit: Tags then returns notModified true, no tags and the same etag.
-func (c *Client) Tags(ctx context.Context, repo, etag string) (tags []Tag, newETag string, notModified bool, err error) {
-	r, err := parseRepo(repo)
-	if err != nil {
-		return nil, "", false, err
-	}
-	extra := http.Header{}
-	if etag != "" {
-		extra.Set("If-None-Match", etag)
-	}
-	path := pathf(r, "/tags", url.Values{"per_page": {fmt.Sprint(tagsPerPage)}})
+// TagList is the answer of Tags.
+type TagList struct {
+	Tags []Tag
+	// ETag is the ETag of the first page.
+	ETag string
+	// NotModified is true when GitHub answered 304 for the first page. Tags and Truncated are
+	// empty then.
+	NotModified bool
+	// Truncated is true when the repository has more than MaxTags tags.
+	Truncated bool
+}
+
+// pageTags reads one page of the tag list.
+func (c *Client) pageTags(ctx context.Context, r repoRef, page int, extra http.Header) (int, http.Header, []Tag, int, error) {
+	path := pathf(r, "/tags", url.Values{"per_page": {fmt.Sprint(MaxTags)}, "page": {fmt.Sprint(page)}})
 	status, header, raw, err := c.getRaw(ctx, path, acceptJSON, extra, jsonLimit)
 	if err != nil {
-		return nil, "", false, fmt.Errorf("list tags of %s: %w", repo, err)
+		return 0, nil, nil, 0, err
 	}
 	if status == http.StatusNotModified {
-		return nil, etag, true, nil
+		return status, header, nil, 0, nil
 	}
 	var list []struct {
 		Name   string `json:"name"`
@@ -103,15 +105,48 @@ func (c *Client) Tags(ctx context.Context, repo, etag string) (tags []Tag, newET
 		} `json:"commit"`
 	}
 	if err := json.Unmarshal(raw, &list); err != nil {
-		return nil, "", false, fmt.Errorf("github: GET %s: decode response: %w", path, err)
+		return 0, nil, nil, 0, fmt.Errorf("github: GET %s: decode response: %w", path, err)
 	}
+	var tags []Tag
 	for _, t := range list {
 		if t.Name == "" || !commitSHA.MatchString(t.Commit.SHA) {
 			continue
 		}
 		tags = append(tags, Tag{Name: t.Name, SHA: t.Commit.SHA})
 	}
-	return tags, header.Get("ETag"), false, nil
+	return status, header, tags, len(list), nil
+}
+
+// Tags lists up to MaxTags tags of the repository, with the commit each names. etag is the
+// ETag of the first page of the last answer, or empty. With an etag, an unchanged first page
+// answers 304, which costs no rate limit, and Tags reads nothing more. Without one it reads
+// the first page and, when that page is full, looks at the next page to tell whether more
+// than MaxTags tags exist.
+func (c *Client) Tags(ctx context.Context, repo, etag string) (TagList, error) {
+	r, err := parseRepo(repo)
+	if err != nil {
+		return TagList{}, err
+	}
+	extra := http.Header{}
+	if etag != "" {
+		extra.Set("If-None-Match", etag)
+	}
+	status, header, tags, n, err := c.pageTags(ctx, r, 1, extra)
+	if err != nil {
+		return TagList{}, fmt.Errorf("list tags of %s: %w", repo, err)
+	}
+	if status == http.StatusNotModified {
+		return TagList{ETag: etag, NotModified: true}, nil
+	}
+	out := TagList{Tags: tags, ETag: header.Get("ETag")}
+	if n >= MaxTags {
+		_, _, _, more, err := c.pageTags(ctx, r, 2, nil)
+		if err != nil {
+			return TagList{}, fmt.Errorf("list tags of %s: %w", repo, err)
+		}
+		out.Truncated = more > 0
+	}
+	return out, nil
 }
 
 // BranchHead returns the commit at the head of a branch. A branch that does not exist, for

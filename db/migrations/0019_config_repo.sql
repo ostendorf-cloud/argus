@@ -84,6 +84,8 @@ CREATE TABLE config_repo (
     FOREIGN KEY (workspace_id, previous_state_id) REFERENCES config_state (workspace_id, id),
     -- The ETag GitHub gave for the list of tags. An unchanged list answers 304.
     tags_etag         text NOT NULL DEFAULT '',
+    -- True when the repository has more tags than Argus reads. The first 100 are read.
+    tags_truncated    boolean NOT NULL DEFAULT false,
     checked_at        timestamptz,
     -- The reason the last check failed, empty after a good check. The active state stays.
     check_error       text NOT NULL DEFAULT '',

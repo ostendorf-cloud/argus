@@ -702,6 +702,8 @@ export interface ConfigOverview {
   /** "unreachable", "token" or "failed". Empty after a good check. */
   check_error_kind: '' | 'unreachable' | 'token' | 'failed'
   history: ConfigActivation[]
+  /** True when the repository has more than 100 tags. Argus reads the first 100 that GitHub lists. */
+  tags_truncated: boolean
   /** True while a check runs. */
   syncing: boolean
 }

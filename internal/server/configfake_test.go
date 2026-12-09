@@ -119,18 +119,23 @@ func (f *fakeGitHub) Repo(ctx context.Context, repo string) (github.RepoInfo, er
 	return github.RepoInfo{FullName: repo, DefaultBranch: branch}, nil
 }
 
-func (f *fakeGitHub) Tags(_ context.Context, repo, etag string) ([]github.Tag, string, bool, error) {
+func (f *fakeGitHub) Tags(_ context.Context, repo, etag string) (github.TagList, error) {
 	r, err := f.lookupConfig(repo)
 	if err != nil {
-		return nil, "", false, err
+		return github.TagList{}, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r.tagsETagsSeen = append(r.tagsETagsSeen, etag)
 	if etag != "" && etag == r.tagsETag {
-		return nil, etag, true, nil
+		return github.TagList{ETag: etag, NotModified: true}, nil
 	}
-	return append([]github.Tag(nil), r.tags...), r.tagsETag, false, nil
+	tags := append([]github.Tag(nil), r.tags...)
+	truncated := len(tags) > github.MaxTags
+	if truncated {
+		tags = tags[:github.MaxTags]
+	}
+	return github.TagList{Tags: tags, ETag: r.tagsETag, Truncated: truncated}, nil
 }
 
 func (f *fakeGitHub) BranchHead(_ context.Context, repo, _ string) (string, error) {

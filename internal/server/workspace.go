@@ -208,9 +208,9 @@ func (g *guardedGitHub) Repo(ctx context.Context, repo string) (github.RepoInfo,
 	return i, g.check(err)
 }
 
-func (g *guardedGitHub) Tags(ctx context.Context, repo, etag string) ([]github.Tag, string, bool, error) {
-	t, e, nm, err := g.GitHub.Tags(ctx, repo, etag)
-	return t, e, nm, g.check(err)
+func (g *guardedGitHub) Tags(ctx context.Context, repo, etag string) (github.TagList, error) {
+	l, err := g.GitHub.Tags(ctx, repo, etag)
+	return l, g.check(err)
 }
 
 func (g *guardedGitHub) BranchHead(ctx context.Context, repo, branch string) (string, error) {
@@ -263,8 +263,8 @@ func (missingGitHub) BranchExists(context.Context, string, string) (bool, error)
 func (missingGitHub) Repo(context.Context, string) (github.RepoInfo, error) {
 	return github.RepoInfo{}, ErrNoGitHubToken
 }
-func (missingGitHub) Tags(context.Context, string, string) ([]github.Tag, string, bool, error) {
-	return nil, "", false, ErrNoGitHubToken
+func (missingGitHub) Tags(context.Context, string, string) (github.TagList, error) {
+	return github.TagList{}, ErrNoGitHubToken
 }
 func (missingGitHub) BranchHead(context.Context, string, string) (string, error) {
 	return "", ErrNoGitHubToken
@@ -315,8 +315,8 @@ func (u unavailableGitHub) BranchExists(context.Context, string, string) (bool, 
 func (u unavailableGitHub) Repo(context.Context, string) (github.RepoInfo, error) {
 	return github.RepoInfo{}, u.err
 }
-func (u unavailableGitHub) Tags(context.Context, string, string) ([]github.Tag, string, bool, error) {
-	return nil, "", false, u.err
+func (u unavailableGitHub) Tags(context.Context, string, string) (github.TagList, error) {
+	return github.TagList{}, u.err
 }
 func (u unavailableGitHub) BranchHead(context.Context, string, string) (string, error) {
 	return "", u.err

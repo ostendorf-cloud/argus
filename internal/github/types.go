@@ -36,9 +36,9 @@
 //	    Whether the branch exists.
 //	Repo(ctx, repo) (RepoInfo, error)
 //	    One repository with its default branch. ErrNotFound when the token cannot see it.
-//	Tags(ctx, repo, etag) (tags, newETag, notModified, err)
-//	    The first 30 tags with the commit each names. A request with the ETag of the last
-//	    answer costs no rate limit when nothing changed.
+//	Tags(ctx, repo, etag) (TagList, error)
+//	    Up to 100 tags with the commit each names. A request with the ETag of the first page
+//	    costs no rate limit when it did not change. Truncated says that more exist.
 //	BranchHead(ctx, repo, branch) (string, error)
 //	    The commit at the head of a branch. ErrNotFound for a branch that does not exist.
 //	Tarball(ctx, repo, sha, limit) (io.ReadCloser, error)

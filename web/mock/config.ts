@@ -146,6 +146,7 @@ function overview(): ConfigOverview {
     check_error: '',
     check_error_kind: '',
     history,
+    tags_truncated: false,
     syncing: false,
   }
 }

@@ -42,6 +42,7 @@ type ConfigRepo struct {
 	ActiveStateID   string
 	PreviousStateID string
 	TagsETag        string
+	TagsTruncated   bool
 	CheckedAt       *time.Time
 	CheckError      string
 	CheckErrorKind  string
@@ -135,6 +136,8 @@ type ConfigCheck struct {
 	At time.Time
 	// ETag is the new ETag of the tags. Nil keeps the stored one.
 	ETag *string
+	// TagsTruncated says whether the repository has more tags than Argus reads. Nil keeps the stored value.
+	TagsTruncated *bool
 	// Err is the reason of a failed check, empty after a good one. Kind says what kind it is.
 	Err  string
 	Kind string
@@ -157,10 +160,10 @@ type ConfigActivateParams struct {
 func (s *Store) GetConfigRepo(ctx context.Context) (ConfigRepo, error) {
 	var r ConfigRepo
 	var repoID, active, previous *string
-	err := s.pool.QueryRow(ctx, `SELECT repository, repository_id, active_state_id, previous_state_id, tags_etag,
+	err := s.pool.QueryRow(ctx, `SELECT repository, repository_id, active_state_id, previous_state_id, tags_etag, tags_truncated,
 			checked_at, check_error, check_error_kind
 		FROM config_repo WHERE workspace_id = $1`, s.workspaceID).
-		Scan(&r.Repository, &repoID, &active, &previous, &r.TagsETag, &r.CheckedAt, &r.CheckError, &r.CheckErrorKind)
+		Scan(&r.Repository, &repoID, &active, &previous, &r.TagsETag, &r.TagsTruncated, &r.CheckedAt, &r.CheckError, &r.CheckErrorKind)
 	if err != nil {
 		return ConfigRepo{}, fmt.Errorf("get the configuration repository: %w", notFound(err))
 	}
@@ -244,14 +247,10 @@ func (s *Store) lockConfigRepo(ctx context.Context, tx pgx.Tx, repository string
 // RecordConfigCheck stores the outcome of a check of repository. The workspace must still name
 // that repository, otherwise the call fails with ErrConfigRepoChanged.
 func (s *Store) RecordConfigCheck(ctx context.Context, repository string, c ConfigCheck) error {
-	var etag *string
-	if c.ETag != nil {
-		etag = c.ETag
-	}
 	tag, err := s.pool.Exec(ctx, `UPDATE config_repo SET checked_at = $3, check_error = $4, check_error_kind = $5,
-			tags_etag = COALESCE($6, tags_etag)
+			tags_etag = COALESCE($6, tags_etag), tags_truncated = COALESCE($7, tags_truncated)
 		WHERE workspace_id = $1 AND repository = $2`,
-		s.workspaceID, repository, c.At, c.Err, c.Kind, etag)
+		s.workspaceID, repository, c.At, c.Err, c.Kind, c.ETag, c.TagsTruncated)
 	if err != nil {
 		return fmt.Errorf("record the check of the configuration repository: %w", err)
 	}

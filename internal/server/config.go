@@ -58,7 +58,7 @@ func (s *wsCtx) startConfigSync(ctx context.Context) {
 	go func() {
 		defer s.background.Done()
 		defer s.configSyncing.Store(false)
-		s.syncConfig(ctx, repo)
+		s.syncConfig(ctx, repo, false)
 	}()
 }
 
@@ -71,18 +71,22 @@ func (s *wsCtx) syncConfigNow(ctx context.Context) (ran bool) {
 		return false
 	}
 	defer s.configSyncing.Store(false)
-	s.syncConfig(ctx, repo)
+	s.syncConfig(ctx, repo, true)
 	return true
 }
 
 // syncConfig checks the repository once and stores the outcome. The caller holds the flag.
-func (s *wsCtx) syncConfig(ctx context.Context, repo store.ConfigRepo) {
+//
+// The periodic check sends the ETag of the first page of the tags and reads nothing more when
+// it did not change. A tag removed from a later page does not change the first page, so only
+// a forced check, the button Check now, reads the whole list and drops such a tag.
+func (s *wsCtx) syncConfig(ctx context.Context, repo store.ConfigRepo, force bool) {
 	ctx, cancel := context.WithTimeout(ctx, configSyncTimeout)
 	defer cancel()
-	etag, err := s.checkConfigRepo(ctx, repo)
-	check := store.ConfigCheck{At: s.now(), ETag: etag}
+	check, err := s.checkConfigRepo(ctx, repo, force)
+	check.At = s.now()
 	if err != nil {
-		check.ETag = nil
+		check.ETag, check.TagsTruncated = nil, nil
 		check.Kind, check.Err = configErrorOf(err)
 		s.log.Warn("check the configuration repository failed", "workspace", s.id, "repository", repo.Repository, "kind", check.Kind, "error", err)
 	}
@@ -123,24 +127,34 @@ type refOrder struct {
 }
 
 // checkConfigRepo reads the refs of the repository, downloads and checks the archives of the
-// commits it does not know and stores the refs. It returns the ETag to store, nil when the
-// stored one must stay because something is left for the next check.
-func (s *wsCtx) checkConfigRepo(ctx context.Context, repo store.ConfigRepo) (*string, error) {
+// commits it does not know and stores the refs. The check it returns holds the ETag and the
+// truncation flag to store. The ETag is nil when the stored one must stay because something
+// is left for the next check. force makes it ignore the stored ETag.
+func (s *wsCtx) checkConfigRepo(ctx context.Context, repo store.ConfigRepo, force bool) (store.ConfigCheck, error) {
+	var check store.ConfigCheck
 	info, err := s.gh.Repo(ctx, repo.Repository)
 	if err != nil {
-		return nil, err
+		return check, err
 	}
-	tags, newETag, notModified, err := s.gh.Tags(ctx, repo.Repository, repo.TagsETag)
+	etag := repo.TagsETag
+	if force {
+		etag = ""
+	}
+	list, err := s.gh.Tags(ctx, repo.Repository, etag)
 	if err != nil {
-		return nil, err
+		return check, err
+	}
+	tags, newETag, notModified := list.Tags, list.ETag, list.NotModified
+	if !notModified {
+		check.TagsTruncated = &list.Truncated
 	}
 	head, err := s.gh.BranchHead(ctx, repo.Repository, info.DefaultBranch)
 	if err != nil && !errors.Is(err, github.ErrNotFound) {
-		return nil, err
+		return check, err
 	}
 	states, err := s.store.ListConfigStates(ctx)
 	if err != nil {
-		return nil, err
+		return check, err
 	}
 	known := make(map[string]bool, len(states))
 	for _, st := range states {
@@ -189,15 +203,15 @@ func (s *wsCtx) checkConfigRepo(ctx context.Context, repo store.ConfigRepo) (*st
 		}
 	}
 	if err := s.store.SetConfigRefs(ctx, repo.Repository, refs); err != nil {
-		return nil, err
+		return check, err
 	}
 	if fetchErr != nil {
-		return nil, fetchErr
+		return check, fetchErr
 	}
-	if left > 0 || notModified {
-		return nil, nil
+	if left == 0 && !notModified {
+		check.ETag = &newETag
 	}
-	return &newETag, nil
+	return check, nil
 }
 
 // fetchConfigState downloads the archive of one commit, checks it and stores the state. No
@@ -368,6 +382,7 @@ func (s *wsCtx) configOverview(ctx context.Context) (api.ConfigOverview, error) 
 		return out, err
 	}
 	out.Repository, out.CheckedAt, out.CheckError, out.CheckErrorKind = repo.Repository, repo.CheckedAt, repo.CheckError, repo.CheckErrorKind
+	out.TagsTruncated = repo.TagsTruncated
 	states, err := s.store.ListConfigStates(ctx)
 	if err != nil {
 		return out, err
