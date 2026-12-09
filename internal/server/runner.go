@@ -399,6 +399,13 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 			return nil, err
 		}
 	}
+	// The settings of the repository are read with the repository, so a plan that was approved
+	// before they changed is stopped here too.
+	if run.Step.Pushes() {
+		if why := policyRefusal(repo.Policy, item.PlannedPaths); why != "" {
+			return nil, errors.New(why)
+		}
+	}
 	// A plan step changes nothing, so it has no branch.
 	if item.Branch == "" && run.Step != core.StepPlan {
 		branch, err := s.pickBranch(ctx, item, repo)
@@ -514,6 +521,8 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 	}
 	if run.Step != core.StepPlan {
 		job.CommitType = commitType(item.CommitType)
+		// The runner fetches the branch from the fork and pushes it there. The base stays upstream.
+		job.PushRepository = repo.Policy.Fork
 	}
 	// Only a step that pushes signs, so only its job names a key.
 	if run.Step.Pushes() {

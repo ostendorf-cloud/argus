@@ -532,12 +532,35 @@ func msgHasKey(v any, key string) bool {
 	return false
 }
 
+// withCompareURL sets the link that compares the branch of the work item of an open
+// branch_ready card with the default branch of the repository.
+func (s *wsCtx) withCompareURL(r *http.Request, c *api.Card) error {
+	item, err := s.store.GetWorkItemInfo(r.Context(), c.WorkItemID)
+	if err != nil {
+		return err
+	}
+	repo, err := s.store.GetRepository(r.Context(), item.RepositoryID)
+	if err != nil {
+		return err
+	}
+	if item.Branch != "" {
+		c.CompareURL = compareURL(repo.Name, repo.DefaultBranch, repo.Policy.Fork, item.Branch)
+	}
+	return nil
+}
+
 // withCardKeys sets RegisterKey on the open signature cards whose reason is an unknown key and
 // whose key belongs to an identity profile of a user who signed in with GitHub.
 func (s *wsCtx) withCardKeys(r *http.Request, cards []api.Card) error {
 	var access *keyAccess
 	for i := range cards {
 		c := &cards[i]
+		if c.Reason == string(core.CardBranchReady) && c.AnsweredAt == nil && c.WithdrawnAt == nil {
+			if err := s.withCompareURL(r, c); err != nil {
+				return err
+			}
+			continue
+		}
 		if c.Reason != string(core.CardSignature) || c.AnsweredAt != nil || c.WithdrawnAt != nil || c.Msg == nil ||
 			!msgHasKey(*c.Msg, "sig.advice.unknown_key") {
 			continue
@@ -550,7 +573,7 @@ func (s *wsCtx) withCardKeys(r *http.Request, cards []api.Card) error {
 			access = &a
 		}
 		if !access.github {
-			return nil
+			continue
 		}
 		item, err := s.store.GetWorkItem(r.Context(), c.WorkItemID)
 		if err != nil {

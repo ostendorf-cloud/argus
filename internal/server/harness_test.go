@@ -126,6 +126,14 @@ type fakeGitHub struct {
 
 	// hooks are the webhooks CreateHook made, hookErr fails it, deleted are the ids DeleteHook
 	// got, deleteHookErr fails it. getPRCalls counts the reads of a pull request.
+	// compareStatus is what CompareStatus answers, compareCalls lists "repo base...head" of
+	// every compare call, compareErr fails them, headSpecs holds the head a pull request was
+	// opened with.
+	compareStatus string
+	compareCalls  []string
+	compareErr    error
+	headErr       error
+	headSpecs     map[int]string
 	hooks         []fakeHook
 	hookErr       error
 	deletedHooks  []int64
@@ -293,10 +301,78 @@ func (f *fakeGitHub) FindPR(_ context.Context, _, branch string) (github.PR, boo
 	return github.PR{}, false, nil
 }
 
+func (f *fakeGitHub) FindForkPR(_ context.Context, _, fork, branch string) (github.PR, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.prErr != nil {
+		return github.PR{}, false, f.prErr
+	}
+	owner, _, _ := strings.Cut(fork, "/")
+	for n, pr := range f.prs {
+		if pr.Head == branch && pr.State == "open" && f.headSpecs[n] == owner+":"+branch {
+			return *pr, true, nil
+		}
+	}
+	return github.PR{}, false, nil
+}
+
+func (f *fakeGitHub) compare(repo, base, head string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.compareCalls = append(f.compareCalls, repo+" "+base+"..."+head)
+	return f.compareErr
+}
+
+func (f *fakeGitHub) CompareDiff(_ context.Context, repo, base, head string) (string, error) {
+	if err := f.compare(repo, base, head); err != nil {
+		return "", err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.diff, f.diffErr
+}
+
+func (f *fakeGitHub) CompareCommits(_ context.Context, repo, base, head string) ([]github.Commit, error) {
+	if err := f.compare(repo, base, head); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.commitsErr != nil {
+		return nil, f.commitsErr
+	}
+	if f.commits != nil {
+		return f.commits, nil
+	}
+	_, branch, _ := strings.Cut(head, ":")
+	if branch == "" {
+		branch = head
+	}
+	return []github.Commit{goodCommit(f.heads[branch])}, nil
+}
+
+func (f *fakeGitHub) CompareStatus(_ context.Context, repo, base, head string) (string, error) {
+	if err := f.compare(repo, base, head); err != nil {
+		return "", err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.compareStatus, nil
+}
+
 func (f *fakeGitHub) CreateDraftPR(_ context.Context, repo, head, base, title, body string) (github.PR, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	pr := &github.PR{Number: len(f.prs) + 1, Title: title, Head: head, HeadRepo: repo, Base: base, HeadSHA: f.heads[head], Draft: true, State: "open"}
+	spec, headRepo := head, repo
+	if owner, b, ok := strings.Cut(head, ":"); ok {
+		// A pull request from a fork: the fork has the name of the repository under its owner.
+		head, headRepo = b, owner+"/"+repo[strings.Index(repo, "/")+1:]
+	}
+	pr := &github.PR{Number: len(f.prs) + 1, Title: title, Head: head, HeadRepo: headRepo, Base: base, HeadSHA: f.heads[head], Draft: true, State: "open"}
+	if f.headSpecs == nil {
+		f.headSpecs = map[int]string{}
+	}
+	f.headSpecs[pr.Number] = spec
 	f.prs[pr.Number] = pr
 	f.titles[pr.Number] = title
 	f.bodies[pr.Number] = body

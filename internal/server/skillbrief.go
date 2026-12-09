@@ -161,13 +161,17 @@ func skillsSection(step core.StepType, refs []string) string {
 // repository. Both are named with the scope global, because a brief treats them alike: the
 // skill is installed on the device and the session loads it by name.
 func (s *wsCtx) skillIndex(ctx context.Context, repositoryID string) ([]briefSkill, error) {
-	repo, err := s.store.RepoSkillIndex(ctx, repositoryID)
-	if err != nil {
-		return nil, err
-	}
 	target, err := s.store.GetRepository(ctx, repositoryID)
 	if err != nil {
 		return nil, err
+	}
+	// A repository that is not to be read for knowledge gets none of its own skills in a brief.
+	// The global skills and the rules of the owner for it stay.
+	var repo []store.SkillIndexRow
+	if target.Policy.UseRepositoryKnowledge {
+		if repo, err = s.store.RepoSkillIndex(ctx, repositoryID); err != nil {
+			return nil, err
+		}
 	}
 	global, err := s.store.ActiveSkillIndex(ctx, target.Name)
 	if err != nil {

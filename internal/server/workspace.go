@@ -138,6 +138,26 @@ func (g *guardedGitHub) FindPR(ctx context.Context, repo, branch string) (github
 	return pr, ok, g.check(err)
 }
 
+func (g *guardedGitHub) FindForkPR(ctx context.Context, repo, fork, branch string) (github.PR, bool, error) {
+	pr, ok, err := g.GitHub.FindForkPR(ctx, repo, fork, branch)
+	return pr, ok, g.check(err)
+}
+
+func (g *guardedGitHub) CompareDiff(ctx context.Context, repo, base, head string) (string, error) {
+	d, err := g.GitHub.CompareDiff(ctx, repo, base, head)
+	return d, g.check(err)
+}
+
+func (g *guardedGitHub) CompareCommits(ctx context.Context, repo, base, head string) ([]github.Commit, error) {
+	c, err := g.GitHub.CompareCommits(ctx, repo, base, head)
+	return c, g.check(err)
+}
+
+func (g *guardedGitHub) CompareStatus(ctx context.Context, repo, base, head string) (string, error) {
+	s, err := g.GitHub.CompareStatus(ctx, repo, base, head)
+	return s, g.check(err)
+}
+
 func (g *guardedGitHub) CreateDraftPR(ctx context.Context, repo, head, base, title, body string) (github.PR, error) {
 	pr, err := g.GitHub.CreateDraftPR(ctx, repo, head, base, title, body)
 	return pr, g.check(err)
@@ -245,6 +265,18 @@ func (missingGitHub) RepoToken(context.Context, string, bool) (github.Token, err
 func (missingGitHub) FindPR(context.Context, string, string) (github.PR, bool, error) {
 	return github.PR{}, false, ErrNoGitHubToken
 }
+func (missingGitHub) FindForkPR(context.Context, string, string, string) (github.PR, bool, error) {
+	return github.PR{}, false, ErrNoGitHubToken
+}
+func (missingGitHub) CompareDiff(context.Context, string, string, string) (string, error) {
+	return "", ErrNoGitHubToken
+}
+func (missingGitHub) CompareCommits(context.Context, string, string, string) ([]github.Commit, error) {
+	return nil, ErrNoGitHubToken
+}
+func (missingGitHub) CompareStatus(context.Context, string, string, string) (string, error) {
+	return "", ErrNoGitHubToken
+}
 func (missingGitHub) CreateDraftPR(context.Context, string, string, string, string, string) (github.PR, error) {
 	return github.PR{}, ErrNoGitHubToken
 }
@@ -306,6 +338,18 @@ func (u unavailableGitHub) RepoToken(context.Context, string, bool) (github.Toke
 }
 func (u unavailableGitHub) FindPR(context.Context, string, string) (github.PR, bool, error) {
 	return github.PR{}, false, u.err
+}
+func (u unavailableGitHub) FindForkPR(context.Context, string, string, string) (github.PR, bool, error) {
+	return github.PR{}, false, u.err
+}
+func (u unavailableGitHub) CompareDiff(context.Context, string, string, string) (string, error) {
+	return "", u.err
+}
+func (u unavailableGitHub) CompareCommits(context.Context, string, string, string) ([]github.Commit, error) {
+	return nil, u.err
+}
+func (u unavailableGitHub) CompareStatus(context.Context, string, string, string) (string, error) {
+	return "", u.err
 }
 func (u unavailableGitHub) CreateDraftPR(context.Context, string, string, string, string, string) (github.PR, error) {
 	return github.PR{}, u.err

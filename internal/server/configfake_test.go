@@ -34,6 +34,9 @@ type fakeConfigRepo struct {
 	// panicInRepo makes Repo panic. repoErr makes it fail with that error.
 	panicInRepo bool
 	repoErr     error
+	// parent makes the repository a fork of that repository. noPush withholds the push permission.
+	parent string
+	noPush bool
 
 	// The counters of the calls.
 	repoCalls     int
@@ -107,6 +110,7 @@ func (f *fakeGitHub) Repo(ctx context.Context, repo string) (github.RepoInfo, er
 	f.mu.Lock()
 	r.repoCalls++
 	block, entered, branch := r.block, r.entered, r.defaultBranch
+	parent, noPush := r.parent, r.noPush
 	doPanic, failure := r.panicInRepo, r.repoErr
 	f.mu.Unlock()
 	if doPanic {
@@ -126,7 +130,7 @@ func (f *fakeGitHub) Repo(ctx context.Context, repo string) (github.RepoInfo, er
 			return github.RepoInfo{}, ctx.Err()
 		}
 	}
-	return github.RepoInfo{FullName: repo, DefaultBranch: branch}, nil
+	return github.RepoInfo{FullName: repo, DefaultBranch: branch, Fork: parent != "", Parent: parent, CanPush: !noPush}, nil
 }
 
 func (f *fakeGitHub) Tags(_ context.Context, repo, etag string) (github.TagList, error) {
@@ -148,8 +152,18 @@ func (f *fakeGitHub) Tags(_ context.Context, repo, etag string) (github.TagList,
 	return github.TagList{Tags: tags, ETag: r.tagsETag, Truncated: truncated}, nil
 }
 
-func (f *fakeGitHub) BranchHead(_ context.Context, repo, _ string) (string, error) {
+func (f *fakeGitHub) BranchHead(_ context.Context, repo, branch string) (string, error) {
 	f.mu.Lock()
+	// A branch a session pushed. The fake keeps one head per branch name, whatever the repository.
+	if sha, ok := f.heads[branch]; ok && f.headErr == nil {
+		f.mu.Unlock()
+		return sha, nil
+	}
+	if f.headErr != nil {
+		err := f.headErr
+		f.mu.Unlock()
+		return "", err
+	}
 	t, isTarget := f.repoTrees[repo]
 	f.mu.Unlock()
 	if isTarget {
