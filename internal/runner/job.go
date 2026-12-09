@@ -327,13 +327,21 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	// run without it waiting for other sessions.
 	// The build cache of the repository holds a shared lock until the session ends. The size
 	// limit is applied here, at the start, and never touches this cache or one in use.
-	buildCache, err := r.openBuildCache(job.Repository)
-	if err != nil {
-		return fail("prepare the build cache: %v", err)
+	// A system without file locks cannot tell a cache in use from an idle one. The session
+	// then runs without the redirected caches, as it did before.
+	var buildCache *cacheLease
+	cacheDir := ""
+	if cacheLocksSupported {
+		if buildCache, err = r.openBuildCache(ctx, job.Repository); err != nil {
+			return fail("prepare the build cache: %v", err)
+		}
+		defer buildCache.release()
+		r.enforceCacheLimit(buildCache.name)
+		cacheDir = buildCache.dir
+	} else {
+		log.Warn("this system has no file locks, so the session runs without a build cache of its own")
 	}
-	defer buildCache.release()
-	r.enforceCacheLimit(buildCache.name)
-	settings, err := r.sessionSettings(bundle, wt, buildCache.dir)
+	settings, err := r.sessionSettings(bundle, wt, cacheDir)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -364,7 +372,9 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	}
 	// The caches of the build tools lie in the cache of the repository, not in the home
 	// directory of the owner, which a session cannot write.
-	maps.Copy(sessionVars, buildCache.env())
+	if buildCache != nil {
+		maps.Copy(sessionVars, buildCache.env())
+	}
 	res, err := session.Run(ctx, session.Spec{
 		WorkDir:                wt,
 		Prompt:                 job.Prompt,

@@ -8,22 +8,22 @@ import (
 	"syscall"
 )
 
+// cacheLocksSupported is true where file locks exist, so the build caches can be used.
+const cacheLocksSupported = true
+
 // openCacheLock opens the lock file of a cache and creates it when it is missing. It follows
 // no link.
 func openCacheLock(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 }
 
-// lockCache takes the lock of a cache, shared or exclusive. Without wait it returns false
-// when another holder has it. The lock belongs to the open file, so a second open of the same
-// file in this process conflicts as well.
-func lockCache(f *os.File, exclusive, wait bool) (bool, error) {
-	how := syscall.LOCK_SH
+// tryLockCache takes the lock of a cache, shared or exclusive, without waiting. It returns
+// false when another holder has it. The lock belongs to the open file, so a second open of
+// the same file in this process conflicts as well.
+func tryLockCache(f *os.File, exclusive bool) (bool, error) {
+	how := syscall.LOCK_SH | syscall.LOCK_NB
 	if exclusive {
-		how = syscall.LOCK_EX
-	}
-	if !wait {
-		how |= syscall.LOCK_NB
+		how = syscall.LOCK_EX | syscall.LOCK_NB
 	}
 	for {
 		err := syscall.Flock(int(f.Fd()), how)
@@ -31,7 +31,7 @@ func lockCache(f *os.File, exclusive, wait bool) (bool, error) {
 		case err == nil:
 			return true, nil
 		case errors.Is(err, syscall.EINTR):
-		case errors.Is(err, syscall.EWOULDBLOCK) && !wait:
+		case errors.Is(err, syscall.EWOULDBLOCK):
 			return false, nil
 		default:
 			return false, err

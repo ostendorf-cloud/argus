@@ -89,7 +89,13 @@ func (r *Runner) baseSettings(home string) runnerSettings {
 	var denyWrite []string
 	// The build caches of all repositories are unreadable, and the cache of the repository of
 	// the run is allowed again in sessionSettings. Nothing in the cache root is writable.
-	denyRead = append(denyRead, resolved(BuildCacheRoot(r.opts.Dir))...)
+	// The file tools get the same by deny rules. A deny rule wins over the allow entries, so
+	// the Read and Edit tools cannot reach the cache of the own repository either. Shell
+	// commands can, and that is where the build tools run.
+	for _, p := range resolved(BuildCacheRoot(r.opts.Dir)) {
+		denyRead = append(denyRead, p)
+		deny = append(deny, rule(p+"/**"), edit(p+"/**"))
+	}
 	// The credential paths of the device are out of reach for the file tools and the sandbox.
 	for _, rel := range credentialPaths {
 		for _, p := range resolved(filepath.Join(home, rel)) {

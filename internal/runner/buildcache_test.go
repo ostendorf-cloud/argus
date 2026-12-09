@@ -3,7 +3,9 @@
 package runner
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -16,6 +18,8 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/knowledge"
 )
+
+var bg = context.Background()
 
 func newCacheRunner(t *testing.T) *Runner {
 	t.Helper()
@@ -86,7 +90,7 @@ func TestBuildCacheEnvPointsEveryToolIntoTheCache(t *testing.T) {
 
 func TestOpenBuildCacheCreatesPrivateDirectories(t *testing.T) {
 	r := newCacheRunner(t)
-	l, err := r.openBuildCache("Acme/Widget")
+	l, err := r.openBuildCache(bg, "Acme/Widget")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +110,7 @@ func TestOpenBuildCacheCreatesPrivateDirectories(t *testing.T) {
 		}
 	}
 	// Another session of the same repository shares the cache, also at the same time.
-	l2, err := r.openBuildCache("acme/widget")
+	l2, err := r.openBuildCache(bg, "acme/widget")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +119,7 @@ func TestOpenBuildCacheCreatesPrivateDirectories(t *testing.T) {
 		t.Fatalf("two sessions of one repository got %s and %s", l.dir, l2.dir)
 	}
 	// Another repository gets its own.
-	l3, err := r.openBuildCache("acme/other")
+	l3, err := r.openBuildCache(bg, "acme/other")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +127,7 @@ func TestOpenBuildCacheCreatesPrivateDirectories(t *testing.T) {
 	if l3.dir == l.dir {
 		t.Fatal("two repositories share a cache")
 	}
-	if _, err := r.openBuildCache("../etc/passwd"); err == nil {
+	if _, err := r.openBuildCache(bg, "../etc/passwd"); err == nil {
 		t.Fatal("a hostile repository name was accepted")
 	}
 }
@@ -139,7 +143,7 @@ func TestOpenBuildCacheRefusesLinksAndOpenModes(t *testing.T) {
 		if err := os.Symlink(outside, BuildCacheRoot(r.opts.Dir)); err != nil {
 			t.Fatal(err)
 		}
-		_, err := r.openBuildCache("acme/widget")
+		_, err := r.openBuildCache(bg, "acme/widget")
 		if err == nil || !strings.Contains(err.Error(), "symbolic link") {
 			t.Fatalf("err = %v, want a refusal of the link", err)
 		}
@@ -156,7 +160,7 @@ func TestOpenBuildCacheRefusesLinksAndOpenModes(t *testing.T) {
 		if err := os.Symlink(outside, filepath.Join(root, "acme+widget")); err != nil {
 			t.Fatal(err)
 		}
-		_, err := r.openBuildCache("acme/widget")
+		_, err := r.openBuildCache(bg, "acme/widget")
 		if err == nil || !strings.Contains(err.Error(), "symbolic link") {
 			t.Fatalf("err = %v, want a refusal of the link", err)
 		}
@@ -177,7 +181,7 @@ func TestOpenBuildCacheRefusesLinksAndOpenModes(t *testing.T) {
 		if err := os.Symlink(filepath.Join(outside, "keep"), filepath.Join(locks, "acme+widget")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := r.openBuildCache("acme/widget"); err == nil {
+		if _, err := r.openBuildCache(bg, "acme/widget"); err == nil {
 			t.Fatal("a link as lock file was followed")
 		}
 	})
@@ -190,13 +194,13 @@ func TestOpenBuildCacheRefusesLinksAndOpenModes(t *testing.T) {
 		if err := os.Chmod(root, 0o777); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := r.openBuildCache("acme/widget"); err == nil || !strings.Contains(err.Error(), "other users") {
+		if _, err := r.openBuildCache(bg, "acme/widget"); err == nil || !strings.Contains(err.Error(), "other users") {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("a link or a file in place of a tool directory is replaced", func(t *testing.T) {
 		r := newCacheRunner(t)
-		l, err := r.openBuildCache("acme/widget")
+		l, err := r.openBuildCache(bg, "acme/widget")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -213,7 +217,7 @@ func TestOpenBuildCacheRefusesLinksAndOpenModes(t *testing.T) {
 		if err := os.WriteFile(npm, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		l, err = r.openBuildCache("acme/widget")
+		l, err = r.openBuildCache(bg, "acme/widget")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -277,7 +281,7 @@ func TestSizeLimitRemovesTheLeastRecentlyUsedCachesButNeverAPinnedOrBusyOne(t *t
 	f.add(t, "acme/pinned", 100, 4*time.Hour)
 	// A running session of this repository holds the shared lock. Its cache is the least
 	// recently used one of all.
-	busy, err := r.openBuildCache("acme/busy")
+	busy, err := r.openBuildCache(bg, "acme/busy")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +406,7 @@ func TestClearRemovesReadOnlyTreesWithoutFollowingLinks(t *testing.T) {
 
 func TestClearRefusesACacheThatASessionUses(t *testing.T) {
 	r := newCacheRunner(t)
-	l, err := r.openBuildCache("acme/widget")
+	l, err := r.openBuildCache(bg, "acme/widget")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -439,9 +443,153 @@ func TestClearRefusesACacheThatASessionUses(t *testing.T) {
 	if err != nil || len(res.Cleared) != 1 || f.has("acme+widget") {
 		t.Fatalf("clear after the session: %+v, %v", res, err)
 	}
-	// The lock file stays, so a later session and a later removal still meet on one file.
-	if _, err := os.Stat(lockPath(BuildCacheRoot(r.opts.Dir), "acme+widget")); err != nil {
+	// The lock file goes with the cache. A later session creates a new one and takes the lock
+	// on that file.
+	if _, err := os.Stat(lockPath(BuildCacheRoot(r.opts.Dir), "acme+widget")); !os.IsNotExist(err) {
+		t.Fatalf("the lock file is still there: %v", err)
+	}
+	l, err = r.openBuildCache(bg, "acme/widget")
+	if err != nil {
 		t.Fatal(err)
+	}
+	defer l.release()
+	if res, err := ClearBuildCaches(r.opts.Dir, "acme/widget"); err != nil || len(res.Busy) != 1 {
+		t.Fatalf("clear of the new session's cache: %+v, %v", res, err)
+	}
+}
+
+func TestEvictionRemovesTheLockFileToo(t *testing.T) {
+	r := newCacheRunner(t)
+	r.opts.CacheLimit = 50
+	f := cacheFixture{r}
+	f.add(t, "acme/old", 100, 2*time.Hour)
+	f.add(t, "acme/new", 10, time.Hour)
+	r.enforceCacheLimit("acme+new")
+	if f.has("acme+old") {
+		t.Fatal("the old cache is still there")
+	}
+	if _, err := os.Stat(lockPath(BuildCacheRoot(r.opts.Dir), "acme+old")); !os.IsNotExist(err) {
+		t.Fatalf("the lock file of the evicted cache is still there: %v", err)
+	}
+}
+
+// A session that waits for a removal and gets the lock after the lock file is gone must
+// lock the new file, or a later removal would not see the session.
+func TestASessionThatWaitedForARemovalLocksTheNewLockFile(t *testing.T) {
+	r := newCacheRunner(t)
+	f := cacheFixture{r}
+	f.add(t, "acme/widget", 10, time.Hour)
+	root := BuildCacheRoot(r.opts.Dir)
+	ex, ok, err := tryExclusive(root, "acme+widget")
+	if err != nil || !ok {
+		t.Fatalf("exclusive lock: %v, %v", ok, err)
+	}
+	type result struct {
+		l   *cacheLease
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		l, err := r.openBuildCache(bg, "acme/widget")
+		done <- result{l, err}
+	}()
+	// The session is waiting behind the removal.
+	select {
+	case <-done:
+		t.Fatal("the session did not wait for the exclusive lock")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := removeLocked(root, "acme+widget", ex); err != nil {
+		t.Fatal(err)
+	}
+	res := <-done
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	defer res.l.release()
+	// A removal now meets the session on the same file.
+	if res, err := ClearBuildCaches(r.opts.Dir, "acme/widget"); err != nil || len(res.Busy) != 1 || len(res.Cleared) != 0 {
+		t.Fatalf("clear: %+v, %v", res, err)
+	}
+}
+
+func TestTheWaitForTheLockEndsWithTheJobContext(t *testing.T) {
+	r := newCacheRunner(t)
+	f := cacheFixture{r}
+	f.add(t, "acme/widget", 10, time.Hour)
+	root := BuildCacheRoot(r.opts.Dir)
+	ex, ok, err := tryExclusive(root, "acme+widget")
+	if err != nil || !ok {
+		t.Fatalf("exclusive lock: %v, %v", ok, err)
+	}
+	defer func() { _ = unlockCache(ex); _ = ex.Close() }()
+	ctx, cancel := context.WithTimeout(bg, 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	l, err := r.openBuildCache(ctx, "acme/widget")
+	if err == nil {
+		l.release()
+		t.Fatal("the job got the cache while it was locked")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 3*time.Second {
+		t.Fatalf("err = %v after %s", err, time.Since(start))
+	}
+}
+
+func TestASessionCanNotLockOutTheNextOneByChangingModes(t *testing.T) {
+	r := newCacheRunner(t)
+	l, err := r.openBuildCache(bg, "acme/widget")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.release()
+	// What a session can do to its own cache.
+	for _, p := range []string{filepath.Join(l.dir, "go-build"), filepath.Join(l.dir, "npm"), l.dir} {
+		if err := os.Chmod(p, 0o000); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l, err = r.openBuildCache(bg, "acme/widget")
+	if err != nil {
+		t.Fatalf("the next job fails: %v", err)
+	}
+	defer l.release()
+	for _, p := range []string{l.dir, filepath.Join(l.dir, "go-build"), filepath.Join(l.dir, "npm")} {
+		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm()&0o700 != 0o700 {
+			t.Fatalf("%s: %v, %v", p, fi, err)
+		}
+	}
+	if fi, _ := os.Stat(l.dir); fi.Mode().Perm() != 0o700 {
+		t.Fatalf("the cache directory has mode %o, want 700", fi.Mode().Perm())
+	}
+	// A directory that others can write is repaired the same way, but the root is refused.
+	if err := os.Chmod(l.dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	l.release()
+	if l, err = r.openBuildCache(bg, "acme/widget"); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(l.dir); fi.Mode().Perm() != 0o700 {
+		t.Fatalf("the cache directory has mode %o, want 700", fi.Mode().Perm())
+	}
+	l.release()
+}
+
+func TestTheFileToolsAreDeniedTheCacheRoot(t *testing.T) {
+	f := newFloorFixture(t)
+	r := &Runner{opts: Options{Dir: f.state}, configDir: f.config}
+	t.Setenv("HOME", f.home)
+	got, err := settingsWithCache(t, f, "", filepath.Join(f.state, "cache", "acme+widget"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range resolved(BuildCacheRoot(r.opts.Dir)) {
+		for _, rule := range []string{"Read(/" + p + "/**)", "Edit(/" + p + "/**)"} {
+			if !slices.Contains(got.Permissions.Deny, rule) {
+				t.Fatalf("the deny rules lack %s: %v", rule, got.Permissions.Deny)
+			}
+		}
 	}
 }
 

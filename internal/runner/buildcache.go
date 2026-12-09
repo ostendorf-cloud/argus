@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -89,8 +90,10 @@ func buildCacheEnv(dir string) map[string]string {
 
 // privateDir makes sure path is a plain directory that only its owner can change, and creates
 // it when it is missing. A symbolic link is refused, so a path that was swapped for a link
-// never leads the runner or a session somewhere else.
-func privateDir(path string) error {
+// never leads the runner or a session somewhere else. A directory that others can write is
+// refused, or with repair set, which is for the directory of a repository that a session can
+// change, set back to mode 0700.
+func privateDir(path string, repair bool) error {
 	fi, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
@@ -105,14 +108,18 @@ func privateDir(path string) error {
 		return fmt.Errorf("%s is a symbolic link, so the build cache is refused: remove it", path)
 	case !fi.IsDir():
 		return fmt.Errorf("%s is not a directory, so the build cache is refused: remove it", path)
-	case fi.Mode().Perm()&0o022 != 0:
+	case repair && fi.Mode().Perm() != 0o700:
+		return os.Chmod(path, 0o700)
+	case !repair && fi.Mode().Perm()&0o022 != 0:
 		return fmt.Errorf("%s can be changed by other users (mode %o), so the build cache is refused: run chmod 700 on it", path, fi.Mode().Perm())
 	}
 	return nil
 }
 
 // plainSubdir makes sure path is a real directory. A session may have replaced one by a link
-// or a file. Removing it unlinks the entry and never touches a link target.
+// or a file. Removing it unlinks the entry and never touches a link target. A directory
+// whose owner bits a session changed is set back to mode 0700 (the Go module cache makes
+// files read only, but never the top directory).
 func plainSubdir(path string) error {
 	if fi, err := os.Lstat(path); err == nil && (fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir()) {
 		if err := os.Remove(path); err != nil {
@@ -121,6 +128,16 @@ func plainSubdir(path string) error {
 	}
 	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return fmt.Errorf("%s is not a plain directory", path)
+	}
+	if fi.Mode().Perm()&0o700 != 0o700 {
+		return os.Chmod(path, fi.Mode().Perm()|0o700)
 	}
 	return nil
 }
@@ -142,6 +159,9 @@ func (l *cacheLease) env() map[string]string { return buildCacheEnv(l.dir) }
 
 // release gives the cache up and marks it as used just now.
 func (l *cacheLease) release() {
+	if l == nil {
+		return
+	}
 	l.once.Do(func() {
 		now := time.Now()
 		_ = os.Chtimes(l.lock.Name(), now, now)
@@ -152,28 +172,25 @@ func (l *cacheLease) release() {
 
 // openBuildCache creates the cache directory of a repository, refusing links, and takes the
 // shared lock on it.
-func (r *Runner) openBuildCache(repository string) (*cacheLease, error) {
+// The wait for the lock ends with ctx. It lasts only while a removal of this cache runs.
+func (r *Runner) openBuildCache(ctx context.Context, repository string) (*cacheLease, error) {
 	name, err := buildCacheName(repository)
 	if err != nil {
 		return nil, err
 	}
 	root := BuildCacheRoot(r.opts.Dir)
 	for _, d := range []string{root, filepath.Join(root, buildCacheLocks)} {
-		if err := privateDir(d); err != nil {
+		if err := privateDir(d, false); err != nil {
 			return nil, err
 		}
 	}
-	lock, err := openCacheLock(lockPath(root, name))
+	lock, _, err := lockCacheFile(ctx, root, name, false, true)
 	if err != nil {
 		return nil, err
 	}
-	// Waits only while a removal of this cache runs.
-	if _, err := lockCache(lock, false, true); err != nil {
-		_ = lock.Close()
-		return nil, err
-	}
 	l := &cacheLease{name: name, dir: filepath.Join(root, name), lock: lock}
-	err = privateDir(l.dir)
+	// A session can change the mode of its own directory, so it is repaired, never refused.
+	err = privateDir(l.dir, true)
 	for _, sub := range cacheSubdirs {
 		if err == nil {
 			err = plainSubdir(filepath.Join(l.dir, sub))
@@ -240,19 +257,68 @@ func listBuildCaches(root string) ([]CacheInfo, error) {
 // tryExclusive takes the exclusive lock of a cache without waiting. ok is false while a
 // session holds it.
 func tryExclusive(root, name string) (*os.File, bool, error) {
-	if err := privateDir(filepath.Join(root, buildCacheLocks)); err != nil {
+	if err := privateDir(filepath.Join(root, buildCacheLocks), false); err != nil {
 		return nil, false, err
 	}
-	f, err := openCacheLock(lockPath(root, name))
-	if err != nil {
-		return nil, false, err
-	}
-	ok, err := lockCache(f, true, false)
-	if err != nil || !ok {
+	return lockCacheFile(context.Background(), root, name, true, false)
+}
+
+// lockCacheFile opens the lock file of a cache and locks it. With wait it polls until ctx
+// ends, without it ok is false when another holder has the lock. A removal deletes the lock
+// file while it holds the exclusive lock. So after the lock is taken, the open file must still
+// be the one the path names. If not, the file was removed meanwhile and the call starts over.
+// That keeps a new session and a removal from holding two different files.
+func lockCacheFile(ctx context.Context, root, name string, exclusive, wait bool) (f *os.File, ok bool, err error) {
+	path := lockPath(root, name)
+	for {
+		if f, err = openCacheLock(path); err != nil {
+			return nil, false, err
+		}
+		for {
+			if ok, err = tryLockCache(f, exclusive); err != nil {
+				_ = f.Close()
+				return nil, false, err
+			}
+			if ok {
+				break
+			}
+			if !wait {
+				_ = f.Close()
+				return nil, false, nil
+			}
+			select {
+			case <-ctx.Done():
+				_ = f.Close()
+				return nil, false, ctx.Err()
+			case <-time.After(cachePollInterval):
+			}
+		}
+		held, err1 := f.Stat()
+		named, err2 := os.Lstat(path)
+		if err1 == nil && err2 == nil && os.SameFile(held, named) {
+			return f, true, nil
+		}
+		_ = unlockCache(f)
 		_ = f.Close()
-		return nil, false, err
 	}
-	return f, true, nil
+}
+
+// cachePollInterval is how often a job that waits for a removal tries the lock again.
+const cachePollInterval = 50 * time.Millisecond
+
+// removeLocked removes a cache and its lock file. The caller holds the exclusive lock f,
+// which is released and closed here.
+func removeLocked(root, name string, f *os.File) error {
+	err := removeCache(filepath.Join(root, name))
+	if err == nil {
+		err = os.Remove(lockPath(root, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			err = nil
+		}
+	}
+	_ = unlockCache(f)
+	_ = f.Close()
+	return err
 }
 
 // dirSize adds up the sizes of the regular files below dir. It follows no link.
@@ -316,10 +382,7 @@ func (r *Runner) enforceCacheLimit(pinned string) {
 		if err != nil || !ok {
 			continue
 		}
-		err = removeCache(filepath.Join(root, c.name))
-		_ = unlockCache(f)
-		_ = f.Close()
-		if err != nil {
+		if err := removeLocked(root, c.name, f); err != nil {
 			r.log.Warn("remove a build cache", "repository", c.Repository, "error", err)
 			continue
 		}
@@ -389,10 +452,7 @@ func ClearBuildCaches(stateDir, repository string) (ClearResult, error) {
 			res.Busy = append(res.Busy, c)
 			continue
 		}
-		err = removeCache(dir)
-		_ = unlockCache(f)
-		_ = f.Close()
-		if err != nil {
+		if err := removeLocked(root, name, f); err != nil {
 			return res, fmt.Errorf("remove the build cache of %s: %w", c.Repository, err)
 		}
 		res.Cleared = append(res.Cleared, c)
