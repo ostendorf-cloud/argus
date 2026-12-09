@@ -73,9 +73,25 @@ type fakeProvider struct {
 	// token replaces the ID token entirely when set.
 	token func(claims map[string]any) string
 
+	// userinfo, when set, makes the provider list a userinfo endpoint. It returns the claims of
+	// the answer. userinfoAuth is the Authorization header the endpoint saw last.
+	userinfo     func() map[string]any
+	userinfoAuth string
+
 	keyFetches     int
 	tokenRequests  int
 	discoveryCalls int
+}
+
+func (p *fakeProvider) userinfoEndpoint(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.userinfoAuth = r.Header.Get("Authorization")
+	if p.userinfo == nil || p.userinfoAuth != "Bearer at" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(p.userinfo())
 }
 
 func newFakeProvider(t *testing.T) *fakeProvider {
@@ -85,6 +101,7 @@ func newFakeProvider(t *testing.T) *fakeProvider {
 	mux.HandleFunc("GET /.well-known/openid-configuration", p.discovery)
 	mux.HandleFunc("GET /keys", p.keySet)
 	mux.HandleFunc("POST /token", p.tokenEndpoint)
+	mux.HandleFunc("GET /userinfo", p.userinfoEndpoint)
 	p.srv = httptest.NewServer(mux)
 	t.Cleanup(p.srv.Close)
 	return p
@@ -106,6 +123,9 @@ func (p *fakeProvider) discovery(w http.ResponseWriter, _ *http.Request) {
 	}
 	if p.authMethods != nil {
 		doc["token_endpoint_auth_methods_supported"] = p.authMethods
+	}
+	if p.userinfo != nil {
+		doc["userinfo_endpoint"] = p.srv.URL + "/userinfo"
 	}
 	_ = json.NewEncoder(w).Encode(doc)
 }
@@ -612,6 +632,53 @@ func TestOIDCRequiredGroup(t *testing.T) {
 	// A refused account has no user row. The accounts that passed are one user.
 	if e.users.count() != 1 {
 		t.Errorf("%d users, want 1: a refusal made a user", e.users.count())
+	}
+}
+
+func TestOIDCGroupFromTheUserinfoEndpoint(t *testing.T) {
+	for name, tc := range map[string]struct {
+		idGroups  any
+		info      map[string]any
+		wantLogin bool
+	}{
+		"only the userinfo lists it":    {nil, map[string]any{"sub": ownerSub, "groups": []string{"argus-users"}}, true},
+		"as a Keycloak path":            {nil, map[string]any{"sub": ownerSub, "groups": []string{"/argus-users"}}, true},
+		"the ID token lists it":         {[]string{"argus-users"}, map[string]any{"sub": ownerSub}, true},
+		"neither lists it":              {[]string{"other"}, map[string]any{"sub": ownerSub, "groups": []string{"other"}}, false},
+		"the answer is for another sub": {nil, map[string]any{"sub": "someone-else", "groups": []string{"argus-users"}}, false},
+		"the answer has no sub":         {nil, map[string]any{"groups": []string{"argus-users"}}, false},
+	} {
+		p := newFakeProvider(t)
+		p.userinfo = func() map[string]any { return tc.info }
+		cfg := oidcConfig(p)
+		cfg.OIDCRequiredGroup = "argus-users"
+		e := newEnv(t, cfg, p)
+		p.mutate = func(c map[string]any) {
+			if tc.idGroups != nil {
+				c["groups"] = tc.idGroups
+			}
+		}
+		rec := e.login()
+		if got := rec.Code == http.StatusSeeOther && cookieOf(rec, sessionCookie) != nil; got != tc.wantLogin {
+			t.Errorf("%s: login = %v (status %d), want %v", name, got, rec.Code, tc.wantLogin)
+		}
+		p.mu.Lock()
+		asked := p.userinfoAuth != ""
+		p.mu.Unlock()
+		if tc.idGroups != nil && tc.wantLogin && asked {
+			t.Errorf("%s: the userinfo endpoint was asked although the ID token had the group", name)
+		}
+	}
+
+	// A failing endpoint is a refusal, not a login.
+	p := newFakeProvider(t)
+	p.userinfo = func() map[string]any { return nil }
+	cfg := oidcConfig(p)
+	cfg.OIDCRequiredGroup = "argus-users"
+	e := newEnv(t, cfg, p)
+	p.userinfo = nil
+	if rec := e.login(); rec.Code != http.StatusForbidden || cookieOf(rec, sessionCookie) != nil {
+		t.Errorf("a failing userinfo endpoint: status %d", rec.Code)
 	}
 }
 

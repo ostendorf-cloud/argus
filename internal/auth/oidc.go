@@ -37,7 +37,8 @@ type provider struct {
 	AuthorizationEndpoint string   `json:"authorization_endpoint"`
 	TokenEndpoint         string   `json:"token_endpoint"`
 	JWKSURI               string   `json:"jwks_uri"`
-	AuthMethods           []string `json:"token_endpoint_auth_methods_supported"`
+	UserinfoEndpoint      string   `json:"userinfo_endpoint"`
+	AuthMethods          []string `json:"token_endpoint_auth_methods_supported"`
 }
 
 // loginFlow is the payload of the login cookie.
@@ -177,7 +178,7 @@ func (a *Auth) handleCallback(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusBadGateway, "The login provider is not reachable. Try again later.\n")
 		return
 	}
-	raw, err := a.exchange(r.Context(), p, code, flow.Verifier)
+	raw, access, err := a.exchange(r.Context(), p, code, flow.Verifier)
 	if err != nil {
 		slog.Error("auth: the code exchange failed", "error", err)
 		writeText(w, http.StatusBadGateway, "The login provider did not accept the code. Try again.\n")
@@ -190,7 +191,10 @@ func (a *Auth) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The provider decides who may sign in. The one check of Argus is the optional group.
-	if group := a.cfg.OIDCRequiredGroup; group != "" && !inGroup(claims.groups(a.groupsClaim()), group) {
+	// Some providers leave the groups out of the ID token and give them at the userinfo
+	// endpoint. It is asked only when the ID token does not list the group.
+	if group := a.cfg.OIDCRequiredGroup; group != "" && !inGroup(claims.groups(a.groupsClaim()), group) &&
+		!inGroup(a.userinfoGroups(r.Context(), p, access, claims.Subject), group) {
 		slog.Warn("auth: login of an account outside the required group", "sub", claims.Subject)
 		writeText(w, http.StatusForbidden,
 			"This account may not sign in to this Argus instance.\n\n"+
@@ -226,8 +230,49 @@ func (a *Auth) groupsClaim() string {
 }
 
 // groups returns the strings of a claim of the ID token. A claim can be one string or a list.
-func (c idClaims) groups(name string) []string {
-	raw, ok := c.raw[name]
+func (c idClaims) groups(name string) []string { return claimStrings(c.raw, name) }
+
+// userinfoGroups reads the groups claim from the userinfo endpoint with the access token of the
+// login. It returns nil when the provider has no such endpoint, when the call fails and when the
+// answer belongs to another subject than the ID token: the answer of the endpoint counts only
+// for the account of the ID token. The token never reaches a log.
+func (a *Auth) userinfoGroups(ctx context.Context, p *provider, access, subject string) []string {
+	if p.UserinfoEndpoint == "" || access == "" {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.UserinfoEndpoint, nil)
+	if err != nil {
+		slog.Error("auth: the userinfo endpoint is not a URL")
+		return nil
+	}
+	req.Header.Set("Authorization", "Bearer "+access)
+	req.Header.Set("Accept", "application/json")
+	resp, err := a.hc.Do(req)
+	if err != nil {
+		slog.Error("auth: the userinfo call failed", "error", clip(err.Error(), 200))
+		return nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		slog.Error("auth: the userinfo endpoint refused the call", "status", resp.StatusCode)
+		return nil
+	}
+	var claims map[string]json.RawMessage
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&claims); err != nil {
+		slog.Error("auth: the userinfo endpoint did not answer with JSON")
+		return nil
+	}
+	var sub string
+	if json.Unmarshal(claims["sub"], &sub) != nil || subtle.ConstantTimeCompare([]byte(sub), []byte(subject)) != 1 {
+		slog.Error("auth: the userinfo answer belongs to another subject")
+		return nil
+	}
+	return claimStrings(claims, a.groupsClaim())
+}
+
+// claimStrings returns the strings of one claim. A claim can be one string or a list.
+func claimStrings(claims map[string]json.RawMessage, name string) []string {
+	raw, ok := claims[name]
 	if !ok {
 		return nil
 	}
@@ -270,8 +315,8 @@ func (a *Auth) discover(ctx context.Context) (*provider, error) {
 	return a.provider, nil
 }
 
-// exchange trades the code for the ID token at the token endpoint.
-func (a *Auth) exchange(ctx context.Context, p *provider, code, verifier string) (string, error) {
+// exchange trades the code for the ID token and the access token at the token endpoint.
+func (a *Auth) exchange(ctx context.Context, p *provider, code, verifier string) (idToken, accessToken string, err error) {
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
@@ -289,7 +334,7 @@ func (a *Auth) exchange(ctx context.Context, p *provider, code, verifier string)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.TokenEndpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", errors.New("token endpoint: not a URL")
+		return "", "", errors.New("token endpoint: not a URL")
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -299,25 +344,26 @@ func (a *Auth) exchange(ctx context.Context, p *provider, code, verifier string)
 	}
 	resp, err := a.hc.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("token endpoint: %w", err)
+		return "", "", fmt.Errorf("token endpoint: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var body struct {
-		IDToken string `json:"id_token"`
-		Error   string `json:"error"`
+		IDToken     string `json:"id_token"`
+		AccessToken string `json:"access_token"`
+		Error       string `json:"error"`
 	}
 	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&body)
 	if resp.StatusCode != http.StatusOK {
 		// Only the error code of RFC 6749 goes into the text, never the body.
-		return "", fmt.Errorf("token endpoint: status %d, error %q", resp.StatusCode, clip(body.Error, 100))
+		return "", "", fmt.Errorf("token endpoint: status %d, error %q", resp.StatusCode, clip(body.Error, 100))
 	}
 	if decodeErr != nil {
-		return "", errors.New("token endpoint: the response is not JSON")
+		return "", "", errors.New("token endpoint: the response is not JSON")
 	}
 	if body.IDToken == "" {
-		return "", errors.New("token endpoint: the response has no id_token")
+		return "", "", errors.New("token endpoint: the response has no id_token")
 	}
-	return body.IDToken, nil
+	return body.IDToken, body.AccessToken, nil
 }
 
 // verifyIDToken checks signature and claims of an ID token. Its errors describe the
