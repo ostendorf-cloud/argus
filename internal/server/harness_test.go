@@ -692,6 +692,8 @@ func (e *env) repo() api.Repository {
 	e.must(http.StatusOK, http.MethodGet, "/api/v1/repositories", nil, &repos)
 	if len(repos) == 0 {
 		repos = make([]api.Repository, 1)
+		// A repository of GitHub has a tree, an empty one at the least.
+		e.gh.repoTree("acme/app")
 		e.must(http.StatusOK, http.MethodPost, "/api/v1/repositories", api.NewRepository{Name: "acme/app"}, &repos[0])
 	}
 	return repos[0]

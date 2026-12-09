@@ -172,13 +172,36 @@ func (s *wsCtx) getDecisionRecord(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toDecisionRecord(row, true))
 }
 
+// refreshRecords reads the index of a repository again, so that the record numbers of its
+// default branch are current. A read that runs already counts, and nothing waits for it.
+func (s *wsCtx) refreshRecords(ctx context.Context, repo store.Repository) error {
+	if !s.claimRepo(repo.ID) {
+		return nil
+	}
+	defer s.releaseRepo(repo.ID)
+	ctx, cancel := context.WithTimeout(ctx, repoKnowledgeTimeout)
+	defer cancel()
+	return s.indexRepository(ctx, repo, true)
+}
+
 // attachedFindings compares the diff of a pull request with the files that the server attached
-// to its work item. A file is checked while it is pending. The numbers on the base branch come
-// from the cache of the record files.
-func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, raw string) ([]precheck.Finding, error) {
+// to its work item. A file is checked while it is pending. The list of pending files is read
+// before the records of the repository are read again, so a file that reached the default
+// branch another way, and that the read turns to written, is still checked while its pull
+// request is open. The numbers on the base branch come from the cache of the record files,
+// which the read has just replaced.
+func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, repo store.Repository, raw string) ([]precheck.Finding, error) {
 	files, err := s.store.PendingWorkItemFiles(ctx, item.ID)
 	if err != nil || len(files) == 0 {
 		return nil, err
+	}
+	for _, f := range files {
+		if f.Kind == store.FileKindDecision && f.Target != store.GlobalDecisionsPath {
+			if err := s.refreshRecords(ctx, repo); err != nil {
+				return nil, err
+			}
+			break
+		}
 	}
 	d, err := precheck.Parse(raw)
 	if err != nil {
@@ -217,6 +240,7 @@ func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, r
 	}
 	return out, nil
 }
+//CONCEPT-PLACEHOLDER
 
 // recordChoiceError is a request that does not fit the record proposals of a plan.
 type recordChoiceError struct {
