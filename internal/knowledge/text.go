@@ -13,7 +13,8 @@ import (
 // checkText checks text that a session reads: AGENTS.md, the body of a SKILL.md and every
 // supporting text file. It must be valid UTF-8 without NUL, without control characters
 // other than tab, line feed and carriage return, and without characters that hide or
-// reorder text: bidirectional controls and zero-width characters. line is the line of the
+// reorder text: bidirectional controls and zero-width characters, and without blank-looking
+// characters other than the plain space, such as the no-break space. line is the line of the
 // first violation, or 0 when the problem is the encoding as a whole.
 //
 // base is the number of lines that come before b in the file, so the line in the message
@@ -32,6 +33,8 @@ func checkText(b []byte, base int) (line int, msg string) {
 			return n, fmt.Sprintf("control character U+%04X at line %d", r, n)
 		case frontmatter.HiddenRune(r):
 			return n, fmt.Sprintf("invisible or formatting character U+%04X at line %d", r, n)
+		case frontmatter.BlankRune(r):
+			return n, fmt.Sprintf("blank-looking character U+%04X at line %d, use a plain space", r, n)
 		}
 	}
 	return 0, ""

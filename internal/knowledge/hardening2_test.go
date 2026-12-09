@@ -39,11 +39,36 @@ func TestHiddenCharactersAreRefusedWithTheirCode(t *testing.T) {
 			t.Errorf("supporting file U+%04X: %v", r, ps)
 		}
 	}
-	for _, text := range []string{"plain ascii\n", "ümlaut ✓ 日本語 ñ\r\n", "tab\tok", " nbsp ok"} {
+	for _, text := range []string{"plain ascii\n", "ümlaut ✓ 日本語 ñ\r\n", "tab\tok", "plain space ok"} {
 		tree := sampleTree()
 		tree.Files["AGENTS.md"] = []byte(text)
 		if _, ps := Validate(tree); HasErrors(ps) {
 			t.Errorf("%q: %v", text, ps)
+		}
+	}
+}
+
+// Blank-looking characters are built at run time, so none stands in this source file.
+func TestBlankLookingCharactersAreRefusedWithTheirCode(t *testing.T) {
+	samples := []rune{0x00A0, 0x1680, 0x2000, 0x2005, 0x200A, 0x202F, 0x205F, 0x3000, 0x2800}
+	for _, r := range samples {
+		want := fmt.Sprintf("blank-looking character U+%04X at line 2", r)
+		text := "first line\nsecond " + string(r) + " line\n"
+
+		tree := sampleTree()
+		tree.Files["AGENTS.md"] = []byte(text)
+		if _, ps := Validate(tree); !hasMessage(ps, want) {
+			t.Errorf("AGENTS.md U+%04X: %v", r, ps)
+		}
+
+		_, ps := ParseSkill("x", skillFiles("---\nname: x\ndescription: d\n---\n", map[string]string{"n.txt": text}), true)
+		if !hasMessage(ps, want) {
+			t.Errorf("supporting file U+%04X: %v", r, ps)
+		}
+
+		_, ps = ParseSkill("x", skillFiles("---\nname: x\ndescription: a"+string(r)+"b\n---\nbody\n", nil), true)
+		if !HasErrors(ps) {
+			t.Errorf("front matter U+%04X is accepted: %v", r, ps)
 		}
 	}
 }
