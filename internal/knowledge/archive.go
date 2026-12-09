@@ -21,7 +21,7 @@ const MaxOtherToolFiles = 20
 
 // Tree holds the files of one commit that Argus reads. Paths are relative to the repository
 // root with forward slashes. Only the areas that Argus uses are kept: argus.yaml, AGENTS.md,
-// skills/, tools/ and decisions/.
+// skills/, tools/, decisions/ and repositories/.
 type Tree struct {
 	// Commit is the SHA of the commit. The caller sets it, the archive does not say.
 	Commit string
@@ -85,6 +85,9 @@ func ReadTarball(r io.Reader) (Tree, []Problem, error) {
 		files:  map[string]bool{},
 		dirs:   map[string]bool{},
 		skills: map[string]*dirStat{},
+
+		ruleDirs:  map[string]map[string]*dirStat{},
+		ruleTools: map[string]bool{},
 	}
 	entries := 0
 	for len(rd.problems) < MaxProblems {
@@ -127,6 +130,14 @@ type tarReader struct {
 	other    int
 	hooks    int
 	records  int
+	// skillTotal counts the skill directories of the whole state, global and per repository.
+	skillTotal int
+	// ruleDirs maps the lower case key of a directory below repositories/ to its skills.
+	ruleDirs map[string]map[string]*dirStat
+	// ruleTools marks the directories whose tools directory was reported.
+	ruleTools map[string]bool
+	// cur is the skill directory of the file that is read now, so its size is counted.
+	cur *dirStat
 }
 
 func (t *tarReader) add(rel string, warning bool, format string, args ...any) {
@@ -270,10 +281,14 @@ func (t *tarReader) entry(tr *tar.Reader, hdr *tar.Header, n int) error {
 			return nil
 		}
 	}
-	if isDir {
-		return nil
+	t.cur = nil
+	var limit int64
+	var ok bool
+	if top == RulesDir {
+		limit, ok = t.ruleLimit(rel, segs[1:], isDir)
+	} else if !isDir {
+		limit, ok = t.limitFor(rel, segs[1:])
 	}
-	limit, ok := t.limitFor(rel, segs[1:])
 	if !ok {
 		return nil
 	}
@@ -289,8 +304,8 @@ func (t *tarReader) entry(tr *tar.Reader, hdr *tar.Header, n int) error {
 		return errors.New("the archive is not a valid tar file")
 	}
 	t.tree.Files[rel] = buf
-	if top == "skills" {
-		t.skills[segs[2]].bytes += hdr.Size
+	if t.cur != nil {
+		t.cur.bytes += hdr.Size
 	}
 	if hdr.Mode&0o111 != 0 {
 		t.tree.Exec[rel] = true
@@ -300,7 +315,7 @@ func (t *tarReader) entry(tr *tar.Reader, hdr *tar.Header, n int) error {
 
 func relevantTop(top string) bool {
 	switch top {
-	case ManifestFile, "AGENTS.md", "skills", "tools", "decisions":
+	case ManifestFile, "AGENTS.md", "skills", "tools", "decisions", RulesDir:
 		return true
 	}
 	return false
@@ -321,32 +336,7 @@ func (t *tarReader) limitFor(rel string, segs []string) (int64, bool) {
 			t.add(rel, true, "the file is ignored, the skills directory holds only skill directories")
 			return 0, false
 		}
-		st := t.skills[segs[1]]
-		if st == nil {
-			if len(t.skills) >= MaxSkillsPerState {
-				t.add(rel, false, "the repository has more than %d skills", MaxSkillsPerState)
-				return 0, false
-			}
-			st = &dirStat{}
-			t.skills[segs[1]] = st
-		}
-		if len(segs)-2 > MaxSkillDepth {
-			t.add(rel, false, "the file is nested deeper than %d levels in its skill", MaxSkillDepth)
-			return 0, false
-		}
-		if st.files >= MaxSkillDirFiles {
-			t.add(rel, false, "the skill has more than %d files", MaxSkillDirFiles)
-			return 0, false
-		}
-		st.files++
-		limit := int64(MaxSkillDirBytes) - st.bytes
-		if len(segs) == 3 && segs[2] == SkillFile {
-			limit = min(limit, MaxSkillFile)
-		}
-		if limit < 0 {
-			limit = 0
-		}
-		return limit, true
+		return t.skillLimit(rel, segs, t.skills, MaxSkillsPerState, "the repository has more than %d skills")
 	case "tools":
 		switch {
 		case rel == SettingsFile:
@@ -379,6 +369,110 @@ func (t *tarReader) limitFor(rel string, segs []string) (int64, bool) {
 		}
 		t.records++
 		return MaxRecordFile, true
+	}
+	return 0, false
+}
+
+// skillLimit counts one file of a skill directory and returns its size cap. segs start at
+// "skills": skills/<name>/<file...>. dirs holds the skill directories of the area, and maxDirs
+// is the cap of the area. The cap of the whole state applies as well.
+func (t *tarReader) skillLimit(rel string, segs []string, dirs map[string]*dirStat, maxDirs int, tooMany string) (int64, bool) {
+	if len(segs) == 2 {
+		t.add(rel, true, "the file is ignored, the skills directory holds only skill directories")
+		return 0, false
+	}
+	st := dirs[segs[1]]
+	if st == nil {
+		switch {
+		case len(dirs) >= maxDirs:
+			t.add(rel, false, tooMany, maxDirs)
+			return 0, false
+		case t.skillTotal >= MaxSkillsPerState:
+			t.add(rel, false, "the repository has more than %d skills", MaxSkillsPerState)
+			return 0, false
+		}
+		st = &dirStat{}
+		dirs[segs[1]] = st
+		t.skillTotal++
+	}
+	if len(segs)-2 > MaxSkillDepth {
+		t.add(rel, false, "the file is nested deeper than %d levels in its skill", MaxSkillDepth)
+		return 0, false
+	}
+	if st.files >= MaxSkillDirFiles {
+		t.add(rel, false, "the skill has more than %d files", MaxSkillDirFiles)
+		return 0, false
+	}
+	st.files++
+	t.cur = st
+	limit := int64(MaxSkillDirBytes) - st.bytes
+	if len(segs) == 3 && segs[2] == SkillFile {
+		limit = min(limit, MaxSkillFile)
+	}
+	if limit < 0 {
+		limit = 0
+	}
+	return limit, true
+}
+
+// ruleLimit applies the rules of an entry below repositories/ and returns the size cap of a
+// file that is to be read. A directory, or an entry that breaks a rule, is not read.
+func (t *tarReader) ruleLimit(rel string, segs []string, isDir bool) (int64, bool) {
+	if len(segs) == 2 {
+		switch {
+		case !isDir:
+			t.add(rel, false, "a file must lie in %s/<owner>/<name>/", RulesDir)
+		case !ValidRulePart(segs[1], MaxRuleOwner):
+			t.add(rel, false, "the owner directory name is not a GitHub owner name")
+		}
+		return 0, false
+	}
+	rp, msg := splitRulePath(rel)
+	if msg != "" {
+		t.add(rel, false, "%s", msg)
+		return 0, false
+	}
+	dirs, known := t.ruleDirs[rp.Key]
+	if !known {
+		if len(t.ruleDirs) >= MaxRuleDirs {
+			t.add(rel, false, "the state has more than %d directories below %s", MaxRuleDirs, RulesDir)
+			return 0, false
+		}
+		dirs = map[string]*dirStat{}
+		t.ruleDirs[rp.Key] = dirs
+	}
+	if len(rp.Rest) == 0 {
+		if !isDir {
+			t.add(rel, false, "a file must lie in %s/<owner>/<name>/", RulesDir)
+		}
+		return 0, false
+	}
+	switch rp.Rest[0] {
+	case "tools":
+		// One problem per repository directory is enough.
+		if !t.ruleTools[rp.Key] {
+			t.ruleTools[rp.Key] = true
+			t.add(rel, false, "tool settings and hooks per repository are not supported, remove the directory")
+		}
+		return 0, false
+	case "AGENTS.md":
+		if len(rp.Rest) != 1 || isDir {
+			t.add(rel, false, "AGENTS.md must be a regular file")
+			return 0, false
+		}
+		return MaxRuleInstructions, true
+	case "skills":
+		if isDir {
+			return 0, false
+		}
+		if len(rp.Rest) == 1 {
+			t.add(rel, false, "skills must be a directory")
+			return 0, false
+		}
+		return t.skillLimit(rel, rp.Rest, dirs, MaxRuleDirSkills, "the directory has more than %d skills")
+	}
+	if !isDir {
+		t.add(rel, true, "the file is ignored, a repository directory holds AGENTS.md and skills only")
 	}
 	return 0, false
 }

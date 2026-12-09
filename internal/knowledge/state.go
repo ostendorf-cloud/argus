@@ -20,6 +20,9 @@ type State struct {
 	// Records are the decision records that apply everywhere, sorted by number. A file that
 	// does not parse is a warning in the problems and is not in this list.
 	Records []Record
+	// Rules are the rules of the owner for target repositories, sorted by key. A directory
+	// without instructions and without a valid skill is not listed.
+	Rules []RepositoryRules
 }
 
 // Validate checks every part of a tree. The problems carry the file and the line where they
@@ -55,6 +58,7 @@ func Validate(tree Tree) (State, []Problem) {
 	}
 
 	st.Skills, ps = validateSkills(tree, ps)
+	st.Rules, ps = validateRules(tree, st.Skills, ps)
 
 	for p, b := range tree.Files {
 		if dir, name, ok := cutLast(p); ok && dir == HooksDir {
@@ -138,6 +142,7 @@ func validateSkills(tree Tree, ps []Problem) ([]Skill, []Problem) {
 		}
 		ps = append(ps, sps...)
 		if !HasErrors(sps) {
+			sk.SourcePath = "skills/" + n + "/" + SkillFile
 			skills = append(skills, sk)
 		}
 	}

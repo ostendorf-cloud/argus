@@ -49,6 +49,11 @@ type Skill struct {
 	Files map[string][]byte
 	// Problem is the message of the first error, empty for a valid skill. It is set in both modes.
 	Problem string
+	// Repository is the lower case owner/name that a skill of the configuration repository
+	// belongs to. It is empty for a global skill and for a skill of a target repository.
+	Repository string
+	// SourcePath is the path of the SKILL.md in the configuration repository. Validate sets it.
+	SourcePath string
 }
 
 // ParseSkill checks one skill. dir is the name of the skill directory and files holds its

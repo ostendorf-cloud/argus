@@ -202,6 +202,15 @@ describe('KnowledgeView', () => {
     expect(lastKnowledgeRequest().searchParams.get('repository_id')).toBeNull()
   })
 
+  it('disables the repository filter for the owner scope and names the repository of a skill', async () => {
+    const owned = skill('widget-style', { scope: 'owner', repository_id: '', repository_name: 'widgets/widget' })
+    const view = await mountView('/en-US/knowledge?scope=owner&repo=r1', () => ({ items: [owned], tags: [] }))
+    expect(view.get('[data-test="knowledge-repository"]').attributes('disabled')).toBeDefined()
+    expect(lastKnowledgeRequest().searchParams.get('scope')).toBe('owner')
+    expect(lastKnowledgeRequest().searchParams.get('repository_id')).toBeNull()
+    expect(view.get('[data-test="knowledge-scope-badge"]').text()).toBe('Owner, widgets/widget')
+  })
+
   it('clears the filters and says when nothing matches', async () => {
     const view = await mountView('/en-US/knowledge?q=zzz')
     expect(view.get('[data-test="knowledge-empty"]').text()).toContain('No skill matches')

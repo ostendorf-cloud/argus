@@ -78,12 +78,20 @@ func (r *Runner) instructionsPath(runID string) string {
 	return filepath.Join(r.opts.Dir, "tmp", runID+".instructions.md")
 }
 
-// writeInstructions writes the instructions of commit for the run. It returns the file name
-// and "" when there is nothing to pass on. The caller removes the file.
-func (r *Runner) writeInstructions(ctx context.Context, runID, cache, commit string) (string, error) {
+// writeInstructions writes the instructions for the run: the rules of the owner for the
+// repository first, then the instructions of commit. The CLI takes one file, so both lie in
+// it. The rules of the owner come first and say that they take precedence. It returns the file
+// name and "" when there is nothing to pass on. The caller removes the file.
+func (r *Runner) writeInstructions(ctx context.Context, runID, cache, commit, owner string) (string, error) {
 	text, err := r.instructions(ctx, cache, commit)
-	if err != nil || text == "" {
+	if err != nil {
 		return "", err
+	}
+	if owner != "" {
+		text = strings.TrimRight(owner+"\n"+text, "\n") + "\n"
+	}
+	if text == "" {
+		return "", nil
 	}
 	path := r.instructionsPath(runID)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
