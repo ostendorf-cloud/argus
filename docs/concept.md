@@ -3,8 +3,8 @@
 Status: approved by the owner on 2026-12-07 as the basis for stage 1.
 Updated on 2026-12-08 for the plan step, slicing and the plan gate of stage 2.
 
-This file is a seed. The concept of a repository lives in Argus, not in the repository.
-It moves into Argus as the concept document of this repository once stage 1 runs, and is deleted here.
+The concept of a repository is a file in the repository: `docs/concept.md`. This file is the concept of Argus itself.
+Argus shows the file read-only and indexes it. A change goes through a work item and a pull request, like any other change.
 The folder `docs/user/` holds user documentation, `docs/decisions/` holds decision records and `docs/concept.md` holds the concept.
 
 ## Goal
