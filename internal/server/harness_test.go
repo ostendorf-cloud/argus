@@ -130,7 +130,9 @@ type fakeGitHub struct {
 	hookErr       error
 	deletedHooks  []int64
 	deleteHookErr error
-	getPRCalls    int
+	// deleteHookDeadline is true when the last DeleteHook got a context with a deadline.
+	deleteHookDeadline bool
+	getPRCalls         int
 }
 
 // fakeHook is a webhook the fake made.
@@ -151,9 +153,10 @@ func (f *fakeGitHub) CreateHook(_ context.Context, repo, hookURL, secret string)
 	return id, nil
 }
 
-func (f *fakeGitHub) DeleteHook(_ context.Context, _ string, hookID int64) error {
+func (f *fakeGitHub) DeleteHook(ctx context.Context, _ string, hookID int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	_, f.deleteHookDeadline = ctx.Deadline()
 	if f.deleteHookErr != nil {
 		return f.deleteHookErr
 	}

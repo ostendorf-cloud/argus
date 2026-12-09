@@ -155,6 +155,8 @@ type Server struct {
 	log         *slog.Logger
 	// replays remembers the signatures of the runner requests the server accepted.
 	replays replayGuard
+	// hookRate counts the deliveries per hook key.
+	hookRate hookLimiter
 	// background tracks the web push deliveries, which outlive their request.
 	background sync.WaitGroup
 

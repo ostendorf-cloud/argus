@@ -65,9 +65,16 @@ func TestWebhooksAreOffUntilAURLIsSet(t *testing.T) {
 	if err != nil || c.server.WebhookURL != "https://hooks.example" || c.server.HookedPoll != 20*time.Minute {
 		t.Fatalf("set: %+v, %v", c.server, err)
 	}
-	for _, bad := range []string{"hooks.example", "ftp://hooks.example", "https://"} {
+	for _, bad := range []string{"hooks.example", "ftp://hooks.example", "https://", "http://hooks.example", "http://10.0.0.5:8080",
+		"http://localhost.example"} {
 		if _, err := loadConfig(env(base(map[string]string{"ARGUS_WEBHOOK_URL": bad}))); err == nil || !strings.Contains(err.Error(), "ARGUS_WEBHOOK_URL") {
 			t.Errorf("%q: error = %v", bad, err)
+		}
+	}
+	// Plain http is for a local test address only.
+	for _, ok := range []string{"http://localhost:8080", "http://127.0.0.1:9000/", "http://[::1]:8080"} {
+		if _, err := loadConfig(env(base(map[string]string{"ARGUS_WEBHOOK_URL": ok}))); err != nil {
+			t.Errorf("%q: error = %v", ok, err)
 		}
 	}
 }

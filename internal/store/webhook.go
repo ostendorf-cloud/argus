@@ -153,15 +153,28 @@ func (s *Store) DeleteWebhook(ctx context.Context, repositoryID string) error {
 	return nil
 }
 
-// RecordWebhookDelivery remembers a delivery id received at the given time. It returns false
-// when the id is known, so the delivery is a repeat and does nothing.
+// webhookDeliveryCap is the most delivery ids the store keeps for one workspace. The oldest
+// ones go first. A variable so that a test can lower it.
+var webhookDeliveryCap = 10000
+
+// RecordWebhookDelivery remembers a delivery id of this workspace received at the given time.
+// It returns false when the workspace knows the id, so the delivery is a repeat and does
+// nothing. The workspace keeps at most webhookDeliveryCap ids, the oldest are dropped.
 func (s *Store) RecordWebhookDelivery(ctx context.Context, deliveryID string, at time.Time) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `INSERT INTO webhook_delivery (delivery_id, workspace_id, received_at) VALUES ($1, $2, $3)
-		ON CONFLICT (delivery_id) DO NOTHING`, deliveryID, s.workspaceID, at)
+		ON CONFLICT (workspace_id, delivery_id) DO NOTHING`, deliveryID, s.workspaceID, at)
 	if err != nil {
 		return false, fmt.Errorf("record webhook delivery: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	if tag.RowsAffected() != 1 {
+		return false, nil
+	}
+	// A failed trim must not fail the delivery: the id is stored and a retry would count as a
+	// repeat. The hourly purge by age removes what is left.
+	_, _ = s.pool.Exec(ctx, `DELETE FROM webhook_delivery WHERE workspace_id = $1 AND delivery_id IN (
+			SELECT delivery_id FROM webhook_delivery WHERE workspace_id = $1
+			ORDER BY received_at DESC, delivery_id DESC OFFSET $2)`, s.workspaceID, webhookDeliveryCap)
+	return true, nil
 }
 
 // TouchWebhook notes a signed delivery: the hook exists and works, so it is verified. A ping

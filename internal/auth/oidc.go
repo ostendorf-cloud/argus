@@ -51,6 +51,9 @@ type loginFlow struct {
 	// Subject is set by the second authorization: the GitHub account id of the signed in user.
 	// The callback refuses an authorization of another account.
 	Subject string `json:"subject,omitempty"`
+	// Scope is the scope the second authorization asks for. The callback tells the page when
+	// the user did not grant it.
+	Scope string `json:"scope,omitempty"`
 }
 
 // idClaims are the claims of the ID token the login reads.

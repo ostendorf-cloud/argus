@@ -493,6 +493,8 @@ export default {
       'GitHub meldet dann Checks und Pull Requests, und Argus fragt seltener ab. Die Abfrage bleibt als Rückfall.',
     'repo.hookScopeConfirm':
       'GitHub muss Argus erlauben, Webhooks zu verwalten. Du gehst für eine weitere Autorisierung zu GitHub und kommst hierher zurück.',
+    'repo.hookScopeDenied':
+      'Du hast Argus nicht erlaubt, Webhooks bei GitHub zu verwalten, deshalb wurde kein Webhook angelegt. Die Abfrage läuft weiter. Versuche es erneut und erlaube die Berechtigung.',
     'repo.hookWaiting': 'GitHub hat noch keine signierte Nachricht gesendet. Die Abfrage läuft solange weiter.',
     'repo.hookSilent':
       'GitHub hat seit einem Tag nichts gesendet, während Pull Requests warten. Die Abfrage läuft weiter. Lege den Webhook neu an.',
