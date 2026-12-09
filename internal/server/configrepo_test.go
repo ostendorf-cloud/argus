@@ -233,7 +233,7 @@ func TestACheckUsesTheETagAndFetchesNothingForKnownCommits(t *testing.T) {
 	}
 	e.configRepo(2, map[string]int{"v1": 1}, nil)
 	e.gh.editConfig(cfgRepoName, func(r *fakeConfigRepo) { r.tagsETag = `"tags-1"` })
-	ov = e.checkConfig()
+	e.checkConfig()
 
 	// A new commit on the head is a new candidate, and the old head stays known.
 	e.gh.editConfig(cfgRepoName, func(r *fakeConfigRepo) {
