@@ -67,6 +67,12 @@ const (
 	EventPlanApproved EventKind = "plan_approved"
 	// EventPlanRejected: the owner sent the plan back. Reason is the comment.
 	EventPlanRejected EventKind = "plan_rejected"
+	// EventMergedOutside: somebody else merged the pull request of a work item whose review
+	// approved and that Argus does not merge. The work is done.
+	EventMergedOutside EventKind = "merged_outside"
+	// EventLanded: the branch of a work item without a pull request reached the default branch
+	// of the upstream repository. The work is done.
+	EventLanded EventKind = "landed"
 	// EventChildrenDone: every slice of the work item is finished. Reason says how.
 	EventChildrenDone EventKind = "children_done"
 )
@@ -249,6 +255,25 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		return Decision{Item: w, Reason: "plan sent back, round " + fmt.Sprint(w.PlanRounds+1) + " follows: " + e.Reason,
 			Msg: msg("audit.planSentBack", "round", w.PlanRounds+1, "reason", reasonOf(e))}, nil
 
+	case EventMergedOutside:
+		// Only an approved change that waits for somebody else counts as done. Any other
+		// merge outside is a cancel, as the loop decides.
+		if w.Phase != core.PhaseWaitingCI || w.Next != core.StepMerge || !w.Handoff.NoMerge || w.ApprovedSHA == "" {
+			return invalid(w, e)
+		}
+		w.Phase = core.PhaseDone
+		return Decision{Item: w, Reason: "pull request merged outside Argus, the work is done",
+			Msg: msg("audit.mergedOutside")}, nil
+
+	case EventLanded:
+		if !atBranchCard(w) {
+			return invalid(w, e)
+		}
+		w.CardReason = ""
+		w.Phase = core.PhaseDone
+		return Decision{Item: w, Reason: "the branch landed in the default branch of the upstream repository",
+			Msg: msg("audit.landed")}, nil
+
 	case EventChildrenDone:
 		if w.Phase != core.PhaseWaitingChildren {
 			return invalid(w, e)
@@ -383,8 +408,17 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		case VerdictApprove:
 			w.ApprovedSHA = e.SHA
 			w.Next = core.StepMerge
-			w.Phase = core.PhaseWaitingCI
 			w.Attempts = 0
+			if w.Handoff.NoPullRequest() {
+				// There is no pull request to merge. The owner hears of the branch.
+				return card(w, core.CardBranchReady, "the branch is pushed, checked and reviewed",
+					msg("card.branchReady")), nil
+			}
+			w.Phase = core.PhaseWaitingCI
+			if w.Handoff.KeepsDraft() {
+				return Decision{Item: w, Reason: "review approved, the pull request stays a draft",
+					Msg: msg("audit.reviewApprovedDraft")}, nil
+			}
 			return Decision{
 				Item: w,
 				Actions: []Action{{Kind: ActionMarkReady, SHA: w.HeadSHA, Reason: "review approved",
@@ -441,6 +475,13 @@ func atPlanGate(w core.WorkItem) bool {
 	return w.Phase == core.PhaseWaitingOwner && w.CardReason == core.CardPlanGate
 }
 
+// atBranchCard reports whether the work item waits for the owner on the card of a pushed
+// branch that the review approved at the head commit.
+func atBranchCard(w core.WorkItem) bool {
+	return w.Phase == core.PhaseWaitingOwner && w.CardReason == core.CardBranchReady &&
+		w.ApprovedSHA != "" && w.ApprovedSHA == w.HeadSHA
+}
+
 // orText returns s, or def when s is blank.
 func orText(s, def string) string {
 	if strings.TrimSpace(s) == "" {
@@ -456,6 +497,10 @@ func answered(w core.WorkItem) Decision {
 	w.Attempts = 0
 	w.CIUnavailable = 0
 	switch {
+	case reason == core.CardBranchReady && w.ApprovedSHA != "" && w.ApprovedSHA == w.HeadSHA:
+		// The owner took the branch and marks the work done.
+		w.Phase = core.PhaseDone
+		return Decision{Item: w, Reason: "owner marked the work done", Msg: msg("audit.branchDone")}
 	case reason == core.CardReworkCap:
 		// The owner granted more rounds. Continuing with the same gate would only repeat the
 		// verdict on the same commit, so an agent reworks.
@@ -498,6 +543,11 @@ func applyCI(w core.WorkItem, e Event) (Decision, error) {
 		case core.StepMerge:
 			if w.ApprovedSHA == "" || w.ApprovedSHA != w.HeadSHA {
 				return Decision{Item: w}, fmt.Errorf("work item %s has no approve on head commit %q, no merge", w.ID, w.HeadSHA)
+			}
+			if w.Handoff.NoMerge && (w.Ready || w.Handoff.KeepsDraft()) {
+				// Somebody else merges. The loop notices the merge or the close.
+				return Decision{Item: w, Reason: "CI green, waiting for the pull request to be merged or closed",
+					Msg: msg("audit.waitingOutside")}, nil
 			}
 			if !w.Ready {
 				// A draft pull request cannot merge. The ready event comes back before the merge.
