@@ -50,7 +50,32 @@ type File struct {
 	// ModeChange is true when the file mode changed, for example 100644 to 100755.
 	ModeChange       bool
 	OldMode, NewMode string
-	Added, Removed   []Line
+	// IndexMode is the mode on the index line, which git writes when the mode did not change.
+	IndexMode      string
+	Added, Removed []Line
+}
+
+// gitSymlinkMode is the mode of a symbolic link in git.
+const gitSymlinkMode = "120000"
+
+// IsLink reports whether the file, after the change, is a symbolic link. A deleted file is none.
+func (f File) IsLink() bool {
+	if f.Status == StatusDeleted || f.NewPath == "" {
+		return false
+	}
+	if f.NewMode != "" {
+		return f.NewMode == gitSymlinkMode
+	}
+	return f.IndexMode == gitSymlinkMode
+}
+
+// LinkTarget returns the target of a link that the diff adds, and false when the diff does not
+// show it, as for a pure rename. The content of a link is its target on one line.
+func (f File) LinkTarget() (string, bool) {
+	if len(f.Added) != 1 {
+		return "", false
+	}
+	return f.Added[0].Text, true
 }
 
 // Path is the path that identifies the file: the new path, or the old path of a deleted file.
@@ -145,9 +170,13 @@ func Parse(raw string) (Diff, error) {
 			cur.Status = StatusAdded
 			cur.OldPath = ""
 			cur.NewMode = strings.TrimPrefix(line, "new file mode ")
+		case strings.HasPrefix(line, "index "):
+			// "index 1111111..2222222 100644": the mode is there when it did not change.
+			if fields := strings.Fields(line); len(fields) == 3 {
+				cur.IndexMode = fields[2]
+			}
 		case strings.HasPrefix(line, "similarity index "),
-			strings.HasPrefix(line, "dissimilarity index "),
-			strings.HasPrefix(line, "index "):
+			strings.HasPrefix(line, "dissimilarity index "):
 			// Metadata the checks do not need.
 		case strings.HasPrefix(line, "rename from "), strings.HasPrefix(line, "copy from "):
 			p, err := parsePathValue(line[strings.Index(line, " from ")+len(" from "):])

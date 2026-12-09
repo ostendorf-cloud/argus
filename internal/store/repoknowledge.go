@@ -26,6 +26,9 @@ type RepoKnowledge struct {
 	HasAgentsMD   bool
 	HasClaudeMD   bool
 	HasSkillsLink bool
+	// AgentsMDLink and ClaudeMDLink say that the file exists as a link.
+	AgentsMDLink  bool
+	ClaudeMDLink  bool
 	ConceptBlob   string
 	ConceptText   string
 	DecisionBlobs map[string]string
@@ -64,6 +67,8 @@ type RepoKnowledgeWrite struct {
 	HasAgentsMD   bool
 	HasClaudeMD   bool
 	HasSkillsLink bool
+	AgentsMDLink  bool
+	ClaudeMDLink  bool
 	ConceptBlob   string
 	ConceptText   string
 	DecisionBlobs map[string]string
@@ -101,6 +106,7 @@ func (s *Store) ListRepoKnowledge(ctx context.Context) (map[string]RepoKnowledge
 func (s *Store) repoKnowledgeRows(ctx context.Context, only string) (map[string]RepoKnowledge, error) {
 	rows, err := s.pool.Query(ctx, `SELECT r.id, COALESCE(k.head_sha, ''), COALESCE(k.tree_etag, ''),
 			COALESCE(k.has_agents_md, false), COALESCE(k.has_claude_md, false), COALESCE(k.has_skills_link, false),
+			COALESCE(k.agents_md_link, false), COALESCE(k.claude_md_link, false),
 			COALESCE(k.concept_blob, ''), COALESCE(k.concept_text, ''), COALESCE(k.decision_blobs, '{}'::jsonb),
 			COALESCE(k.note, ''), k.refreshed_at, COALESCE(k.error, ''),
 			(SELECT count(*) FROM repo_skill s WHERE s.repository_id = r.id AND s.workspace_id = r.workspace_id),
@@ -111,7 +117,7 @@ func (s *Store) repoKnowledgeRows(ctx context.Context, only string) (map[string]
 		var k RepoKnowledge
 		var blobs []byte
 		err := row.Scan(&k.RepositoryID, &k.HeadSHA, &k.TreeETag, &k.HasAgentsMD, &k.HasClaudeMD, &k.HasSkillsLink,
-			&k.ConceptBlob, &k.ConceptText, &blobs, &k.Note, &k.RefreshedAt, &k.Error, &k.SkillCount, &k.ProblemCount)
+			&k.AgentsMDLink, &k.ClaudeMDLink, &k.ConceptBlob, &k.ConceptText, &blobs, &k.Note, &k.RefreshedAt, &k.Error, &k.SkillCount, &k.ProblemCount)
 		if err != nil {
 			return k, err
 		}
@@ -169,14 +175,16 @@ func (s *Store) ReplaceRepoKnowledge(ctx context.Context, repositoryID string, w
 			return notFound(err)
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO repo_knowledge (workspace_id, repository_id, head_sha, tree_etag, has_agents_md,
-				has_claude_md, has_skills_link, concept_blob, concept_text, decision_blobs, note, refreshed_at, error)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, '')
+				has_claude_md, has_skills_link, agents_md_link, claude_md_link, concept_blob, concept_text, decision_blobs, note,
+				refreshed_at, error)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, '')
 			ON CONFLICT (repository_id) DO UPDATE SET head_sha = EXCLUDED.head_sha, tree_etag = EXCLUDED.tree_etag,
 				has_agents_md = EXCLUDED.has_agents_md, has_claude_md = EXCLUDED.has_claude_md,
+				agents_md_link = EXCLUDED.agents_md_link, claude_md_link = EXCLUDED.claude_md_link,
 				has_skills_link = EXCLUDED.has_skills_link, concept_blob = EXCLUDED.concept_blob,
 				concept_text = EXCLUDED.concept_text, decision_blobs = EXCLUDED.decision_blobs, note = EXCLUDED.note,
 				refreshed_at = EXCLUDED.refreshed_at, error = ''`,
-			s.workspaceID, repositoryID, w.HeadSHA, w.TreeETag, w.HasAgentsMD, w.HasClaudeMD, w.HasSkillsLink,
+			s.workspaceID, repositoryID, w.HeadSHA, w.TreeETag, w.HasAgentsMD, w.HasClaudeMD, w.HasSkillsLink, w.AgentsMDLink, w.ClaudeMDLink,
 			w.ConceptBlob, w.ConceptText, string(raw), w.Note, w.At); err != nil {
 			return err
 		}

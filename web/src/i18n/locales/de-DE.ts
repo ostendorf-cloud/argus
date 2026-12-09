@@ -1282,6 +1282,13 @@ export default {
     'repo.knowledge.prepareLabel': '{name} vorbereiten',
     'repo.knowledge.refresh': 'Aktualisieren',
     'repo.knowledge.refreshLabel': 'Die Anweisungsdateien von {name} neu lesen',
+    'repo.knowledge.errorNotFound': 'GitHub zeigt deinem Token das Repository oder seinen Standard-Branch nicht.',
+    'repo.knowledge.errorToken': 'Es gibt keinen brauchbaren GitHub-Token.',
+    'repo.knowledge.errorRateLimited': 'GitHub begrenzt gerade die Anfragen deines Tokens.',
+    'repo.knowledge.errorTruncated': 'Das Repository hat zu viele Dateien, als dass GitHub sie in einer Antwort listet. Die Marken zeigen den letzten Stand.',
+    'repo.knowledge.errorUnexpected': 'Das Lesen ist unerwartet fehlgeschlagen.',
+    'repo.knowledge.errorFailed': 'GitHub hat nicht geantwortet, oder die Dateien ließen sich nicht lesen.',
+    'repo.knowledge.instructionLink': 'AGENTS.md oder CLAUDE.md ist ein Link. Sessions bekommen nur reguläre Dateien.',
     'srv.err.prepareOpen': 'Eine Aufgabe, die die Anweisungsdateien anlegt, ist schon offen.',
     'srv.err.prepareComplete': 'Das Repository hat die Anweisungsdateien schon.',
 } satisfies MessageSchema

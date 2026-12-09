@@ -285,16 +285,39 @@ describe('RepositoriesView agent files', () => {
     expect(view.find('[data-test="prepare"]').exists()).toBe(false)
   })
 
-  it('shows an error of the last read next to the old marks, as text', async () => {
+  it('shows the text of the code of the last read next to the old marks', async () => {
     knowledgeServer([
-      withKnowledge('r1', 'acme/app', readKnowledge({ has_agents_md: true, error: '<img src=x onerror=alert(1)>' })),
+      withKnowledge('r1', 'acme/app', readKnowledge({ has_agents_md: true, error: 'rate_limited' })),
+      withKnowledge('r2', 'acme/site', readKnowledge({ error: 'truncated' })),
     ])
     const view = mountView()
     await flushPromises()
-    const error = view.get('[data-test="knowledge-error"]')
-    expect(error.text()).toBe('The last read failed: <img src=x onerror=alert(1)>')
-    expect(error.find('img').exists()).toBe(false)
+    const errors = view.findAll('[data-test="knowledge-error"]')
+    expect(errors[0]?.text()).toBe('The last read failed: GitHub limits the requests of your token for now.')
+    expect(errors[1]?.text()).toContain('too many files')
     expect(view.get('[data-test="mark-agents"]').classes()).toContain('good')
+  })
+
+  it('never shows a text that is no known code', async () => {
+    knowledgeServer([withKnowledge('r1', 'acme/app', readKnowledge({ error: '<img src=x onerror=alert(1)>' }))])
+    const view = mountView()
+    await flushPromises()
+    const error = view.get('[data-test="knowledge-error"]')
+    expect(error.text()).toBe('The last read failed: GitHub did not answer, or the files could not be read.')
+    expect(error.find('img').exists()).toBe(false)
+  })
+
+  it('hints that a link for AGENTS.md or CLAUDE.md gives sessions nothing', async () => {
+    knowledgeServer([
+      withKnowledge('r1', 'acme/app', readKnowledge({ has_agents_md: true, has_claude_md: true, instruction_link: true })),
+      withKnowledge('r2', 'acme/site', readKnowledge({ has_agents_md: true })),
+    ])
+    const view = mountView()
+    await flushPromises()
+    const hints = view.findAll('[data-test="knowledge-cell"]').map((cell) => cell.find('[data-test="instruction-link-hint"]').exists())
+    expect(hints).toEqual([true, false])
+    expect(view.get('[data-test="instruction-link-hint"]').text()).toBe('AGENTS.md or CLAUDE.md is a link. Sessions get only regular files.')
+    expect(view.get('[data-test="mark-claude"]').classes()).toContain('good')
   })
 })
 

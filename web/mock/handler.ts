@@ -115,7 +115,7 @@ const noHook = (): Webhook => ({
 })
 const knowledgeOf = (have: { agents: boolean; claude: boolean; link: boolean; skills: number; problems?: number }): RepoKnowledge => ({
   indexed: true, refreshed_at: new Date(Date.now() - 12 * MINUTE).toISOString(), error: '', note: '',
-  has_agents_md: have.agents, has_claude_md: have.claude, has_skills_link: have.link,
+  has_agents_md: have.agents, has_claude_md: have.claude, has_skills_link: have.link, instruction_link: false,
   skill_count: have.skills, skill_problems: have.problems ?? 0, head_sha: '3f9c1d2a8b7e4c5d6f708192a3b4c5d6e7f80912',
   refreshing: false, prepare_open: false,
 })

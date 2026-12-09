@@ -1268,6 +1268,13 @@ export default {
   'repo.knowledge.prepareLabel': 'Prepare {name}',
   'repo.knowledge.refresh': 'Refresh',
   'repo.knowledge.refreshLabel': 'Read the instruction files of {name} again',
+  'repo.knowledge.errorNotFound': 'GitHub does not show the repository or its default branch to your token.',
+  'repo.knowledge.errorToken': 'There is no usable GitHub token.',
+  'repo.knowledge.errorRateLimited': 'GitHub limits the requests of your token for now.',
+  'repo.knowledge.errorTruncated': 'The repository has too many files for GitHub to list them in one answer. The marks show the last state.',
+  'repo.knowledge.errorUnexpected': 'The read failed unexpectedly.',
+  'repo.knowledge.errorFailed': 'GitHub did not answer, or the files could not be read.',
+  'repo.knowledge.instructionLink': 'AGENTS.md or CLAUDE.md is a link. Sessions get only regular files.',
   'srv.err.prepareOpen': 'A work item that adds the instruction files is open already.',
   'srv.err.prepareComplete': 'The repository has the instruction files already.',
 }

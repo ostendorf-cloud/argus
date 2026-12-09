@@ -162,6 +162,24 @@ onMounted(async () => {
 
 const knowledgeBusy = ref('')
 
+/** The text for the code of a failed read. A code the app does not know shows the general text. */
+function errorText(code: string): string {
+  switch (code) {
+    case 'not_found':
+      return t('repo.knowledge.errorNotFound')
+    case 'token':
+      return t('repo.knowledge.errorToken')
+    case 'rate_limited':
+      return t('repo.knowledge.errorRateLimited')
+    case 'truncated':
+      return t('repo.knowledge.errorTruncated')
+    case 'unexpected':
+      return t('repo.knowledge.errorUnexpected')
+    default:
+      return t('repo.knowledge.errorFailed')
+  }
+}
+
 /** True when the repository has the three files that make it readable for any agent. */
 function hasAllAgentFiles(knowledge: Repository['knowledge']): boolean {
   return knowledge.has_agents_md && knowledge.has_claude_md && knowledge.has_skills_link
@@ -307,7 +325,10 @@ async function remove(repository: Repository): Promise<void> {
                 }}</span>
               </span>
               <span v-if="repository.knowledge.error !== ''" class="sub form-error" data-test="knowledge-error">{{
-                t('repo.knowledge.error', { reason: repository.knowledge.error })
+                t('repo.knowledge.error', { reason: errorText(repository.knowledge.error) })
+              }}</span>
+              <span v-if="repository.knowledge.instruction_link" class="sub" data-test="instruction-link-hint">{{
+                t('repo.knowledge.instructionLink')
               }}</span>
               <span v-if="repository.knowledge.note !== ''" class="sub" data-test="knowledge-note">{{
                 repository.knowledge.note

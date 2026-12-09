@@ -352,7 +352,7 @@ func TestADownloadThatFailsStoresNothingAndTheNextCheckTriesAgain(t *testing.T) 
 	e.configRepo(1, nil, map[int]map[string]string{1: validConfigFiles(nil)})
 	e.gh.editConfig(cfgRepoName, func(r *fakeConfigRepo) { r.failTarball = errBoom })
 	ov := e.nameConfigRepo()
-	if len(ov.Candidates) != 0 || ov.CheckErrorKind != api.ConfigErrFailed || !strings.Contains(ov.CheckError, "boom") {
+	if len(ov.Candidates) != 0 || ov.CheckErrorKind != api.ConfigErrFailed || ov.CheckError != "GitHub did not answer, or the files could not be read" {
 		t.Fatalf("overview = %+v, want no state and the error", ov)
 	}
 	e.gh.editConfig(cfgRepoName, func(r *fakeConfigRepo) { r.failTarball = nil })
@@ -833,8 +833,8 @@ func TestTheKindOfACheckError(t *testing.T) {
 		{long, api.ConfigErrFailed},
 	} {
 		kind, text := configErrorOf(tc.err)
-		if kind != tc.kind || text == "" || len(text) > 300 {
-			t.Errorf("configErrorOf(%v) = %q, %d characters, want kind %q and a short text", tc.err, kind, len(text), tc.kind)
+		if kind != tc.kind || text == "" || len(text) > 300 || strings.Contains(text, "xxx") || strings.Contains(text, "boom") {
+			t.Errorf("configErrorOf(%v) = %q, %d characters, want kind %q and a short fixed text", tc.err, kind, len(text), tc.kind)
 		}
 	}
 }

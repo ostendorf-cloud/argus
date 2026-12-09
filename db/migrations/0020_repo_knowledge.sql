@@ -14,6 +14,9 @@ CREATE TABLE repo_knowledge (
     tree_etag       text NOT NULL DEFAULT '',
     has_agents_md   boolean NOT NULL DEFAULT false,
     has_claude_md   boolean NOT NULL DEFAULT false,
+    -- True when AGENTS.md or CLAUDE.md exists as a link. A session gets only regular files.
+    agents_md_link  boolean NOT NULL DEFAULT false,
+    claude_md_link  boolean NOT NULL DEFAULT false,
     -- True when .claude/skills is a link.
     has_skills_link boolean NOT NULL DEFAULT false,
     -- The blob sha and the text of docs/concept.md. Empty when the file is missing or larger

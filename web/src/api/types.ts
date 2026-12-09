@@ -183,7 +183,10 @@ export interface RepoKnowledge {
   /** False until the first read ended. */
   indexed: boolean
   refreshed_at: string | null
-  /** Why the last read failed. Empty after a good read. */
+  /**
+   * The code of the cause of the last failed read: not_found, token, rate_limited, truncated,
+   * unexpected or failed. Empty after a good read. It is never text from GitHub.
+   */
   error: string
   /** A remark about the last good read, for example that skills were left out. */
   note: string
@@ -191,6 +194,8 @@ export interface RepoKnowledge {
   has_claude_md: boolean
   /** True when .claude/skills is a link. */
   has_skills_link: boolean
+  /** True when AGENTS.md or CLAUDE.md exists as a link. It counts as present. */
+  instruction_link: boolean
   skill_count: number
   skill_problems: number
   head_sha: string

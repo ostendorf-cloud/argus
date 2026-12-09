@@ -13,22 +13,42 @@ const (
 // The kinds of a knowledge item. Decision records follow in a later change.
 const KnowledgeKindSkill = "skill"
 
+// The codes of RepoKnowledge.Error. The web app has a text for each.
+const (
+	// RepoErrNotFound: GitHub does not show the repository or its default branch to the token.
+	RepoErrNotFound = "not_found"
+	// RepoErrToken: the user has no usable token.
+	RepoErrToken = "token"
+	// RepoErrRateLimited: GitHub limits the requests of the token.
+	RepoErrRateLimited = "rate_limited"
+	// RepoErrTruncated: the tree is too large for GitHub to list in one answer.
+	RepoErrTruncated = "truncated"
+	// RepoErrUnexpected: the read panicked.
+	RepoErrUnexpected = "unexpected"
+	// RepoErrFailed: any other failure.
+	RepoErrFailed = "failed"
+)
+
 // RepoKnowledge says what the agent files of a repository look like, as the index read them.
 // It is always set on a repository. Indexed is false until the first read ended.
 type RepoKnowledge struct {
 	Indexed bool `json:"indexed"`
 	// RefreshedAt is when the last read ended, good or bad.
 	RefreshedAt *time.Time `json:"refreshed_at"`
-	// Error is why the last read failed, empty after a good one. The rest shows the last good read.
+	// Error is the code of the cause of the last failed read (a RepoErr constant), empty after a
+	// good one. It is never text from GitHub. The rest shows the last good read.
 	Error string `json:"error"`
 	// Note is a remark about the last good read, for example that skills were left out.
-	Note        string `json:"note"`
-	HasAgents   bool   `json:"has_agents_md"`
-	HasClaude   bool   `json:"has_claude_md"`
-	HasLink     bool   `json:"has_skills_link"`
-	SkillCount  int    `json:"skill_count"`
-	SkillIssues int    `json:"skill_problems"`
-	HeadSHA     string `json:"head_sha"`
+	Note      string `json:"note"`
+	HasAgents bool   `json:"has_agents_md"`
+	HasClaude bool   `json:"has_claude_md"`
+	HasLink   bool   `json:"has_skills_link"`
+	// InstructionLink is true when AGENTS.md or CLAUDE.md exists as a link. It counts as present,
+	// but sessions get only regular files.
+	InstructionLink bool   `json:"instruction_link"`
+	SkillCount      int    `json:"skill_count"`
+	SkillIssues     int    `json:"skill_problems"`
+	HeadSHA         string `json:"head_sha"`
 	// Refreshing is true while a read of the repository runs.
 	Refreshing bool `json:"refreshing"`
 	// PrepareOpen is true while an open work item adds the agent files.

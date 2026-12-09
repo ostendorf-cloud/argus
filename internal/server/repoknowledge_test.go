@@ -3,12 +3,15 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/core"
@@ -137,6 +140,19 @@ func TestARepositoryWithoutAgentFilesShowsNothingAndNeverActs(t *testing.T) {
 	}
 }
 
+func TestAnInstructionFileThatIsALinkCountsAndIsMarked(t *testing.T) {
+	e := newEnv(t)
+	repo := e.agentRepo(map[string]string{"AGENTS.md": "# Rules\n", "CLAUDE.md": linkPrefix + "AGENTS.md"})
+	d := e.repoKnowledge(repo.ID)
+	if !d.HasAgents || !d.HasClaude || !d.InstructionLink {
+		t.Fatalf("knowledge = %+v", d.RepoKnowledge)
+	}
+	e.gh.editTree("acme/app", func(t *fakeRepoTree) { t.files = agentFiles() })
+	if d := e.refreshKnowledge(repo.ID); d.InstructionLink || !d.HasClaude {
+		t.Fatalf("regular files are marked as links: %+v", d.RepoKnowledge)
+	}
+}
+
 func TestARefreshWithUnchangedBlobsMakesNoBlobCall(t *testing.T) {
 	e := newEnv(t)
 	repo := e.agentRepo(agentFiles())
@@ -205,7 +221,7 @@ func TestATruncatedTreeKeepsTheOldRowsAndShowsAnError(t *testing.T) {
 		t.files = map[string]string{"README.md": "# x"}
 	})
 	d := e.refreshKnowledge(repo.ID)
-	if !strings.Contains(d.Error, "too many files") || !d.HasAgents || !d.HasLink || d.SkillCount != 3 || len(d.Skills) != 3 {
+	if d.Error != api.RepoErrTruncated || !d.HasAgents || !d.HasLink || d.SkillCount != 3 || len(d.Skills) != 3 {
 		t.Fatalf("knowledge after a truncated tree = %+v", d)
 	}
 	// The error clears with the next good read.
@@ -225,7 +241,7 @@ func TestAFailureWhileReadingABlobStoresNothing(t *testing.T) {
 	e.gh.editTree("acme/app", func(t *fakeRepoTree) { t.files, t.blobErr = files, github.ErrRateLimited })
 	d := e.refreshKnowledge(repo.ID)
 	review, _ := skillByName(d, "review")
-	if d.Error == "" || !d.HasAgents || review.Description != "How to review a change" {
+	if d.Error != api.RepoErrRateLimited || !d.HasAgents || review.Description != "How to review a change" {
 		t.Fatalf("knowledge after a failed blob = %+v, review %+v", d.RepoKnowledge, review)
 	}
 	e.gh.editTree("acme/app", func(t *fakeRepoTree) { t.blobErr = nil })
@@ -255,7 +271,7 @@ func TestAPanicWhileReadingLeavesTheServerAliveAndSaysSo(t *testing.T) {
 	repo := e.agentRepo(agentFiles())
 	e.gh.editTree("acme/app", func(t *fakeRepoTree) { t.panicInTree = true })
 	d := e.refreshKnowledge(repo.ID)
-	if d.Error != "the read failed unexpectedly" || d.Refreshing || !d.HasAgents {
+	if d.Error != api.RepoErrUnexpected || d.Refreshing || !d.HasAgents {
 		t.Fatalf("knowledge after the panic = %+v", d)
 	}
 	if strings.Contains(logged.String(), "secret content") || !strings.Contains(logged.String(), "panicked") {
@@ -264,6 +280,53 @@ func TestAPanicWhileReadingLeavesTheServerAliveAndSaysSo(t *testing.T) {
 	e.gh.editTree("acme/app", func(t *fakeRepoTree) { t.panicInTree = false })
 	if d := e.refreshKnowledge(repo.ID); d.Error != "" {
 		t.Fatalf("knowledge after the repair = %+v", d)
+	}
+}
+
+// What GitHub says about a failure never reaches the index error. Only a code does, and a long
+// text with multi-byte characters at any cut point neither breaks the row nor shows up.
+func TestTheIndexErrorIsAFixedCodeAndUpstreamTextStaysInTheLog(t *testing.T) {
+	var logged bytes.Buffer
+	e := newEnv(t)
+	e.srv.log = slog.New(slog.NewTextHandler(&logged, nil))
+	repo := e.agentRepo(agentFiles())
+	upstream := strings.Repeat("ä", 400) + " token ghp_secret"
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{errors.New(upstream), api.RepoErrFailed},
+		{fmt.Errorf("%s: %w", upstream, github.ErrNotFound), api.RepoErrNotFound},
+		{fmt.Errorf("%s: %w", upstream, github.ErrUnauthorized), api.RepoErrNotFound},
+		{fmt.Errorf("%s: %w", upstream, github.ErrRateLimited), api.RepoErrRateLimited},
+		{fmt.Errorf("%s: %w", upstream, ErrNoGitHubToken), api.RepoErrToken},
+	} {
+		e.gh.editTree("acme/app", func(t *fakeRepoTree) { t.treeErr = tc.err })
+		d := e.refreshKnowledge(repo.ID)
+		if d.Error != tc.code || !d.HasAgents {
+			t.Errorf("error %v: index error = %q, want %q with the old marks", tc.err, d.Error, tc.code)
+		}
+	}
+	if !strings.Contains(logged.String(), "ä") {
+		t.Errorf("the detail is not in the log")
+	}
+	// The configuration check has fixed texts too.
+	for _, err := range []error{errors.New(upstream), fmt.Errorf("%s: %w", upstream, github.ErrRateLimited)} {
+		if _, text := configErrorOf(err); strings.Contains(text, "ä") || strings.Contains(text, "ghp_") || text == "" {
+			t.Errorf("configErrorOf(%.20q...) = %q", err, text)
+		}
+	}
+}
+
+func TestCuttingTextCountsRunesAndKeepsItValid(t *testing.T) {
+	// 'ä' has two bytes, so a cut by bytes at an odd count would split it.
+	in := strings.Repeat("ä", 400) + "\xff" + "\x00end"
+	got := capRunes(cleanText(in), 301)
+	if !utf8.ValidString(got) || utf8.RuneCountInString(got) != 301 || strings.ContainsRune(got, 0) {
+		t.Fatalf("capRunes = %d runes, valid %v", utf8.RuneCountInString(got), utf8.ValidString(got))
+	}
+	if capRunes("short", 301) != "short" {
+		t.Fatal("a short text changed")
 	}
 }
 
@@ -452,6 +515,77 @@ func TestThePrepareItemPassesThePreChecks(t *testing.T) {
 	skill := newFile(".agents/skills/x/SKILL.md", "100644", "---")
 	if f := agentConfigFindings(skill, preparePaths); len(f) != 0 {
 		t.Fatalf("a file below the planned .agents/skills directory = %+v", f)
+	}
+}
+
+// linkDiff is the diff of an added link. changed makes it a modified link, whose mode stays on
+// the index line.
+func linkDiff(p, target string, changed bool) string {
+	if changed {
+		return "diff --git a/" + p + " b/" + p + "\nindex 1111111..2222222 120000\n--- a/" + p + "\n+++ b/" + p +
+			"\n@@ -1 +1 @@\n-../old\n\\ No newline at end of file\n+" + target + "\n\\ No newline at end of file\n"
+	}
+	return newFile(p, "120000", target+"\n\\ No newline at end of file")
+}
+
+func TestOnlyTheOneLinkOfTheAgentFilesIsAccepted(t *testing.T) {
+	plan := preparePaths
+	for _, tc := range []struct {
+		name string
+		diff string
+		want []string
+	}{
+		{"the link of the prepare item", linkDiff(".claude/skills", "../.agents/skills", false), nil},
+		{"the same link, changed in place", linkDiff(".claude/skills", "../.agents/skills", true), nil},
+		{"an absolute target", linkDiff(".claude/skills", "/etc", false), []string{".claude/skills"}},
+		{"an absolute target, changed", linkDiff(".claude/skills", "/home/me/.ssh", true), []string{".claude/skills"}},
+		{"a target that leaves the tree", linkDiff(".claude/skills", "../../outside", false), []string{".claude/skills"}},
+		{"a target that leaves the tree by a detour", linkDiff(".claude/skills", "../.agents/../../x", false), []string{".claude/skills"}},
+		{"another target inside the tree", linkDiff(".claude/skills", "../docs", false), []string{".claude/skills"}},
+		{"another link in .agents", linkDiff(".agents/skills/x", "../../docs", false), []string{".agents/skills/x"}},
+		{"a link in .claude with a planned path", linkDiff(".claude/other", "../.agents/skills", false), []string{".claude/other"}},
+	} {
+		var got []string
+		for _, f := range agentConfigFindings(tc.diff, append([]string{".claude/other"}, plan...)) {
+			if f.Check == "agent-config-link" {
+				got = append(got, f.File)
+				if f.Severity != precheck.SeverityRed {
+					t.Errorf("%s: severity = %s", tc.name, f.Severity)
+				}
+			}
+		}
+		if strings.Join(got, " ") != strings.Join(tc.want, " ") {
+			t.Errorf("%s: link findings = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	// A link elsewhere in the tree is no agent configuration.
+	if f := agentConfigFindings(linkDiff("docs/latest", "/etc", false), nil); len(f) != 0 {
+		t.Errorf("a link outside agent configuration = %+v", f)
+	}
+	// The target of a link that a pure rename brings is not in the diff.
+	rename := "diff --git a/tmp/l b/.claude/skills\nsimilarity index 100%\nrename from tmp/l\nrename to .claude/skills\n"
+	if f := agentConfigFindings(rename, preparePaths); len(f) == 0 {
+		t.Error("a rename to .claude/skills passed")
+	}
+}
+
+func TestThePlannedLinkNamesOnlyTheLink(t *testing.T) {
+	file := newFile(".claude/skills/x/SKILL.md", "100644", "---")
+	for _, tc := range []struct {
+		planned []string
+		want    int
+	}{
+		{[]string{".claude/skills"}, 1},
+		{[]string{"./.claude/skills"}, 1},
+		{[]string{".claude/skills/"}, 0},
+		{[]string{".claude/skills/**"}, 0},
+		{[]string{".claude/skills/x"}, 0},
+		{[]string{".claude/skills/x/SKILL.md"}, 0},
+		{preparePaths, 1},
+	} {
+		if got := len(agentConfigFindings(file, tc.planned)); got != tc.want {
+			t.Errorf("planned %v: %d findings, want %d", tc.planned, got, tc.want)
+		}
 	}
 }
 

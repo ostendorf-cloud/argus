@@ -166,23 +166,37 @@ func (s *wsCtx) refreshClaimed(ctx context.Context, repo store.Repository, force
 		// The log gets the type of the value and the stack, never its content.
 		s.log.Error("the read of the files of a repository panicked", "workspace", s.id, "repository", repo.Name,
 			"type", fmt.Sprintf("%T", rec), "stack", string(debug.Stack()))
-		record("the read failed unexpectedly")
+		record(api.RepoErrUnexpected)
 	}()
 	if err := s.indexRepository(ctx, repo, force); err != nil {
-		_, text := configErrorOf(err)
-		if errors.Is(err, errTreeTruncated) {
-			text = err.Error()
-		}
 		s.log.Warn("read the files of a repository failed", "workspace", s.id, "repository", repo.Name, "error", err)
-		record(text)
+		record(repoErrorCode(err))
 	}
 }
 
-var errTreeTruncated = errors.New("the repository has too many files for GitHub to list them in one answer, the index keeps its last state")
+// repoErrorCode names the cause of a failed read. Only the code is stored and shown, and the
+// web app has a text for each code. What GitHub said stays in the log.
+func repoErrorCode(err error) string {
+	switch {
+	case errors.Is(err, errTreeTruncated):
+		return api.RepoErrTruncated
+	case errors.Is(err, ErrNoGitHubToken):
+		return api.RepoErrToken
+	case errors.Is(err, github.ErrNotFound), errors.Is(err, github.ErrUnauthorized):
+		return api.RepoErrNotFound
+	case errors.Is(err, github.ErrRateLimited):
+		return api.RepoErrRateLimited
+	}
+	return api.RepoErrFailed
+}
+
+var errTreeTruncated = errors.New("the repository has too many files for GitHub to list them in one answer")
 
 // treeFinds is what one pass over the tree found.
 type treeFinds struct {
 	agents, claude, link bool
+	agentsLink           bool
+	claudeLink           bool
 	concept              *github.TreeEntry
 	decisions            map[string]string
 	dirs                 map[string]*skillDir
@@ -213,9 +227,9 @@ func findInTree(entries []github.TreeEntry) treeFinds {
 		e := entries[i]
 		switch {
 		case e.Path == "AGENTS.md" && (regular(e) || link(e)):
-			f.agents = true
+			f.agents, f.agentsLink = true, link(e)
 		case e.Path == "CLAUDE.md" && (regular(e) || link(e)):
-			f.claude = true
+			f.claude, f.claudeLink = true, link(e)
 		case e.Path == ".claude/skills" && link(e):
 			f.link = true
 		case e.Path == "docs/concept.md" && regular(e):
@@ -327,7 +341,7 @@ func (s *wsCtx) indexRepository(ctx context.Context, repo store.Repository, forc
 		oldByName[k.Name] = k
 	}
 
-	w := store.RepoKnowledgeWrite{HeadSHA: head, TreeETag: tree.ETag, HasAgentsMD: finds.agents, HasClaudeMD: finds.claude,
+	w := store.RepoKnowledgeWrite{HeadSHA: head, TreeETag: tree.ETag, HasAgentsMD: finds.agents, HasClaudeMD: finds.claude, AgentsMDLink: finds.agentsLink, ClaudeMDLink: finds.claudeLink,
 		HasSkillsLink: finds.link, DecisionBlobs: finds.decisions, At: s.now()}
 
 	names := make([]string, 0, len(finds.dirs))
@@ -466,7 +480,7 @@ func sourceURL(repository, commit, file string) string {
 
 func toRepoKnowledge(k store.RepoKnowledge, refreshing, prepareOpen bool) api.RepoKnowledge {
 	return api.RepoKnowledge{Indexed: k.RefreshedAt != nil, RefreshedAt: k.RefreshedAt, Error: k.Error, Note: k.Note,
-		HasAgents: k.HasAgentsMD, HasClaude: k.HasClaudeMD, HasLink: k.HasSkillsLink, SkillCount: k.SkillCount,
+		HasAgents: k.HasAgentsMD, HasClaude: k.HasClaudeMD, HasLink: k.HasSkillsLink, InstructionLink: k.AgentsMDLink || k.ClaudeMDLink, SkillCount: k.SkillCount,
 		SkillIssues: k.ProblemCount, HeadSHA: k.HeadSHA, Refreshing: refreshing, PrepareOpen: prepareOpen}
 }
 

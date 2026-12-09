@@ -9,6 +9,7 @@ export const noKnowledge: RepoKnowledge = {
   has_agents_md: false,
   has_claude_md: false,
   has_skills_link: false,
+  instruction_link: false,
   skill_count: 0,
   skill_problems: 0,
   head_sha: '',
