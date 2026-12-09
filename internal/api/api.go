@@ -15,6 +15,12 @@
 //	PUT    /api/v1/profile/token               TokenUpload -> Profile (422 when GitHub rejects the token, nothing is stored then; 502 when GitHub fails)
 //	DELETE /api/v1/profile/token               -> Profile (409 for a user who signed in with GitHub: the token comes from the login)
 //	GET    /api/v1/profile/emails              -> ProfileEmails (409 unless the user signed in with GitHub, 502 when GitHub fails)
+//	POST   /api/v1/profile/identities          IdentityProfileInput -> Profile (400 for a bad label, name, email or key, 409 for a label in use)
+//	PUT    /api/v1/profile/identities/{id}     IdentityProfileInput -> Profile
+//	DELETE /api/v1/profile/identities/{id}     -> Profile (409 for the default profile, repositories of the profile fall back to the default)
+//	POST   /api/v1/profile/identities/{id}/default  -> Profile
+//	GET    /api/v1/signing-keys                -> SigningKeyStatuses (looks at GitHub for a user who signed in with GitHub)
+//	POST   /api/v1/signing-keys                SigningKeyRegistration -> SigningKeyStatus (409 without GitHub sign-in or scope, 422 with the reason when GitHub refuses the key)
 //	GET    /api/v1/settings                   -> Settings
 //	PUT    /api/v1/settings                    Settings -> Settings
 //	PUT    /api/v1/settings/owner-locale       OwnerLocale -> OwnerLocale (400 for a tag that is no language and region)
@@ -121,24 +127,96 @@ type Me struct {
 	SetupComplete bool `json:"setup_complete"`
 }
 
-// Profile is the profile of the user: the identity of the commits and the GitHub token.
+// Profile is the profile of the user: the identity profiles and the GitHub token.
 type Profile struct {
+	// GitName, GitEmail and Confirmed are those of the default profile.
 	GitName  string `json:"git_name"`
 	GitEmail string `json:"git_email"`
 	// Confirmed is true once the user saved the identity. A GitHub user gets name and email from
 	// the account and confirms the email once.
 	Confirmed bool `json:"confirmed"`
+	// Profiles lists every identity profile, the default first.
+	Profiles []IdentityProfile `json:"profiles"`
 	// Token says what is known about the stored token. It is null without one. The token
 	// itself never leaves the server.
 	Token *GitHubToken `json:"token"`
 }
 
 // ProfileUpdate is the body of PUT /profile. Both fields are checked like the identity of a
-// commit. For a user who signed in with GitHub the name comes from the account: GitName must be
-// empty or the name of the account, and GitEmail must be a verified address of the account.
+// commit. The name is free text for every login way. For a user who signed in with GitHub an
+// empty GitName keeps the stored name, and GitEmail must be a verified address of the account.
 type ProfileUpdate struct {
 	GitName  string `json:"git_name"`
 	GitEmail string `json:"git_email"`
+}
+
+// IdentityProfile is one identity the commits of a repository can carry: author, committer,
+// sign-off and signing key.
+type IdentityProfile struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	GitName  string `json:"git_name"`
+	GitEmail string `json:"git_email"`
+	// SigningKey is the public key line without comment. Empty means the own key of the device
+	// that runs the job.
+	SigningKey string `json:"signing_key"`
+	// Fingerprint is the SHA256 fingerprint of SigningKey, empty without a key.
+	Fingerprint string `json:"fingerprint"`
+	Default     bool   `json:"default"`
+	Confirmed   bool   `json:"confirmed"`
+	// Repositories is the number of repositories that use the profile.
+	Repositories int `json:"repositories"`
+}
+
+// IdentityProfileInput is the body of POST /profile/identities and PUT /profile/identities/{id}.
+// The label is 1 to 64 characters. Name and email follow the rules of a commit identity. For a
+// user who signed in with GitHub the email must be a verified address of the account at the time
+// of saving. SigningKey is optional, one public key line.
+type IdentityProfileInput struct {
+	Label      string `json:"label"`
+	GitName    string `json:"git_name"`
+	GitEmail   string `json:"git_email"`
+	SigningKey string `json:"signing_key"`
+}
+
+// Registration states of a signing key in the GitHub account of the user.
+const (
+	// KeyRegistered means the account lists the key as a signing key.
+	KeyRegistered = "registered"
+	// KeyNotRegistered means the account does not list the key.
+	KeyNotRegistered = "not_registered"
+	// KeyUnavailable means Argus cannot look: the user did not sign in with GitHub, or the
+	// sign-in did not grant the scope for signing keys. The user registers the key by hand.
+	KeyUnavailable = "unavailable"
+	// KeyUnknown means GitHub did not answer.
+	KeyUnknown = "unknown"
+)
+
+// SigningKeyStatus is the registration state of one key.
+type SigningKeyStatus struct {
+	Key         string `json:"key"`
+	Fingerprint string `json:"fingerprint"`
+	State       string `json:"state"`
+	// CanRegister is true when the user can confirm the registration: the key is not in the
+	// account and the sign-in granted the scope to add it.
+	CanRegister bool `json:"can_register"`
+}
+
+// SigningKeyStatuses is the answer of GET /signing-keys: the state of every key a profile names
+// and every key an active device offers.
+type SigningKeyStatuses struct {
+	// Keys has one entry per distinct key.
+	Keys []SigningKeyStatus `json:"keys"`
+}
+
+// SigningKeyRegistration is the body of POST /signing-keys. The user sends it after confirming
+// on a button: nothing is added to the account without it. Exactly one of ProfileID and
+// DeviceID names where the key comes from. The server adds a key only when that profile or
+// device has it, and it names the key at GitHub after the profile label or the device name.
+type SigningKeyRegistration struct {
+	Key       string `json:"key"`
+	ProfileID string `json:"profile_id"`
+	DeviceID  string `json:"device_id"`
 }
 
 // ProfileEmails is the answer of GET /profile/emails: the verified addresses of the GitHub
@@ -253,6 +331,11 @@ type Repository struct {
 	Paused           bool       `json:"paused"`
 	ConceptUpdatedAt *time.Time `json:"concept_updated_at"`
 	CreatedAt        time.Time  `json:"created_at"`
+	// ProfileID is the identity profile the repository uses. It is always set: a repository
+	// without a profile of its own shows the default profile.
+	ProfileID string `json:"profile_id"`
+	// ProfileLabel is the label of that profile.
+	ProfileLabel string `json:"profile_label"`
 	// Webhook is the state of the webhook of the repository. It is always set.
 	Webhook Webhook `json:"webhook"`
 }
@@ -286,11 +369,13 @@ type Webhook struct {
 	LastDeliveryAt *time.Time `json:"last_delivery_at"`
 }
 
-// NewRepository is the body of POST /repositories. DefaultBranch defaults to "main". Webhook
-// asks for the webhook of the repository, see Webhook.
+// NewRepository is the body of POST /repositories. DefaultBranch defaults to "main". ProfileID
+// names the identity profile, empty means the default profile. Webhook asks for the webhook of
+// the repository, see Webhook.
 type NewRepository struct {
 	Name          string `json:"name"`
 	DefaultBranch string `json:"default_branch"`
+	ProfileID     string `json:"profile_id"`
 	Webhook       bool   `json:"webhook"`
 }
 
@@ -315,6 +400,8 @@ type GitHubRepositories struct {
 type RepositoryPatch struct {
 	Paused        *bool   `json:"paused"`
 	DefaultBranch *string `json:"default_branch"`
+	// ProfileID moves the repository to another identity profile of the user.
+	ProfileID *string `json:"profile_id"`
 }
 
 // Concept is the concept document of a repository, Markdown.
@@ -382,6 +469,11 @@ type WorkItem struct {
 	CleanupFailed bool `json:"cleanup_failed"`
 	// DeleteRequested is true while the item waits for that cleanup, then to be deleted.
 	DeleteRequested bool `json:"delete_requested"`
+	// WaitMsg says why a ready item does not start, as a message the web app renders. It is
+	// set while no active device offers the signing key of the identity profile of the
+	// repository (key wait.noKeyDevice), and absent otherwise. Nothing is retried: the item
+	// starts when a device that offers the key polls.
+	WaitMsg *Msg `json:"wait_msg,omitempty"`
 }
 
 // NewWorkItem is the body of POST /work-items. Body is the idea, or with ReadySlice the
@@ -557,6 +649,21 @@ type Card struct {
 	OpenedAt    time.Time  `json:"opened_at"`
 	AnsweredAt  *time.Time `json:"answered_at"`
 	WithdrawnAt *time.Time `json:"withdrawn_at"`
+	// RegisterKey is set on an open commit_signature card when GitHub does not know the key
+	// and the key belongs to an identity profile of a user who signed in with GitHub. The web
+	// app then offers "Register the key and check again": it registers the key through
+	// POST /signing-keys, then answers the card.
+	RegisterKey *CardKey `json:"register_key,omitempty"`
+}
+
+// CardKey names the key a card offers to register.
+type CardKey struct {
+	Key          string `json:"key"`
+	Fingerprint  string `json:"fingerprint"`
+	ProfileID    string `json:"profile_id"`
+	ProfileLabel string `json:"profile_label"`
+	// CanRegister is false when the sign-in did not grant the scope for signing keys.
+	CanRegister bool `json:"can_register"`
 }
 
 // Answer is the body of POST /cards/{id}/answer.
@@ -592,6 +699,8 @@ type Device struct {
 	RevokedAt  *time.Time `json:"revoked_at"`
 	LastSeenAt *time.Time `json:"last_seen_at"`
 	Inventory  Inventory  `json:"inventory"`
+	// Keys lists the signing keys the device offers with the profiles that use them.
+	Keys []DeviceKey `json:"keys"`
 	// Protocol says whether the runner protocol of the device fits the server. A device
 	// that does not fit gets no job.
 	Protocol  DeviceProtocol `json:"protocol"`
@@ -679,7 +788,9 @@ type PushMessage struct {
 // History:
 //
 //	1  the protocol as it was when versions were introduced
-const ProtocolVersion = 1
+//	2  Job.SigningKey names the key to sign with and Inventory.SigningKeys lists every key of
+//	   the device. A runner that ignores the job field would sign with the wrong key.
+const ProtocolVersion = 2
 
 // MinRunnerProtocol is the oldest runner protocol this server still serves.
 const MinRunnerProtocol = 1
@@ -753,6 +864,23 @@ type Inventory struct {
 	// OpenSSH one line form ("ssh-ed25519 AAAA... comment"). The owner registers it at GitHub
 	// as a signing key. Empty when the device has none.
 	SigningKey string `json:"signing_key,omitempty"`
+	// SigningKeys is every public key the device can sign with, each as "<type> <base64>"
+	// without comment, at most MaxSigningKeys. A key file or the generated key gives one, an
+	// SSH agent gives all keys it holds (or the one ARGUS_SIGNING_KEY names). SigningKey is the
+	// first of them, kept for servers of protocol 1. A runner of protocol 1 sends only
+	// SigningKey, and the server then offers that one key for the device.
+	SigningKeys []string `json:"signing_keys,omitempty"`
+}
+
+// MaxSigningKeys bounds the keys of one device.
+const MaxSigningKeys = 20
+
+// DeviceKey is a signing key a device offers, as the owner sees it.
+type DeviceKey struct {
+	Key         string `json:"key"`
+	Fingerprint string `json:"fingerprint"`
+	// Profiles are the labels of the identity profiles that name this key.
+	Profiles []string `json:"profiles"`
 }
 
 // Check is one requirement of a device, as `argus-runner doctor` found it.
@@ -803,10 +931,15 @@ type Job struct {
 	// "Signed-off-by" line for it, without any co-author or generated-with line, and signed
 	// with the signing key of the device. It pushes only those. A job without an identity
 	// is refused by the runner.
-	Identity   GitIdentity `json:"identity"`
-	RunID      string      `json:"run_id"`
-	WorkItemID string      `json:"work_item_id"`
-	Title      string      `json:"title"`
+	Identity GitIdentity `json:"identity"`
+	// SigningKey is the public key line ("<type> <base64>") the runner signs with: the key of
+	// the identity profile of the repository. Empty means the first key of the device. The
+	// runner signs with exactly this key and fails the job before the session when it cannot
+	// offer it. Only a step that pushes (implement, rework) carries a key.
+	SigningKey string `json:"signing_key,omitempty"`
+	RunID      string `json:"run_id"`
+	WorkItemID string `json:"work_item_id"`
+	Title      string `json:"title"`
 	// Step is plan, implement, rework or review.
 	Step string `json:"step"`
 	// Repository is "owner/repo". CloneURL is its https URL without a credential.

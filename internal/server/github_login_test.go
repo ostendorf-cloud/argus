@@ -26,13 +26,18 @@ var (
 
 // newGitHubMember signs the account 4242 in as the login does and gives the user a session.
 func (e *env) newGitHubMember() *member {
+	return e.newGitHubMemberWith("repo", "user:email")
+}
+
+// newGitHubMemberWith is newGitHubMember for a login that was granted the given scopes.
+func (e *env) newGitHubMemberWith(scopes ...string) *member {
 	e.t.Helper()
 	ctx := context.Background()
 	exp := time.Now().Add(8 * time.Hour)
 	u, err := e.db.LoginGitHub(ctx, store.GitHubLogin{
 		Identity: store.Identity{Kind: store.UserGitHub, Subject: "4242", DisplayName: "Grace H"},
 		Token:    store.OAuthToken{Access: "gho_fake_login_token", Refresh: "ghr_fake_login_refresh", ExpiresAt: &exp},
-		Rec:      store.TokenRecord{Kind: store.TokenOAuth, GitHubLogin: "grace", GitHubID: 4242, Scopes: []string{"repo", "user:email"}},
+		Rec:      store.TokenRecord{Kind: store.TokenOAuth, GitHubLogin: "grace", GitHubID: 4242, Scopes: scopes},
 		Name:     "Grace H", Emails: []string{ghNoreply.Email, ghPrimary.Email}, DefaultEmail: ghNoreply.Email,
 	}, time.Now())
 	if err != nil {
@@ -111,7 +116,6 @@ func TestAGitHubUserCanPickOnlyAVerifiedAddressOfTheAccount(t *testing.T) {
 	for name, bad := range map[string]api.ProfileUpdate{
 		"an address that is not in the list": {GitEmail: "someone@example.com"},
 		"an empty address":                   {},
-		"a free text name":                   {GitName: "Another Name", GitEmail: ghPrimary.Email},
 		"an injected trailer":                {GitEmail: "grace@example.com\nSigned-off-by: X <x@y.z>"},
 	} {
 		if status := m.api(http.MethodPut, "/api/v1/profile", bad, nil); status != http.StatusBadRequest {
@@ -122,8 +126,19 @@ func TestAGitHubUserCanPickOnlyAVerifiedAddressOfTheAccount(t *testing.T) {
 	if p.GitEmail != "grace@example.com" || p.GitName != "Grace H" {
 		t.Fatalf("a refused update changed the profile: %+v", p)
 	}
-	// The name may be sent when it is the account's.
-	m.must(http.StatusOK, http.MethodPut, "/api/v1/profile", api.ProfileUpdate{GitName: "Grace H", GitEmail: ghNoreply.Email}, &p)
+	// The name is free text, like the name of every other profile. Only the email is bound.
+	m.must(http.StatusOK, http.MethodPut, "/api/v1/profile", api.ProfileUpdate{GitName: "Grace Hopper", GitEmail: ghNoreply.Email}, &p)
+	if p.GitName != "Grace Hopper" {
+		t.Fatalf("the free name was not stored: %+v", p)
+	}
+	if status := m.api(http.MethodPut, "/api/v1/profile", api.ProfileUpdate{GitName: "Grace\nSigned-off-by: X <x@y.z>", GitEmail: ghNoreply.Email}, nil); status != http.StatusBadRequest {
+		t.Errorf("a name with a line break: status %d", status)
+	}
+	// An empty name keeps the stored one.
+	m.must(http.StatusOK, http.MethodPut, "/api/v1/profile", api.ProfileUpdate{GitEmail: ghNoreply.Email}, &p)
+	if p.GitName != "Grace Hopper" {
+		t.Fatalf("an empty name changed the stored one: %+v", p)
+	}
 
 	// GitHub fails: the choice is refused, not guessed.
 	e.inspectMu.Lock()

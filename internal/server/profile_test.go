@@ -320,9 +320,23 @@ func TestTwoUsersNeverSeeEachOthersData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wa.identity != (api.GitIdentity{Name: "Ada Alpha", Email: "ada@example.com"}) ||
-		wb.identity != (api.GitIdentity{Name: "Bob Beta", Email: "bob@example.com"}) {
-		t.Fatalf("identities = %+v and %+v", wa.identity, wb.identity)
+	var repoB api.Repository
+	b.must(http.StatusOK, http.MethodPost, "/api/v1/repositories", api.NewRepository{Name: "acme/beta"}, &repoB)
+	ida, err := wa.identityOf(context.Background(), repoA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idb, err := wb.identityOf(context.Background(), repoB.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ida != (api.GitIdentity{Name: "Ada Alpha", Email: "ada@example.com"}) ||
+		idb != (api.GitIdentity{Name: "Bob Beta", Email: "bob@example.com"}) {
+		t.Fatalf("identities = %+v and %+v", ida, idb)
+	}
+	// A repository of the other user is no repository of this workspace.
+	if _, err := wb.identityOf(context.Background(), repoA.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("identity of a foreign repository: %v", err)
 	}
 	// The enrolment token of A enrols a device in A only.
 	devA, devB := new([]api.Device), new([]api.Device)

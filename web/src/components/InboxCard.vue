@@ -44,6 +44,28 @@ function optionText(option: CardOption): string {
 
 const isRecommended = (index: number): boolean => props.card.recommend === index + 1
 
+// A signature card whose key GitHub does not know and a profile owns offers the registration. The
+// click is the confirmation. The key goes into the account, then the card is answered with the
+// option "check again".
+const registerKey = computed(() => (open.value ? (props.card.register_key ?? null) : null))
+const recheckOption = computed(() => options.value.find((option) => option.key === 'recheck') ?? null)
+
+async function registerAndRecheck(): Promise<void> {
+  const key = registerKey.value
+  const recheck = recheckOption.value
+  if (busy.value || key === null || recheck === null) return
+  busy.value = true
+  try {
+    await api.registerSigningKey({ key: key.key, profile_id: key.profile_id })
+  } catch (cause) {
+    reportError(cause)
+    busy.value = false
+    return
+  }
+  busy.value = false
+  await send(recheck.label)
+}
+
 async function choose(option: CardOption): Promise<void> {
   if (busy.value) return
   if (option.key !== 'cancel') {
@@ -132,6 +154,20 @@ async function send(answer: string): Promise<void> {
             }}</span>
           </button>
         </li>
+        <li v-if="registerKey?.can_register && recheckOption">
+          <button
+            type="button"
+            class="btn choice"
+            data-test="register-key"
+            :disabled="busy"
+            @click="registerAndRecheck"
+          >
+            <span>{{ t('inbox.registerKey') }}</span>
+            <span class="small muted block" data-test="register-key-detail">{{
+              t('inbox.registerKeyFor', { fingerprint: registerKey.fingerprint, label: registerKey.profile_label })
+            }}</span>
+          </button>
+        </li>
         <li>
           <button
             type="button"
@@ -146,6 +182,9 @@ async function send(answer: string): Promise<void> {
           </button>
         </li>
       </ul>
+      <p v-if="registerKey && !registerKey.can_register" class="muted small" data-test="register-key-unavailable">
+        {{ t('inbox.registerKeyUnavailable') }}
+      </p>
       <form v-show="other" class="stack" @submit.prevent="send(text)">
         <div class="field">
           <label :for="fieldId">{{ t('inbox.yourAnswer') }}</label>

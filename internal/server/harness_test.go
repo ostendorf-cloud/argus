@@ -417,6 +417,12 @@ type env struct {
 	accountEmails    []ghoauth.Email
 	accountEmailsErr error
 	emailTokens      []string
+	// accountKeys and accountKeysErr are the answer of GET /user/ssh_signing_keys, keyAdded the
+	// keys a test registered with the title they got, addKeyErr what POST answers.
+	accountKeys    []ghoauth.SigningKey
+	accountKeysErr error
+	keyAdded       []keyAddition
+	addKeyErr      error
 	// freshens counts the calls of the refresh hook, allowlistChecks those of the allowlist hook.
 	freshens        int
 	allowlistChecks int
@@ -429,6 +435,9 @@ func (e *env) freshenCount() int {
 	defer e.inspectMu.Unlock()
 	return e.freshens
 }
+
+// keyAddition is one call of POST /user/ssh_signing_keys the fake saw.
+type keyAddition struct{ Title, Key string }
 
 // device is an enrolled fake runner.
 type device struct {
@@ -524,6 +533,21 @@ func newEnvWith(t *testing.T, tweak func(*Config)) *env {
 			defer e.inspectMu.Unlock()
 			e.emailTokens = append(e.emailTokens, token)
 			return e.accountEmails, e.accountEmailsErr
+		},
+		AccountSigningKeys: func(_ context.Context, _ string) ([]ghoauth.SigningKey, error) {
+			e.inspectMu.Lock()
+			defer e.inspectMu.Unlock()
+			return append([]ghoauth.SigningKey(nil), e.accountKeys...), e.accountKeysErr
+		},
+		AddSigningKey: func(_ context.Context, _, title, key string) error {
+			e.inspectMu.Lock()
+			defer e.inspectMu.Unlock()
+			if e.addKeyErr != nil {
+				return e.addKeyErr
+			}
+			e.keyAdded = append(e.keyAdded, keyAddition{Title: title, Key: key})
+			e.accountKeys = append(e.accountKeys, ghoauth.SigningKey{ID: int64(len(e.accountKeys) + 1), Key: key, Title: title})
+			return nil
 		},
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	ts := httptest.NewServer(e.srv.Handler())

@@ -28,11 +28,67 @@ export interface GitHubToken {
   verified_at: string
 }
 
+/** One identity the commits of a repository can carry. Exactly one profile is the default. */
+export interface IdentityProfile {
+  id: string
+  label: string
+  git_name: string
+  git_email: string
+  /** The public key line without comment. Empty means the own key of the device. */
+  signing_key: string
+  /** The SHA256 fingerprint of the key, empty without a key. */
+  fingerprint: string
+  default: boolean
+  confirmed: boolean
+  /** The number of repositories that use the profile. */
+  repositories: number
+}
+
+export interface IdentityProfileInput {
+  label: string
+  git_name: string
+  git_email: string
+  signing_key: string
+}
+
+/** The state of a signing key in the GitHub account of the user. */
+export type KeyState = 'registered' | 'not_registered' | 'unavailable' | 'unknown'
+
+export interface SigningKeyStatus {
+  key: string
+  fingerprint: string
+  state: KeyState
+  /** True when the user can confirm the registration. */
+  can_register: boolean
+}
+
+export interface SigningKeyStatuses {
+  keys: SigningKeyStatus[]
+}
+
+/** Registers a key after the user confirmed it. One of profile_id and device_id names the source. */
+export interface SigningKeyRegistration {
+  key: string
+  profile_id?: string
+  device_id?: string
+}
+
+/** The key an open signature card offers to register. */
+export interface CardKey {
+  key: string
+  fingerprint: string
+  profile_id: string
+  profile_label: string
+  can_register: boolean
+}
+
 export interface Profile {
   git_name: string
   git_email: string
   /** True once the identity was saved. A GitHub user confirms the email once. */
   confirmed?: boolean
+  /** Every identity profile, the default first. */
+  profiles: IdentityProfile[]
   /** Null while no token is stored. */
   token: GitHubToken | null
 }
@@ -111,6 +167,9 @@ export interface Repository {
   paused: boolean
   concept_updated_at: string | null
   created_at: string
+  /** The identity profile the repository uses. Always set. */
+  profile_id: string
+  profile_label: string
   webhook: Webhook
 }
 
@@ -135,6 +194,8 @@ export interface Webhook {
 export interface NewRepository {
   name: string
   default_branch: string
+  /** Empty means the default profile. */
+  profile_id?: string
   /** Asks for the webhook of the repository. */
   webhook?: boolean
 }
@@ -158,6 +219,7 @@ export interface GitHubRepositories {
 export interface RepositoryPatch {
   paused?: boolean | null
   default_branch?: string | null
+  profile_id?: string | null
 }
 
 export interface Concept {
@@ -257,6 +319,8 @@ export interface WorkItem {
   pr_number: number
   pr_url: string
   card_reason: string
+  /** Why a ready item does not start: no device offers the signing key of its profile. */
+  wait_msg?: Msg | null
   created_at: string
   started_at: string | null
   /** The work item this one is a slice of. Empty for a top level item. */
@@ -434,6 +498,8 @@ export interface Card {
   opened_at: string
   answered_at: string | null
   withdrawn_at: string | null
+  /** Set on an open signature card whose key GitHub does not know and a profile owns. */
+  register_key?: CardKey | null
 }
 
 export interface Answer {
@@ -584,6 +650,16 @@ export interface Inventory {
   checks?: Check[] | null
   /** The public key the runner signs commits with, as one OpenSSH line. Empty when none. */
   signing_key?: string
+  /** Every public key the device can sign with. An older runner sends only signing_key. */
+  signing_keys?: string[] | null
+}
+
+/** A signing key a device offers, with the profiles that use it. */
+export interface DeviceKey {
+  key: string
+  fingerprint: string
+  /** The labels of the identity profiles that name the key. */
+  profiles: string[]
 }
 
 export interface Check {
@@ -618,6 +694,8 @@ export interface Device {
   revoked_at?: string | null
   last_seen_at: string | null
   inventory: Inventory
+  /** The signing keys the device offers. */
+  keys?: DeviceKey[]
   protocol: DeviceProtocol
   created_at: string
   rate_limits: RateLimit[]

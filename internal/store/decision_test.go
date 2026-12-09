@@ -190,8 +190,10 @@ func TestMigrationBackfillsTheKindOfOldDecisions(t *testing.T) {
 	if err := d.applyMigrations(ctx, migs[:last]); err != nil {
 		t.Fatal(err)
 	}
-	repo, err := s.CreateRepository(ctx, "ostendorf-cloud/argus")
-	if err != nil {
+	// Not CreateRepository: it names columns of later migrations.
+	var repo string
+	if err := s.pool.QueryRow(ctx, `INSERT INTO repository (workspace_id, name) VALUES ($1, 'ostendorf-cloud/argus') RETURNING id`,
+		DefaultWorkspaceID).Scan(&repo); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.pool.Exec(ctx, `INSERT INTO work_item (id, workspace_id, repository_id, title, phase, next_step,

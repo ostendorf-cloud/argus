@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -245,6 +246,27 @@ func (s *wsCtx) nextJob(ctx context.Context, deviceID string) (*api.Job, error) 
 	if err != nil {
 		return nil, err
 	}
+	if s.afterAssign != nil {
+		s.afterAssign()
+	}
+	// The profile is read once. The job is built from this copy, and the device was checked for
+	// the key the scheduler saw. A profile that changed in between hands out nothing: the item
+	// stays in the queue and the next poll decides again.
+	profile, err := s.store.RepositoryProfile(ctx, repo.ID)
+	if err != nil {
+		return nil, err
+	}
+	if a.Step.Pushes() && profile.SigningKey != a.SigningKey {
+		s.log.Info("the profile of a repository changed during the assignment, nothing is handed out",
+			"work_item", item.ID, "device", deviceID)
+		return nil, nil
+	}
+	if a.Step.Pushes() {
+		if err := s.deviceOffers(ctx, deviceID, profile.SigningKey); err != nil {
+			s.log.Warn("the device does not offer the key of the job, nothing is handed out", "device", deviceID, "error", err)
+			return nil, nil
+		}
+	}
 	// The token comes before the run: while GitHub is down no step starts, and no item
 	// burns an attempt. Only a session that pushes gets a token that can write.
 	tokenCtx, cancel := context.WithTimeout(ctx, tokenTimeout)
@@ -265,7 +287,7 @@ func (s *wsCtx) nextJob(ctx context.Context, deviceID string) (*api.Job, error) 
 		}
 		return nil, err
 	}
-	job, err := s.buildJob(ctx, run, item, repo, token)
+	job, err := s.buildJob(ctx, run, item, repo, profile, token)
 	if err != nil {
 		// The item is running already. It must not stay there without a run.
 		reason := "job could not be built: " + err.Error()
@@ -311,14 +333,28 @@ func (s *wsCtx) assignment(ctx context.Context, deviceID string) (*scheduler.Ass
 	// A device of another protocol takes no work, or the scheduler would give it items
 	// that no runner could fetch.
 	incompatible := make(map[string]bool, len(infos))
+	keys := make(map[string][]string, len(infos))
 	for _, d := range infos {
 		var inv api.Inventory
 		_ = json.Unmarshal(d.Inventory, &inv)
 		incompatible[d.ID] = s.protocolOf(inv).State != api.ProtocolOK
+		keys[d.ID] = deviceKeys(inv)
 	}
 	for i := range devices {
 		devices[i].Repositories = all
 		devices[i].Incompatible = incompatible[devices[i].ID]
+		devices[i].SigningKeys = keys[devices[i].ID]
+	}
+	// A step that pushes goes only to a device that offers the key of the profile of its
+	// repository. A plan or a review signs nothing, so any device may take it.
+	profiles, err := s.store.RepositoryProfiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		if items[i].Next.Pushes() {
+			items[i].SigningKey = profiles[items[i].RepositoryID].SigningKey
+		}
 	}
 	for _, a := range scheduler.Assign(items, devices, pauses) {
 		if a.DeviceID == deviceID {
@@ -328,9 +364,39 @@ func (s *wsCtx) assignment(ctx context.Context, deviceID string) (*scheduler.Ass
 	return nil, nil
 }
 
+// deviceOffers checks that a job may name the key on the device. An empty key means the first
+// key of the device, which any device has. A key must be among the keys the device reported. A
+// runner of protocol 1 ignores the key of a job and signs with its one key, so it may only get
+// the job of a key that is its single key.
+func (s *wsCtx) deviceOffers(ctx context.Context, deviceID, key string) error {
+	if key == "" {
+		return nil
+	}
+	dev, err := s.store.GetDeviceInfo(ctx, deviceID)
+	if err != nil {
+		return err
+	}
+	var inv api.Inventory
+	_ = json.Unmarshal(dev.Inventory, &inv)
+	keys := deviceKeys(inv)
+	if !slices.Contains(keys, key) {
+		return fmt.Errorf("device %s does not offer the key of the job", deviceID)
+	}
+	if inv.Protocol < 2 && len(keys) != 1 {
+		return fmt.Errorf("device %s runs protocol %d and cannot choose between %d keys", deviceID, inv.Protocol, len(keys))
+	}
+	return nil
+}
+
 // buildJob collects everything the runner needs for the run. item is the state before the
 // step started, which changes nothing a job reads.
-func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItemInfo, repo store.Repository, token github.Token) (*api.Job, error) {
+func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItemInfo, repo store.Repository, profile store.Profile, token github.Token) (*api.Job, error) {
+	// A job never names a key its device was not checked for.
+	if run.Step.Pushes() {
+		if err := s.deviceOffers(ctx, run.DeviceID, profile.SigningKey); err != nil {
+			return nil, err
+		}
+	}
 	// A plan step changes nothing, so it has no branch.
 	if item.Branch == "" && run.Step != core.StepPlan {
 		branch, err := s.pickBranch(ctx, item, repo)
@@ -394,7 +460,7 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 		}
 	}
 	job := &api.Job{
-		Identity: s.identity,
+		Identity: api.GitIdentity{Name: profile.GitName, Email: profile.GitEmail},
 		RunID:    run.ID, WorkItemID: item.ID, Title: item.Title, Step: string(run.Step),
 		Repository: repo.Name, CloneURL: "https://github.com/" + repo.Name + ".git",
 		BaseBranch: repo.DefaultBranch, Branch: item.Branch, HeadSHA: item.HeadSHA,
@@ -411,6 +477,10 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 	}
 	if run.Step != core.StepPlan {
 		job.CommitType = commitType(item.CommitType)
+	}
+	// Only a step that pushes signs, so only its job names a key.
+	if run.Step.Pushes() {
+		job.SigningKey = profile.SigningKey
 	}
 	return job, nil
 }
