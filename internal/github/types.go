@@ -34,6 +34,16 @@
 //	    Deletes a branch. A branch that does not exist is no error.
 //	BranchExists(ctx, repo, branch) (bool, error)
 //	    Whether the branch exists.
+//	Repo(ctx, repo) (RepoInfo, error)
+//	    One repository with its default branch. ErrNotFound when the token cannot see it.
+//	Tags(ctx, repo, etag) (tags, newETag, notModified, err)
+//	    The first 30 tags with the commit each names. A request with the ETag of the last
+//	    answer costs no rate limit when nothing changed.
+//	BranchHead(ctx, repo, branch) (string, error)
+//	    The commit at the head of a branch. ErrNotFound for a branch that does not exist.
+//	Tarball(ctx, repo, sha, limit) (io.ReadCloser, error)
+//	    The gzip compressed tar archive of one commit. GitHub redirects to another host.
+//	    The credential never goes there. The body is cut off at limit bytes while it is read.
 package github
 
 import (
