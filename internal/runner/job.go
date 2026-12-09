@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/commitrules"
@@ -87,6 +88,67 @@ func validateJob(job api.Job) error {
 		// A plan reads the default branch. It has no branch and no commit of its own.
 	default:
 		return fmt.Errorf("job has an unknown step %q", job.Step)
+	}
+	return validateJobFiles(job.Files)
+}
+
+// jobFilesDir is the directory below the out directory that holds the files of a job.
+const jobFilesDir = "files"
+
+// validateJobFiles checks the files of a job: a bounded number of files with strict names,
+// each once, a bounded size and valid text. The server checks the same rules. The runner does
+// not trust it for a path.
+func validateJobFiles(files []api.JobFile) error {
+	if len(files) > api.MaxJobFiles {
+		return fmt.Errorf("job has %d files, the limit is %d", len(files), api.MaxJobFiles)
+	}
+	seen := map[string]bool{}
+	for _, f := range files {
+		switch {
+		case !api.JobFileNameRE.MatchString(f.Name):
+			return fmt.Errorf("job has a file with the invalid name %q", shorten(f.Name, 60))
+		case seen[f.Name]:
+			return fmt.Errorf("job has the file %s twice", f.Name)
+		case len(f.Content) > api.MaxJobFile:
+			return fmt.Errorf("the job file %s is larger than %d KiB", f.Name, api.MaxJobFile>>10)
+		case !utf8.ValidString(f.Content) || strings.ContainsRune(f.Content, 0):
+			return fmt.Errorf("the job file %s is not valid text", f.Name)
+		}
+		seen[f.Name] = true
+	}
+	return nil
+}
+
+// writeJobFiles writes the files of a job to <out>/files/<name>. The out directory must be a
+// plain directory and files must not exist yet: a link in the way fails the job and is never
+// followed. A file is created with O_EXCL, so nothing that exists is overwritten.
+func writeJobFiles(out string, files []api.JobFile) error {
+	if len(files) == 0 {
+		return nil
+	}
+	fi, err := os.Lstat(out)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is not a directory", outDirName)
+	}
+	dir := filepath.Join(out, jobFilesDir)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return err
+	}
+	for _, f := range files {
+		file, err := os.OpenFile(filepath.Join(dir, f.Name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			return err
+		}
+		_, werr := file.WriteString(f.Content)
+		if cerr := file.Close(); werr == nil {
+			werr = cerr
+		}
+		if werr != nil {
+			return werr
+		}
 	}
 	return nil
 }
@@ -310,6 +372,10 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	out := filepath.Join(wt, outDirName)
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return fail("%v", err)
+	}
+	// The files of the job go below the out directory before the session starts.
+	if err := writeJobFiles(out, job.Files); err != nil {
+		return fail("write the files of the job: %v", err)
 	}
 
 	// The session loads no file of the clone itself, so the repository instructions come

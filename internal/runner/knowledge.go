@@ -218,8 +218,8 @@ func validateBundle(b api.KnowledgeBundle, ref api.KnowledgeRef) error {
 	if len(b.Settings) > knowledge.MaxSettingsFile {
 		return errors.New("the settings are too large")
 	}
-	if len(b.Skills) > knowledge.MaxSkillsPerState {
-		return fmt.Errorf("more than %d skills", knowledge.MaxSkillsPerState)
+	if len(b.Skills) > knowledge.MaxBundleSkills {
+		return fmt.Errorf("more than %d skills", knowledge.MaxBundleSkills)
 	}
 	seenSkill := map[string]bool{}
 	for _, sk := range b.Skills {

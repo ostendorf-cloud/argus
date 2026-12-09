@@ -58,6 +58,10 @@ for a in "$@"; do
   prev="$a"
 done
 env > "$FAKE_DIR/env"
+# The files of the job, with their permissions.
+if [ -d "$ARGUS_OUT/files" ]; then
+  (cd "$ARGUS_OUT/files" && for f in *; do echo "== $f $(ls -l "$f" | cut -c1-10)"; cat "$f"; done) > "$FAKE_DIR/jobfiles"
+fi
 # What the session finds in its configuration directory, as the CLI would load it.
 if [ -n "$CLAUDE_CONFIG_DIR" ]; then
   (cd "$CLAUDE_CONFIG_DIR" && find skills CLAUDE.md .argus-knowledge.json 2>/dev/null | sort) > "$FAKE_DIR/installed"
