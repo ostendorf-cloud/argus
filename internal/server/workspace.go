@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sync/atomic"
 
@@ -202,6 +203,26 @@ func (g *guardedGitHub) BranchExists(ctx context.Context, repo, branch string) (
 	return ok, g.check(err)
 }
 
+func (g *guardedGitHub) Repo(ctx context.Context, repo string) (github.RepoInfo, error) {
+	i, err := g.GitHub.Repo(ctx, repo)
+	return i, g.check(err)
+}
+
+func (g *guardedGitHub) Tags(ctx context.Context, repo, etag string) (github.TagList, error) {
+	l, err := g.GitHub.Tags(ctx, repo, etag)
+	return l, g.check(err)
+}
+
+func (g *guardedGitHub) BranchHead(ctx context.Context, repo, branch string) (string, error) {
+	h, err := g.GitHub.BranchHead(ctx, repo, branch)
+	return h, g.check(err)
+}
+
+func (g *guardedGitHub) Tarball(ctx context.Context, repo, sha string, limit int64) (io.ReadCloser, error) {
+	rc, err := g.GitHub.Tarball(ctx, repo, sha, limit)
+	return rc, g.check(err)
+}
+
 func (g *guardedGitHub) CreateHook(ctx context.Context, repo, hookURL, secret string) (int64, error) {
 	id, err := g.GitHub.CreateHook(ctx, repo, hookURL, secret)
 	return id, g.check(err)
@@ -248,6 +269,18 @@ func (missingGitHub) BranchExists(context.Context, string, string) (bool, error)
 	return false, ErrNoGitHubToken
 }
 
+func (missingGitHub) Repo(context.Context, string) (github.RepoInfo, error) {
+	return github.RepoInfo{}, ErrNoGitHubToken
+}
+func (missingGitHub) Tags(context.Context, string, string) (github.TagList, error) {
+	return github.TagList{}, ErrNoGitHubToken
+}
+func (missingGitHub) BranchHead(context.Context, string, string) (string, error) {
+	return "", ErrNoGitHubToken
+}
+func (missingGitHub) Tarball(context.Context, string, string, int64) (io.ReadCloser, error) {
+	return nil, ErrNoGitHubToken
+}
 func (missingGitHub) CreateHook(context.Context, string, string, string) (int64, error) {
 	return 0, ErrNoGitHubToken
 }
@@ -292,6 +325,18 @@ func (u unavailableGitHub) BranchExists(context.Context, string, string) (bool, 
 	return false, u.err
 }
 
+func (u unavailableGitHub) Repo(context.Context, string) (github.RepoInfo, error) {
+	return github.RepoInfo{}, u.err
+}
+func (u unavailableGitHub) Tags(context.Context, string, string) (github.TagList, error) {
+	return github.TagList{}, u.err
+}
+func (u unavailableGitHub) BranchHead(context.Context, string, string) (string, error) {
+	return "", u.err
+}
+func (u unavailableGitHub) Tarball(context.Context, string, string, int64) (io.ReadCloser, error) {
+	return nil, u.err
+}
 func (u unavailableGitHub) CreateHook(context.Context, string, string, string) (int64, error) {
 	return 0, u.err
 }

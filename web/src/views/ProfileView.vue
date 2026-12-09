@@ -4,6 +4,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api/client'
 import type { Profile } from '../api/types'
+import ConfigRepoCard from '../components/ConfigRepoCard.vue'
 import GitHubIdentityForm from '../components/GitHubIdentityForm.vue'
 import IdentityForm from '../components/IdentityForm.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -172,5 +173,7 @@ function signInAgain(): void {
         </div>
       </template>
     </section>
+
+    <ConfigRepoCard />
   </div>
 </template>

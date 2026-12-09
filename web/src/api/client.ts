@@ -5,6 +5,9 @@ import type {
   AuthConfig,
   Card,
   Concept,
+  ConfigDiff,
+  ConfigOverview,
+  ConfigStateDetail,
   Decision,
   Device,
   DevicePatch,
@@ -243,6 +246,23 @@ export const api = {
   /** Hides a revoked device. The server answers 409 for one that is not revoked. */
   removeDevice: (deviceId: string) => request<void>('DELETE', `${v1}/devices/${id(deviceId)}`),
   enrolmentToken: () => request<EnrolmentToken>('POST', `${v1}/enrolment-tokens`),
+
+  config: () => request<ConfigOverview>('GET', `${v1}/knowledge/config`),
+  putConfigRepository: (repository: string) =>
+    request<ConfigOverview>('PUT', `${v1}/knowledge/config/repository`, { repository }),
+  deleteConfigRepository: () => request<void>('DELETE', `${v1}/knowledge/config/repository`),
+  checkConfig: () => request<ConfigOverview>('POST', `${v1}/knowledge/config/check`),
+  configState: (stateId: string) =>
+    request<ConfigStateDetail>('GET', `${v1}/knowledge/config/states/${id(stateId)}`),
+  configDiff: (stateId: string) =>
+    request<ConfigDiff>('GET', `${v1}/knowledge/config/states/${id(stateId)}/diff`),
+  /** confirm is the loosening token of the diff the owner saw. It is empty when the diff has no loosening. */
+  activateConfig: (stateId: string, confirm: string) =>
+    request<ConfigOverview>('POST', `${v1}/knowledge/config/states/${id(stateId)}/activate`, {
+      confirm_loosening: confirm,
+    }),
+  rollbackConfig: (confirm: string) =>
+    request<ConfigOverview>('POST', `${v1}/knowledge/config/rollback`, { confirm_loosening: confirm }),
 
   usage: (days: number) => request<UsageReport>('GET', `${v1}/usage?days=${days}`),
 

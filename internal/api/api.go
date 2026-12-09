@@ -507,6 +507,9 @@ type Run struct {
 	Model     string `json:"model"`
 	Effort    string `json:"effort"`
 	ModelUsed string `json:"model_used"`
+	// ConfigCommit is the commit of the active configuration state when the run started,
+	// empty when no state was active.
+	ConfigCommit string `json:"config_commit"`
 	// Status is running, succeeded, failed, lost, over_budget or cancelled.
 	Status        string     `json:"status"`
 	StartedAt     time.Time  `json:"started_at"`

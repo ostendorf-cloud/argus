@@ -351,6 +351,14 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 	if err := s.store.SetRunModel(ctx, run.ID, set.Model, set.Effort); err != nil {
 		return nil, err
 	}
+	// The run records the configuration state that is active now. Sessions do not use it yet.
+	commit, hash, _, err := s.store.ActiveKnowledge(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.SetRunKnowledge(ctx, run.ID, commit, hash); err != nil {
+		return nil, err
+	}
 	in := briefFor(run.Step, item, repo.DefaultBranch, cards)
 	if in.OwnerLocale, err = s.ownerLocale(ctx); err != nil {
 		return nil, err

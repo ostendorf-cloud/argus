@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +34,9 @@ type isoWS struct {
 	repo, device string
 	token        []byte
 	endpoint     string
+
+	// The configuration repository, its active state, the commit and the hash of its bundle.
+	cfgRepo, cfgState, cfgCommit, cfgHash string
 
 	// item has a running run, planItem a proposed plan and an open plan gate card.
 	item, planItem core.WorkItem
@@ -83,6 +87,23 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 	concept := "# Concept of " + tag
 	must(s.SetConcept(ctx, w.repo, concept))
 	must(s.SetRepositoryPause(ctx, w.repo, true))
+
+	// A configuration repository with one active state.
+	w.cfgRepo = "org/cfg-" + tag
+	w.cfgCommit = fmt.Sprintf("%x", sha1.Sum([]byte(tag)))
+	w.cfgHash = "bundlehash-" + tag
+	cfgRepoID, err := s.CreateRepository(ctx, w.cfgRepo)
+	must(err)
+	must(s.SetConfigRepo(ctx, w.cfgRepo, cfgRepoID))
+	cfg, _, err := s.UpsertConfigState(ctx, w.cfgRepo, NewConfigState{CommitSHA: w.cfgCommit, RefName: "v1-" + tag, RefKind: "tag",
+		Refs: []ConfigRef{{Name: "v1-" + tag, Kind: "tag"}}, FetchedAt: now, Valid: true, Bundle: []byte(`{"version":1}`),
+		BundleHash: w.cfgHash, Instructions: "rules of " + tag,
+		Files:  []NewConfigFile{{Path: "AGENTS.md", SHA256: "sha-" + tag, Size: 5, Content: []byte("rules")}},
+		Skills: []ConfigSkill{{Name: "skill-" + tag, Description: "a skill", Tags: []string{"t"}, Paths: []string{"a/**"}}}})
+	must(err)
+	w.cfgState = cfg.ID
+	_, err = s.ActivateConfigState(ctx, ConfigActivateParams{StateID: cfg.ID, Kind: ConfigActivate, UserID: "user-" + tag, At: now})
+	must(err)
 	w.device, err = s.CreateDevice(ctx, NewDevice{Name: "device-" + tag, PublicKey: bytes.Repeat([]byte(tag[3:]), 32), Slots: 16})
 	must(err)
 	w.token = []byte("token-" + tag)
@@ -217,7 +238,7 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 
 // markers are the strings that tell a row of this workspace in the text of a result.
 func (w *isoWS) markers() []string {
-	out := []string{w.email, w.login, w.pat, w.repo, w.device, w.endpoint, w.plan.ID, w.branch,
+	out := []string{w.cfgRepo, w.cfgState, w.cfgCommit, w.cfgHash, w.email, w.login, w.pat, w.repo, w.device, w.endpoint, w.plan.ID, w.branch,
 		w.item.ID, w.run.ID, w.planItem.ID, w.planRun.ID, w.card.ID, w.parent.ID, w.child1.ID, w.child2.ID,
 		w.decision.ID, w.adr.ID, w.proposedADR.ID, w.cancelled.ID, w.done.ID, w.doneRun.ID,
 		w.expiredItem.ID, w.expiredRun.ID, w.strandedItem.ID, w.hookKey, w.delivery}
@@ -277,6 +298,26 @@ func (w *isoWS) snapshot(t *testing.T) string {
 	add(s.TokenRecord(ctx))
 	add(s.Token(ctx))
 	add(s.SetupComplete(ctx))
+	// A workspace may have cleared its own configuration repository during the calls, which
+	// is no change of the other one.
+	addConfig := func(v any, err error) {
+		t.Helper()
+		if errors.Is(err, ErrNotFound) {
+			parts = append(parts, "not found")
+			return
+		}
+		add(v, err)
+	}
+	addConfig(s.GetConfigRepo(ctx))
+	add(s.ListConfigStates(ctx))
+	add(s.ConfigHistory(ctx, 100))
+	addConfig(s.ConfigFiles(ctx, w.cfgState))
+	addConfig(s.ConfigSkills(ctx, w.cfgState))
+	addConfig(s.ConfigBundle(ctx, w.cfgState))
+	add(func() (any, error) {
+		c, h, n, err := s.ActiveKnowledge(ctx)
+		return []any{c, h, n}, err
+	}())
 	add(s.ListWebhooks(ctx))
 	// The sealed secret and the delivery ids no read method returns.
 	hookRows, err := s.pool.Query(ctx, `SELECT repository_id, hook_key, sealed_secret FROM repository_webhook WHERE workspace_id = $1 ORDER BY repository_id`, w.id)
@@ -751,6 +792,75 @@ func isolationCases() map[string][]isoCase {
 		"SetRunConceptBase": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetRunConceptBase(ctx, a.run.ID, "changed")
 		}), wantOwn}},
+		"ActivateConfigState": {
+			{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+				// The caller compares with the real active state of its own workspace, so only the
+				// state of the other workspace is wrong.
+				expect := ""
+				if r, err := b.GetConfigRepo(ctx); err == nil {
+					expect = r.ActiveStateID
+				}
+				_, err := b.ActivateConfigState(ctx, ConfigActivateParams{StateID: a.cfgState, Kind: ConfigActivate,
+					ExpectActive: expect, At: time.Now()})
+				return err
+			}), wantMissing},
+			{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+				_, err := b.ActivateConfigState(ctx, ConfigActivateParams{StateID: a.cfgState, Kind: ConfigRollback, At: time.Now()})
+				return err
+			}), wantRefused},
+		},
+		"ActiveKnowledge": {{func(ctx context.Context, b *Store, _ *isoWS) (any, error) {
+			c, h, n, err := b.ActiveKnowledge(ctx)
+			return multi{c, h, n}, err
+		}, wantOwn}},
+		"ClearConfigRepo": {{errOnly(func(ctx context.Context, b *Store, _ *isoWS) error {
+			// It clears the own repository only. The name comes back at once, so the calls after
+			// this one still find a repository to work on.
+			r, err := b.GetConfigRepo(ctx)
+			if err != nil {
+				return err
+			}
+			if err := b.ClearConfigRepo(ctx); err != nil {
+				return err
+			}
+			return b.SetConfigRepo(ctx, r.Repository, "")
+		}), wantOwn}},
+		"ConfigBundle": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.ConfigBundle(ctx, a.cfgState)
+		}),
+		"ConfigFiles": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.ConfigFiles(ctx, a.cfgState)
+		}),
+		"ConfigHistory": {{func(ctx context.Context, b *Store, _ *isoWS) (any, error) {
+			return b.ConfigHistory(ctx, 100)
+		}, wantOwn}},
+		"ConfigSkills": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.ConfigSkills(ctx, a.cfgState)
+		}),
+		"GetConfigRepo":    {{plain((*Store).GetConfigRepo), wantOwn}},
+		"GetConfigState":   lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) { return b.GetConfigState(ctx, a.cfgState) }),
+		"ListConfigStates": {{plain((*Store).ListConfigStates), wantOwn}},
+		"PruneConfigStates": {{val(func(ctx context.Context, b *Store, _ *isoWS) (int, error) {
+			return b.PruneConfigStates(ctx)
+		}), wantOwn}},
+		"RecordConfigCheck": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			// The name of the other workspace is not the one this workspace works on.
+			return b.RecordConfigCheck(ctx, a.cfgRepo, ConfigCheck{At: time.Now(), Err: "changed", Kind: "failed"})
+		}), wantRefused}},
+		"SetConfigRefs": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetConfigRefs(ctx, a.cfgRepo, map[string][]ConfigRef{a.cfgCommit: {{Name: "changed", Kind: "tag"}}})
+		}), wantRefused}},
+		"SetConfigRepo": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			// The id of a repository of the other workspace is refused, and the own repository stays.
+			return b.SetConfigRepo(ctx, a.cfgRepo, a.repo)
+		}), wantRefused}},
+		"SetRunKnowledge": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetRunKnowledge(ctx, a.run.ID, "changed", "changed")
+		}), wantOwn}},
+		"UpsertConfigState": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			_, created, err := b.UpsertConfigState(ctx, a.cfgRepo, NewConfigState{CommitSHA: a.cfgCommit, Valid: true, Bundle: []byte("{}")})
+			return created, err
+		}), wantRefused}},
 		"SetRunModel": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetRunModel(ctx, a.run.ID, "changed", "low")
 		}), wantOwn}},

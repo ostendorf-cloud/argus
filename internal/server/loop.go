@@ -100,6 +100,8 @@ func (s *wsCtx) tick(ctx context.Context) {
 	// A dead device frees its slot also during a pause.
 	s.expireRuns(ctx)
 	s.cleanup(ctx)
+	// The check of the configuration repository runs in the background, also during a pause.
+	s.startConfigSync(ctx)
 
 	pauses, err := s.store.Pauses(ctx)
 	if err != nil {
