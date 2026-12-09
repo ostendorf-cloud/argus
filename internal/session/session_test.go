@@ -128,9 +128,16 @@ func TestRunNormal(t *testing.T) {
 	}
 
 	args := strings.Join(readArgs(t, s), " ")
-	want := "-p --output-format stream-json --verbose --model sonnet --effort xhigh --setting-sources project --permission-mode acceptEdits --permission-prompts none --settings " + s.SettingsJSON
+	want := "-p --output-format stream-json --verbose --model sonnet --effort xhigh --setting-sources user --permission-mode acceptEdits --permission-prompts none --settings " + s.SettingsJSON
 	if args != want {
 		t.Fatalf("args = %q\nwant   %q", args, want)
+	}
+	// The repository instructions travel as a file, after the setting sources.
+	s.AppendSystemPromptFile = "/state/tmp/run.instructions.md"
+	run(t, context.Background(), s)
+	args = strings.Join(readArgs(t, s), " ")
+	if want := "--permission-prompts none --append-system-prompt-file /state/tmp/run.instructions.md --settings "; !strings.Contains(args, want) {
+		t.Fatalf("args = %q\nlack   %q", args, want)
 	}
 	if got := readPrompt(t, s); got != "do the thing" {
 		t.Fatalf("prompt on stdin = %q", got)
