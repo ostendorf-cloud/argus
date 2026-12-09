@@ -223,11 +223,11 @@ func TestWorkspaceMigrationOnADatabaseFilledAtTheLastMigration(t *testing.T) {
 	}
 }
 
-// TestConceptFileMigrationDropsTheStoredConcept checks migration 0023: the concept text and the
+// TestConceptFileMigrationDropsTheStoredConcept checks migration 0025: the concept text and the
 // bases of the concept leave the schema, a repository keeps its row, and a card can have the
 // reason concept_stale.
 func TestConceptFileMigrationDropsTheStoredConcept(t *testing.T) {
-	d, migs := newTestDBBefore(t, "0023")
+	d, migs := newTestDBBefore(t, "0025")
 	ctx := context.Background()
 	columns := func(table string) map[string]bool {
 		rows, err := d.pool.Query(ctx, `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`, table)
@@ -256,8 +256,8 @@ func TestConceptFileMigrationDropsTheStoredConcept(t *testing.T) {
 		DefaultWorkspaceID).Scan(&repo); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.applyMigrations(ctx, migs[indexOfMigration(t, migs, "0023"):]); err != nil {
-		t.Fatalf("migration 0023: %v", err)
+	if err := d.applyMigrations(ctx, migs[indexOfMigration(t, migs, "0025"):]); err != nil {
+		t.Fatalf("migration 0025: %v", err)
 	}
 	for table, gone := range map[string][]string{
 		"repository": {"concept", "concept_updated_at"}, "run": {"concept_base"}, "plan": {"concept_base"},
