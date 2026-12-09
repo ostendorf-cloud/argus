@@ -1,6 +1,32 @@
 import { describe, expect, it } from 'vitest'
 import type { WorkItem } from '../api/types'
-import { applyFilters, emptyFilters, hasActiveFilter, parseFilters, toQuery } from './workFilter'
+import { applyFilters, emptyFilters, hasActiveFilter, parseFilters, patchFilters, toQuery } from './workFilter'
+
+describe('patchFilters', () => {
+  it('turns "all" on for a finished state', () => {
+    for (const state of ['done', 'cancelled'] as const) {
+      expect(patchFilters(emptyFilters(), { state })).toMatchObject({ state, all: true })
+    }
+    expect(patchFilters(emptyFilters(), { state: 'running' })).toMatchObject({ state: 'running', all: false })
+  })
+
+  it('drops a finished state when the user picks "open"', () => {
+    const current = { ...emptyFilters(), state: 'done' as const, all: true }
+    expect(patchFilters(current, { all: false })).toMatchObject({ state: '', all: false })
+    const cancelled = { ...emptyFilters(), state: 'cancelled' as const, all: true, repo: 'r1' }
+    expect(patchFilters(cancelled, { all: false })).toMatchObject({ state: '', all: false, repo: 'r1' })
+  })
+
+  it('keeps a state of the open list when the user picks "open"', () => {
+    const current = { ...emptyFilters(), state: 'running' as const, all: true }
+    expect(patchFilters(current, { all: false })).toMatchObject({ state: 'running', all: false })
+  })
+
+  it('keeps "all" for a finished state when the user picks "all"', () => {
+    const current = { ...emptyFilters(), state: 'done' as const, all: true }
+    expect(patchFilters(current, { all: true })).toMatchObject({ state: 'done', all: true })
+  })
+})
 
 function item(id: string, fields: Partial<WorkItem> = {}): WorkItem {
   return {

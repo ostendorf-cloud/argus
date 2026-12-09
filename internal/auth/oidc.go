@@ -38,7 +38,7 @@ type provider struct {
 	TokenEndpoint         string   `json:"token_endpoint"`
 	JWKSURI               string   `json:"jwks_uri"`
 	UserinfoEndpoint      string   `json:"userinfo_endpoint"`
-	AuthMethods          []string `json:"token_endpoint_auth_methods_supported"`
+	AuthMethods           []string `json:"token_endpoint_auth_methods_supported"`
 }
 
 // loginFlow is the payload of the login cookie.
