@@ -98,7 +98,14 @@ function safeUrl(url: string): string {
 }
 
 function where(item: KnowledgeItem): string {
-  return item.scope === 'global' ? t('knowledge.scope.global') : item.repository_name
+  if (item.scope === 'global') return t('knowledge.scope.global')
+  // A skill of the owner for one repository shows the repository it belongs to.
+  if (item.scope === 'owner') return t('knowledge.scope.ownerFor', { repository: item.repository_name })
+  return item.repository_name
+}
+
+function rowKey(item: KnowledgeItem): string {
+  return `${item.kind}/${item.scope}/${item.repository_id}/${item.name}`
 }
 
 function rowKey(item: KnowledgeItem): string {
@@ -159,7 +166,7 @@ function rowKey(item: KnowledgeItem): string {
         <select
           id="kf-repo"
           :value="filters.repo"
-          :disabled="filters.scope === 'global'"
+          :disabled="filters.scope === 'global' || filters.scope === 'owner'"
           data-test="knowledge-repository"
           @change="update({ repo: ($event.target as HTMLSelectElement).value })"
         >

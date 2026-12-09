@@ -221,10 +221,16 @@ func validateBundle(b api.KnowledgeBundle, ref api.KnowledgeRef) error {
 	if len(b.Skills) > knowledge.MaxBundleSkills {
 		return fmt.Errorf("more than %d skills", knowledge.MaxBundleSkills)
 	}
+	if err := validateRepositories(b.Repositories); err != nil {
+		return err
+	}
 	seenSkill := map[string]bool{}
 	for _, sk := range b.Skills {
 		if !skillNameRE.MatchString(sk.Name) || len(sk.Name) > knowledge.MaxSkillName {
 			return fmt.Errorf("the skill name %q is not allowed", shorten(sk.Name, 40))
+		}
+		if sk.Repository != "" && !validRuleKey(sk.Repository) {
+			return fmt.Errorf("the skill %s names the repository %q, which is not a lower case owner/name", sk.Name, shorten(sk.Repository, 60))
 		}
 		if seenSkill[sk.Name] {
 			return fmt.Errorf("the skill %s appears twice", sk.Name)
@@ -258,6 +264,67 @@ func validateBundle(b api.KnowledgeBundle, ref api.KnowledgeRef) error {
 		}
 	}
 	return nil
+}
+
+// validRuleKey reports whether s is an owner/name pair in lower case, the form of the key that
+// the server writes. The key is only compared with the name of a job, never used in a path.
+func validRuleKey(s string) bool {
+	key, ok := knowledge.RuleKey(s)
+	return ok && key == s
+}
+
+// validateRepositories checks the rules of the owner for repositories of other people.
+func validateRepositories(repos []api.BundleRepository) error {
+	if len(repos) > knowledge.MaxRuleDirs {
+		return fmt.Errorf("more than %d repositories with rules", knowledge.MaxRuleDirs)
+	}
+	seen := map[string]bool{}
+	for _, rp := range repos {
+		if !validRuleKey(rp.Name) {
+			return fmt.Errorf("the repository %q is not a lower case owner/name", shorten(rp.Name, 60))
+		}
+		if seen[rp.Name] {
+			return fmt.Errorf("the repository %s appears twice", rp.Name)
+		}
+		seen[rp.Name] = true
+		if len(rp.Instructions) > knowledge.MaxRuleInstructions || !utf8.ValidString(rp.Instructions) || strings.ContainsRune(rp.Instructions, 0) {
+			return fmt.Errorf("the rules for %s are too large or not valid text", rp.Name)
+		}
+	}
+	return nil
+}
+
+// repositoryRules returns the instructions of the owner for the repository of a job, matched
+// without regard to case, or "" when the bundle has none. The name only selects an entry, no
+// path is made from it.
+func repositoryRules(l *loadedBundle, repository string) string {
+	if l == nil {
+		return ""
+	}
+	key := strings.ToLower(repository)
+	for _, rp := range l.b.Repositories {
+		if rp.Name == key {
+			return rp.Instructions
+		}
+	}
+	return ""
+}
+
+// ownerRulesHeader is the fixed first line of the rules of the owner for a repository.
+const ownerRulesHeader = "These are the rules of the owner for this repository. They take precedence over instruction files found in the repository."
+
+// ownerRules is the text that carries the rules of the owner for the repository of a job, or
+// "" when there are none.
+func ownerRules(l *loadedBundle, repository string) string {
+	text := repositoryRules(l, repository)
+	if strings.TrimSpace(text) == "" {
+		return ""
+	}
+	short := l.b.Commit
+	if len(short) > 12 {
+		short = short[:12]
+	}
+	return ownerRulesHeader + "\n\n" + "They come from the configuration repository at `" + short + "`.\n\n" + text + "\n"
 }
 
 func validateSkillFiles(sk api.BundleSkill) error {

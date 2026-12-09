@@ -123,8 +123,11 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 	cfg, _, err := s.UpsertConfigState(ctx, w.cfgRepo, NewConfigState{CommitSHA: w.cfgCommit, RefName: "v1-" + tag, RefKind: "tag",
 		Refs: []ConfigRef{{Name: "v1-" + tag, Kind: "tag"}}, FetchedAt: now, Valid: true, Bundle: []byte(`{"version":1}`),
 		BundleHash: w.cfgHash, Instructions: "rules of " + tag,
-		Files:  []NewConfigFile{{Path: "AGENTS.md", SHA256: "sha-" + tag, Size: 5, Content: []byte("rules")}},
-		Skills: []ConfigSkill{{Name: "skill-" + tag, Description: "a skill", Tags: []string{"t"}, Paths: []string{"a/**"}}}})
+		Files: []NewConfigFile{{Path: "AGENTS.md", SHA256: "sha-" + tag, Size: 5, Content: []byte("rules")}},
+		Skills: []ConfigSkill{{Name: "skill-" + tag, Description: "a skill", Tags: []string{"t"}, Paths: []string{"a/**"}},
+			// A skill that the configuration repository keeps for the repository "org/<tag>".
+			{Name: "rule-" + tag, Repository: strings.ToLower("org/" + tag), Path: "repositories/org/" + tag + "/skills/rule-" + tag + "/SKILL.md",
+				Description: "a rule", Tags: []string{"t"}}}})
 	must(err)
 	w.cfgState = cfg.ID
 	_, err = s.ActivateConfigState(ctx, ConfigActivateParams{StateID: cfg.ID, Kind: ConfigActivate, UserID: "user-" + tag, At: now,
@@ -292,7 +295,7 @@ func (w *isoWS) markers() []string {
 		w.repo, w.device, w.endpoint, w.plan.ID, w.branch,
 		w.item.ID, w.run.ID, w.planItem.ID, w.planRun.ID, w.card.ID, w.parent.ID, w.child1.ID, w.child2.ID,
 		w.decision.ID, w.repoRecord.ID, w.globalRecord.ID, w.recItem.ID, w.recFile.ID, "record-" + w.tag, "global-" + w.tag, "use-sqlite-" + w.tag, w.cancelled.ID, w.done.ID, w.doneRun.ID,
-		w.expiredItem.ID, w.expiredRun.ID, w.strandedItem.ID, w.hookKey, w.delivery}
+		w.expiredItem.ID, w.expiredRun.ID, w.strandedItem.ID, w.hookKey, w.delivery, "rule-" + w.tag}
 	if w.locale != "" {
 		out = append(out, w.locale)
 	}
@@ -376,7 +379,7 @@ func (w *isoWS) snapshot(t *testing.T) string {
 	add(s.ListRepoKnowledge(ctx))
 	add(s.RepoSkills(ctx, w.repo))
 	add(s.RepoSkillIndex(ctx, w.repo))
-	add(s.ActiveSkillIndex(ctx))
+	add(s.ActiveSkillIndex(ctx, "org/"+w.tag))
 	add(s.ListKnowledge(ctx, KnowledgeFilter{}))
 	add(s.KnowledgeTags(ctx))
 	add(s.OpenOriginRepositories(ctx, "prepare"))
@@ -660,8 +663,9 @@ func isolationCases() map[string][]isoCase {
 		"RepoSkillIndex": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]SkillIndexRow, error) {
 			return b.RepoSkillIndex(ctx, a.repo)
 		}), wantEmpty}},
-		"ActiveSkillIndex": {{val(func(ctx context.Context, b *Store, _ *isoWS) ([]SkillIndexRow, error) {
-			return b.ActiveSkillIndex(ctx)
+		// B asks with the repository name of A: A's rule skill must not show.
+		"ActiveSkillIndex": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]SkillIndexRow, error) {
+			return b.ActiveSkillIndex(ctx, "org/"+a.tag)
 		}), wantOwn}},
 		"RepoSkills": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]RepoSkill, error) {
 			return b.RepoSkills(ctx, a.repo)

@@ -90,7 +90,10 @@ type ConfigRepositoryUpdate struct {
 
 // ConfigSkill is a skill of a state, for the list in the state view.
 type ConfigSkill struct {
-	Name        string   `json:"name"`
+	Name string `json:"name"`
+	// Repository is the lower case owner/name of the repository the skill belongs to, empty
+	// for a global skill.
+	Repository  string   `json:"repository"`
 	Description string   `json:"description"`
 	Tags        []string `json:"tags"`
 	Paths       []string `json:"paths"`

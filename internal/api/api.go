@@ -802,11 +802,15 @@ type PushMessage struct {
 //	4  the job carries files (Job.Files) that the runner writes below the out directory of the
 //	   session. A runner of protocol 3 would start the session without the files that the
 //	   brief tells it to copy.
-const ProtocolVersion = 4
+//	5 the bundle carries the rules of the owner for repositories of other people
+//	   (KnowledgeBundle.Repositories and BundleSkill.Repository). The runner passes the rules
+//	   of the job's repository to the session. A runner of protocol 4 would run the session
+//	   without them.
+const ProtocolVersion = 5
 
 // MinRunnerProtocol is the oldest runner protocol this server still serves. It was raised
-// to 4 with the job files, because an older runner would run without them.
-const MinRunnerProtocol = 4
+// to 5 with the rules for repositories, because an older runner would run without them.
+const MinRunnerProtocol = 5
 
 // Reasons of a protocol mismatch, as ProtocolRefusal.Reason and Device.Protocol.State say them.
 const (

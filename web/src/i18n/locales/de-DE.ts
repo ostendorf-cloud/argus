@@ -1256,6 +1256,8 @@ export default {
     'knowledge.scopeLabel': 'Geltungsbereich',
     'knowledge.anyScope': 'Jeder Bereich',
     'knowledge.scope.global': 'Global',
+    'knowledge.scope.owner': 'Eigene Regeln für ein Repository',
+    'knowledge.scope.ownerFor': 'Eigene Regeln, {repository}',
     'knowledge.scope.repository': 'Repository',
     'knowledge.repositoryLabel': 'Repository',
     'knowledge.anyRepository': 'Jedes Repository',

@@ -233,7 +233,8 @@ export interface KnowledgeItem {
   title?: string
   status?: string
   duplicate?: boolean
-  scope: 'global' | 'repository'
+  /** owner is a skill that the configuration repository keeps for one repository of other people. */
+  scope: 'global' | 'owner' | 'repository'
   repository_id: string
   repository_name: string
   name: string
@@ -903,6 +904,8 @@ export interface ConfigOverview {
 
 export interface ConfigSkill {
   name: string
+  /** The lower case owner/name of the repository the skill belongs to. Empty for a global skill. */
+  repository: string
   description: string
   tags: string[]
   paths: string[]

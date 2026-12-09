@@ -6,6 +6,9 @@ import "time"
 const (
 	// KnowledgeGlobal is a skill of the active state of the configuration repository.
 	KnowledgeGlobal = "global"
+	// KnowledgeOwner is a skill of the active state that belongs to one repository of other
+	// people, from repositories/<owner>/<name>/skills. RepositoryName is that repository.
+	KnowledgeOwner = "owner"
 	// KnowledgeRepository is a skill a repository carries under .agents/skills.
 	KnowledgeRepository = "repository"
 )

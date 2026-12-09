@@ -1,8 +1,11 @@
 // The filters of the Knowledge view. They live in the URL query, like the filters of the work
 // list, so a link and a reload keep them. The server does the searching and the filtering.
 
-/** The scopes of a skill: the configuration repository (global) or one repository. */
-export const knowledgeScopes = ['global', 'repository'] as const
+/**
+ * The scopes of a skill: the configuration repository (global), the configuration repository for
+ * one repository of other people (owner), or a skill the repository carries itself (repository).
+ */
+export const knowledgeScopes = ['global', 'owner', 'repository'] as const
 export type KnowledgeScope = (typeof knowledgeScopes)[number]
 
 /** What the list holds: skills, decision records, or both when no kind is chosen. */
@@ -44,8 +47,8 @@ export function parseKnowledgeFilters(query: Record<string, QueryValue>): Knowle
     repo: single(query.repo),
     tag: single(query.tag),
   }
-  // A global entry belongs to no repository.
-  if (filters.scope === 'global') filters.repo = ''
+  // A global entry and an owner entry have no repository id.
+  if (filters.scope === 'global' || filters.scope === 'owner') filters.repo = ''
   // A tag belongs to a skill.
   if (filters.kind === 'decision') filters.tag = ''
   return filters
@@ -57,7 +60,7 @@ export function toKnowledgeQuery(filters: KnowledgeFilters): Record<string, stri
   if (filters.q.trim()) query.q = filters.q
   if (filters.kind) query.kind = filters.kind
   if (filters.scope) query.scope = filters.scope
-  if (filters.repo && filters.scope !== 'global') query.repo = filters.repo
+  if (filters.repo && filters.scope !== 'global' && filters.scope !== 'owner') query.repo = filters.repo
   if (filters.tag && filters.kind !== 'decision') query.tag = filters.tag
   return query
 }

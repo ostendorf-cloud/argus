@@ -1241,6 +1241,8 @@ export default {
   'knowledge.scopeLabel': 'Scope',
   'knowledge.anyScope': 'Any scope',
   'knowledge.scope.global': 'Global',
+  'knowledge.scope.owner': 'Owner rules for a repository',
+  'knowledge.scope.ownerFor': 'Owner, {repository}',
   'knowledge.scope.repository': 'Repository',
   'knowledge.repositoryLabel': 'Repository',
   'knowledge.anyRepository': 'Any repository',

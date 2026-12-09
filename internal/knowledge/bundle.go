@@ -72,6 +72,14 @@ func Build(tree Tree) (api.KnowledgeBundle, []byte, string, error) {
 	for _, b := range st.Hooks {
 		total += len(b)
 	}
+	for _, rules := range st.Rules {
+		total += len(rules.Instructions)
+		for _, sk := range rules.Skills {
+			for _, b := range sk.Files {
+				total += len(b)
+			}
+		}
+	}
 	// Base64 adds a third, so a tree of more than three quarters of the cap cannot fit.
 	if total > MaxBundle/4*3 {
 		return api.KnowledgeBundle{}, nil, "", fmt.Errorf("%w: the bundle would be larger than %d MiB", ErrLimit, MaxBundle>>20)
@@ -85,8 +93,10 @@ func Build(tree Tree) (api.KnowledgeBundle, []byte, string, error) {
 		Settings:     json.RawMessage(st.SettingsJSON),
 		Hooks:        []api.BundleFile{},
 	}
-	for _, sk := range st.Skills {
-		bs := api.BundleSkill{Name: sk.Name}
+	bundleSkill := func(sk Skill) api.BundleSkill {
+		bs := api.BundleSkill{Name: sk.Name, Repository: sk.Repository}
+		// SourcePath is <dir>/SKILL.md, the files lie next to it.
+		base := strings.TrimSuffix(sk.SourcePath, SkillFile)
 		rels := make([]string, 0, len(sk.Files))
 		for rel := range sk.Files {
 			rels = append(rels, rel)
@@ -95,7 +105,7 @@ func Build(tree Tree) (api.KnowledgeBundle, []byte, string, error) {
 		for _, rel := range rels {
 			content := sk.Files[rel]
 			mode := ModeFile
-			if tree.Exec["skills/"+sk.Dir+"/"+rel] {
+			if tree.Exec[base+rel] {
 				mode = ModeExec
 			}
 			if rel == SkillFile {
@@ -103,13 +113,25 @@ func Build(tree Tree) (api.KnowledgeBundle, []byte, string, error) {
 			}
 			bs.Files = append(bs.Files, newBundleFile(rel, mode, content))
 		}
-		bundle.Skills = append(bundle.Skills, bs)
+		return bs
+	}
+	for _, sk := range st.Skills {
+		bundle.Skills = append(bundle.Skills, bundleSkill(sk))
+	}
+	for _, rules := range st.Rules {
+		if rules.Instructions != "" {
+			bundle.Repositories = append(bundle.Repositories, api.BundleRepository{Name: rules.Key, Instructions: rules.Instructions})
+		}
+		for _, sk := range rules.Skills {
+			bundle.Skills = append(bundle.Skills, bundleSkill(sk))
+		}
 	}
 	// The accepted global records reach a session as one generated skill.
 	if sk, ok := decisionsSkill(st.Records); ok {
 		bundle.Skills = append(bundle.Skills, sk)
-		sort.Slice(bundle.Skills, func(i, j int) bool { return bundle.Skills[i].Name < bundle.Skills[j].Name })
 	}
+	// Skill names are unique in a state, so the name alone gives the order.
+	sort.Slice(bundle.Skills, func(i, j int) bool { return bundle.Skills[i].Name < bundle.Skills[j].Name })
 	names := make([]string, 0, len(st.Hooks))
 	for n := range st.Hooks {
 		names = append(names, n)

@@ -685,8 +685,8 @@ func (s *wsCtx) listKnowledge(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "kind must be skill or decision")
 		return
 	}
-	if f.Scope != "" && f.Scope != api.KnowledgeGlobal && f.Scope != api.KnowledgeRepository {
-		writeError(w, http.StatusBadRequest, "scope must be global or repository")
+	if f.Scope != "" && f.Scope != api.KnowledgeGlobal && f.Scope != api.KnowledgeRepository && f.Scope != api.KnowledgeOwner {
+		writeError(w, http.StatusBadRequest, "scope must be global, owner or repository")
 		return
 	}
 	ctx := r.Context()
@@ -703,7 +703,8 @@ func (s *wsCtx) listKnowledge(w http.ResponseWriter, r *http.Request) {
 				CIJob: k.CIJob, SourceURL: sourceURL(k.SourceRepository, k.Version, k.Path), Version: k.Version, Problem: k.Problem})
 		}
 	}
-	if kind != api.KnowledgeKindSkill && f.Tag == "" {
+	// A decision record has no owner scope.
+	if kind != api.KnowledgeKindSkill && f.Tag == "" && f.Scope != api.KnowledgeOwner {
 		recs, err := s.store.ListRecords(ctx, store.RecordFilter{Scope: f.Scope, RepositoryID: f.RepositoryID, Query: f.Query})
 		if err != nil {
 			s.fail(w, r, err)

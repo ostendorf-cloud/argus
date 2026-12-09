@@ -276,7 +276,8 @@ func (s *Store) RepositoriesDueForKnowledge(ctx context.Context, before time.Tim
 type KnowledgeFilter struct {
 	// Query is a prefix tsquery text such as "review:* & code:*", see the server.
 	Query string
-	// Scope is "global" or "repository".
+	// Scope is "global", "owner" or "repository". Owner is a skill that the configuration
+	// repository holds for one target repository.
 	Scope        string
 	RepositoryID string
 	Tag          string
@@ -311,9 +312,10 @@ func (s *Store) ListKnowledge(ctx context.Context, f KnowledgeFilter) ([]Knowled
 		WITH q AS (SELECT CASE WHEN $1 = '' THEN NULL ELSE to_tsquery('simple', $1) END AS tsq)
 		SELECT scope, repository_id, repository_name, name, description, tags, paths, ci_job, version, path, source_repository, problem
 		FROM (
-			SELECT 'global' AS scope, '' AS repository_id, cr.repository AS repository_name, k.name AS name,
+			SELECT CASE WHEN k.repository = '' THEN 'global' ELSE 'owner' END AS scope, '' AS repository_id,
+				CASE WHEN k.repository = '' THEN cr.repository ELSE k.repository END AS repository_name, k.name AS name,
 				k.description AS description, k.tags AS tags, k.paths AS paths, k.ci_job AS ci_job, st.commit_sha AS version,
-				'skills/' || k.name || '/SKILL.md' AS path, cr.repository AS source_repository, ''::text AS problem,
+				COALESCE(NULLIF(k.path, ''), 'skills/' || k.name || '/SKILL.md') AS path, cr.repository AS source_repository, ''::text AS problem,
 				CASE WHEN q.tsq IS NULL THEN 0 ELSE ts_rank(k.search, q.tsq) END AS rank,
 				(q.tsq IS NULL OR k.search @@ q.tsq) AS hit
 			FROM config_repo cr

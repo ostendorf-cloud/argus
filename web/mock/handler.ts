@@ -268,6 +268,11 @@ const mockGlobalSkills: KnowledgeItem[] = [
   { kind: 'skill', scope: 'global', repository_id: '', repository_name: '', name: 'review', description: 'How to review a change', tags: ['review'],
     paths: [], ci_job: '', source_url: 'https://github.com/mock-owner/argus-config/blob/9a8b7c6d5e4f30211203948576a6b5c4d3e2f101/skills/review/SKILL.md',
     version: '9a8b7c6d5e4f30211203948576a6b5c4d3e2f101', problem: '' },
+  // A skill that the configuration repository keeps for a repository of other people.
+  { kind: 'skill', scope: 'owner', repository_id: '', repository_name: 'widgets/widget', name: 'widget-style',
+    description: 'How a change to widget is written', tags: [], paths: [], ci_job: '',
+    source_url: 'https://github.com/mock-owner/argus-config/blob/9a8b7c6d5e4f30211203948576a6b5c4d3e2f101/repositories/Widgets/Widget/skills/widget-style/SKILL.md',
+    version: '9a8b7c6d5e4f30211203948576a6b5c4d3e2f101', problem: '' },
 ]
 /** A repository with the label of its profile. A deleted profile falls back to the default. */
 const repoView = (r: Repository): Repository => {
