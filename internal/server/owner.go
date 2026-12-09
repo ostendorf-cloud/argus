@@ -92,6 +92,8 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	route(mux, "GET /api/v1/github/repositories", (*wsCtx).listReachableRepositories)
 	route(mux, "PATCH /api/v1/repositories/{id}", (*wsCtx).patchRepository)
 	route(mux, "DELETE /api/v1/repositories/{id}", (*wsCtx).removeRepository)
+	route(mux, "POST /api/v1/repositories/{id}/webhook", (*wsCtx).postWebhook)
+	route(mux, "DELETE /api/v1/repositories/{id}/webhook", (*wsCtx).deleteWebhook)
 	route(mux, "GET /api/v1/repositories/{id}/concept", (*wsCtx).getConcept)
 	route(mux, "PUT /api/v1/repositories/{id}/concept", (*wsCtx).putConcept)
 	// The configuration repository. The path is not /api/v1/config: that one answers the web
@@ -136,9 +138,9 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 
 // ---- conversions --------------------------------------------------------------------
 
-func toRepository(r store.Repository) api.Repository {
+func toRepository(r store.Repository, hook api.Webhook) api.Repository {
 	return api.Repository{ID: r.ID, Name: r.Name, DefaultBranch: r.DefaultBranch, Paused: r.Paused,
-		ConceptUpdatedAt: r.ConceptUpdatedAt, CreatedAt: r.CreatedAt}
+		ConceptUpdatedAt: r.ConceptUpdatedAt, CreatedAt: r.CreatedAt, Webhook: hook}
 }
 
 func toWorkItem(i store.WorkItemInfo) api.WorkItem {
@@ -359,16 +361,38 @@ func (s *wsCtx) listRepositories(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, mapSlice(repos, toRepository))
+	views, err := s.webhookViews(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mapSlice(repos, func(repo store.Repository) api.Repository {
+		return toRepository(repo, views.of(repo.ID))
+	}))
 }
 
 func (s *wsCtx) writeRepository(w http.ResponseWriter, r *http.Request, id string) {
+	s.writeRepositoryWith(w, r, id, "")
+}
+
+// writeRepositoryWith answers the repository. A state other than "" replaces the state of its
+// webhook in the answer, for the states that are no row: needs_scope.
+func (s *wsCtx) writeRepositoryWith(w http.ResponseWriter, r *http.Request, id, hookState string) {
 	repo, err := s.store.GetRepository(r.Context(), id)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toRepository(repo))
+	views, err := s.webhookViews(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	hook := views.of(repo.ID)
+	if hookState != "" {
+		hook.State = hookState
+	}
+	writeJSON(w, http.StatusOK, toRepository(repo, hook))
 }
 
 func (s *wsCtx) createRepository(w http.ResponseWriter, r *http.Request) {
@@ -398,6 +422,11 @@ func (s *wsCtx) createRepository(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.Webhook {
+		// The repository exists whatever becomes of the hook. The answer carries the state.
+		s.createWebhook(w, r, id)
+		return
+	}
 	s.writeRepository(w, r, id)
 }
 
@@ -426,9 +455,18 @@ func (s *wsCtx) patchRepository(w http.ResponseWriter, r *http.Request) {
 	s.writeRepository(w, r, id)
 }
 
-// removeRepository hides a repository in Argus. Nothing changes at GitHub.
+// removeRepository hides a repository in Argus. Its webhook is removed at GitHub, best effort.
+// Nothing else changes at GitHub.
 func (s *wsCtx) removeRepository(w http.ResponseWriter, r *http.Request) {
-	err := s.store.RemoveRepository(r.Context(), r.PathValue("id"))
+	id := r.PathValue("id")
+	// The hook is read first: the removal deletes the row. The hook at GitHub goes only after
+	// the removal succeeded, so a repository that stays keeps its hook.
+	hook, hookErr := s.store.GetWebhook(r.Context(), id)
+	repo, repoErr := s.store.GetRepository(r.Context(), id)
+	err := s.store.RemoveRepository(r.Context(), id)
+	if err == nil && hookErr == nil && repoErr == nil {
+		s.dropGitHubHook(r.Context(), repo.Name, hook)
+	}
 	if errors.Is(err, store.ErrRepositoryBusy) {
 		writeError(w, http.StatusConflict,
 			"the repository has work items that are not finished, finish or cancel them first")

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { api } from '../api/client'
-import type { GitHubRepository, Repository } from '../api/types'
+import type { GitHubRepository, Repository, Webhook } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ModalDialog from '../components/ModalDialog.vue'
@@ -9,12 +9,16 @@ import PageHeader from '../components/PageHeader.vue'
 import RepositoryPicker from '../components/RepositoryPicker.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import { lp, t } from '../i18n'
+import { serverFeatures } from '../lib/config'
 import { formatDate, formatDateTime } from '../lib/format'
 import { usePolling } from '../lib/poll'
 import { reportError } from '../state'
 
+/** The scope the second authorization adds to the GitHub login. */
+const HOOK_SCOPE = 'admin:repo_hook'
+
 const repositories = ref<Repository[] | null>(null)
-const form = reactive({ name: '', default_branch: '' })
+const form = reactive({ name: '', default_branch: '', webhook: false })
 const formOpen = ref(false)
 const busy = ref(false)
 const problem = ref('')
@@ -45,17 +49,93 @@ async function add(): Promise<void> {
   }
   busy.value = true
   try {
-    await api.addRepository({ name, default_branch: form.default_branch.trim() })
+    const wantsHook = serverFeatures.webhooks && form.webhook
+    const added = await api.addRepository({
+      name,
+      default_branch: form.default_branch.trim(),
+      ...(wantsHook ? { webhook: true } : {}),
+    })
     form.name = ''
     form.default_branch = ''
+    form.webhook = false
     formOpen.value = false
     await refresh()
+    if (wantsHook && added.webhook.state === 'needs_scope') startScope(added)
   } catch (cause) {
     reportError(cause)
   } finally {
     busy.value = false
   }
 }
+
+/**
+ * The GitHub login lacks the scope for webhooks. A second authorization adds it and comes back
+ * to this page, which then creates the hook. The page asks first, as it leaves the app.
+ */
+function startScope(repository: Repository): void {
+  if (!window.confirm(t('repo.hookScopeConfirm'))) return
+  const back = lp(`/repositories?webhook=${encodeURIComponent(repository.id)}`)
+  window.location.assign(`/auth/github/scope?scope=${encodeURIComponent(HOOK_SCOPE)}&next=${encodeURIComponent(back)}`)
+}
+
+const hookBusy = ref('')
+
+/** Creates the webhook of a repository, or sends the user through the second authorization. */
+async function createHook(repository: Repository): Promise<void> {
+  hookBusy.value = repository.id
+  try {
+    const updated = await api.createWebhook(repository.id)
+    repository.webhook = updated.webhook
+    if (updated.webhook.state === 'needs_scope') startScope(repository)
+  } catch (cause) {
+    reportError(cause)
+  } finally {
+    hookBusy.value = ''
+  }
+}
+
+async function removeHook(repository: Repository): Promise<void> {
+  hookBusy.value = repository.id
+  try {
+    const updated = await api.removeWebhook(repository.id)
+    repository.webhook = updated.webhook
+  } catch (cause) {
+    // GitHub refused. The hook stays, and the error says why.
+    reportError(cause)
+  } finally {
+    hookBusy.value = ''
+  }
+}
+
+/** The line under the state: what to do about a hook that does not work. */
+function hookHelp(hook: Webhook): string {
+  if (hook.state === 'failed' && hook.reason_code === 'permission') {
+    if (hook.token_kind === 'classic') return t('repo.hookNeedClassic')
+    if (hook.token_kind === 'fine_grained') return t('repo.hookNeedFine')
+    return t('repo.hookNeedAdmin')
+  }
+  if (hook.state === 'failed') return t('repo.hookFailed', { reason: hook.reason })
+  if (hook.state === 'no_deliveries') return t('repo.hookSilent')
+  if (hook.state === 'pending') return t('repo.hookWaiting')
+  return ''
+}
+
+const hookBadge: Record<string, string> = {
+  verified: 'good',
+  pending: 'warn',
+  no_deliveries: 'warn',
+  failed: 'bad',
+}
+
+// Back from the second authorization: ?webhook=<id> asks for the hook of that repository.
+onMounted(async () => {
+  const wanted = new URLSearchParams(window.location.search).get('webhook')
+  if (!wanted) return
+  window.history.replaceState(window.history.state, '', window.location.pathname)
+  await load()
+  const repository = repositories.value?.find((r) => r.id === wanted)
+  if (repository && serverFeatures.webhooks) await createHook(repository)
+})
 
 async function setPaused(repository: Repository, event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
@@ -110,6 +190,7 @@ async function remove(repository: Repository): Promise<void> {
             <th scope="col">{{ t('repo.colRepository') }}</th>
             <th scope="col" class="fit">{{ t('repo.defaultBranch') }}</th>
             <th scope="col" class="fit">{{ t('repo.colConcept') }}</th>
+            <th v-if="serverFeatures.webhooks" scope="col" class="fit">{{ t('repo.colWebhook') }}</th>
             <th scope="col" class="fit">{{ t('repo.colState') }}</th>
             <th scope="col" class="fit"><span class="sr-only">{{ t('state.actions') }}</span></th>
           </tr>
@@ -130,6 +211,54 @@ async function remove(repository: Repository): Promise<void> {
                 }}</span>
               </template>
               <span v-else class="muted">{{ t('repo.noConcept') }}</span>
+            </td>
+            <td v-if="serverFeatures.webhooks" :data-label="t('repo.colWebhook')" data-test="webhook-cell">
+              <span v-if="repository.webhook.state === 'off'" class="muted">{{ t('repo.hookOff') }}</span>
+              <span v-else-if="repository.webhook.state === 'needs_scope'" class="badge warn">{{
+                t('repo.hookNeedsScope')
+              }}</span>
+              <span v-else class="badge" :class="hookBadge[repository.webhook.state]" data-test="webhook-state">{{
+                t(`repo.hook.${repository.webhook.state}`)
+              }}</span>
+              <span v-if="hookHelp(repository.webhook) !== ''" class="sub" data-test="webhook-help">{{
+                hookHelp(repository.webhook)
+              }}</span>
+              <span class="btn-group">
+                <button
+                  v-if="repository.webhook.state === 'off' || repository.webhook.state === 'needs_scope'"
+                  type="button"
+                  class="btn small"
+                  data-test="webhook-create"
+                  :disabled="hookBusy === repository.id"
+                  :aria-label="t('repo.hookCreateLabel', { name: repository.name })"
+                  @click="createHook(repository)"
+                >
+                  {{ t('repo.hookCreate') }}
+                </button>
+                <template v-else>
+                  <button
+                    v-if="repository.webhook.state !== 'verified'"
+                    type="button"
+                    class="btn small"
+                    data-test="webhook-recreate"
+                    :disabled="hookBusy === repository.id"
+                    :aria-label="t('repo.hookRecreateLabel', { name: repository.name })"
+                    @click="createHook(repository)"
+                  >
+                    {{ t('repo.hookRecreate') }}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn small"
+                    data-test="webhook-remove"
+                    :disabled="hookBusy === repository.id"
+                    :aria-label="t('repo.hookRemoveLabel', { name: repository.name })"
+                    @click="removeHook(repository)"
+                  >
+                    {{ t('repo.hookRemove') }}
+                  </button>
+                </template>
+              </span>
             </td>
             <td :data-label="t('repo.colState')">
               <label class="switch">
@@ -197,6 +326,13 @@ async function remove(repository: Repository): Promise<void> {
           :disabled="busy"
         />
         <span class="hint">{{ t('repo.branchHint') }}</span>
+      </div>
+      <div v-if="serverFeatures.webhooks" class="field">
+        <label class="check-label" for="repo-webhook">
+          <input id="repo-webhook" v-model="form.webhook" type="checkbox" data-test="webhook-checkbox" :disabled="busy" />
+          {{ t('repo.hookCheckbox') }}
+        </label>
+        <span class="hint">{{ t('repo.hookHint') }}</span>
       </div>
       <p v-if="problem !== ''" class="form-error" role="alert">{{ problem }}</p>
       <div class="row form-actions">

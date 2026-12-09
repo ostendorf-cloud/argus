@@ -80,6 +80,7 @@ func (s *Server) purgeSessions(ctx context.Context) {
 	if !due {
 		return
 	}
+	s.purgeDeliveries(ctx, now)
 	n, err := s.db.PurgeSessions(ctx, now)
 	if err != nil {
 		s.log.Error("tick: purge expired sessions", "error", err)
@@ -124,6 +125,7 @@ func (s *wsCtx) tick(ctx context.Context) {
 		s.log.Error("tick: list work items", "workspace", s.id, "error", err)
 		return
 	}
+	live := s.liveHooks(ctx)
 	for _, item := range items {
 		if ctx.Err() != nil {
 			return
@@ -136,6 +138,13 @@ func (s *wsCtx) tick(ctx context.Context) {
 		waiting[item.ID] = item.Phase == core.PhaseWaitingCI
 		if item.Paused || pauses.Repositories[item.RepositoryID] {
 			continue
+		}
+		if item.Phase == core.PhaseWaitingCI {
+			// A repository with a working webhook is polled slowly, an event pokes the item.
+			if s.pollSkipped(item, live[item.RepositoryID]) {
+				continue
+			}
+			s.lastObserved[item.ID] = s.now()
 		}
 		itemCtx, cancel := context.WithTimeout(ctx, itemTimeout)
 		err := s.reconcile(itemCtx, item, byID[item.RepositoryID])
@@ -156,6 +165,12 @@ func (s *wsCtx) tick(ctx context.Context) {
 			delete(s.failingSince, id)
 		}
 	}
+	for id := range s.lastObserved {
+		if !waiting[id] {
+			delete(s.lastObserved, id)
+		}
+	}
+	s.prunePokes(waiting)
 }
 
 // expireRuns marks every run with an expired lease as lost and returns its step to the

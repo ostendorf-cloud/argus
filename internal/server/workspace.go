@@ -223,6 +223,15 @@ func (g *guardedGitHub) Tarball(ctx context.Context, repo, sha string, limit int
 	return rc, g.check(err)
 }
 
+func (g *guardedGitHub) CreateHook(ctx context.Context, repo, hookURL, secret string) (int64, error) {
+	id, err := g.GitHub.CreateHook(ctx, repo, hookURL, secret)
+	return id, g.check(err)
+}
+
+func (g *guardedGitHub) DeleteHook(ctx context.Context, repo string, hookID int64) error {
+	return g.check(g.GitHub.DeleteHook(ctx, repo, hookID))
+}
+
 // missingGitHub is the GitHub client of a workspace without a token.
 type missingGitHub struct{}
 
@@ -272,6 +281,10 @@ func (missingGitHub) BranchHead(context.Context, string, string) (string, error)
 func (missingGitHub) Tarball(context.Context, string, string, int64) (io.ReadCloser, error) {
 	return nil, ErrNoGitHubToken
 }
+func (missingGitHub) CreateHook(context.Context, string, string, string) (int64, error) {
+	return 0, ErrNoGitHubToken
+}
+func (missingGitHub) DeleteHook(context.Context, string, int64) error { return ErrNoGitHubToken }
 
 // unavailableGitHub is the GitHub client of a workspace whose access token is expired and could
 // not be refreshed. Every call fails with the temporary error, and no call reaches GitHub. The
@@ -324,6 +337,10 @@ func (u unavailableGitHub) BranchHead(context.Context, string, string) (string, 
 func (u unavailableGitHub) Tarball(context.Context, string, string, int64) (io.ReadCloser, error) {
 	return nil, u.err
 }
+func (u unavailableGitHub) CreateHook(context.Context, string, string, string) (int64, error) {
+	return 0, u.err
+}
+func (u unavailableGitHub) DeleteHook(context.Context, string, int64) error { return u.err }
 
 // wsOf loads the workspace and makes its context. An unknown workspace gets store.ErrNotFound.
 func (s *Server) wsOf(ctx context.Context, workspaceID string) (*wsCtx, error) {

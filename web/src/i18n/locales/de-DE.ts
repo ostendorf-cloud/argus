@@ -466,7 +466,35 @@ export default {
     'repo.remove': 'Entfernen',
     'repo.removeLabel': '{name} entfernen',
     'repo.removeConfirm':
-      '„{name}“ aus Argus entfernen? Abgeschlossene Aufgaben und Läufe bleiben lesbar. Bei GitHub ändert sich nichts. Du kannst das Repository später wieder hinzufügen.',
+      '„{name}“ aus Argus entfernen? Abgeschlossene Aufgaben und Läufe bleiben lesbar. Bei GitHub ändert sich nichts, außer dass sein Webhook entfernt wird. Du kannst das Repository später wieder hinzufügen.',
+    'repo.colWebhook': 'Webhook',
+    'repo.hookOff': 'Aus',
+    'repo.hookNeedsScope': 'Braucht eine Berechtigung',
+    'repo.hook.pending': 'Wartet auf GitHub',
+    'repo.hook.verified': 'Bestätigt',
+    'repo.hook.failed': 'Fehlgeschlagen',
+    'repo.hook.no_deliveries': 'Keine Zustellungen',
+    'repo.hook.needs_scope': 'Braucht eine Berechtigung',
+    'repo.hook.off': 'Aus',
+    'repo.hookCreate': 'Anlegen',
+    'repo.hookCreateLabel': 'Webhook von {name} anlegen',
+    'repo.hookRecreate': 'Neu anlegen',
+    'repo.hookRecreateLabel': 'Webhook von {name} neu anlegen',
+    'repo.hookRemove': 'Entfernen',
+    'repo.hookRemoveLabel': 'Webhook von {name} entfernen',
+    'repo.hookCheckbox': 'GitHub Argus benachrichtigen lassen (Webhook)',
+    'repo.hookHint':
+      'GitHub meldet dann Checks und Pull Requests, und Argus fragt seltener ab. Die Abfrage bleibt als Rückfall.',
+    'repo.hookScopeConfirm':
+      'GitHub muss Argus erlauben, Webhooks zu verwalten. Du gehst für eine weitere Autorisierung zu GitHub und kommst hierher zurück.',
+    'repo.hookWaiting': 'GitHub hat noch keine signierte Nachricht gesendet. Die Abfrage läuft solange weiter.',
+    'repo.hookSilent':
+      'GitHub hat seit einem Tag nichts gesendet, während Pull Requests warten. Die Abfrage läuft weiter. Lege den Webhook neu an.',
+    'repo.hookFailed': 'GitHub hat den Webhook nicht angelegt: {reason} Die Abfrage läuft weiter.',
+    'repo.hookNeedClassic': 'Der Token braucht den Scope admin:repo_hook. Die Abfrage läuft weiter.',
+    'repo.hookNeedFine':
+      'Der Token braucht die Repository-Berechtigung „Webhooks“ mit Lesen und Schreiben. Die Abfrage läuft weiter.',
+    'repo.hookNeedAdmin': 'GitHub hat abgelehnt. Du brauchst Admin-Rechte am Repository. Die Abfrage läuft weiter.',
     'repo.name': 'Name',
     'repo.nameHint': 'Das Repository auf GitHub, in der Form owner/repo. Wähle oben eines aus oder tippe es ein.',
     'repo.nameInvalid': 'Der Name hat die Form owner/repo.',
@@ -1006,6 +1034,9 @@ export default {
       'Das Token eines GitHub-Nutzers stammt aus der Anmeldung. Melde dich neu an, um es zu erneuern.',
     'srv.err.notGitHubUser': 'Nur wer sich mit GitHub angemeldet hat, kann eine Adresse wählen.',
     'srv.err.signInAgain': 'GitHub akzeptiert deine Anmeldung nicht mehr. Melde dich neu an.',
+    'srv.err.webhookOff': 'Webhooks sind aus. Die Administration muss zuerst ARGUS_WEBHOOK_URL setzen.',
+    'srv.err.webhookRemoveFailed':
+      'GitHub hat den Webhook nicht entfernt. Prüfe die Berechtigung deines Tokens oder entferne den Webhook bei GitHub von Hand.',
 
     // Mit GitHub anmelden
     'setup.githubTitle': 'Commit-Identität prüfen',

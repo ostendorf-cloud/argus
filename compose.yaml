@@ -34,7 +34,7 @@ services:
       # The key that seals the GitHub tokens of the users. It has no default on purpose.
       ARGUS_TOKEN_KEY: ${ARGUS_TOKEN_KEY:?set ARGUS_TOKEN_KEY in .env, create one with openssl rand -base64 32}
 
-  # The one origin of the trial: it serves the app and proxies /api, /auth and /runner.
+  # The one origin of the trial: it serves the app and proxies /api, /auth, /runner and /webhooks.
   frontend:
     build:
       context: ./web
