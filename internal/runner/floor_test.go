@@ -237,6 +237,9 @@ func TestF4WriteEntriesThatReachProtectedPathsAreRefused(t *testing.T) {
 		"~/Library/LaunchAgents", "~/Library/LaunchAgents/x.plist", "~/.zprofile", "~/.zlogin", "~/.bash_login", "~/.bash_logout",
 		"~/.config/autostart", "~/.config/systemd/user", "~/.config/fish", "~/.npmrc", "~/.claude", "~/.claude.json",
 		"~/projects/app", "~/work", "~/.cache/go-build", f.home + "/projects",
+		// Outside the home directory only the short list is writable.
+		"/opt", "/opt/data", "/Users/Shared", "/Users/Shared/cache", "/Applications", "/Applications/Tool.app", "/Users/other/work",
+		"/home/other", "/tmp-argus/x", "/dev", "/dev/disk0", "/dev/null/x/../../disk0",
 	}
 	for _, entry := range refused {
 		_, _, err := f.merge(t, knowledge.ToolSettings{Sandbox: knowledge.Sandbox{Filesystem: knowledge.SandboxFilesystem{AllowWrite: []string{entry}}}})
@@ -248,7 +251,7 @@ func TestF4WriteEntriesThatReachProtectedPathsAreRefused(t *testing.T) {
 			t.Errorf("allowWrite %q: err = %v", entry, err)
 		}
 	}
-	allowed := []string{"./", "./build", "./out/cache", f.work + "/abs", "/opt/data", "/tmp-argus/x"}
+	allowed := []string{"./", "./build", "./out/cache", f.work + "/abs", "/dev/null", "/dev/tty"}
 	for _, entry := range allowed {
 		got, _, err := f.merge(t, knowledge.ToolSettings{Sandbox: knowledge.Sandbox{Filesystem: knowledge.SandboxFilesystem{AllowWrite: []string{entry}}}})
 		if err != nil {
@@ -304,6 +307,36 @@ func TestF4PathsAreComparedWithoutCaseWhereTheVolumeIgnoresIt(t *testing.T) {
 		if _, _, err := f.merge(t, entry("/ETC/ssl")); err != nil {
 			t.Errorf("without case folding: %v", err)
 		}
+	}
+}
+
+func TestF4EntriesWithNonASCIICharactersAreRefusedWhereTheVolumeFolds(t *testing.T) {
+	f := newFloorFixture(t)
+	entry := func(p string) knowledge.ToolSettings {
+		return knowledge.ToolSettings{Sandbox: knowledge.Sandbox{Filesystem: knowledge.SandboxFilesystem{AllowWrite: []string{p}}}}
+	}
+	old := caseFold
+	t.Cleanup(func() { caseFold = old })
+
+	// The same name in the composed and in the decomposed spelling, and a name that folds to ASCII.
+	composed := "Jürgen"
+	decomposed := "Jürgen"
+	kelvin := "K"
+	caseFold = true
+	for _, p := range []string{"~/" + composed, "~/" + decomposed + "/.ssh", "/opt/" + decomposed, f.home + "/" + kelvin + "ube", "/Users/" + composed} {
+		_, _, err := f.merge(t, entry(p))
+		wantViolation(t, err, "(F4)")
+	}
+	// A "./" entry is judged by the work tree, not by this rule.
+	if _, _, err := f.merge(t, entry("./"+composed)); err != nil {
+		t.Errorf("a non-ASCII name in the work tree: %v", err)
+	}
+	// Where the volume is neither folded nor normalised, the entry is judged as before.
+	caseFold = false
+	_, _, err := f.merge(t, entry("~/"+decomposed))
+	wantViolation(t, err, "(F4)")
+	if strings.Contains(err.Error(), "outside ASCII") {
+		t.Errorf("the ASCII rule applied without folding: %v", err)
 	}
 }
 
