@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -390,7 +391,23 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 
 	// The settings pass the floor before the gate: a configuration that violates it fails the
 	// run without it waiting for other sessions.
-	settings, err := r.sessionSettings(bundle, wt)
+	// The build cache of the repository holds a shared lock until the session ends. The size
+	// limit is applied here, at the start, and never touches this cache or one in use.
+	// A system without file locks cannot tell a cache in use from an idle one. The session
+	// then runs without the redirected caches, as it did before.
+	var buildCache *cacheLease
+	cacheDir := ""
+	if cacheLocksSupported {
+		if buildCache, err = r.openBuildCache(ctx, job.Repository); err != nil {
+			return fail("prepare the build cache: %v", err)
+		}
+		defer buildCache.release()
+		r.enforceCacheLimit(buildCache.name)
+		cacheDir = buildCache.dir
+	} else {
+		log.Warn("this system has no file locks, so the session runs without a build cache of its own")
+	}
+	settings, err := r.sessionSettings(bundle, wt, cacheDir)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -402,6 +419,28 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	}
 	defer release()
 
+	sessionVars := map[string]string{
+		"ARGUS_OUT": out,
+		"PATH":      r.binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		// The agent CLI checks a plan against the size limit of the work item.
+		"ARGUS_MAX_CHANGED_LINES": strconv.Itoa(job.MaxChangedLines),
+		// What the session sees is what the pushed commits will carry.
+		"GIT_AUTHOR_NAME":     job.Identity.Name,
+		"GIT_AUTHOR_EMAIL":    job.Identity.Email,
+		"GIT_COMMITTER_NAME":  job.Identity.Name,
+		"GIT_COMMITTER_EMAIL": job.Identity.Email,
+		"GIT_TERMINAL_PROMPT": "0",
+		// A signing key of the device is out of reach in the sandbox, and the commits are
+		// Argus' own, not the owner's.
+		"GIT_CONFIG_COUNT":   "1",
+		"GIT_CONFIG_KEY_0":   "commit.gpgsign",
+		"GIT_CONFIG_VALUE_0": "false",
+	}
+	// The caches of the build tools lie in the cache of the repository, not in the home
+	// directory of the owner, which a session cannot write.
+	if buildCache != nil {
+		maps.Copy(sessionVars, buildCache.env())
+	}
 	res, err := session.Run(ctx, session.Spec{
 		WorkDir:                wt,
 		Prompt:                 job.Prompt,
@@ -415,26 +454,12 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		ClaudePath:             r.opts.ClaudePath,
 		KillGrace:              r.killGrace,
 		// The session gets no git credential. It commits locally, the runner pushes.
-		Env: map[string]string{
-			"ARGUS_OUT": out,
-			"PATH":      r.binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
-			// The agent CLI checks a plan against the size limit of the work item.
-			"ARGUS_MAX_CHANGED_LINES": strconv.Itoa(job.MaxChangedLines),
-			// What the session sees is what the pushed commits will carry.
-			"GIT_AUTHOR_NAME":     job.Identity.Name,
-			"GIT_AUTHOR_EMAIL":    job.Identity.Email,
-			"GIT_COMMITTER_NAME":  job.Identity.Name,
-			"GIT_COMMITTER_EMAIL": job.Identity.Email,
-			"GIT_TERMINAL_PROMPT": "0",
-			// A signing key of the device is out of reach in the sandbox, and the commits are
-			// Argus' own, not the owner's.
-			"GIT_CONFIG_COUNT":   "1",
-			"GIT_CONFIG_KEY_0":   "commit.gpgsign",
-			"GIT_CONFIG_VALUE_0": "false",
-		},
+		Env: sessionVars,
 	}, p.onEvent)
-	// The session is over: another version may be installed from here on.
+	// The session is over: another version may be installed from here on, and the cache of
+	// the repository may be removed.
 	release()
+	buildCache.release()
 	if err != nil {
 		return fail("start the session: %v", err)
 	}

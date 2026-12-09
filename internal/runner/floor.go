@@ -40,6 +40,11 @@ import (
 //	F8  The session runs with --setting-sources user (internal/session). No settings file,
 //	    hook or skill of the working tree is read.
 //	F9  The environment of a session (sessionEnv) takes nothing from the repository.
+//	F10 The build cache of the repository of the run is the one place below the home directory
+//	    outside the work tree that a session may write. The runner adds it as a base entry
+//	    of allowWrite and allowRead, and it denies reading the rest of the cache root. A
+//	    configuration entry never gets there: the state directory stays refused in F4, and
+//	    the typed settings have no allowRead.
 //
 // The merge order: decode the settings of the bundle strictly (F2, F6), check F4 and F7,
 // build every list as the entries of the runner followed by the entries of the repository,
@@ -61,6 +66,9 @@ type runnerSettings struct {
 	Deny      []string
 	DenyRead  []string
 	DenyWrite []string
+	// AllowWrite and AllowRead hold the build cache of the repository of the run (F10).
+	AllowWrite []string
+	AllowRead  []string
 }
 
 // floorPaths are the paths the floor needs. Every path is absolute.
@@ -299,6 +307,7 @@ type settingsOut struct {
 		} `json:"network,omitempty"`
 		Filesystem struct {
 			AllowWrite []string `json:"allowWrite,omitempty"`
+			AllowRead  []string `json:"allowRead,omitempty"`
 			DenyWrite  []string `json:"denyWrite,omitempty"`
 			DenyRead   []string `json:"denyRead"`
 		} `json:"filesystem"`
@@ -363,7 +372,8 @@ func mergeSettings(base runnerSettings, repo knowledge.ToolSettings, p floorPath
 	}
 	// A "./" entry becomes the absolute path in the work tree that the check saw, so the
 	// document never depends on where the CLI resolves a relative path.
-	out.Sandbox.Filesystem.AllowWrite = union(nil, workPaths(repo.Sandbox.Filesystem.AllowWrite, p.WorkDir))
+	out.Sandbox.Filesystem.AllowWrite = union(base.AllowWrite, workPaths(repo.Sandbox.Filesystem.AllowWrite, p.WorkDir))
+	out.Sandbox.Filesystem.AllowRead = union(base.AllowRead, nil)
 	out.Sandbox.Filesystem.DenyWrite = union(base.DenyWrite, workPaths(repo.Sandbox.Filesystem.DenyWrite, p.WorkDir))
 	out.Sandbox.Filesystem.DenyRead = union(base.DenyRead, workPaths(repo.Sandbox.Filesystem.DenyRead, p.WorkDir))
 
@@ -409,6 +419,16 @@ func checkFloorResult(raw []byte, base runnerSettings, p floorPaths) error {
 	for _, path := range base.DenyWrite {
 		if !slices.Contains(got.Sandbox.Filesystem.DenyWrite, path) {
 			return violation("the denyWrite entry %s is missing (F3)", shorten(path, 80))
+		}
+	}
+	for _, path := range base.AllowWrite {
+		if !slices.Contains(got.Sandbox.Filesystem.AllowWrite, path) {
+			return violation("the allowWrite entry %s of the build cache is missing (F10)", shorten(path, 80))
+		}
+	}
+	for _, path := range base.AllowRead {
+		if !slices.Contains(got.Sandbox.Filesystem.AllowRead, path) {
+			return violation("the allowRead entry %s of the build cache is missing (F10)", shorten(path, 80))
 		}
 	}
 	for _, groups := range got.Hooks {

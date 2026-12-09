@@ -48,6 +48,9 @@ type ServiceSpec struct {
 	// LogFormat and LogLevel are passed as ARGUS_LOG_FORMAT and ARGUS_LOG_LEVEL when the owner
 	// sets them. Empty leaves the defaults: JSON for a service, level info.
 	LogFormat, LogLevel string
+	// CacheLimit is passed as ARGUS_CACHE_LIMIT when the owner sets it. Empty leaves the
+	// default size limit of the build caches.
+	CacheLimit string
 }
 
 // signingVars lists the optional settings that are set, in a fixed order: the signing
@@ -55,7 +58,7 @@ type ServiceSpec struct {
 func (s ServiceSpec) signingVars() [][2]string {
 	var vars [][2]string
 	for _, v := range [][2]string{{SigningKeyFileEnv, s.SigningKeyFile}, {AgentSocketEnv, s.AgentSocket}, {SigningKeyEnv, s.SigningKey}, {ClaudeConfigDirEnv, s.ClaudeConfigDir},
-		{logging.FormatEnv, s.LogFormat}, {logging.LevelEnv, s.LogLevel}} {
+		{logging.FormatEnv, s.LogFormat}, {logging.LevelEnv, s.LogLevel}, {CacheLimitEnv, s.CacheLimit}} {
 		if v[1] != "" {
 			vars = append(vars, v)
 		}
@@ -217,7 +220,12 @@ func NewService(stateDir string, stdout io.Writer) (Service, error) {
 	if _, err := logging.New(io.Discard, os.Getenv, logging.JSON); err != nil {
 		return Service{}, err
 	}
-	spec := ServiceSpec{LogFormat: strings.TrimSpace(os.Getenv(logging.FormatEnv)), LogLevel: strings.TrimSpace(os.Getenv(logging.LevelEnv)), Binary: bin, StateDir: stateDir, Path: ServicePath(exec.LookPath, bin, home), SigningKeyFile: ProvidedSigningKeyFile(),
+	// A bad value would make the service fail at every start.
+	cacheLimit := strings.TrimSpace(os.Getenv(CacheLimitEnv))
+	if _, err := ParseCacheLimit(cacheLimit); err != nil {
+		return Service{}, err
+	}
+	spec := ServiceSpec{CacheLimit: cacheLimit, LogFormat: strings.TrimSpace(os.Getenv(logging.FormatEnv)), LogLevel: strings.TrimSpace(os.Getenv(logging.LevelEnv)), Binary: bin, StateDir: stateDir, Path: ServicePath(exec.LookPath, bin, home), SigningKeyFile: ProvidedSigningKeyFile(),
 		AgentSocket: ProvidedAgentSocket(), SigningKey: ProvidedAgentKey(), ClaudeConfigDir: ProvidedClaudeConfigDir()}
 	return Service{
 		GOOS:   runtime.GOOS,
