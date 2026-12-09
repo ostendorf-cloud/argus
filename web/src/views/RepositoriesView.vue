@@ -151,10 +151,19 @@ const hookBadge: Record<string, string> = {
 }
 
 // Back from the second authorization: ?webhook=<id> asks for the hook of that repository.
+// ?scope_denied=1 says that the user did not grant the scope: the page tells so and asks for
+// no hook, which would only send the user to GitHub again.
 onMounted(async () => {
-  const wanted = new URLSearchParams(window.location.search).get('webhook')
-  if (!wanted) return
+  const params = new URLSearchParams(window.location.search)
+  const wanted = params.get('webhook')
+  const denied = params.get('scope_denied') === '1'
+  if (!wanted && !denied) return
   window.history.replaceState(window.history.state, '', window.location.pathname)
+  if (denied) {
+    reportError(new Error(t('repo.hookScopeDenied')))
+    return
+  }
+  if (!wanted) return
   await load()
   const repository = repositories.value?.find((r) => r.id === wanted)
   if (repository && serverFeatures.webhooks) await createHook(repository)

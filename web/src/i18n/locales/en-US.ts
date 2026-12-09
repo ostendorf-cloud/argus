@@ -491,6 +491,8 @@ export default {
   'repo.hookHint': 'GitHub then reports checks and pull requests, and Argus polls less often. Polling stays as the fallback.',
   'repo.hookScopeConfirm':
     'GitHub must allow Argus to manage webhooks. You go to GitHub for one more authorization and come back here.',
+  'repo.hookScopeDenied':
+    'You did not allow Argus to manage webhooks at GitHub, so no webhook was created. Polling goes on. Try again and allow the permission.',
   'repo.hookWaiting': 'GitHub has not sent a signed message yet. Polling goes on meanwhile.',
   'repo.hookSilent': 'GitHub has sent nothing for a day while pull requests wait. Polling goes on. Create the hook again.',
   'repo.hookFailed': 'GitHub did not create the hook: {reason} Polling goes on.',

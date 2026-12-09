@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -170,8 +171,10 @@ func loadConfig(getenv func(string) string) (config, error) {
 		},
 	}
 	if u := c.server.WebhookURL; u != "" {
-		if p, err := url.Parse(u); err != nil || (p.Scheme != "https" && p.Scheme != "http") || p.Host == "" {
+		if p, err := url.Parse(u); err != nil || (p.Scheme != "https" && p.Scheme != "http") || p.Hostname() == "" {
 			errs = append(errs, errors.New("ARGUS_WEBHOOK_URL is not an http or https URL"))
+		} else if p.Scheme == "http" && !isLocalHost(p.Hostname()) {
+			errs = append(errs, errors.New("ARGUS_WEBHOOK_URL must use https, plain http is accepted only for localhost and loopback addresses"))
 		}
 	}
 	c.vault = vaultFromEnv(getenv, &errs)
@@ -249,6 +252,16 @@ func githubLoginFromEnv(getenv func(string) string, errs *[]error) *ghoauth.Clie
 		return nil
 	}
 	return client
+}
+
+// isLocalHost reports whether host is localhost or a loopback address, the only hosts for
+// which a webhook URL may use plain http.
+func isLocalHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
 }
 
 // vaultFromEnv builds the box of the token vault from ARGUS_TOKEN_KEY and the optional

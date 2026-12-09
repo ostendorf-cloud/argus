@@ -236,9 +236,72 @@ type CacheInfo struct {
 	name string
 }
 
+// sizeMemo remembers the size of build caches, so the size limit does not walk every cache at
+// each job start. A session writes to a cache only while it holds the lock, and it sets the
+// time of the lock file when it starts and when it ends. So a cache that is idle, and whose
+// lock file still has the time it had at the measurement, holds the same files: the size is
+// exact. A cache in use keeps the size of its last measurement until the session ends, and the
+// next pass after that measures it again. The memo lives in the memory of the runner: after a
+// restart each cache is measured once.
+type sizeMemo struct {
+	mu      sync.Mutex
+	entries map[string]memoSize
+}
+
+type memoSize struct {
+	size int64
+	// usedAt is the time of the lock file when the cache was measured.
+	usedAt time.Time
+	// exact is true when no session touched the cache while it was measured.
+	exact bool
+}
+
+func (m *sizeMemo) get(name string) (memoSize, bool) {
+	if m == nil {
+		return memoSize{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.entries[name]
+	return e, ok
+}
+
+func (m *sizeMemo) put(name string, e memoSize) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.entries == nil {
+		m.entries = map[string]memoSize{}
+	}
+	m.entries[name] = e
+}
+
+// keepOnly drops what the memo holds for caches that are gone.
+func (m *sizeMemo) keepOnly(names map[string]bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for name := range m.entries {
+		if !names[name] {
+			delete(m.entries, name)
+		}
+	}
+}
+
+// measureFn measures a cache directory. A test replaces it to count the walks.
+var measureFn = dirSize
+
 // listBuildCaches returns the caches below root, with their size. It holds no lock after it
 // returns: InUse is a snapshot.
-func listBuildCaches(root string) ([]CacheInfo, error) {
+func listBuildCaches(root string) ([]CacheInfo, error) { return listBuildCachesMemo(root, nil) }
+
+// listBuildCachesMemo is listBuildCaches with a memo of sizes. A cache that is idle and
+// unchanged since its last measurement is not walked again.
+func listBuildCachesMemo(root string, memo *sizeMemo) ([]CacheInfo, error) {
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -247,21 +310,46 @@ func listBuildCaches(root string) ([]CacheInfo, error) {
 		return nil, err
 	}
 	var out []CacheInfo
+	names := map[string]bool{}
+	lockTime := func(name string, e fs.DirEntry) (time.Time, bool) {
+		if fi, err := os.Stat(lockPath(root, name)); err == nil {
+			return fi.ModTime(), true
+		} else if fi, err := e.Info(); err == nil {
+			return fi.ModTime(), false
+		}
+		return time.Time{}, false
+	}
 	for _, e := range entries {
 		// A link or a file is not a cache: nothing here follows a link.
 		if e.Name() == buildCacheLocks || !e.IsDir() {
 			continue
 		}
+		names[e.Name()] = true
 		c := CacheInfo{name: e.Name(), Repository: repositoryOfCacheName(e.Name())}
-		c.Size = dirSize(filepath.Join(root, e.Name()))
-		if fi, err := os.Stat(lockPath(root, e.Name())); err == nil {
-			c.LastUsed = fi.ModTime()
-		} else if fi, err := e.Info(); err == nil {
-			c.LastUsed = fi.ModTime()
-		}
+		var fromLock bool
+		c.LastUsed, fromLock = lockTime(e.Name(), e)
 		c.InUse = cacheInUse(root, e.Name())
+		dir := filepath.Join(root, e.Name())
+		known, hasKnown := memo.get(e.Name())
+		switch {
+		case hasKnown && !c.InUse && fromLock && known.exact && known.usedAt.Equal(c.LastUsed):
+			c.Size = known.size
+		case hasKnown && c.InUse:
+			// A session writes to this cache now. The last size stands in until it ends.
+			c.Size = known.size
+		default:
+			c.Size = measureFn(dir)
+			// The size is exact only when no session touched the cache while it was walked.
+			exact := fromLock && !c.InUse
+			if exact {
+				after, ok := lockTime(e.Name(), e)
+				exact = ok && after.Equal(c.LastUsed) && !cacheInUse(root, e.Name())
+			}
+			memo.put(e.Name(), memoSize{size: c.Size, usedAt: c.LastUsed, exact: exact})
+		}
 		out = append(out, c)
 	}
+	memo.keepOnly(names)
 	return out, nil
 }
 
@@ -426,7 +514,7 @@ func (r *Runner) enforceCacheLimit(pinned string) {
 		return
 	}
 	root := BuildCacheRoot(r.opts.Dir)
-	caches, err := listBuildCaches(root)
+	caches, err := listBuildCachesMemo(root, &r.sizes)
 	if err != nil {
 		r.log.Warn("list the build caches", "error", err)
 		return

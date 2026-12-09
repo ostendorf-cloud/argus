@@ -81,6 +81,43 @@ func TestTheSecondAuthorizationAddsOneScopeAndComesBack(t *testing.T) {
 	}
 }
 
+func TestADeniedSecondAuthorizationComesBackWithAMark(t *testing.T) {
+	e, f := newGitHubEnv(t, []int64{alice.ID}, nil)
+	session := signedInAlice(t, e, f)
+	query := "scope=" + url.QueryEscape("admin:repo_hook") + "&next=" + url.QueryEscape("/en-US/repositories?webhook=r1")
+
+	// The user allows the login but not the new scope.
+	flow, u, code := e.scopeStart(f, session, query)
+	if code != http.StatusFound {
+		t.Fatal(code)
+	}
+	plain := alice
+	plain.Scopes = []string{"repo", "user:email", "write:ssh_signing_key"}
+	f.addAccount("no-scope-code", plain)
+	rec := e.ghCallback(u.Query().Get("state"), "no-scope-code", flow)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/en-US/repositories?scope_denied=1&webhook=r1" {
+		t.Fatalf("callback without the scope: %d, location %q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// The user denies the whole request on the consent page of GitHub.
+	flow, u, code = e.scopeStart(f, session, query)
+	if code != http.StatusFound {
+		t.Fatal(code)
+	}
+	target := "/auth/github/callback?error=access_denied&state=" + url.QueryEscape(u.Query().Get("state"))
+	rec = e.do(http.MethodGet, target, "", nil, flow)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/en-US/repositories?scope_denied=1&webhook=r1" {
+		t.Fatalf("callback after a denial: %d, location %q, body %s", rec.Code, rec.Header().Get("Location"), rec.Body)
+	}
+
+	// A plain login that GitHub refuses stays an error page.
+	state, loginFlow, _ := e.ghLoginStart(f, "")
+	rec = e.do(http.MethodGet, "/auth/github/callback?error=access_denied&state="+url.QueryEscape(state), "", nil, loginFlow)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("a denied login = %d", rec.Code)
+	}
+}
+
 func TestTheSecondAuthorizationNeedsASessionAndAKnownScope(t *testing.T) {
 	e, f := newGitHubEnv(t, []int64{alice.ID}, nil)
 	query := "scope=" + url.QueryEscape("admin:repo_hook")
@@ -98,7 +135,9 @@ func TestTheSecondAuthorizationNeedsASessionAndAKnownScope(t *testing.T) {
 	if code != http.StatusFound {
 		t.Fatal(code)
 	}
-	f.addAccount("c", alice)
+	granting := alice
+	granting.Scopes = []string{"repo", "user:email", "write:ssh_signing_key", "admin:repo_hook"}
+	f.addAccount("c", granting)
 	state := f.lastState(t, e, session, query+"&next="+url.QueryEscape("//evil.example"))
 	rec := e.ghCallback(state.state, "c", state.flow)
 	if rec.Header().Get("Location") != "/" {

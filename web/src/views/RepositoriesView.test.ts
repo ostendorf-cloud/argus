@@ -514,4 +514,18 @@ describe('RepositoriesView webhook', () => {
     await flushPromises()
     expect(requests.filter((r) => r.method === 'POST' && r.url === '/api/v1/repositories/r1/webhook')).toHaveLength(1)
   })
+
+  it('says that the scope was denied and creates no hook', async () => {
+    serverFeatures.webhooks = true
+    const { requests } = hookServer([repository('r1', 'acme/app')], (id) => ({
+      body: repository(id, 'acme/app', { state: 'pending' }),
+    }))
+    const assign = vi.fn()
+    vi.stubGlobal('location', { ...window.location, assign, search: '?scope_denied=1&webhook=r1', pathname: '/en-US/repositories' })
+    mountView()
+    await flushPromises()
+    expect(errors.map((notice) => notice.message)).toEqual([expect.stringContaining('did not allow Argus to manage webhooks')])
+    expect(requests.some((r) => r.method === 'POST')).toBe(false)
+    expect(assign).not.toHaveBeenCalled()
+  })
 })

@@ -96,6 +96,7 @@ func (a *Auth) handleGitHubScope(w http.ResponseWriter, r *http.Request) {
 		Exp:      a.now().Add(flowLifetime).Unix(),
 		Next:     LocalPath(r.URL.Query().Get("next")),
 		Subject:  user.Subject,
+		Scope:    scope,
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     flowCookie,
@@ -132,6 +133,13 @@ func (a *Auth) handleGitHubCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if code := q.Get("error"); code != "" {
 		slog.Warn("auth: GitHub refused the login", "error", clip(code, 100))
+		// A user who denies the second authorization is already signed in. The page they came
+		// from says that the scope was denied.
+		if flow.Scope != "" && code == "access_denied" {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, scopeDeniedPath(flow.Next), http.StatusSeeOther)
+			return
+		}
 		writeText(w, http.StatusBadRequest, "GitHub refused the login: "+clip(code, 100)+"\n")
 		return
 	}
@@ -224,5 +232,24 @@ func (a *Auth) handleGitHubCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, LocalPath(flow.Next), http.StatusSeeOther)
+	next := LocalPath(flow.Next)
+	if flow.Scope != "" && !slices.Contains(granted, flow.Scope) {
+		// The login went through, the extra scope was not granted. The page says so.
+		next = scopeDeniedPath(flow.Next)
+	}
+	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// scopeDeniedPath is the local path next with the query parameter scope_denied=1. The page
+// reads it and tells the user that the scope was denied.
+func scopeDeniedPath(next string) string {
+	local := LocalPath(next)
+	u, err := url.Parse(local)
+	if err != nil {
+		return local
+	}
+	q := u.Query()
+	q.Set("scope_denied", "1")
+	u.RawQuery = q.Encode()
+	return u.String()
 }

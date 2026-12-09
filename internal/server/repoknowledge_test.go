@@ -569,6 +569,33 @@ func TestOnlyTheOneLinkOfTheAgentFilesIsAccepted(t *testing.T) {
 	}
 }
 
+func TestAPureRenameIntoTheNameOfAnInstructionFileIsChecked(t *testing.T) {
+	// The plan names the file, so only the link check can find something. A pure rename shows
+	// no mode, so the diff cannot say whether the file is a link.
+	for _, name := range []string{"CLAUDE.md", "AGENTS.md", ".mcp.json", "sub/CLAUDE.local.md"} {
+		rename := "diff --git a/tmp/l b/" + name + "\nsimilarity index 100%\nrename from tmp/l\nrename to " + name + "\n"
+		got := 0
+		for _, f := range agentConfigFindings(rename, []string{name}) {
+			if f.Check == "agent-config-link" && f.File == name && f.Severity == precheck.SeverityRed {
+				got++
+			}
+		}
+		if got != 1 {
+			t.Errorf("rename to %s: %d link findings, want 1", name, got)
+		}
+	}
+	// A rename with a change shows the mode and is judged by it. A rename of a plain file
+	// elsewhere is no configuration.
+	changed := "diff --git a/tmp/l b/CLAUDE.md\nsimilarity index 90%\nrename from tmp/l\nrename to CLAUDE.md\nindex 1111111..2222222 100644\n--- a/tmp/l\n+++ b/CLAUDE.md\n@@ -1 +1,2 @@\n line\n+more\n"
+	for _, f := range agentConfigFindings(changed, []string{"CLAUDE.md"}) {
+		t.Errorf("a rename with a shown mode = %+v", f)
+	}
+	plain := "diff --git a/tmp/l b/docs/notes.md\nsimilarity index 100%\nrename from tmp/l\nrename to docs/notes.md\n"
+	if f := agentConfigFindings(plain, nil); len(f) != 0 {
+		t.Errorf("a rename outside agent configuration = %+v", f)
+	}
+}
+
 func TestALinkUnderTheNameOfAnInstructionFileIsChecked(t *testing.T) {
 	names := []string{"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json", "sub/CLAUDE.md"}
 	for _, name := range names {

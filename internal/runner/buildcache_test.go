@@ -317,6 +317,58 @@ func TestSizeLimitRemovesTheLeastRecentlyUsedCachesButNeverAPinnedOrBusyOne(t *t
 	}
 }
 
+func TestSizeLimitWalksAnIdleCacheOnlyOnceUntilASessionUsesIt(t *testing.T) {
+	r := newCacheRunner(t)
+	r.opts.CacheLimit = 1 << 20
+	f := cacheFixture{r}
+	f.add(t, "acme/a", 100, 3*time.Hour)
+	f.add(t, "acme/b", 100, 2*time.Hour)
+
+	walks := map[string]int{}
+	old := measureFn
+	measureFn = func(dir string) int64 {
+		walks[filepath.Base(dir)]++
+		return old(dir)
+	}
+	t.Cleanup(func() { measureFn = old })
+
+	r.enforceCacheLimit("acme+b")
+	r.enforceCacheLimit("acme+b")
+	r.enforceCacheLimit("acme+b")
+	if walks["acme+a"] != 1 || walks["acme+b"] != 1 {
+		t.Fatalf("walks after three passes = %v, want one each", walks)
+	}
+
+	// A session uses the cache of a and ends. The lock file has a new time, so the next pass
+	// measures a again and sees the files the session wrote.
+	lease, err := r.openBuildCache(bg, "acme/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lease.dir, "go-build", "more"), make([]byte, 400), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.enforceCacheLimit("acme+b")
+	// While it runs, the pass reuses the last size and does not walk.
+	if walks["acme+a"] != 1 {
+		t.Fatalf("a cache in use was walked: %v", walks)
+	}
+	lease.release()
+	r.opts.CacheLimit = 450
+	r.enforceCacheLimit("acme+b")
+	if walks["acme+a"] != 2 {
+		t.Fatalf("a cache that a session used was not measured again: %v", walks)
+	}
+	// 500 bytes in a and 100 in b with the limit 450: b is pinned, so a goes.
+	if f.has("acme+a") {
+		t.Fatal("the size that the session added was not counted")
+	}
+	r.enforceCacheLimit("acme+b")
+	if walks["acme+b"] != 1 {
+		t.Fatalf("the pinned cache was walked again: %v", walks)
+	}
+}
+
 func TestSizeLimitStopsWhenTheTotalFits(t *testing.T) {
 	r := newCacheRunner(t)
 	r.opts.CacheLimit = 250
