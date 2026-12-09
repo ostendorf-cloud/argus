@@ -45,7 +45,6 @@ function repository(id: string, name: string): Repository {
     name,
     default_branch: 'main',
     paused: false,
-    concept_updated_at: null,
     created_at: '2026-12-01T00:00:00Z',
     profile_id: 'p1',
     profile_label: 'Personal',

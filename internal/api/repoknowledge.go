@@ -51,10 +51,12 @@ type RepoKnowledge struct {
 	HasLink   bool   `json:"has_skills_link"`
 	// InstructionLink is true when AGENTS.md or CLAUDE.md exists as a link. It counts as present,
 	// but sessions get only regular files.
-	InstructionLink bool   `json:"instruction_link"`
-	SkillCount      int    `json:"skill_count"`
-	SkillIssues     int    `json:"skill_problems"`
-	HeadSHA         string `json:"head_sha"`
+	InstructionLink bool `json:"instruction_link"`
+	SkillCount      int  `json:"skill_count"`
+	SkillIssues     int  `json:"skill_problems"`
+	// HasConcept is true when docs/concept.md exists on the default branch.
+	HasConcept bool   `json:"has_concept"`
+	HeadSHA    string `json:"head_sha"`
 	// Refreshing is true while a read of the repository runs.
 	Refreshing bool `json:"refreshing"`
 	// PrepareOpen is true while an open work item adds the agent files.

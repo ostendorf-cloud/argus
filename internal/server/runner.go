@@ -233,9 +233,30 @@ func (s *Server) serverVersion(w http.ResponseWriter, _ *http.Request) {
 // It returns nil when there is nothing to do. One mutex makes the read of the queue and
 // the start of the step one unit, as scheduler.Assign demands.
 func (s *wsCtx) nextJob(ctx context.Context, deviceID string) (*api.Job, error) {
+	// GitHub is read before the lock is taken, so a slow answer holds up this poll only.
+	s.readPendingConcepts(ctx)
 	s.assignMu.Lock()
 	defer s.assignMu.Unlock()
+	// An item that got a stale concept card is out of the queue now. The poll goes on to the
+	// next ready item and loses no job for it.
+	for range maxSkippedItems {
+		job, err := s.assignOne(ctx, deviceID)
+		if !errors.Is(err, errItemSkipped) {
+			return job, err
+		}
+	}
+	return nil, nil
+}
 
+// maxSkippedItems bounds how many items one poll may skip.
+const maxSkippedItems = 8
+
+// errItemSkipped says that the item of the assignment got a card instead of a run.
+var errItemSkipped = errors.New("the work item was skipped")
+
+// assignOne starts the first step the scheduler gives to the device. The caller holds the lock
+// of the assignment.
+func (s *wsCtx) assignOne(ctx context.Context, deviceID string) (*api.Job, error) {
 	a, err := s.assignment(ctx, deviceID)
 	if err != nil || a == nil {
 		return nil, err
@@ -267,6 +288,17 @@ func (s *wsCtx) nextJob(ctx context.Context, deviceID string) (*api.Job, error) 
 		if err := s.deviceOffers(ctx, deviceID, profile.SigningKey); err != nil {
 			s.log.Warn("the device does not offer the key of the job, nothing is handed out", "device", deviceID, "error", err)
 			return nil, nil
+		}
+	}
+	// A concept file that was decided against another version of docs/concept.md would undo the
+	// other edit without a git conflict. The owner decides, and no run exists yet.
+	if a.Step.Pushes() && !item.BranchCreated {
+		stale, err := s.conceptStale(ctx, item, repo)
+		if err != nil {
+			return nil, err
+		}
+		if stale {
+			return nil, errItemSkipped
 		}
 	}
 	// The token comes before the run: while GitHub is down no step starts, and no item
@@ -302,6 +334,82 @@ func (s *wsCtx) nextJob(ctx context.Context, deviceID string) (*api.Job, error) 
 		return nil, err
 	}
 	return job, nil
+}
+
+// conceptReadTimeout bounds the read of one repository before an assignment.
+const conceptReadTimeout = 20 * time.Second
+
+// conceptPassTimeout bounds all reads of one pass, and maxConceptReads the repositories of it.
+const (
+	conceptPassTimeout = 30 * time.Second
+	maxConceptReads    = 5
+)
+
+// readPendingConcepts reads again the repositories whose work items carry a concept file that
+// is not written yet and have no branch, so the index is current when conceptStale compares. A
+// failed or slow read is logged and leaves the index as it is. It runs without the assignment
+// lock.
+func (s *wsCtx) readPendingConcepts(ctx context.Context) {
+	ids, err := s.store.RepositoriesWithPendingConcept(ctx)
+	if err != nil {
+		s.log.Error("list the repositories with a pending concept file", "error", err)
+		return
+	}
+	// One pass reads a few repositories for a short time at most. The rest waits for the next pass.
+	if len(ids) > maxConceptReads {
+		ids = ids[:maxConceptReads]
+	}
+	ctx, stop := context.WithTimeout(ctx, conceptPassTimeout)
+	defer stop()
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		repo, err := s.store.GetRepository(ctx, id)
+		if err != nil {
+			continue
+		}
+		rctx, cancel := context.WithTimeout(ctx, conceptReadTimeout)
+		if err := s.refreshRecords(rctx, repo); err != nil {
+			s.log.Warn("read docs/concept.md before an assignment", "repository", repo.Name, "error", err)
+		}
+		cancel()
+	}
+}
+
+// conceptStale checks the pending concept file of a work item that has no branch yet against
+// the blob of docs/concept.md in the index. readPendingConcepts read the repository just
+// before. When the blob is not the one the owner decided against, the work item gets the card
+// concept_stale and conceptStale reports true. It calls no GitHub, so it may run under the
+// lock of the assignment.
+func (s *wsCtx) conceptStale(ctx context.Context, item store.WorkItemInfo, repo store.Repository) (bool, error) {
+	pending, err := s.store.PendingWorkItemFiles(ctx, item.ID)
+	if err != nil {
+		return false, err
+	}
+	var file *store.WorkItemFile
+	for i := range pending {
+		if pending[i].Kind == store.FileKindConcept {
+			file = &pending[i]
+		}
+	}
+	if file == nil {
+		return false, nil
+	}
+	k, err := s.store.GetRepoKnowledge(ctx, repo.ID)
+	if err != nil {
+		return false, fmt.Errorf("read the index of %s: %w", repo.Name, err)
+	}
+	// The read turns the file to written when the same bytes reached the default branch.
+	if k.ConceptBlob == file.BaseBlob || k.ConceptBlob == file.BlobSHA {
+		return false, nil
+	}
+	reason := "docs/concept.md changed in the repository after the owner accepted the concept change"
+	e := scheduler.Event{Kind: scheduler.EventConceptStale, Reason: reason, Msg: core.NewMsg("card.conceptStale")}
+	if _, err := s.apply(ctx, item.ID, e); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // assignment asks the scheduler what starts now and returns the first step it gives to
@@ -490,7 +598,7 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 		}
 	}
 	if run.Step == core.StepPlan {
-		if err := s.planBriefInput(ctx, &in, run, item); err != nil {
+		if err := s.planBriefInput(ctx, &in, item); err != nil {
 			return nil, err
 		}
 	}

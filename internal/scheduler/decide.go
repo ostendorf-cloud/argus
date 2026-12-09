@@ -44,6 +44,10 @@ const (
 	// Conventional Commit. Reason names the commits. The owner is called without a rework
 	// round, because a session cannot rewrite a pushed commit.
 	EventSubjectFailed EventKind = "subject_failed"
+	// EventConceptStale: docs/concept.md changed in the repository after the owner accepted a
+	// change of it, and the work item that carries the file is about to start a step. No run
+	// exists yet. The owner drops the concept change or cancels the work item.
+	EventConceptStale EventKind = "concept_stale"
 	// EventReview: the review session returned a verdict for the commit in SHA.
 	EventReview EventKind = "review"
 	// EventActionFailed: a pre-check, merge, mark-ready or CI rerun action failed.
@@ -324,6 +328,12 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 			return Decision{Item: w}, err
 		}
 		return card(w, core.CardSubject, e.Reason, e.Msg), nil
+
+	case EventConceptStale:
+		if w.Phase != core.PhaseReady || !w.Next.Pushes() {
+			return invalid(w, e)
+		}
+		return card(w, core.CardConceptStale, e.Reason, e.Msg), nil
 
 	case EventOverBudget:
 		if w.Phase != core.PhaseRunning {

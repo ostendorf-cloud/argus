@@ -77,6 +77,27 @@ func TestSubjectFailureCallsTheOwnerWithItsOwnCard(t *testing.T) {
 	mustReject(t, w, Event{Kind: EventSubjectFailed, SHA: "other"})
 }
 
+func TestAStaleConceptCallsTheOwnerBeforeAnyRunStarts(t *testing.T) {
+	w := item(core.PhaseReady, core.StepImplement)
+	d := mustApply(t, w, Event{Kind: EventConceptStale, Reason: "docs/concept.md changed"})
+	if d.Item.Phase != core.PhaseWaitingOwner || d.Item.CardReason != core.CardConceptStale || d.Item.Next != core.StepImplement {
+		t.Fatalf("item = %+v", d.Item)
+	}
+	got := cardAction(t, d)
+	if len(got.Options) != 2 || got.Options[0].Key != "drop" || got.Options[0].Label != core.DropConceptLabel || got.Options[1].Key != "cancel" {
+		t.Fatalf("options = %+v", got.Options)
+	}
+	// Dropping the change answers the card, and the step starts again.
+	again := mustApply(t, d.Item, Event{Kind: EventOwnerAnswered, Reason: got.Options[0].Label})
+	if again.Item.Phase != core.PhaseReady || again.Item.Next != core.StepImplement || again.Item.CardReason != "" {
+		t.Fatalf("after the answer: %+v", again.Item)
+	}
+	// Only a ready item that is about to push can have it.
+	mustReject(t, item(core.PhaseRunning, core.StepImplement), Event{Kind: EventConceptStale})
+	mustReject(t, item(core.PhaseReady, core.StepReview), Event{Kind: EventConceptStale})
+	mustReject(t, item(core.PhaseReady, core.StepPlan), Event{Kind: EventConceptStale})
+}
+
 func TestSignatureFailureCallsTheOwnerWithoutAReworkRound(t *testing.T) {
 	w := item(core.PhaseRunning, core.StepPrecheck)
 	d := mustApply(t, w, Event{Kind: EventSignatureFailed, SHA: head, Reason: "commit abc: unknown_key"})

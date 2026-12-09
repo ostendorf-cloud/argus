@@ -37,6 +37,27 @@ func skillOf(t *testing.T, b api.KnowledgeBundle, name string) (api.BundleSkill,
 	return api.BundleSkill{}, false
 }
 
+func TestRecordsWithOneNumberStayOutOfTheGeneratedSkill(t *testing.T) {
+	mk := func(n int, slug string) Record {
+		return Record{Number: n, Slug: slug, Title: "Title " + slug, Status: StatusAccepted, Date: "2026-12-08",
+			Context: "C.", Decision: "D.", Consequences: "E."}
+	}
+	sk, ok := decisionsSkill([]Record{mk(1, "one"), mk(2, "two-a"), mk(2, "two-b")})
+	if !ok {
+		t.Fatal("no skill")
+	}
+	var all strings.Builder
+	for _, f := range sk.Files {
+		all.WriteString(f.Path + "\n" + string(f.Content))
+	}
+	if !strings.Contains(all.String(), "records/0001-one.md") || strings.Contains(all.String(), "two-a") || strings.Contains(all.String(), "two-b") {
+		t.Fatalf("skill:\n%s", all.String())
+	}
+	if _, ok := decisionsSkill([]Record{mk(2, "two-a"), mk(2, "two-b")}); ok {
+		t.Fatal("a skill without a usable record")
+	}
+}
+
 func TestTheGeneratedSkillListsTheAcceptedGlobalRecordsAndHoldsTheirTexts(t *testing.T) {
 	bundle, _, _, err := Build(recordTree(map[int]string{2: StatusProposed, 3: StatusRejected, 4: StatusDeprecated, 5: StatusSuperseded}, 6))
 	if err != nil {

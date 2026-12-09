@@ -18,7 +18,9 @@ const linkPrefix = "@link "
 type fakeRepoTree struct {
 	// files maps a path to its content. A content that starts with linkPrefix is a link.
 	files map[string]string
-	head  string
+	// refFiles gives a ref, such as a commit sha, a tree of its own.
+	refFiles map[string]map[string]string
+	head     string
 	// truncated makes the tree answer carry the truncated flag.
 	truncated bool
 	// treeErr fails Tree, blobErr fails Blob.
@@ -77,7 +79,7 @@ func (f *fakeGitHub) editTree(name string, change func(t *fakeRepoTree)) {
 	change(t)
 }
 
-func (f *fakeGitHub) Tree(ctx context.Context, repo, _, etag string) (github.TreeResult, error) {
+func (f *fakeGitHub) Tree(ctx context.Context, repo, ref, etag string) (github.TreeResult, error) {
 	f.mu.Lock()
 	t, ok := f.repoTrees[repo]
 	if !ok {
@@ -112,14 +114,19 @@ func (f *fakeGitHub) Tree(ctx context.Context, repo, _, etag string) (github.Tre
 		return github.TreeResult{ETag: etag, NotModified: true}, nil
 	}
 	out := github.TreeResult{SHA: fakeSHA(7), ETag: current, Truncated: t.truncated}
+	// A ref with a tree of its own, for example the head commit of a branch, shows that tree.
+	files := t.files
+	if own, ok := t.refFiles[ref]; ok {
+		files = own
+	}
 	dirs := map[string]bool{}
-	paths := make([]string, 0, len(t.files))
-	for p := range t.files {
+	paths := make([]string, 0, len(files))
+	for p := range files {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
 	for _, p := range paths {
-		content := t.files[p]
+		content := files[p]
 		parts := strings.Split(p, "/")
 		for i := 1; i < len(parts); i++ {
 			dir := strings.Join(parts[:i], "/")
@@ -132,7 +139,7 @@ func (f *fakeGitHub) Tree(ctx context.Context, repo, _, etag string) (github.Tre
 		if strings.HasPrefix(content, linkPrefix) {
 			mode, content = github.ModeSymlink, strings.TrimPrefix(content, linkPrefix)
 		}
-		out.Entries = append(out.Entries, github.TreeEntry{Path: p, Mode: mode, Type: "blob", SHA: blobSHAOf(t.files[p]), Size: int64(len(content))})
+		out.Entries = append(out.Entries, github.TreeEntry{Path: p, Mode: mode, Type: "blob", SHA: blobSHAOf(files[p]), Size: int64(len(content))})
 	}
 	return out, nil
 }

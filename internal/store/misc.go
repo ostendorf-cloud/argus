@@ -118,7 +118,7 @@ func (s *Store) ListDevices(ctx context.Context) ([]core.Device, error) {
 
 // CreateRepository adds a repository and returns its id. A removed repository of the same
 // name comes back with its old id, so its history stays attached. Its pause and default
-// branch return to the defaults. Its concept stays.
+// branch return to the defaults.
 func (s *Store) CreateRepository(ctx context.Context, name string) (string, error) {
 	var id string
 	err := s.pool.QueryRow(ctx, `INSERT INTO repository (workspace_id, name) VALUES ($1, $2)
@@ -189,31 +189,6 @@ func (s *Store) RemoveRepository(ctx context.Context, id string) error {
 	})
 	if err != nil {
 		return fmt.Errorf("remove repository %s: %w", id, err)
-	}
-	return nil
-}
-
-// GetConcept returns the concept document of a repository.
-func (s *Store) GetConcept(ctx context.Context, repositoryID string) (string, error) {
-	var text string
-	err := s.pool.QueryRow(ctx, `SELECT concept FROM repository
-		WHERE id = $1 AND workspace_id = $2 AND removed_at IS NULL`,
-		repositoryID, s.workspaceID).Scan(&text)
-	if err != nil {
-		return "", fmt.Errorf("get concept of %s: %w", repositoryID, notFound(err))
-	}
-	return text, nil
-}
-
-// SetConcept replaces the concept document of a repository.
-func (s *Store) SetConcept(ctx context.Context, repositoryID, text string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE repository SET concept = $3, concept_updated_at = $4
-		WHERE id = $1 AND workspace_id = $2 AND removed_at IS NULL`, repositoryID, s.workspaceID, text, s.now())
-	if err != nil {
-		return fmt.Errorf("set concept of %s: %w", repositoryID, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("set concept of %s: %w", repositoryID, ErrNotFound)
 	}
 	return nil
 }

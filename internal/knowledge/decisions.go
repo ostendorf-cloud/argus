@@ -26,9 +26,14 @@ const (
 // records come first, so older ones lose their text when a cap is reached. SKILL.md still
 // lists them and says so. The second result is false when no record is accepted.
 func decisionsSkill(recs []Record) (api.BundleSkill, bool) {
+	// A number that two files use is ambiguous, so neither file is part of the skill.
+	count := map[int]int{}
+	for _, r := range recs {
+		count[r.Number]++
+	}
 	var accepted []Record
 	for _, r := range recs {
-		if r.Status == StatusAccepted {
+		if r.Status == StatusAccepted && count[r.Number] == 1 {
 			accepted = append(accepted, r)
 		}
 	}

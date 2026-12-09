@@ -2,7 +2,6 @@ package precheck
 
 import (
 	"fmt"
-	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -82,10 +81,18 @@ func CheckAttached(d Diff, files []Attached, taken map[int]bool) []Finding {
 			claimed[a.OldPath] = true
 		}
 	}
+	// A file anywhere below a target counts, whatever the case of the directory names: some
+	// file systems treat Docs/Decisions and docs/decisions as one directory.
 	for _, f := range d.Files {
 		for _, p := range []string{f.OldPath, f.NewPath} {
-			if p != "" && !claimed[p] && targets[path.Dir(p)] {
-				red(p, "the change touches a file in %s that the attached files do not account for", path.Dir(p))
+			if p == "" || claimed[p] {
+				continue
+			}
+			for t := range targets {
+				if len(p) > len(t) && strings.EqualFold(p[:len(t)+1], t+"/") {
+					red(p, "the change touches a file in %s that the attached files do not account for", t)
+					break
+				}
 			}
 		}
 	}
@@ -124,6 +131,32 @@ func attachedProblem(f File, content string) string {
 	return ""
 }
 
+// inFrontMatter reports whether the old line n lies inside the front matter, as far as the
+// hunks show. The front matter opens with a "---" line on line 1 and closes with the next
+// one. A hunk that does not show line 1 proves nothing, so the answer is false.
+func inFrontMatter(f File, n int) bool {
+	if n < 2 {
+		return false
+	}
+	text := map[int]string{}
+	for _, l := range f.Context {
+		text[l.Number] = l.Text
+	}
+	for _, l := range f.Removed {
+		text[l.Number] = l.Text
+	}
+	if t, ok := text[1]; !ok || t != "---" {
+		return false
+	}
+	for i := 2; i < n; i++ {
+		t, ok := text[i]
+		if !ok || t == "---" {
+			return false
+		}
+	}
+	return true
+}
+
 // supersedeProblem checks the file of the record that the new one replaces: one changed
 // line, the status line, and nothing else.
 func supersedeProblem(d Diff, a Attached, number int) string {
@@ -151,6 +184,8 @@ func supersedeProblem(d Diff, a Attached, number int) string {
 		return "only the status line of the replaced record may change"
 	case !strings.HasPrefix(f.Removed[0].Text, "status:"):
 		return "only the status line of the replaced record may change"
+	case !inFrontMatter(*f, f.Removed[0].Number):
+		return "the changed status line is not inside the front matter of the replaced record"
 	case a.OldStatus != "" && f.Removed[0].Text != "status: "+a.OldStatus:
 		return "the status line that changes is not the status of the replaced record"
 	case f.Added[0].Text != fmt.Sprintf("status: superseded by ADR-%04d", number):

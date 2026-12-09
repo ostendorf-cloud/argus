@@ -12,6 +12,7 @@ export const noKnowledge: RepoKnowledge = {
   instruction_link: false,
   skill_count: 0,
   skill_problems: 0,
+  has_concept: false,
   head_sha: '',
   refreshing: false,
   prepare_open: false,

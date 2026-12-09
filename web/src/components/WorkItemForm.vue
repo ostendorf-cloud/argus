@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
 import type { Limits, NewWorkItem, Repository, WorkItem } from '../api/types'
 import { t, type MessageKey } from '../i18n'
@@ -8,7 +8,11 @@ import { splitLines } from '../lib/format'
 import { reportError } from '../state'
 import DictateButton from './DictateButton.vue'
 
-defineProps<{ repositories: Repository[] }>()
+const props = defineProps<{
+  repositories: Repository[]
+  /** A repository and a title to start with, for example from a link on another page. */
+  initial?: { repository_id: string; title: string } | null
+}>()
 const emit = defineEmits<{ created: [item: WorkItem]; cancel: [] }>()
 
 type LimitKey = keyof Limits
@@ -48,6 +52,18 @@ const form = reactive({
   generated: '',
   limits: emptyLimits(),
 })
+// The start values count only for a repository the list has, so a stale link opens a plain form.
+watch(
+  () => props.initial,
+  (start) => {
+    if (!start) return
+    if (props.repositories.some((repository) => repository.id === start.repository_id)) {
+      form.repository_id = start.repository_id
+    }
+    form.title = start.title
+  },
+  { immediate: true },
+)
 const busy = ref(false)
 const problem = ref('')
 

@@ -594,7 +594,7 @@ func (s *wsCtx) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo 
 	}
 	// The attached files are compared byte for byte with the diff.
 	if report.Gate != core.GateUnavailable {
-		attached, err := s.attachedFindings(ctx, item, diff)
+		attached, err := s.attachedFindings(ctx, item, repo, diff)
 		if err != nil {
 			return err
 		}
