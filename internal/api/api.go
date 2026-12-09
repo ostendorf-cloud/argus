@@ -78,6 +78,7 @@
 //	POST /runner/v1/runs/{id}/heartbeat    HeartbeatRequest -> HeartbeatResponse
 //	POST /runner/v1/runs/{id}/token        -> GitToken
 //	POST /runner/v1/runs/{id}/finish       FinishRequest -> 204
+//	POST /runner/v1/knowledge              KnowledgeRequest -> the exact bytes of the bundle (application/octet-stream, at most 4 MiB; 404 for a hash that is no state of the workspace of the device)
 //	GET  /runner/v1/version                -> ServerVersion (unsigned, version numbers only)
 //
 // The runner states its protocol version in Inventory.Protocol, in the enrol and poll bodies.
@@ -792,10 +793,14 @@ type PushMessage struct {
 //	1  the protocol as it was when versions were introduced
 //	2  Job.SigningKey names the key to sign with and Inventory.SigningKeys lists every key of
 //	   the device. A runner that ignores the job field would sign with the wrong key.
-const ProtocolVersion = 2
+//	3  the job carries a reference to the active configuration state (Job.Knowledge) and the
+//	   route POST /runner/v1/knowledge hands out its bundle. A runner of protocol 2 or lower
+//	   would run a session without the knowledge that the run claims.
+const ProtocolVersion = 3
 
-// MinRunnerProtocol is the oldest runner protocol this server still serves.
-const MinRunnerProtocol = 1
+// MinRunnerProtocol is the oldest runner protocol this server still serves. It was raised
+// to 3 with the knowledge reference, because an older runner would run without it.
+const MinRunnerProtocol = 3
 
 // Reasons of a protocol mismatch, as ProtocolRefusal.Reason and Device.Protocol.State say them.
 const (
@@ -887,7 +892,7 @@ type DeviceKey struct {
 
 // Check is one requirement of a device, as `argus-runner doctor` found it.
 type Check struct {
-	// ID is a stable key: git, claude, claude_login, sandbox, signing, mise, container_runtime.
+	// ID is a stable key: git, claude, claude_login, knowledge, sandbox, signing, mise, container_runtime.
 	// The web app translates the label from it and falls back to the ID for an unknown one.
 	ID string `json:"id"`
 	// Required is false for an optional capability such as a container runtime.
@@ -977,6 +982,16 @@ type Job struct {
 	LeaseSeconds int `json:"lease_seconds"`
 	// Git is a short lived credential for fetch and push of this one repository.
 	Git GitToken `json:"git"`
+	// Knowledge names the state of the configuration repository that the session runs with.
+	// Nil means no configuration repository is active: the runner then installs the empty
+	// set. The runner fetches the bundle with POST /runner/v1/knowledge.
+	Knowledge *KnowledgeRef `json:"knowledge,omitempty"`
+}
+
+// KnowledgeRequest is the body of POST /runner/v1/knowledge. Hash is the bundle hash of a
+// KnowledgeRef.
+type KnowledgeRequest struct {
+	Hash string `json:"hash"`
 }
 
 // GitToken is a short lived https credential. The runner uses user "x-access-token".

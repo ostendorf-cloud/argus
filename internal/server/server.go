@@ -292,6 +292,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /runner/v1/runs/{id}/heartbeat", s.signed((*wsCtx).heartbeat))
 	mux.HandleFunc("POST /runner/v1/runs/{id}/token", s.signed((*wsCtx).token))
 	mux.HandleFunc("POST /runner/v1/runs/{id}/finish", s.signed((*wsCtx).finish))
+	mux.HandleFunc("POST /runner/v1/knowledge", s.signed((*wsCtx).knowledgeBundle))
 	mux.HandleFunc("/runner/", notFound)
 
 	// The receiver of the webhooks exists only when the installation is set up for it. GitHub

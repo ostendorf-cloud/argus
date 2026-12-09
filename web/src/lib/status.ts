@@ -149,6 +149,7 @@ const checkKeys: Record<string, MessageKey> = {
   git: 'check.git',
   claude: 'check.claude',
   claude_login: 'check.claude_login',
+  knowledge: 'check.knowledge',
   sandbox: 'check.sandbox',
   signing: 'check.signing',
   mise: 'check.mise',
