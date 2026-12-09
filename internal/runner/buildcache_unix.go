@@ -11,10 +11,14 @@ import (
 // cacheLocksSupported is true where file locks exist, so the build caches can be used.
 const cacheLocksSupported = true
 
-// openCacheLock opens the lock file of a cache and creates it when it is missing. It follows
-// no link.
-func openCacheLock(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+// openCacheLock opens the lock file of a cache. With create it makes the file when it is
+// missing. It follows no link.
+func openCacheLock(path string, create bool) (*os.File, error) {
+	flags := os.O_RDWR | syscall.O_NOFOLLOW
+	if create {
+		flags |= os.O_CREATE
+	}
+	return os.OpenFile(path, flags, 0o600)
 }
 
 // tryLockCache takes the lock of a cache, shared or exclusive, without waiting. It returns

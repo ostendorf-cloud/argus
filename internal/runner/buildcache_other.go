@@ -14,6 +14,6 @@ const cacheLocksSupported = false
 
 var errNoCacheLock = errors.New("build caches need file locks, which this system does not support")
 
-func openCacheLock(string) (*os.File, error)    { return nil, errNoCacheLock }
-func tryLockCache(*os.File, bool) (bool, error) { return false, errNoCacheLock }
-func unlockCache(*os.File) error                { return errNoCacheLock }
+func openCacheLock(string, bool) (*os.File, error) { return nil, errNoCacheLock }
+func tryLockCache(*os.File, bool) (bool, error)    { return false, errNoCacheLock }
+func unlockCache(*os.File) error                   { return errNoCacheLock }

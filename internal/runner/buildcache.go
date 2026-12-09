@@ -93,13 +93,22 @@ func buildCacheEnv(dir string) map[string]string {
 // never leads the runner or a session somewhere else. A directory that others can write is
 // refused, or with repair set, which is for the directory of a repository that a session can
 // change, set back to mode 0700.
+//
+// Every call works through an os.Root of the parent directory. A change by path follows a
+// link that was swapped in after the check, and a root never resolves a link out of itself.
 func privateDir(path string, repair bool) error {
-	fi, err := os.Lstat(path)
+	parent, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parent.Close() }()
+	name := filepath.Base(path)
+	fi, err := parent.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
-		if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		if err := parent.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 			return err
 		}
-		fi, err = os.Lstat(path)
+		fi, err = parent.Lstat(name)
 	}
 	switch {
 	case err != nil:
@@ -109,35 +118,37 @@ func privateDir(path string, repair bool) error {
 	case !fi.IsDir():
 		return fmt.Errorf("%s is not a directory, so the build cache is refused: remove it", path)
 	case repair && fi.Mode().Perm() != 0o700:
-		return os.Chmod(path, 0o700)
+		return parent.Chmod(name, 0o700)
 	case !repair && fi.Mode().Perm()&0o022 != 0:
 		return fmt.Errorf("%s can be changed by other users (mode %o), so the build cache is refused: run chmod 700 on it", path, fi.Mode().Perm())
 	}
 	return nil
 }
 
-// plainSubdir makes sure path is a real directory. A session may have replaced one by a link
-// or a file. Removing it unlinks the entry and never touches a link target. A directory
-// whose owner bits a session changed is set back to mode 0700 (the Go module cache makes
-// files read only, but never the top directory).
-func plainSubdir(path string) error {
-	if fi, err := os.Lstat(path); err == nil && (fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir()) {
-		if err := os.Remove(path); err != nil {
+// plainSubdir makes sure name in the root dir is a real directory. A session may have
+// replaced one by a link or a file. Removing it unlinks the entry and never touches a link
+// target. A directory whose owner bits a session changed is set back to mode 0700 (the Go
+// module cache makes files read only, but never the top directory). The mode is changed
+// through the root, so a link that a running session swaps in between the check and the
+// change leads nowhere outside the cache: the call fails and the target keeps its mode.
+func plainSubdir(dir *os.Root, name string) error {
+	if fi, err := dir.Lstat(name); err == nil && (fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir()) {
+		if err := dir.Remove(name); err != nil {
 			return err
 		}
 	}
-	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := dir.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
-	fi, err := os.Lstat(path)
+	fi, err := dir.Lstat(name)
 	if err != nil {
 		return err
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		return fmt.Errorf("%s is not a plain directory", path)
+		return fmt.Errorf("%s is not a plain directory", name)
 	}
 	if fi.Mode().Perm()&0o700 != 0o700 {
-		return os.Chmod(path, fi.Mode().Perm()|0o700)
+		return dir.Chmod(name, fi.Mode().Perm()|0o700)
 	}
 	return nil
 }
@@ -191,9 +202,15 @@ func (r *Runner) openBuildCache(ctx context.Context, repository string) (*cacheL
 	l := &cacheLease{name: name, dir: filepath.Join(root, name), lock: lock}
 	// A session can change the mode of its own directory, so it is repaired, never refused.
 	err = privateDir(l.dir, true)
-	for _, sub := range cacheSubdirs {
-		if err == nil {
-			err = plainSubdir(filepath.Join(l.dir, sub))
+	if err == nil {
+		var dir *os.Root
+		if dir, err = os.OpenRoot(l.dir); err == nil {
+			for _, sub := range cacheSubdirs {
+				if err == nil {
+					err = plainSubdir(dir, sub)
+				}
+			}
+			_ = dir.Close()
 		}
 	}
 	if err != nil {
@@ -242,16 +259,30 @@ func listBuildCaches(root string) ([]CacheInfo, error) {
 		} else if fi, err := e.Info(); err == nil {
 			c.LastUsed = fi.ModTime()
 		}
-		// A lock that cannot be tested counts as taken: nothing is removed on a doubt.
-		if f, ok, err := tryExclusive(root, e.Name()); err == nil && ok {
-			_ = unlockCache(f)
-			_ = f.Close()
-		} else {
-			c.InUse = true
-		}
+		c.InUse = cacheInUse(root, e.Name())
 		out = append(out, c)
 	}
 	return out, nil
+}
+
+// cacheInUse tells whether a session holds the lock of a cache. It creates no lock file and
+// leaves the time of the last use alone: a session makes its lock file before it uses the
+// cache, so a cache without one is idle. A lock that cannot be tested counts as taken.
+func cacheInUse(root, name string) bool {
+	f, err := openCacheLock(lockPath(root, name), false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	defer func() { _ = f.Close() }()
+	ok, err := tryLockCache(f, true)
+	if err != nil || !ok {
+		return true
+	}
+	_ = unlockCache(f)
+	return false
 }
 
 // tryExclusive takes the exclusive lock of a cache without waiting. ok is false while a
@@ -271,7 +302,7 @@ func tryExclusive(root, name string) (*os.File, bool, error) {
 func lockCacheFile(ctx context.Context, root, name string, exclusive, wait bool) (f *os.File, ok bool, err error) {
 	path := lockPath(root, name)
 	for {
-		if f, err = openCacheLock(path); err != nil {
+		if f, err = openCacheLock(path, true); err != nil {
 			return nil, false, err
 		}
 		for {
@@ -339,14 +370,48 @@ func dirSize(dir string) int64 {
 // removeCache deletes a cache directory. Go makes its module cache read only, so every
 // directory gets write permission first. The walk lists directories by their own type, so a
 // link is never entered, and RemoveAll unlinks a link without touching its target.
+// Everything goes through an os.Root, so a link that a leftover process of a session swaps
+// in while the walk runs cannot lead a mode change or a removal out of the cache.
 func removeCache(dir string) error {
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	parent, err := os.OpenRoot(filepath.Dir(dir))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parent.Close() }()
+	name := filepath.Base(dir)
+	fi, err := parent.Lstat(name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir():
+		return parent.Remove(name)
+	}
+	_ = parent.Chmod(name, 0o700)
+	top, err := parent.OpenRoot(name)
+	if err != nil {
+		return err
+	}
+	_ = fs.WalkDir(top.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err == nil && d.IsDir() {
-			_ = os.Chmod(p, 0o700)
+			_ = top.Chmod(p, 0o700)
 		}
 		return nil
 	})
-	return os.RemoveAll(dir)
+	entries, err := fs.ReadDir(top.FS(), ".")
+	if err == nil {
+		for _, e := range entries {
+			if err = top.RemoveAll(e.Name()); err != nil {
+				break
+			}
+		}
+	}
+	_ = top.Close()
+	if err != nil {
+		return err
+	}
+	return parent.Remove(name)
 }
 
 // enforceCacheLimit removes the least recently used caches until all of them fit the limit.

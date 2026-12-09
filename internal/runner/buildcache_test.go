@@ -814,3 +814,108 @@ func TestAJobFailsWhenTheCacheRootIsALink(t *testing.T) {
 		t.Fatal("a session started without its cache")
 	}
 }
+
+// A running session of the repository can swap a tool directory for a link while the runner
+// repairs the mode of that directory. The change must never reach the target of the link.
+func TestARepairNeverChangesTheModeBehindASwappedLink(t *testing.T) {
+	r := newCacheRunner(t)
+	l, err := r.openBuildCache(bg, "acme/widget")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.release()
+	outside := t.TempDir()
+	if err := os.Chmod(outside, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(l.dir, "go-build")
+
+	// The primitive: a root never resolves a link out of itself.
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, target); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.OpenRoot(l.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	if err := dir.Chmod("go-build", 0o700); err == nil {
+		t.Fatal("the mode change followed a link out of the cache")
+	}
+	if fi, _ := os.Stat(outside); fi.Mode().Perm() != 0o750 {
+		t.Fatalf("the target has mode %o", fi.Mode().Perm())
+	}
+
+	// The race: the entry flips between a directory that needs repair and a link.
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = os.RemoveAll(target)
+			if os.Mkdir(target, 0o500) == nil {
+				_ = os.Chmod(target, 0o500)
+			}
+			_ = os.RemoveAll(target)
+			_ = os.Symlink(outside, target)
+		}
+	}()
+	for range 300 {
+		_ = plainSubdir(dir, "go-build")
+		if fi, err := os.Stat(outside); err != nil || fi.Mode().Perm() != 0o750 {
+			close(stop)
+			<-done
+			t.Fatalf("the target changed: %v, %v", fi, err)
+		}
+	}
+	close(stop)
+	<-done
+}
+
+func TestListingCreatesNoLockFileAndKeepsTheLastUsedTime(t *testing.T) {
+	r := newCacheRunner(t)
+	f := cacheFixture{r}
+	f.add(t, "acme/widget", 10, 3*time.Hour)
+	f.add(t, "acme/nolock", 10, time.Hour)
+	root := BuildCacheRoot(r.opts.Dir)
+	// A cache that has no lock file yet, as one from an older runner.
+	if err := os.Remove(lockPath(root, "acme+nolock")); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(lockPath(root, "acme+widget"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		caches, err := ListBuildCaches(r.opts.Dir)
+		if err != nil || len(caches) != 2 {
+			t.Fatalf("list = %+v, %v", caches, err)
+		}
+		for _, c := range caches {
+			if c.InUse {
+				t.Fatalf("%s reads as in use", c.Repository)
+			}
+		}
+	}
+	if _, err := os.Stat(lockPath(root, "acme+nolock")); !os.IsNotExist(err) {
+		t.Fatalf("listing created a lock file: %v", err)
+	}
+	after, err := os.Stat(lockPath(root, "acme+widget"))
+	if err != nil || !after.ModTime().Equal(before.ModTime()) {
+		t.Fatalf("listing changed the last used time: %v, %v", after, err)
+	}
+	if _, _, _, err := BuildCacheSummary(r.opts.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(lockPath(root, "acme+nolock")); !os.IsNotExist(err) {
+		t.Fatalf("the summary created a lock file: %v", err)
+	}
+}
