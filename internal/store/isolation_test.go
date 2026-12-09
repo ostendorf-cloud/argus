@@ -29,6 +29,9 @@ type isoWS struct {
 
 	// email, login and pat are the profile email, the GitHub login and the token of the user.
 	email, login, pat string
+	// profile is a second profile of the user, with a signing key, used by the repository.
+	profile    string
+	profileKey string
 
 	repo, device string
 	token        []byte
@@ -135,7 +138,7 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 	for _, q := range []string{
 		`INSERT INTO app_user (id, kind, issuer, subject) VALUES ('user-` + tag + `', 'oidc', 'https://issuer.example', 'sub-` + tag + `')`,
 		`INSERT INTO user_workspace (user_id, workspace_id) VALUES ('user-` + tag + `', '` + id + `')`,
-		`INSERT INTO profile (user_id) VALUES ('user-` + tag + `')`,
+		`INSERT INTO profile (user_id, is_default) VALUES ('user-` + tag + `', true)`,
 	} {
 		_, err := d.pool.Exec(ctx, q)
 		must(err)
@@ -145,6 +148,11 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 	w.pat = "ghp_fake_" + tag
 	must(s.SetProfile(ctx, "Name "+tag, w.email))
 	must(s.SaveToken(ctx, w.pat, TokenRecord{Kind: "classic", GitHubLogin: w.login, GitHubID: 42, Scopes: []string{"repo"}, Repositories: 3}))
+	// A second profile with a key, and the repository uses it.
+	w.profileKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA" + tag + "KeyKeyKeyKeyKeyKeyKeyKeyKeyKeyKeyKeyKey"
+	w.profile, err = s.CreateProfile(ctx, ProfileFields{Label: "Label " + tag, GitName: "Alt " + tag, GitEmail: "alt-" + tag + "@example.com", SigningKey: w.profileKey})
+	must(err)
+	must(s.SetRepositoryProfile(ctx, w.repo, w.profile))
 
 	w.parent = newItem("parent", core.PhaseRunning, core.StepPlan)
 	parentRun := startRun(w.parent, core.StepPlan)
@@ -204,7 +212,7 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 
 // markers are the strings that tell a row of this workspace in the text of a result.
 func (w *isoWS) markers() []string {
-	out := []string{w.email, w.login, w.pat, w.repo, w.device, w.endpoint, w.plan.ID, w.branch,
+	out := []string{w.email, w.login, w.pat, w.profile, w.profileKey, "alt-" + w.tag + "@example.com", w.repo, w.device, w.endpoint, w.plan.ID, w.branch,
 		w.item.ID, w.run.ID, w.planItem.ID, w.planRun.ID, w.card.ID, w.parent.ID, w.child1.ID, w.child2.ID,
 		w.decision.ID, w.adr.ID, w.proposedADR.ID, w.cancelled.ID, w.done.ID, w.doneRun.ID,
 		w.expiredItem.ID, w.expiredRun.ID, w.strandedItem.ID}
@@ -261,6 +269,8 @@ func (w *isoWS) snapshot(t *testing.T) string {
 	add(s.RecentRuns(ctx, 100))
 	add(s.ListOpenWorkItems(ctx))
 	add(s.Profile(ctx))
+	add(s.ListProfiles(ctx))
+	add(s.RepositoryProfiles(ctx))
 	add(s.TokenRecord(ctx))
 	add(s.Token(ctx))
 	add(s.SetupComplete(ctx))
@@ -583,8 +593,46 @@ func isolationCases() map[string][]isoCase {
 			_, err := b.PatchADR(ctx, a.proposedADR.ID, api.ADRPatch{Title: ptr("changed")})
 			return err
 		}),
-		"Pauses":  {{plain((*Store).Pauses), wantOwn}},
-		"Profile": {{plain((*Store).Profile), wantOwn}},
+		"Pauses":       {{plain((*Store).Pauses), wantOwn}},
+		"Profile":      {{plain((*Store).Profile), wantOwn}},
+		"ListProfiles": {{plain((*Store).ListProfiles), wantOwn}},
+		"GetProfile": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, err := b.GetProfile(ctx, a.profile)
+			return err
+		}),
+		"CreateProfile": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			// The new profile belongs to the user of B, whatever the label of A says.
+			_, err := b.CreateProfile(ctx, ProfileFields{Label: "Label " + a.tag + " copy", GitName: "Copy", GitEmail: "copy@example.com"})
+			return err
+		}), wantOwn}},
+		"UpdateProfile": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.UpdateProfile(ctx, a.profile, ProfileFields{Label: "Changed", GitName: "Changed", GitEmail: "changed@example.com"})
+		}),
+		"DeleteProfile": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.DeleteProfile(ctx, a.profile)
+		}),
+		"SetDefaultProfile": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetDefaultProfile(ctx, a.profile)
+		}),
+		// B gives its own repository the profile of A, or the repository of A a profile of B.
+		"SetRepositoryProfile": {
+			{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+				return b.SetRepositoryProfile(ctx, a.repo, "")
+			}), wantMissing},
+			{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+				// The profile of A is no profile of the user of B, for a repository of B.
+				repos, err := b.ListRepositories(ctx)
+				if err != nil || len(repos) == 0 {
+					return fmt.Errorf("the workspace has no repository: %v", err)
+				}
+				return b.SetRepositoryProfile(ctx, repos[0].ID, a.profile)
+			}), wantMissing},
+		},
+		"RepositoryProfile": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, err := b.RepositoryProfile(ctx, a.repo)
+			return err
+		}),
+		"RepositoryProfiles": {{plain((*Store).RepositoryProfiles), wantOwn}},
 		"DeleteToken": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.DeleteToken(ctx)
 		}), wantOwn}},

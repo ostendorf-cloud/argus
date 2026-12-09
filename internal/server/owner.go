@@ -24,6 +24,7 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/commitrules"
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/scheduler"
+	"github.com/ostendorf-cloud/argus/internal/sshkey"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
@@ -82,6 +83,12 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	route(mux, "PUT /api/v1/profile/token", (*wsCtx).putToken)
 	route(mux, "DELETE /api/v1/profile/token", (*wsCtx).deleteToken)
 	route(mux, "GET /api/v1/profile/emails", (*wsCtx).getEmails)
+	route(mux, "POST /api/v1/profile/identities", (*wsCtx).createIdentity)
+	route(mux, "PUT /api/v1/profile/identities/{id}", (*wsCtx).putIdentity)
+	route(mux, "DELETE /api/v1/profile/identities/{id}", (*wsCtx).deleteIdentity)
+	route(mux, "POST /api/v1/profile/identities/{id}/default", (*wsCtx).defaultIdentity)
+	route(mux, "GET /api/v1/signing-keys", (*wsCtx).getSigningKeys)
+	route(mux, "POST /api/v1/signing-keys", (*wsCtx).postSigningKey)
 	route(mux, "GET /api/v1/settings", (*wsCtx).getSettings)
 	route(mux, "PUT /api/v1/settings", (*wsCtx).putSettings)
 	route(mux, "PUT /api/v1/settings/owner-locale", (*wsCtx).putOwnerLocale)
@@ -126,9 +133,10 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 
 // ---- conversions --------------------------------------------------------------------
 
-func toRepository(r store.Repository) api.Repository {
+// toRepository converts a repository. p is the profile it uses.
+func toRepository(r store.Repository, p store.Profile) api.Repository {
 	return api.Repository{ID: r.ID, Name: r.Name, DefaultBranch: r.DefaultBranch, Paused: r.Paused,
-		ConceptUpdatedAt: r.ConceptUpdatedAt, CreatedAt: r.CreatedAt}
+		ConceptUpdatedAt: r.ConceptUpdatedAt, CreatedAt: r.CreatedAt, ProfileID: p.ID, ProfileLabel: p.Label}
 }
 
 func toWorkItem(i store.WorkItemInfo) api.WorkItem {
@@ -180,6 +188,10 @@ func (s *Server) toDevice(d store.DeviceInfo, samples limitSamples, now time.Tim
 	out := api.Device{ID: d.ID, Name: d.Name, Slots: d.Slots, Busy: d.Busy, Online: d.Online,
 		Revoked: d.Revoked, RevokedAt: d.RevokedAt, LastSeenAt: d.LastSeenAt, CreatedAt: d.CreatedAt}
 	_ = json.Unmarshal(d.Inventory, &out.Inventory)
+	out.Keys = []api.DeviceKey{}
+	for _, k := range deviceKeys(out.Inventory) {
+		out.Keys = append(out.Keys, api.DeviceKey{Key: k, Fingerprint: sshkey.Fingerprint(k), Profiles: []string{}})
+	}
 	out.Protocol = s.protocolOf(out.Inventory)
 	out.RateLimits = deviceLimits(d, samples, now)
 	return out
@@ -349,7 +361,14 @@ func (s *wsCtx) listRepositories(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, mapSlice(repos, toRepository))
+	used, err := s.store.RepositoryProfiles(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mapSlice(repos, func(repo store.Repository) api.Repository {
+		return toRepository(repo, used[repo.ID])
+	}))
 }
 
 func (s *wsCtx) writeRepository(w http.ResponseWriter, r *http.Request, id string) {
@@ -358,7 +377,12 @@ func (s *wsCtx) writeRepository(w http.ResponseWriter, r *http.Request, id strin
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toRepository(repo))
+	p, err := s.store.RepositoryProfile(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toRepository(repo, p))
 }
 
 func (s *wsCtx) createRepository(w http.ResponseWriter, r *http.Request) {
@@ -377,10 +401,26 @@ func (s *wsCtx) createRepository(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "default_branch is not a valid branch name")
 		return
 	}
+	if req.ProfileID != "" {
+		// The profile is checked before the repository exists, so a bad id leaves nothing behind.
+		if _, err := s.store.GetProfile(r.Context(), req.ProfileID); errors.Is(err, store.ErrNotFound) {
+			writeErrorMsg(w, http.StatusBadRequest, "profile_id names no profile", core.NewMsg("err.profileUnknown"))
+			return
+		} else if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	id, err := s.store.CreateRepository(r.Context(), req.Name)
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if req.ProfileID != "" {
+		if err := s.store.SetRepositoryProfile(r.Context(), id, req.ProfileID); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 	}
 	if req.DefaultBranch != "" {
 		if err := s.store.SetRepositoryDefaultBranch(r.Context(), id, req.DefaultBranch); err != nil {
@@ -409,6 +449,19 @@ func (s *wsCtx) patchRepository(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Paused != nil {
 		if err := s.store.SetRepositoryPause(r.Context(), id, *req.Paused); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	if req.ProfileID != nil {
+		err := s.store.SetRepositoryProfile(r.Context(), id, *req.ProfileID)
+		if errors.Is(err, store.ErrNotFound) {
+			if _, gerr := s.store.GetRepository(r.Context(), id); gerr == nil {
+				writeErrorMsg(w, http.StatusBadRequest, "profile_id names no profile", core.NewMsg("err.profileUnknown"))
+				return
+			}
+		}
+		if err != nil {
 			s.fail(w, r, err)
 			return
 		}
@@ -470,7 +523,12 @@ func (s *wsCtx) listWorkItems(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, mapSlice(items, toWorkItem))
+	out := mapSlice(items, toWorkItem)
+	if err := s.withWaits(r.Context(), out); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *wsCtx) writeWorkItem(w http.ResponseWriter, r *http.Request, id string) {
@@ -483,7 +541,12 @@ func (s *wsCtx) writeWorkItemStatus(w http.ResponseWriter, r *http.Request, id s
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, status, toWorkItem(item))
+	out := []api.WorkItem{toWorkItem(item)}
+	if err := s.withWaits(r.Context(), out); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, status, out[0])
 }
 
 // limitsFrom fills every zero field with its default.
@@ -617,6 +680,16 @@ func (s *wsCtx) getWorkItem(w http.ResponseWriter, r *http.Request) {
 		Children: []api.WorkItem{}, DependsOn: []api.WorkItemRef{},
 	}
 	if err := s.planDetail(ctx, item, &detail); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	one := []api.WorkItem{detail.WorkItem}
+	if err := s.withWaits(ctx, one); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	detail.WorkItem = one[0]
+	if err := s.withCardKeys(r, detail.Cards); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -848,7 +921,12 @@ func (s *wsCtx) listCards(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, mapSlice(cards, toCard))
+	out := mapSlice(cards, toCard)
+	if err := s.withCardKeys(r, out); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *wsCtx) answerCard(w http.ResponseWriter, r *http.Request) {
@@ -908,7 +986,12 @@ func (s *wsCtx) listDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.now().UTC()
-	writeJSON(w, http.StatusOK, mapSlice(devices, func(d store.DeviceInfo) api.Device { return s.toDevice(d, samples, now) }))
+	out := mapSlice(devices, func(d store.DeviceInfo) api.Device { return s.toDevice(d, samples, now) })
+	if err := s.withDeviceProfiles(r.Context(), out); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *wsCtx) writeDevice(w http.ResponseWriter, r *http.Request, id string) {
@@ -922,7 +1005,12 @@ func (s *wsCtx) writeDevice(w http.ResponseWriter, r *http.Request, id string) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.toDevice(d, samples, s.now().UTC()))
+	out := []api.Device{s.toDevice(d, samples, s.now().UTC())}
+	if err := s.withDeviceProfiles(r.Context(), out); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out[0])
 }
 
 func (s *wsCtx) patchDevice(w http.ResponseWriter, r *http.Request) {
@@ -1007,6 +1095,19 @@ func boundInventory(in api.Inventory) api.Inventory {
 	out.SigningKey = strings.TrimSpace(in.SigningKey)
 	if len(out.SigningKey) > maxSigningKey || strings.ContainsFunc(out.SigningKey, unicode.IsControl) {
 		out.SigningKey = ""
+	}
+	// The same for every key of the list: each is cut to the key without comment, a bad one is
+	// dropped, and the list has at most MaxSigningKeys different keys.
+	out.SigningKeys = nil
+	for _, k := range in.SigningKeys {
+		n, ok := sshkey.Normalize(k)
+		if !ok || slices.Contains(out.SigningKeys, n) {
+			continue
+		}
+		if len(out.SigningKeys) == api.MaxSigningKeys {
+			break
+		}
+		out.SigningKeys = append(out.SigningKeys, n)
 	}
 	return out
 }

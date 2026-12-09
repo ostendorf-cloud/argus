@@ -504,9 +504,15 @@ func (s *wsCtx) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo 
 			s.actionFailed(ctx, item.ID, action, err)
 			return nil
 		}
-		red, pending := commitFindings(commits, s.identity)
+		// err above may hold ErrTooManyCommits, which the switch below reads, so the identity
+		// has an error of its own.
+		identity, identityErr := s.identityOf(ctx, repo.ID)
+		if identityErr != nil {
+			return identityErr
+		}
+		red, pending := commitFindings(commits, identity)
 		if text := subjectCardText(red); text != "" {
-			m := subjectCardMsg(commits, s.identity)
+			m := subjectCardMsg(commits, identity)
 			// The commits of the pull request are pushed. No session can rewrite them, and the
 			// runner refuses to push such a subject, so this is the owner's to fix. A rework
 			// loop would only repeat it.
@@ -575,7 +581,11 @@ func (s *wsCtx) merge(ctx context.Context, item store.WorkItemInfo, repo store.R
 	if !pr.Merged {
 		// The owner may have changed the title of the pull request. It still is the subject
 		// as long as it is a Conventional Commit.
-		title, message := squashCommit(pr.Title, item.CommitType, item.GitHubTitle(), item.Body, item.PRNumber, s.identity)
+		identity, err := s.identityOf(ctx, repo.ID)
+		if err != nil {
+			return err
+		}
+		title, message := squashCommit(pr.Title, item.CommitType, item.GitHubTitle(), item.Body, item.PRNumber, identity)
 		err = s.gh.Merge(ctx, repo.Name, item.PRNumber, item.HeadSHA, title, message)
 		if errors.Is(err, github.ErrMergeBlocked) {
 			_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventMergeBlocked, SHA: item.HeadSHA, Reason: err.Error()})

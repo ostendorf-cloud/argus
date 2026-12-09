@@ -84,7 +84,7 @@ func (d *DB) LoginGitHub(ctx context.Context, in GitHubLogin, now time.Time) (Us
 		}
 
 		var email string
-		if err := tx.QueryRow(ctx, `SELECT git_email FROM profile WHERE user_id = $1 FOR UPDATE`, u.ID).Scan(&email); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT git_email FROM profile WHERE user_id = $1 AND is_default FOR UPDATE`, u.ID).Scan(&email); err != nil {
 			return fmt.Errorf("read profile: %w", err)
 		}
 		keep := false
@@ -94,9 +94,9 @@ func (d *DB) LoginGitHub(ctx context.Context, in GitHubLogin, now time.Time) (Us
 			}
 		}
 		if keep {
-			_, err = tx.Exec(ctx, `UPDATE profile SET git_name = $2, updated_at = now() WHERE user_id = $1`, u.ID, in.Name)
+			_, err = tx.Exec(ctx, `UPDATE profile SET git_name = $2, updated_at = now() WHERE user_id = $1 AND is_default`, u.ID, in.Name)
 		} else {
-			_, err = tx.Exec(ctx, `UPDATE profile SET git_name = $2, git_email = $3, confirmed_at = NULL, updated_at = now() WHERE user_id = $1`,
+			_, err = tx.Exec(ctx, `UPDATE profile SET git_name = $2, git_email = $3, confirmed_at = NULL, updated_at = now() WHERE user_id = $1 AND is_default`,
 				u.ID, in.Name, in.DefaultEmail)
 		}
 		if err != nil {

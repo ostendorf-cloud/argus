@@ -167,13 +167,15 @@ func normalise(p string) string {
 	return strings.Trim(path.Clean("/"+p), "/")
 }
 
-// pick returns the device with the most free slots that can work on the repository.
+// pick returns the device with the most free slots that can work on the repository and offers
+// the signing key of the work item.
 // Devices with equal free slots tie on the lowest device ID, so the result does not
 // depend on the order of the slice.
 func pick(w core.WorkItem, devices []core.Device, free map[string]int) string {
 	best := ""
 	for _, d := range devices {
-		if free[d.ID] <= 0 || !d.Repositories[w.RepositoryID] {
+		// A device takes only work whose key it can sign with.
+		if free[d.ID] <= 0 || !d.Repositories[w.RepositoryID] || !d.Offers(w.SigningKey) {
 			continue
 		}
 		if best == "" || free[d.ID] > free[best] || (free[d.ID] == free[best] && d.ID < best) {

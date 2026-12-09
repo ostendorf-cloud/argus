@@ -284,6 +284,12 @@ func TestNothingTheServerWritesNamesTheTool(t *testing.T) {
 	if strings.Contains(message, id) || strings.Contains(prBody("Make Add return a named sum.", "T"), id) {
 		t.Error("a generated text holds the id of a work item")
 	}
+	// The title of a signing key at GitHub never names the tool, whatever the device is called.
+	for _, name := range []string{"Argus runner", "argus", "claude", "Claude Code box", "studio"} {
+		if title := keyTitle(name); commitrules.MentionsTool(title) || strings.Contains(strings.ToLower(title), "argus") {
+			t.Errorf("keyTitle(%q) = %q names the tool", name, title)
+		}
+	}
 }
 
 func TestCommitFindings(t *testing.T) {

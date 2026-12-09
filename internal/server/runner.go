@@ -311,14 +311,28 @@ func (s *wsCtx) assignment(ctx context.Context, deviceID string) (*scheduler.Ass
 	// A device of another protocol takes no work, or the scheduler would give it items
 	// that no runner could fetch.
 	incompatible := make(map[string]bool, len(infos))
+	keys := make(map[string][]string, len(infos))
 	for _, d := range infos {
 		var inv api.Inventory
 		_ = json.Unmarshal(d.Inventory, &inv)
 		incompatible[d.ID] = s.protocolOf(inv).State != api.ProtocolOK
+		keys[d.ID] = deviceKeys(inv)
 	}
 	for i := range devices {
 		devices[i].Repositories = all
 		devices[i].Incompatible = incompatible[devices[i].ID]
+		devices[i].SigningKeys = keys[devices[i].ID]
+	}
+	// A step that pushes goes only to a device that offers the key of the profile of its
+	// repository. A plan or a review signs nothing, so any device may take it.
+	profiles, err := s.store.RepositoryProfiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		if items[i].Next.Pushes() {
+			items[i].SigningKey = profiles[items[i].RepositoryID].SigningKey
+		}
 	}
 	for _, a := range scheduler.Assign(items, devices, pauses) {
 		if a.DeviceID == deviceID {
@@ -385,8 +399,12 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 			return nil, err
 		}
 	}
+	profile, err := s.store.RepositoryProfile(ctx, repo.ID)
+	if err != nil {
+		return nil, err
+	}
 	job := &api.Job{
-		Identity: s.identity,
+		Identity: api.GitIdentity{Name: profile.GitName, Email: profile.GitEmail},
 		RunID:    run.ID, WorkItemID: item.ID, Title: item.Title, Step: string(run.Step),
 		Repository: repo.Name, CloneURL: "https://github.com/" + repo.Name + ".git",
 		BaseBranch: repo.DefaultBranch, Branch: item.Branch, HeadSHA: item.HeadSHA,
@@ -403,6 +421,10 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 	}
 	if run.Step != core.StepPlan {
 		job.CommitType = commitType(item.CommitType)
+	}
+	// Only a step that pushes signs, so only its job names a key.
+	if run.Step.Pushes() {
+		job.SigningKey = profile.SigningKey
 	}
 	return job, nil
 }

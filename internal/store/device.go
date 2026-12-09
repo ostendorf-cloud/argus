@@ -22,13 +22,16 @@ type Repository struct {
 	Paused           bool
 	ConceptUpdatedAt *time.Time
 	CreatedAt        time.Time
+	// ProfileID is the identity profile the repository was given. Empty means the default
+	// profile of the user, whichever it is.
+	ProfileID string
 }
 
-const repositoryColumns = `id, name, default_branch, paused, concept_updated_at, created_at`
+const repositoryColumns = `id, name, default_branch, paused, concept_updated_at, created_at, COALESCE(profile_id, '')`
 
 func scanRepository(row pgx.Row) (Repository, error) {
 	var r Repository
-	err := row.Scan(&r.ID, &r.Name, &r.DefaultBranch, &r.Paused, &r.ConceptUpdatedAt, &r.CreatedAt)
+	err := row.Scan(&r.ID, &r.Name, &r.DefaultBranch, &r.Paused, &r.ConceptUpdatedAt, &r.CreatedAt, &r.ProfileID)
 	r.ConceptUpdatedAt = utcPtr(r.ConceptUpdatedAt)
 	r.CreatedAt = r.CreatedAt.UTC()
 	return r, err

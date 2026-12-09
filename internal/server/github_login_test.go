@@ -26,13 +26,18 @@ var (
 
 // newGitHubMember signs the account 4242 in as the login does and gives the user a session.
 func (e *env) newGitHubMember() *member {
+	return e.newGitHubMemberWith("repo", "user:email")
+}
+
+// newGitHubMemberWith is newGitHubMember for a login that was granted the given scopes.
+func (e *env) newGitHubMemberWith(scopes ...string) *member {
 	e.t.Helper()
 	ctx := context.Background()
 	exp := time.Now().Add(8 * time.Hour)
 	u, err := e.db.LoginGitHub(ctx, store.GitHubLogin{
 		Identity: store.Identity{Kind: store.UserGitHub, Subject: "4242", DisplayName: "Grace H"},
 		Token:    store.OAuthToken{Access: "gho_fake_login_token", Refresh: "ghr_fake_login_refresh", ExpiresAt: &exp},
-		Rec:      store.TokenRecord{Kind: store.TokenOAuth, GitHubLogin: "grace", GitHubID: 4242, Scopes: []string{"repo", "user:email"}},
+		Rec:      store.TokenRecord{Kind: store.TokenOAuth, GitHubLogin: "grace", GitHubID: 4242, Scopes: scopes},
 		Name:     "Grace H", Emails: []string{ghNoreply.Email, ghPrimary.Email}, DefaultEmail: ghNoreply.Email,
 	}, time.Now())
 	if err != nil {

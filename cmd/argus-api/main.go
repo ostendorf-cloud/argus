@@ -376,6 +376,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 	var freshen func(context.Context, string) error
 	var checkAllowlist func(context.Context) error
 	var accountEmails func(context.Context, string) ([]ghoauth.Email, error)
+	var accountKeys func(context.Context, string) ([]ghoauth.SigningKey, error)
+	var addKey func(context.Context, string, string, string) error
 	if gh := cfg.auth.GitHub; gh != nil {
 		lists := gh.Config()
 		if len(lists.AllowedUsers) == 0 && len(lists.AllowedOrgs) == 0 {
@@ -394,6 +396,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		}
 		freshen = tokens.Fresh
 		accountEmails = gh.Emails
+		accountKeys, addKey = gh.SigningKeys, gh.AddSigningKey
 		// The loop checks every user once in 24 hours, also those whose token never expires.
 		checkAllowlist = func(ctx context.Context) error {
 			_, err := tokens.CheckDue(ctx)
@@ -403,6 +406,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	srv := server.New(cfg.server, server.Deps{
 		DB: st, Auth: login, Log: log,
 		Freshen: freshen, CheckAllowlist: checkAllowlist, AccountEmails: accountEmails,
+		AccountSigningKeys: accountKeys, AddSigningKey: addKey,
 		// Every call to GitHub runs in the name of a user, with the token of that user.
 		NewGitHub: func(token string) (server.GitHub, error) {
 			c, err := github.New(github.Config{Token: token}, githubHTTPClient())

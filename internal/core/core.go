@@ -102,9 +102,12 @@ type WorkItem struct {
 	ID           string
 	WorkspaceID  string
 	RepositoryID string
-	Title        string
-	Priority     Priority
-	Phase        Phase
+	// SigningKey is the key of the identity profile of the repository, "<type> <base64>". The
+	// server fills it for the scheduler. Empty means any device. The store does not keep it.
+	SigningKey string
+	Title      string
+	Priority   Priority
+	Phase      Phase
 	// Next is the step that starts when the phase is ready, and the step in progress otherwise.
 	Next StepType
 	// PlannedPaths are the paths the plan expects to change. Empty means unknown.
@@ -212,6 +215,22 @@ type Device struct {
 	// Incompatible is true when the runner protocol of the device does not fit the server.
 	// Such a device gets no work.
 	Incompatible bool
+	// SigningKeys are the public keys the device can sign with, each as "<type> <base64>".
+	SigningKeys []string
+}
+
+// Offers reports whether the device can sign with the key. An empty key means the own key of
+// the device, which every device has.
+func (d Device) Offers(key string) bool {
+	if key == "" {
+		return true
+	}
+	for _, k := range d.SigningKeys {
+		if k == key {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultSlots is the default number of parallel sessions: half the CPU cores, at least one.

@@ -12,6 +12,7 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/ghoauth"
 	"github.com/ostendorf-cloud/argus/internal/github"
+	"github.com/ostendorf-cloud/argus/internal/sshkey"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
@@ -42,7 +43,24 @@ func (s *wsCtx) profile(ctx context.Context) (api.Profile, error) {
 	if err != nil {
 		return api.Profile{}, err
 	}
-	out := api.Profile{GitName: p.GitName, GitEmail: p.GitEmail, Confirmed: p.Confirmed}
+	out := api.Profile{GitName: p.GitName, GitEmail: p.GitEmail, Confirmed: p.Confirmed, Profiles: []api.IdentityProfile{}}
+	list, err := s.store.ListProfiles(ctx)
+	if err != nil {
+		return api.Profile{}, err
+	}
+	used, err := s.store.RepositoryProfiles(ctx)
+	if err != nil {
+		return api.Profile{}, err
+	}
+	counts := map[string]int{}
+	for _, u := range used {
+		counts[u.ID]++
+	}
+	for _, ip := range list {
+		out.Profiles = append(out.Profiles, api.IdentityProfile{ID: ip.ID, Label: ip.Label, GitName: ip.GitName, GitEmail: ip.GitEmail,
+			SigningKey: ip.SigningKey, Fingerprint: sshkey.Fingerprint(ip.SigningKey), Default: ip.Default, Confirmed: ip.Confirmed,
+			Repositories: counts[ip.ID]})
+	}
 	rec, err := s.store.TokenRecord(ctx)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -102,6 +120,29 @@ func isGitHubUser(r *http.Request) bool {
 	return ok && u.Kind == store.UserGitHub
 }
 
+// accountToken opens the stored token of the user for a call to the account API. It answers the
+// request and returns false when no token can be used.
+func (s *wsCtx) accountToken(w http.ResponseWriter, r *http.Request) (string, bool) {
+	// The same rule as for every call to GitHub: a token past its end that could not be
+	// refreshed is never sent. The context was bound after the refresh, so a token that is
+	// read here is the fresh one.
+	if s.expired != nil {
+		s.log.Warn("the account cannot be asked, the token is expired", "workspace", s.id, "error", s.expired)
+		writeErrorMsg(w, http.StatusBadGateway, "GitHub did not answer, try again", core.NewMsg("err.githubUnreachable"))
+		return "", false
+	}
+	token, err := s.store.Token(r.Context())
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrOpen) {
+		writeErrorMsg(w, http.StatusConflict, "sign in with GitHub again", core.NewMsg("err.signInAgain"))
+		return "", false
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return "", false
+	}
+	return token, true
+}
+
 // verifiedEmails asks GitHub for the verified addresses of the account of the stored token. It
 // answers the request and returns false on a failure.
 func (s *wsCtx) verifiedEmails(w http.ResponseWriter, r *http.Request) ([]ghoauth.Email, bool) {
@@ -109,21 +150,8 @@ func (s *wsCtx) verifiedEmails(w http.ResponseWriter, r *http.Request) ([]ghoaut
 		writeErrorMsg(w, http.StatusConflict, "Sign in with GitHub is not configured", core.NewMsg("err.notGitHubUser"))
 		return nil, false
 	}
-	// The same rule as for every call to GitHub: a token past its end that could not be
-	// refreshed is never sent. The context was bound after the refresh, so a token that is
-	// read here is the fresh one.
-	if s.expired != nil {
-		s.log.Warn("the email addresses cannot be listed, the token is expired", "workspace", s.id, "error", s.expired)
-		writeErrorMsg(w, http.StatusBadGateway, "GitHub did not answer, try again", core.NewMsg("err.githubUnreachable"))
-		return nil, false
-	}
-	token, err := s.store.Token(r.Context())
-	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrOpen) {
-		writeErrorMsg(w, http.StatusConflict, "sign in with GitHub again", core.NewMsg("err.signInAgain"))
-		return nil, false
-	}
-	if err != nil {
-		s.fail(w, r, err)
+	token, ok := s.accountToken(w, r)
+	if !ok {
 		return nil, false
 	}
 	list, err := s.emails(r.Context(), token)

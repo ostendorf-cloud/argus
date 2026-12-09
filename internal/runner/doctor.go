@@ -129,7 +129,11 @@ func signingCheck(stateDir string) api.Check {
 		c.Detail = "Install OpenSSH: git signs the commits of the runner with ssh-keygen."
 		return c
 	}
-	info, err := SigningKeyDetails(stateDir)
+	keys, err := SigningKeys(stateDir)
+	var info SigningKeyInfo
+	if err == nil {
+		info = keys[0]
+	}
 	pub := info.Pub
 	if signingProvided() {
 		if err != nil {
@@ -141,6 +145,9 @@ func signingCheck(stateDir string) api.Check {
 		origin := "provided"
 		if info.Agent {
 			origin = "agent"
+			if len(keys) > 1 {
+				origin = fmt.Sprintf("agent, %d keys", len(keys))
+			}
 		}
 		c.OK, c.Version = true, strings.Fields(pub)[0]+" ("+origin+")"
 		return c

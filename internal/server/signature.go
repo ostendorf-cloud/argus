@@ -149,9 +149,18 @@ func (s *wsCtx) deviceSigningKey(ctx context.Context, itemID string) (name, key 
 		s.log.Warn("signature card: read device", "device", run.DeviceID, "error", err)
 		return "", ""
 	}
+	// The key the job named signed the commits. Without one the first key of the device did.
+	if item, err := s.store.GetWorkItem(ctx, itemID); err == nil {
+		if p, err := s.store.RepositoryProfile(ctx, item.RepositoryID); err == nil && p.SigningKey != "" {
+			return dev.Name, p.SigningKey
+		}
+	}
 	var inv api.Inventory
 	if json.Unmarshal(dev.Inventory, &inv) != nil {
 		return dev.Name, ""
+	}
+	if keys := deviceKeys(inv); len(keys) > 0 {
+		return dev.Name, keys[0]
 	}
 	return dev.Name, strings.TrimSpace(boundInventory(inv).SigningKey)
 }

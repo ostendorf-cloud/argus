@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/auth"
 	"github.com/ostendorf-cloud/argus/internal/ghoauth"
 	"github.com/ostendorf-cloud/argus/internal/github"
@@ -28,9 +27,8 @@ type wsCtx struct {
 	store *store.Store
 	// gh is the GitHub client of the user of the workspace. Every call that GitHub answers
 	// with 401 moves the workspace to the state reauth, see guardedGitHub.
-	gh       GitHub
-	guard    *guardedGitHub
-	identity api.GitIdentity
+	gh    GitHub
+	guard *guardedGitHub
 	// state is the state of the workspace when the context was made.
 	state string
 	// tokenVersion is the version of the stored token when the client was made. A 401 for a
@@ -89,11 +87,7 @@ func (s *Server) bind(ctx context.Context, w store.Workspace) (*wsCtx, error) {
 	default:
 		inner = gh
 	}
-	identity, err := s.identityFor(ctx, w.ID)
-	if err != nil {
-		return nil, fmt.Errorf("git identity of workspace %s: %w", w.ID, err)
-	}
-	c := &wsCtx{Server: s, wsMemory: s.memoryOf(w.ID), id: w.ID, store: s.db.Workspace(w.ID), identity: identity, state: w.State}
+	c := &wsCtx{Server: s, wsMemory: s.memoryOf(w.ID), id: w.ID, store: s.db.Workspace(w.ID), state: w.State}
 	c.tokenVersion = version
 	c.expired = expired
 	c.guard = &guardedGitHub{GitHub: inner, onRejected: c.tokenRejected}

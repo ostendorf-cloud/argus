@@ -132,8 +132,10 @@ func TestMigrationAppliesOnAStage1Database(t *testing.T) {
 	if err := d.applyMigrations(ctx, migs[:3]); err != nil {
 		t.Fatalf("stage 1 migrations: %v", err)
 	}
-	repo, err := s.CreateRepository(ctx, "ostendorf-cloud/argus")
-	if err != nil {
+	// Not CreateRepository: it names columns of later migrations.
+	var repo string
+	if err := s.pool.QueryRow(ctx, `INSERT INTO repository (workspace_id, name) VALUES ($1, 'ostendorf-cloud/argus') RETURNING id`,
+		DefaultWorkspaceID).Scan(&repo); err != nil {
 		t.Fatal(err)
 	}
 	// A row of stage 1 exists before the plan migration.

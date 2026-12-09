@@ -144,6 +144,15 @@ func signingKey(ctx context.Context, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// An agent can hold several keys, and the device offers all of them.
+	if keys, err := runner.SigningKeys(dir); err == nil && len(keys) > 1 {
+		_, _ = fmt.Fprintf(stdout, "\nThe runner offers these %d signing keys. A job signs with the key of its profile, or with the first one:\n\n", len(keys))
+		for _, k := range keys {
+			_, _ = fmt.Fprintln(stdout, k.Pub)
+		}
+		_, _ = fmt.Fprintf(stdout, "\n%s\n", runner.SigningKeyHint)
+		return nil
+	}
 	printSigningKey(stdout, pub)
 	return nil
 }
