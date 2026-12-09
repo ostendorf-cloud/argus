@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -108,6 +109,19 @@ func TestValidateRejects(t *testing.T) {
 		{"long path", with(func(s *Slice) { s.PlannedPaths = []string{long(301)} }), "longer than"},
 		{"control character in path", with(func(s *Slice) { s.GeneratedPaths = []string{"a\tb\x01"} }), "control character"},
 		{"empty path", with(func(s *Slice) { s.PlannedPaths = []string{" "} }), "empty"},
+		{"skill without a scope", with(func(s *Slice) { s.Skills = []string{"review"} }), "names the skill"},
+		{"skill with another scope", with(func(s *Slice) { s.Skills = []string{"local:review"} }), "names the skill"},
+		{"skill with upper case", with(func(s *Slice) { s.Skills = []string{"repo:Review"} }), "names the skill"},
+		{"skill with a slash", with(func(s *Slice) { s.Skills = []string{"repo:a/b"} }), "names the skill"},
+		{"skill without a name", with(func(s *Slice) { s.Skills = []string{"global:"} }), "names the skill"},
+		{"skill name above limit", with(func(s *Slice) { s.Skills = []string{"repo:" + long(65)} }), "names the skill"},
+		{"skill with a line break", with(func(s *Slice) { s.Skills = []string{"repo:a\n"} }), "names the skill"},
+		{"duplicate skill", with(func(s *Slice) { s.Skills = []string{"repo:a", "repo:a"} }), "twice"},
+		{"too many skills", with(func(s *Slice) {
+			for i := 0; i < 9; i++ {
+				s.Skills = append(s.Skills, fmt.Sprintf("repo:s%d", i))
+			}
+		}), "limit is 8"},
 		{"duplicate key", okPlan(okSlice("a"), okSlice("a")), "used by more than one"},
 		{"unknown dependency", okPlan(okSlice("a", "zzz")), "no slice of the plan"},
 		{"self dependency", okPlan(okSlice("a", "a")), "depends on itself"},
@@ -169,6 +183,17 @@ func TestValidateLimitsAtTheEdge(t *testing.T) {
 	}
 	if err := (Plan{Text: "multi\nline\ttext", Slices: []Slice{okSlice("one")}}).Validate(5000); err != nil {
 		t.Fatalf("newline and tab are allowed in a text: %v", err)
+	}
+}
+
+func TestValidateAcceptsSkillNamesAtTheEdge(t *testing.T) {
+	s := okSlice("one")
+	s.Skills = []string{"global:a", "repo:" + strings.Repeat("x", 64), "repo:a-1"}
+	for i := len(s.Skills); i < MaxSliceSkills; i++ {
+		s.Skills = append(s.Skills, fmt.Sprintf("global:s%d", i))
+	}
+	if err := okPlan(s).Validate(5000); err != nil {
+		t.Fatal(err)
 	}
 }
 

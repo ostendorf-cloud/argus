@@ -62,6 +62,10 @@ type briefInput struct {
 	// RejectedADRs are the titles of the records the owner rejected for the repository. Only
 	// the plan step reads them.
 	RejectedADRs []string
+	// SkillIndex is the index of the skills a plan may name. Only the plan step reads it.
+	SkillIndex []briefSkill
+	// Skills are the names the other steps follow, "global:<name>" or "repo:<name>".
+	Skills []string
 	// CommitType is the Conventional Commits type of the change.
 	CommitType string
 	// PreviousError is the stored error of the failed attempt before this one. Empty on a
@@ -225,6 +229,10 @@ func buildBrief(in briefInput) string {
 		section(&b, "Architecture decisions (ADRs)", adrStepSection(in))
 	}
 
+	if len(in.Skills) > 0 {
+		section(&b, "Skills for this change", skillsSection(in.Step, in.Skills))
+	}
+
 	previousAttempt(&b, in)
 
 	switch in.Step {
@@ -314,6 +322,10 @@ func buildPlanBrief(in briefInput) string {
 		section(&b, "Architecture decisions (ADRs)", adrPlanSection(in))
 	}
 
+	if len(in.SkillIndex) > 0 {
+		section(&b, "Skills index", skillIndexSection(in.SkillIndex))
+	}
+
 	previousAttempt(&b, in)
 
 	section(&b, "What to deliver", strings.TrimSpace(`
@@ -332,7 +344,7 @@ func buildPlanBrief(in briefInput) string {
   The server cuts the rest. Leave out a tour of the repository, a file list, the idea restated and notes on the process or the tool.
 - Give at most 5 acceptance criteria, one short line each.
 - Use short active sentences of at most 20 words, no filler.
-`))
+`)+skillDeliver(in))
 	section(&b, "Limits", fmt.Sprintf(strings.TrimSpace(`
 - At most %d changed lines per slice, generated files not counted.
 - One session of at most %d tokens of context per slice.
@@ -370,6 +382,16 @@ func buildPlanBrief(in briefInput) string {
   The records above are decided already. Do not repeat one and do not propose a rejected one again. The owner decides on each proposal.`)
 	section(&b, "Rules", rules)
 	return b.String()
+}
+
+// skillDeliver is the line of the plan brief about the `skills` key. It is empty when the
+// index holds nothing to name.
+func skillDeliver(in briefInput) string {
+	if len(in.SkillIndex) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\n- Add to a slice the key `skills`: at most %d names from the skills index that the implementer must follow, "+
+		"written exactly as listed, for example `repo:<name>` or `global:<name>`. Use `[]` when none applies.", api.MaxSliceSkills)
 }
 
 // maxPreviousError is how much of the error of a failed attempt a brief carries, in characters.

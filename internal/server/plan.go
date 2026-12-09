@@ -84,6 +84,17 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 			e.Reason += " (A concept change was dropped: the concept is longer than a brief shows.)"
 		}
 	}
+	// A skill name that the index does not hold, or that a slice repeats from a stale brief,
+	// never reaches the owner. A failed read of the index keeps the names.
+	if index, err := s.skillIndex(ctx, before.RepositoryID); err != nil {
+		s.log.Error("read the skill index of the plan", "work_item", before.ID, "error", err)
+	} else if dropped := dropUnknownSkills(&p, index); len(dropped) > 0 {
+		names := strings.Join(dropped, ", ")
+		if e.Msg.Key == "" {
+			e.Msg = core.NewMsg("note.skillsDropped", "summary", e.Reason, "names", names)
+		}
+		e.Reason += " (Skills that the index does not hold were dropped from the plan: " + names + ".)"
+	}
 	p.ADRs = s.freshADRs(ctx, before, p.ADRs)
 	d, err := s.store.DecidePlanned(ctx, before.ID, run.ID, e.SHA, e, p)
 	if err != nil {
@@ -331,6 +342,9 @@ func normalisePlan(p api.Plan) api.Plan {
 		}
 		if s.GeneratedPaths == nil {
 			s.GeneratedPaths = []string{}
+		}
+		if s.Skills == nil {
+			s.Skills = []string{}
 		}
 		out.Slices = append(out.Slices, s)
 	}

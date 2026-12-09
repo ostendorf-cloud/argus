@@ -767,7 +767,7 @@ func (s *wsCtx) getWorkItem(w http.ResponseWriter, r *http.Request) {
 	}
 	detail := api.WorkItemDetail{
 		WorkItem: toWorkItem(item), Body: item.Body, Summary: item.Summary, PlannedPaths: cleanPaths(item.PlannedPaths),
-		GeneratedPaths: cleanPaths(item.GeneratedPaths), Feedback: item.Feedback, Limits: toLimits(item.Limits),
+		GeneratedPaths: cleanPaths(item.GeneratedPaths), Skills: cleanPaths(item.Skills), Feedback: item.Feedback, Limits: toLimits(item.Limits),
 		Runs: mapSlice(runs, toRun), Cards: mapSlice(cards, toCard),
 		Audit: mapSlice(audit, func(a store.AuditEntry) api.AuditEntry {
 			return api.AuditEntry{At: a.At, Event: a.Event, SHA: a.SHA, Reason: a.Reason, Msg: a.Msg}

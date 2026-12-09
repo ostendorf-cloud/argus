@@ -506,14 +506,17 @@ type WorkItemDetail struct {
 	WorkItem
 	Body string `json:"body"`
 	// Summary is the summary of the slice for the owner, empty for an item without one.
-	Summary        string       `json:"summary,omitempty"`
-	PlannedPaths   []string     `json:"planned_paths"`
-	GeneratedPaths []string     `json:"generated_paths"`
-	Feedback       string       `json:"feedback"`
-	Limits         Limits       `json:"limits"`
-	Runs           []Run        `json:"runs"`
-	Cards          []Card       `json:"cards"`
-	Audit          []AuditEntry `json:"audit"`
+	Summary        string   `json:"summary,omitempty"`
+	PlannedPaths   []string `json:"planned_paths"`
+	GeneratedPaths []string `json:"generated_paths"`
+	// Skills are the skills the plan chose for this slice, "global:<name>" or "repo:<name>".
+	// The brief adds the skills that match the planned paths when the job starts.
+	Skills   []string     `json:"skills"`
+	Feedback string       `json:"feedback"`
+	Limits   Limits       `json:"limits"`
+	Runs     []Run        `json:"runs"`
+	Cards    []Card       `json:"cards"`
+	Audit    []AuditEntry `json:"audit"`
 	// Plan is the latest round of the plan. Nil until a plan step gave one.
 	Plan *PlanInfo `json:"plan"`
 	// Children are the slices of a parent.
