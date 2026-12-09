@@ -194,7 +194,7 @@ func TestTheGateValidatesTheSkillsOfAnEditedSlice(t *testing.T) {
 }
 
 const (
-	bodyMarkerRepo  = "REPO-BODY-MARKER-4711"
+	bodyMarkerRepo   = "REPO-BODY-MARKER-4711"
 	bodyMarkerGlobal = "GLOBAL-BODY-MARKER-4712"
 )
 
