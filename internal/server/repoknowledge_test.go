@@ -569,6 +569,60 @@ func TestOnlyTheOneLinkOfTheAgentFilesIsAccepted(t *testing.T) {
 	}
 }
 
+func TestALinkUnderTheNameOfAnInstructionFileIsChecked(t *testing.T) {
+	names := []string{"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json", "sub/CLAUDE.md"}
+	for _, name := range names {
+		// The plan names the file, so only the link check can find something.
+		planned := []string{name}
+		for _, tc := range []struct {
+			target  string
+			changed bool
+		}{
+			{"/etc/passwd", false},
+			{"/etc/passwd", true},
+			{"../../outside", false},
+			{"../outside", true},
+			{".claude/settings.json", false},
+			{".claude/settings.json", true},
+			{"other.md", false},
+		} {
+			got := 0
+			for _, f := range agentConfigFindings(linkDiff(name, tc.target, tc.changed), planned) {
+				if f.Check == "agent-config-link" && f.File == name {
+					got++
+				}
+			}
+			if got != 1 {
+				t.Errorf("%s -> %s (changed %v): %d link findings, want 1", name, tc.target, tc.changed, got)
+			}
+		}
+	}
+	// The one accepted case, added or changed in place, and nothing else.
+	for _, name := range []string{"CLAUDE.md", "sub/CLAUDE.md"} {
+		for _, changed := range []bool{false, true} {
+			if f := agentConfigFindings(linkDiff(name, "AGENTS.md", changed), []string{name}); len(f) != 0 {
+				t.Errorf("%s -> AGENTS.md (changed %v) = %+v", name, changed, f)
+			}
+		}
+	}
+	for _, name := range []string{"AGENTS.md", "CLAUDE.local.md", ".mcp.json"} {
+		target := "CLAUDE.md"
+		if name != "AGENTS.md" {
+			target = "AGENTS.md"
+		}
+		if f := agentConfigFindings(linkDiff(name, target, false), []string{name}); len(f) != 1 || f[0].Check != "agent-config-link" {
+			t.Errorf("%s -> %s = %+v, want a link finding", name, target, f)
+		}
+	}
+	// Without the name in the plan the file is flagged as well, and a regular file is no link.
+	if f := agentConfigFindings(linkDiff("CLAUDE.md", "AGENTS.md", false), nil); len(f) != 1 || f[0].Check != "agent-config" {
+		t.Errorf("an unplanned accepted link = %+v", f)
+	}
+	if f := agentConfigFindings(newFile("CLAUDE.md", "100644", "@AGENTS.md"), []string{"CLAUDE.md"}); len(f) != 0 {
+		t.Errorf("a regular CLAUDE.md = %+v", f)
+	}
+}
+
 func TestThePlannedLinkNamesOnlyTheLink(t *testing.T) {
 	file := newFile(".claude/skills/x/SKILL.md", "100644", "---")
 	for _, tc := range []struct {

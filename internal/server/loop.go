@@ -528,19 +528,22 @@ const (
 )
 
 // linkProblem says what is wrong with a symbolic link that a file of the diff adds or changes
-// inside a .claude or .agents directory. It is empty for any other file and for the one
-// accepted link.
+// as agent configuration: inside a .claude or .agents directory, or under one of the names
+// CLAUDE.md, CLAUDE.local.md, AGENTS.md and .mcp.json. It is empty for any other file and for
+// the two accepted links: .claude/skills to ../.agents/skills, and a CLAUDE.md to AGENTS.md
+// next to it. The reverse, an AGENTS.md that points at CLAUDE.md, is not accepted.
 func linkProblem(f precheck.File) string {
 	if f.NewPath == "" {
 		return ""
 	}
-	if dir, ok := agentConfig(f.NewPath); !ok || dir == "" {
+	dir, ok := agentConfig(f.NewPath)
+	if !ok {
 		return ""
 	}
 	// A rename or copy without any change shows neither the mode nor the content, so a link
-	// cannot be told from a file.
+	// cannot be told from a file. The rename of a named file such as AGENTS.md has its own finding.
 	moved := f.Status == precheck.StatusRenamed || (f.Status == precheck.StatusAdded && f.OldPath != "")
-	if moved && f.NewMode == "" && f.IndexMode == "" {
+	if moved && dir != "" && f.NewMode == "" && f.IndexMode == "" {
 		return "a renamed or copied file in agent configuration whose mode the diff does not show"
 	}
 	if !f.IsLink() {
@@ -554,10 +557,13 @@ func linkProblem(f precheck.File) string {
 	if path.IsAbs(target) || resolved == ".." || strings.HasPrefix(resolved, "../") {
 		return "a link in agent configuration points outside the repository"
 	}
-	if f.NewPath != allowedLink || target != allowedTarget {
-		return "a link in agent configuration, only " + allowedLink + " to " + allowedTarget + " is accepted"
+	if f.NewPath == allowedLink && target == allowedTarget {
+		return ""
 	}
-	return ""
+	if path.Base(f.NewPath) == "CLAUDE.md" && target == "AGENTS.md" {
+		return ""
+	}
+	return "a link in agent configuration, only " + allowedLink + " to " + allowedTarget + " and CLAUDE.md to AGENTS.md are accepted"
 }
 
 // runPrechecks checks the diff and the commits of the pull request in code and stores the
