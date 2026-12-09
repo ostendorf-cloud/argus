@@ -15,6 +15,7 @@ import ConfigVersionView from './views/ConfigVersionView.vue'
 import DecisionsView from './views/DecisionsView.vue'
 import DevicesView from './views/DevicesView.vue'
 import InboxView from './views/InboxView.vue'
+import KnowledgeView from './views/KnowledgeView.vue'
 import LoginView from './views/LoginView.vue'
 import ProfileView from './views/ProfileView.vue'
 import RepositoriesView from './views/RepositoriesView.vue'
@@ -73,6 +74,7 @@ const pages: RouteRecordRaw[] = [
     props: (route) => ({ id: String(route.params.id) }),
     meta: { titleKey: 'nav.adr' },
   },
+  { path: 'knowledge', name: 'knowledge', component: KnowledgeView, meta: { titleKey: 'nav.knowledge' } },
   {
     path: 'knowledge/config',
     name: 'config-versions',

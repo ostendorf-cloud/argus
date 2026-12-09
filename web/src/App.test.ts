@@ -6,6 +6,7 @@ import type { Card, Concept, Profile, Repository } from './api/types'
 import { DEFAULT_LOCALE, LOCALE_KEY, setDefaultLocale, setLocale } from './i18n'
 import type { Recognition } from './lib/dictation'
 import { navigate } from './lib/navigate'
+import { noKnowledge } from './test/knowledge'
 import { INSTALL_SCRIPT_URL } from './lib/project'
 import { theme, THEME_KEY } from './lib/theme'
 import { createAppRouter } from './router'
@@ -40,8 +41,8 @@ const noHook: Repository['webhook'] = {
   last_delivery_at: null,
 }
 const repositories: Repository[] = [
-  { id: 'r1', name: 'acme/app', default_branch: 'main', paused: false, concept_updated_at: '2026-12-05T10:00:00Z', created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook },
-  { id: 'r2', name: 'acme/empty', default_branch: 'main', paused: false, concept_updated_at: null, created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook },
+  { id: 'r1', name: 'acme/app', default_branch: 'main', paused: false, concept_updated_at: '2026-12-05T10:00:00Z', created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook, knowledge: noKnowledge },
+  { id: 'r2', name: 'acme/empty', default_branch: 'main', paused: false, concept_updated_at: null, created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook, knowledge: noKnowledge },
 ]
 
 const conceptText = '# App concept\n\nIntro.\n\n## Goal\n\nText.\n\n### Detail\n\nMore.\n\n## Pipeline\n\nEnd.\n'
@@ -386,6 +387,7 @@ describe('language in the path', () => {
       '/de-DE/devices',
       '/de-DE/usage',
       '/de-DE/decisions',
+      '/de-DE/knowledge',
     ])
     expect(mainNav(app).map((link) => link.find('span').text())).toEqual([
       'Posteingang',
@@ -394,6 +396,7 @@ describe('language in the path', () => {
       'Geräte',
       'Verbrauch',
       'Entscheidungen',
+      'Wissen',
     ])
     expect(app.find('[data-test="settings-link"]').text()).toBe('Einstellungen')
     expect(document.title).toBe('Aufgaben · Argus')
@@ -497,6 +500,7 @@ describe('sidebar navigation', () => {
       '/en-US/devices',
       '/en-US/usage',
       '/en-US/decisions',
+      '/en-US/knowledge',
     ])
     expect(app.find('[data-test="settings-link"]').attributes('href')).toBe('/en-US/settings')
   })
@@ -581,7 +585,7 @@ describe('drawer on a narrow screen', () => {
     await flushPromises()
     expect(drawer(app).attributes('open')).toBeDefined()
     expect(app.find('[data-test="menu"]').attributes('aria-expanded')).toBe('true')
-    expect(drawer(app).findAll('[data-test="main-nav"] a')).toHaveLength(6)
+    expect(drawer(app).findAll('[data-test="main-nav"] a')).toHaveLength(7)
 
     await drawer(app).trigger('keydown', { key: 'Escape' })
     await flushPromises()

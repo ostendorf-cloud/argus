@@ -125,11 +125,15 @@ describe('the word "agent"', () => {
   //
   // A key goes on this list only when its text really means a subagent inside a session.
   // The list is empty: no text does.
+  //
+  // The file AGENTS.md and the folder .agents/skills have these names in every repository. A
+  // name is not the concept, so the two names are left out of the check.
   const allowed: string[] = []
+  const fileNames = /AGENTS\.md|\.agents\/skills/g
 
   it.each(files.map((file) => [file.tag, file] as const))('%s names no agent', (_tag, file) => {
     const offenders = file.entries
-      .filter(([key, text]) => /agent/i.test(text) && !allowed.includes(key))
+      .filter(([key, text]) => /agent/i.test(text.replace(fileNames, '')) && !allowed.includes(key))
       .map(([key, text]) => `${key}: ${text}`)
     expect(offenders).toEqual([])
   })

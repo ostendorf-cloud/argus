@@ -171,6 +171,74 @@ export interface Repository {
   profile_id: string
   profile_label: string
   webhook: Webhook
+  /** What the index read from the agent files of the repository. Always set. */
+  knowledge: RepoKnowledge
+}
+
+/**
+ * The agent files of a repository as the last read of its default branch found them. The
+ * marks show the last good read, also when the latest read failed (see error).
+ */
+export interface RepoKnowledge {
+  /** False until the first read ended. */
+  indexed: boolean
+  refreshed_at: string | null
+  /** Why the last read failed. Empty after a good read. */
+  error: string
+  /** A remark about the last good read, for example that skills were left out. */
+  note: string
+  has_agents_md: boolean
+  has_claude_md: boolean
+  /** True when .claude/skills is a link. */
+  has_skills_link: boolean
+  skill_count: number
+  skill_problems: number
+  head_sha: string
+  /** True while a read of the repository runs. */
+  refreshing: boolean
+  /** True while an open work item adds the agent files. */
+  prepare_open: boolean
+}
+
+export interface RepoSkill {
+  name: string
+  path: string
+  description: string
+  tags: string[]
+  paths: string[]
+  ci_job: string
+  /** Why the skill is never used. Empty for a skill that is fine. */
+  problem: string
+  source_url: string
+}
+
+export interface RepoKnowledgeDetail extends RepoKnowledge {
+  skills: RepoSkill[]
+}
+
+/** One skill in the Knowledge view. Text from a repository: render it as text only. */
+export interface KnowledgeItem {
+  kind: 'skill'
+  scope: 'global' | 'repository'
+  repository_id: string
+  repository_name: string
+  name: string
+  description: string
+  tags: string[]
+  paths: string[]
+  ci_job: string
+  /** The GitHub URL of the file at the indexed commit. */
+  source_url: string
+  /** The active configuration commit, or the commit the repository was read at. */
+  version: string
+  /** Why the skill is never used. Empty for a skill that is fine. */
+  problem: string
+}
+
+export interface KnowledgeList {
+  items: KnowledgeItem[]
+  /** Every tag of any skill, so the filter offers them whatever else is selected. */
+  tags: string[]
 }
 
 /**

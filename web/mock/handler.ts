@@ -14,9 +14,11 @@ import type {
   Decision,
   Device,
   IdentityProfile,
+  KnowledgeItem,
   Limits,
   RateLimit,
   SigningKeyStatus,
+  RepoKnowledge,
   Repository,
   Run,
   Slice,
@@ -111,6 +113,14 @@ export function setMockWebhooks(on: boolean): void {
 const noHook = (): Webhook => ({
   state: 'off', reason_code: '', reason: '', token_kind: 'classic', verified_at: null, last_delivery_at: null,
 })
+const knowledgeOf = (have: { agents: boolean; claude: boolean; link: boolean; skills: number; problems?: number }): RepoKnowledge => ({
+  indexed: true, refreshed_at: new Date(Date.now() - 12 * MINUTE).toISOString(), error: '', note: '',
+  has_agents_md: have.agents, has_claude_md: have.claude, has_skills_link: have.link,
+  skill_count: have.skills, skill_problems: have.problems ?? 0, head_sha: '3f9c1d2a8b7e4c5d6f708192a3b4c5d6e7f80912',
+  refreshing: false, prepare_open: false,
+})
+/** The skills the mock repositories carry. A repository without an entry has none. */
+const mockRepoSkills: Record<string, KnowledgeItem[]> = {}
 // A PUT changes the pause and nothing else.
 const settings = {
   global_pause: false,
@@ -236,12 +246,29 @@ const nextId = (prefix: string): string => `${prefix}_${(counter++).toString(36)
 const repositories: Repository[] = [
   { id: 'repo_argus', name: 'acme/argus', default_branch: 'main', paused: false, concept_updated_at: ago(2 * DAY), created_at: ago(20 * DAY),
     profile_id: 'prof_default', profile_label: '',
-    webhook: { ...noHook(), state: 'verified', verified_at: ago(19 * DAY), last_delivery_at: ago(5 * MINUTE) } },
+    webhook: { ...noHook(), state: 'verified', verified_at: ago(19 * DAY), last_delivery_at: ago(5 * MINUTE) },
+    knowledge: knowledgeOf({ agents: true, claude: true, link: true, skills: 2, problems: 1 }) },
   { id: 'repo_infra', name: 'acme/infrastructure', default_branch: 'main', paused: true, concept_updated_at: ago(9 * DAY), created_at: ago(18 * DAY),
     profile_id: 'prof_work', profile_label: '',
-    webhook: { ...noHook(), state: 'failed', reason_code: 'permission', reason: 'Not Found' } },
+    webhook: { ...noHook(), state: 'failed', reason_code: 'permission', reason: 'Not Found' },
+    knowledge: knowledgeOf({ agents: true, claude: false, link: false, skills: 0 }) },
   { id: 'repo_site', name: 'example-org/website', default_branch: 'trunk', paused: false, concept_updated_at: null, created_at: ago(5 * DAY),
-    profile_id: 'prof_default', profile_label: '', webhook: noHook() },
+    profile_id: 'prof_default', profile_label: '', webhook: noHook(),
+    knowledge: knowledgeOf({ agents: false, claude: false, link: false, skills: 0 }) },
+]
+const mockSkill = (repo: Repository, name: string, fields: Partial<KnowledgeItem>): KnowledgeItem => ({
+  kind: 'skill', scope: 'repository', repository_id: repo.id, repository_name: repo.name, name, description: '', tags: [], paths: [],
+  ci_job: '', source_url: `https://github.com/${repo.name}/blob/${repo.knowledge.head_sha}/.agents/skills/${name}/SKILL.md`,
+  version: repo.knowledge.head_sha, problem: '', ...fields,
+})
+mockRepoSkills.repo_argus = [
+  mockSkill(repositories[0]!, 'go-style', { description: 'How Go code is written here', tags: ['go'], paths: ['internal/**/*.go'], ci_job: 'lint' }),
+  mockSkill(repositories[0]!, 'broken-skill', { problem: 'the file must start with a front matter block between two --- lines' }),
+]
+const mockGlobalSkills: KnowledgeItem[] = [
+  { kind: 'skill', scope: 'global', repository_id: '', repository_name: '', name: 'review', description: 'How to review a change', tags: ['review'],
+    paths: [], ci_job: '', source_url: 'https://github.com/mock-owner/argus-config/blob/9a8b7c6d5e4f30211203948576a6b5c4d3e2f101/skills/review/SKILL.md',
+    version: '9a8b7c6d5e4f30211203948576a6b5c4d3e2f101', problem: '' },
 ]
 /** A repository with the label of its profile. A deleted profile falls back to the default. */
 const repoView = (r: Repository): Repository => {
@@ -1138,6 +1165,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       const repository: Repository = {
         id: nextId('repo'), name, default_branch: String(body.default_branch || 'main'), paused: false, concept_updated_at: null, created_at: new Date().toISOString(),
         profile_id: wanted, profile_label: '', webhook: noHook(),
+        knowledge: knowledgeOf({ agents: false, claude: false, link: false, skills: 0 }),
       }
       repositories.push(repository)
       concepts[repository.id] = { text: '', updated_at: null }
@@ -1175,6 +1203,43 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       if (unfinished) return fail(409, 'the repository has work items that are not finished, finish or cancel them first')
       repositories.splice(index, 1)
       return ok()
+    }
+    case 'GET knowledge': {
+      const q = (query.get('q') ?? '').trim().toLowerCase()
+      const scope = query.get('scope') ?? ''
+      const repo = query.get('repository_id') ?? ''
+      const tag = query.get('tag') ?? ''
+      const all = [...mockGlobalSkills, ...Object.values(mockRepoSkills).flat()]
+      const items = all.filter(
+        (s) =>
+          (scope === '' || s.scope === scope) &&
+          (repo === '' || s.repository_id === repo) &&
+          (tag === '' || s.tags.includes(tag)) &&
+          (q === '' || `${s.name} ${s.description} ${s.tags.join(' ')}`.toLowerCase().includes(q)),
+      )
+      return ok({ items, tags: [...new Set(all.flatMap((s) => s.tags))].sort() })
+    }
+    case 'GET repositories/:id/knowledge':
+    case 'POST repositories/:id/knowledge/refresh': {
+      const repository = repositories.find((r) => r.id === id)
+      if (!repository) return fail(404, 'not found')
+      return ok({ ...repository.knowledge, skills: [] })
+    }
+    case 'POST repositories/:id/prepare': {
+      const repository = repositories.find((r) => r.id === id)
+      if (!repository) return fail(404, 'not found')
+      if (repository.knowledge.prepare_open) {
+        return { status: 409, body: { error: 'a work item that adds the agent files is open already', msg: { key: 'err.prepareOpen' } } }
+      }
+      const item = makeItem({
+        id: nextId('wi'), repository_id: repository.id, title: 'Add the agent files', body: 'Add AGENTS.md, CLAUDE.md and the skills folder.',
+        phase: 'ready', next_step: 'implement', commit_type: 'chore', branch_slug: 'agent-files', priority: 1, attempts: 0,
+        created_at: new Date().toISOString(), planned_paths: ['AGENTS.md', 'CLAUDE.md', '.claude/skills', '.agents/skills'], generated_paths: [],
+        limits: { ...defaultLimits },
+      })
+      items.push(item)
+      repository.knowledge.prepare_open = true
+      return ok(listView(item))
     }
     case 'GET repositories/:id/concept':
       return concepts[id as string] ? ok(concepts[id as string]) : fail(404, 'repository not found')

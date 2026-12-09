@@ -5,6 +5,7 @@ import { setLocale } from '../i18n'
 import { serverFeatures } from '../lib/config'
 import { clearErrors, errors } from '../state'
 import { stubFetch, type Reply } from '../test/fetch'
+import { noKnowledge, readKnowledge } from '../test/knowledge'
 import RepositoriesView from './RepositoriesView.vue'
 
 function repository(id: string, name: string, webhook: Partial<Webhook> = {}, profileId = 'p1'): Repository {
@@ -26,6 +27,7 @@ function repository(id: string, name: string, webhook: Partial<Webhook> = {}, pr
       last_delivery_at: null,
       ...webhook,
     },
+    knowledge: noKnowledge,
   }
 }
 
@@ -178,6 +180,121 @@ describe('RepositoriesView add', () => {
     await flushPromises()
     expect(requests.filter((r) => r.method === 'POST')[0]?.body).toEqual({ name: 'acme/typed', default_branch: '', profile_id: 'p1' })
     expect(errors).toHaveLength(0)
+  })
+})
+
+describe('RepositoriesView agent files', () => {
+  function knowledgeServer(repositories: Repository[], onPrepare: () => Reply = () => ({ body: { id: 'w1' } })) {
+    return stubFetch((request) => {
+      if (request.method === 'GET' && request.url === '/api/v1/repositories') return { body: repositories }
+      if (request.method === 'GET' && request.url === '/api/v1/profile') return { body: profile }
+      const match = /^\/api\/v1\/repositories\/([^/]+)\/(prepare|knowledge\/refresh)$/.exec(request.url)
+      if (request.method === 'POST' && match?.[2] === 'prepare') return onPrepare()
+      if (request.method === 'POST' && match?.[2] === 'knowledge/refresh') {
+        return { body: { ...readKnowledge({ has_agents_md: true, has_claude_md: true, has_skills_link: true, skill_count: 3 }), skills: [] } }
+      }
+      return { status: 404, body: { error: 'not found' } }
+    })
+  }
+
+  function withKnowledge(id: string, name: string, knowledge: Repository['knowledge']): Repository {
+    return { ...repository(id, name), knowledge }
+  }
+
+  it('shows the marks, the count of skills and the problems of each repository', async () => {
+    knowledgeServer([
+      withKnowledge('r1', 'acme/app', readKnowledge({ has_agents_md: true, has_claude_md: true, has_skills_link: true, skill_count: 3, skill_problems: 1 })),
+      withKnowledge('r2', 'acme/site', readKnowledge({ has_agents_md: true })),
+      withKnowledge('r3', 'acme/new', noKnowledge),
+    ])
+    const view = mountView()
+    await flushPromises()
+    const cells = view.findAll('[data-test="knowledge-cell"]')
+    expect(cells).toHaveLength(3)
+    expect(cells[0]?.get('[data-test="mark-agents"]').text()).toBe('AGENTS.md')
+    expect(cells[0]?.get('[data-test="mark-agents"]').classes()).toContain('good')
+    expect(cells[0]?.get('[data-test="mark-link"]').text()).toBe('Link .claude/skills')
+    expect(cells[0]?.get('[data-test="mark-skills"]').text()).toBe('3 skills')
+    expect(cells[0]?.get('[data-test="mark-problems"]').text()).toBe('Problems: 1')
+    expect(cells[1]?.get('[data-test="mark-claude"]').text()).toBe('No CLAUDE.md')
+    expect(cells[1]?.get('[data-test="mark-claude"]').classes()).toContain('warn')
+    expect(cells[1]?.get('[data-test="mark-link"]').text()).toBe('No link .claude/skills')
+    expect(cells[1]?.find('[data-test="mark-problems"]').exists()).toBe(false)
+    expect(cells[2]?.get('[data-test="knowledge-unread"]').text()).toBe('Not read yet')
+  })
+
+  it('hides Prepare when every file exists, while nothing is read and while an item adds the files', async () => {
+    knowledgeServer([
+      withKnowledge('r1', 'acme/app', readKnowledge({ has_agents_md: true, has_claude_md: true, has_skills_link: true })),
+      withKnowledge('r2', 'acme/site', readKnowledge({ has_agents_md: true })),
+      withKnowledge('r3', 'acme/new', noKnowledge),
+      withKnowledge('r4', 'acme/busy', readKnowledge({ prepare_open: true })),
+    ])
+    const view = mountView()
+    await flushPromises()
+    const cells = view.findAll('[data-test="knowledge-cell"]')
+    expect(cells.map((cell) => cell.find('[data-test="prepare"]').exists())).toEqual([false, true, false, false])
+    expect(cells[3]?.get('[data-test="prepare-open"]').text()).toContain('A work item adds the files.')
+    // Every repository can be read again.
+    expect(view.findAll('[data-test="knowledge-refresh"]')).toHaveLength(4)
+  })
+
+  it('makes the work item on Prepare and reads the list again', async () => {
+    let repositories = [withKnowledge('r2', 'acme/site', readKnowledge({ has_agents_md: true }))]
+    const { requests } = stubFetch((request) => {
+      if (request.method === 'GET' && request.url === '/api/v1/repositories') return { body: repositories }
+      if (request.method === 'GET' && request.url === '/api/v1/profile') return { body: profile }
+      if (request.method === 'POST' && request.url === '/api/v1/repositories/r2/prepare') {
+        repositories = [withKnowledge('r2', 'acme/site', readKnowledge({ has_agents_md: true, prepare_open: true }))]
+        return { body: { id: 'w1' } }
+      }
+      return { status: 404, body: { error: 'not found' } }
+    })
+    const view = mountView()
+    await flushPromises()
+    await view.get('[data-test="prepare"]').trigger('click')
+    await flushPromises()
+    expect(requests.filter((r) => r.method === 'POST').map((r) => r.url)).toEqual(['/api/v1/repositories/r2/prepare'])
+    expect(view.find('[data-test="prepare"]').exists()).toBe(false)
+    expect(view.find('[data-test="prepare-open"]').exists()).toBe(true)
+    expect(errors).toHaveLength(0)
+  })
+
+  it('shows the 409 of a second click and keeps the page', async () => {
+    const text = 'a work item that adds the agent files is open already'
+    knowledgeServer([withKnowledge('r2', 'acme/site', readKnowledge({ has_agents_md: true }))], () => ({
+      status: 409,
+      body: { error: text },
+    }))
+    const view = mountView()
+    await flushPromises()
+    await view.get('[data-test="prepare"]').trigger('click')
+    await flushPromises()
+    expect(errors.map((notice) => notice.message)).toEqual([text])
+    expect(view.find('[data-test="knowledge-cell"]').exists()).toBe(true)
+  })
+
+  it('reads the files again on Refresh and shows the new marks', async () => {
+    const { requests } = knowledgeServer([withKnowledge('r2', 'acme/site', readKnowledge({ has_agents_md: true }))])
+    const view = mountView()
+    await flushPromises()
+    await view.get('[data-test="knowledge-refresh"]').trigger('click')
+    await flushPromises()
+    expect(requests.filter((r) => r.method === 'POST').map((r) => r.url)).toEqual(['/api/v1/repositories/r2/knowledge/refresh'])
+    expect(view.get('[data-test="mark-skills"]').text()).toBe('3 skills')
+    expect(view.find('[data-test="prepare"]').exists()).toBe(false)
+  })
+
+  it('shows an error of the last read next to the old marks, as text', async () => {
+    knowledgeServer([
+      withKnowledge('r1', 'acme/app', readKnowledge({ has_agents_md: true, error: '<img src=x onerror=alert(1)>' })),
+    ])
+    const view = mountView()
+    await flushPromises()
+    const error = view.get('[data-test="knowledge-error"]')
+    expect(error.text()).toBe('The last read failed: <img src=x onerror=alert(1)>')
+    expect(error.find('img').exists()).toBe(false)
+    expect(view.get('[data-test="mark-agents"]').classes()).toContain('good')
   })
 })
 
