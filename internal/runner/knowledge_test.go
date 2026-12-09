@@ -195,7 +195,9 @@ func TestFetchVerifiesTheBundleAndCachesIt(t *testing.T) {
 		t.Fatalf("%d downloads, want 1", n)
 	}
 
-	// A cache entry that was changed is built again from the verified bytes.
+	// A cache entry that was changed is built again from the verified bytes, when no other job
+	// uses the directory. The first job is done here.
+	unpin()
 	hook := filepath.Join(dir, "skills", "alpha", "SKILL.md")
 	if err := os.WriteFile(hook, []byte("changed"), 0o644); err != nil {
 		t.Fatal(err)

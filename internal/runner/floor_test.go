@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -187,13 +188,14 @@ func TestF3AnInstalledSkillTheClaudeMDTheHooksAndTheMarkerCannotBeEdited(t *test
 		for _, rule := range []string{
 			"Edit(/" + dir + "/skills/**)", "Edit(/" + dir + "/rules/**)", "Edit(/" + dir + "/CLAUDE.md)",
 			"Edit(/" + dir + "/" + markerFile + ")", "Edit(/" + dir + "/settings.json)", "Edit(/" + dir + "/settings.local.json)",
-			"Edit(/" + dir + "/.credentials.json)",
+			"Edit(/" + dir + "/.credentials.json)", "Edit(/" + dir + "/.claude.json)",
+			"Edit(/" + dir + "/agents/**)", "Edit(/" + dir + "/commands/**)", "Edit(/" + dir + "/plugins/**)",
 		} {
 			if !slices.Contains(got.Permissions.Deny, rule) {
 				t.Fatalf("the deny rules lack %s:\n%s", rule, out)
 			}
 		}
-		for _, path := range []string{"skills", "rules", "CLAUDE.md", markerFile, "settings.json"} {
+		for _, path := range []string{"skills", "rules", "agents", "commands", "plugins", "CLAUDE.md", markerFile, "settings.json", ".claude.json"} {
 			if !slices.Contains(got.Sandbox.Filesystem.DenyWrite, filepath.Join(dir, path)) {
 				t.Fatalf("denyWrite lacks %s:\n%s", path, out)
 			}
@@ -225,9 +227,15 @@ func TestF4WriteEntriesThatReachProtectedPathsAreRefused(t *testing.T) {
 		"~/.gitconfig", "~/.config/git", "~/.config/git/ignore", "~/.config/gh", "~/.config/gcloud", "~/.bashrc", "~/.zshrc", "~/.zshenv",
 		"~/.profile", "~/.bash_profile", "~/.local/bin", "~/.local/bin/tool", "~/Library/Keychains", "~/Library/Keychains/login.keychain-db",
 		"/etc", "/etc/ssl", "/usr", "/usr/local/bin", "/bin", "/sbin", "/var", "/var/tmp", "/System", "/Library", "/Library/LaunchAgents",
+		"/tmp", "/tmp/x", "/private/tmp", "/private/tmp/x", "/var/tmp/x", os.TempDir(), filepath.Join(os.TempDir(), "x"),
 		f.state, filepath.Join(f.state, "device.key"), f.config, filepath.Join(f.config, "skills"), filepath.Join(f.state, "knowledge"),
 		// A link resolves to the keys, so the resolved path counts.
 		"~/safe", "~/safe/id", f.home + "/safe/x", "./link", "./link/id",
+		// Everything else below the home directory is outside the work tree: persistence and
+		// code execution paths, and the plain directories next to it.
+		"~/Library/LaunchAgents", "~/Library/LaunchAgents/x.plist", "~/.zprofile", "~/.zlogin", "~/.bash_login", "~/.bash_logout",
+		"~/.config/autostart", "~/.config/systemd/user", "~/.config/fish", "~/.npmrc", "~/.claude", "~/.claude.json",
+		"~/projects/app", "~/work", "~/.cache/go-build", f.home + "/projects",
 	}
 	for _, entry := range refused {
 		_, _, err := f.merge(t, knowledge.ToolSettings{Sandbox: knowledge.Sandbox{Filesystem: knowledge.SandboxFilesystem{AllowWrite: []string{entry}}}})
@@ -239,20 +247,63 @@ func TestF4WriteEntriesThatReachProtectedPathsAreRefused(t *testing.T) {
 			t.Errorf("allowWrite %q: err = %v", entry, err)
 		}
 	}
-	allowed := []string{"~/projects/app", "~/work", "./", "./build", "./out/cache", "/opt/data", "/tmp-argus/x"}
+	allowed := []string{"./", "./build", "./out/cache", f.work + "/abs", "/opt/data", "/tmp-argus/x"}
 	for _, entry := range allowed {
 		got, _, err := f.merge(t, knowledge.ToolSettings{Sandbox: knowledge.Sandbox{Filesystem: knowledge.SandboxFilesystem{AllowWrite: []string{entry}}}})
 		if err != nil {
 			t.Errorf("allowWrite %q refused: %v", entry, err)
 			continue
 		}
-		if !slices.Equal(got.Sandbox.Filesystem.AllowWrite, []string{entry}) {
-			t.Errorf("allowWrite %q came out as %v", entry, got.Sandbox.Filesystem.AllowWrite)
+		// A "./" entry is written as the absolute path in the work tree that was checked.
+		want := workPath(entry, f.work)
+		if !slices.Equal(got.Sandbox.Filesystem.AllowWrite, []string{want}) || strings.HasPrefix(got.Sandbox.Filesystem.AllowWrite[0], ".") {
+			t.Errorf("allowWrite %q came out as %v, want %q", entry, got.Sandbox.Filesystem.AllowWrite, want)
 		}
 	}
+	// A relative entry in denyWrite and denyRead is written as the absolute path too.
+	got, out, err := f.merge(t, knowledge.ToolSettings{Sandbox: knowledge.Sandbox{Filesystem: knowledge.SandboxFilesystem{
+		DenyWrite: []string{"./docs"}, DenyRead: []string{"./secret"}}}})
+	if err != nil || strings.Contains(out, `"./`) ||
+		!slices.Contains(got.Sandbox.Filesystem.DenyWrite, filepath.Join(f.work, "docs")) ||
+		!slices.Contains(got.Sandbox.Filesystem.DenyRead, filepath.Join(f.work, "secret")) {
+		t.Fatalf("relative deny entries: %v\n%s", err, out)
+	}
+	// Without a work tree a "./" entry has no meaning, so it is refused.
+	noWork := f
+	noWork.paths.WorkDir = ""
+	_, _, err = noWork.merge(t, knowledge.ToolSettings{Sandbox: knowledge.Sandbox{Filesystem: knowledge.SandboxFilesystem{AllowWrite: []string{"./build"}}}})
+	wantViolation(t, err, "(F4)")
 	// One bad entry among good ones fails the whole configuration.
-	_, _, err := f.merge(t, knowledge.ToolSettings{Sandbox: knowledge.Sandbox{Filesystem: knowledge.SandboxFilesystem{AllowWrite: []string{"./build", "~/.ssh"}}}})
+	_, _, err = f.merge(t, knowledge.ToolSettings{Sandbox: knowledge.Sandbox{Filesystem: knowledge.SandboxFilesystem{AllowWrite: []string{"./build", "~/.ssh"}}}})
 	wantViolation(t, err, "(F4)", "~/.ssh")
+}
+
+func TestF4PathsAreComparedWithoutCaseWhereTheVolumeIgnoresIt(t *testing.T) {
+	f := newFloorFixture(t)
+	entry := func(p string) knowledge.ToolSettings {
+		return knowledge.ToolSettings{Sandbox: knowledge.Sandbox{Filesystem: knowledge.SandboxFilesystem{AllowWrite: []string{p}}}}
+	}
+	old := caseFold
+	t.Cleanup(func() { caseFold = old })
+
+	caseFold = true
+	for _, p := range []string{"/ETC/ssl", "/Usr/local", "/TMP/x", "/Private/Tmp/x", strings.ToUpper(f.state), strings.ToUpper(f.config) + "/skills", "~/.SSH"} {
+		_, _, err := f.merge(t, entry(p))
+		if err == nil || !strings.Contains(err.Error(), "(F4)") {
+			t.Errorf("with case folding %q passed: %v", p, err)
+		}
+	}
+	// The work tree is the same directory in any case there.
+	if _, _, err := f.merge(t, entry(strings.ToUpper(f.work)+"/Build")); err != nil {
+		t.Errorf("the work tree in capitals: %v", err)
+	}
+	// Where case matters, a name that differs in case is another name.
+	if runtime.GOOS == "linux" {
+		caseFold = false
+		if _, _, err := f.merge(t, entry("/ETC/ssl")); err != nil {
+			t.Errorf("without case folding: %v", err)
+		}
+	}
 }
 
 func TestF5TheCredentialPathsAreDeniedForReadingWhateverTheRepositorySays(t *testing.T) {
@@ -422,7 +473,7 @@ func TestTheMergeOrderChecksBeforeItMergesAndTheRunnerEntriesComeFirst(t *testin
 	if !slices.Equal(got.Sandbox.Filesystem.DenyRead, []string{f.base.DenyRead[0], "~/mine"}) {
 		t.Fatalf("denyRead = %v", got.Sandbox.Filesystem.DenyRead)
 	}
-	if !slices.Equal(got.Sandbox.Filesystem.DenyWrite, []string{f.base.DenyWrite[0], "./docs"}) {
+	if !slices.Equal(got.Sandbox.Filesystem.DenyWrite, []string{f.base.DenyWrite[0], filepath.Join(f.work, "docs")}) {
 		t.Fatalf("denyWrite = %v", got.Sandbox.Filesystem.DenyWrite)
 	}
 }

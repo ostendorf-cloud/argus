@@ -118,12 +118,15 @@ func (r *Runner) baseSettings(home string) runnerSettings {
 		denyRead = append(denyRead, creds)
 		// What a session wrote here would load in the next one: settings carry hooks, and
 		// skills and the CLAUDE.md are instructions.
-		for _, name := range []string{"settings.json", "settings.local.json", "CLAUDE.md", markerFile} {
+		// .claude.json holds the MCP servers of the user, which start outside the sandbox.
+		// The CLI writes it and projects/ itself, and its own writes are not bound by these
+		// rules, so denying it for the tools costs nothing.
+		for _, name := range []string{"settings.json", "settings.local.json", "CLAUDE.md", markerFile, ".claude.json"} {
 			path := filepath.Join(dir, name)
 			deny = append(deny, edit(path))
 			denyWrite = append(denyWrite, path)
 		}
-		for _, name := range []string{"skills", "rules"} {
+		for _, name := range []string{"skills", "rules", "agents", "commands", "plugins"} {
 			path := filepath.Join(dir, name)
 			deny = append(deny, edit(path+"/**"))
 			denyWrite = append(denyWrite, path)

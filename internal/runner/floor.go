@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -26,8 +27,11 @@ import (
 //	F3  The deny rules of the runner are always present. New ones keep a session from
 //	    editing the installed skills, the rules directory, the installed CLAUDE.md, the
 //	    marker and the hooks. A deny rule wins over an allow rule in the CLI.
-//	F4  allowWrite entries are refused when they equal, contain or lie inside a protected
-//	    path, after symbolic links are resolved.
+//	F4  allowWrite entries below the home directory are accepted only inside the work tree of
+//	    the run. Outside the home directory they are refused when they equal, contain or lie
+//	    inside the root, the home directory, the state and configuration directories, a
+//	    system directory or a shared temporary directory. Symbolic links are resolved, and
+//	    on macOS case is ignored. A "./" entry is written as the absolute path in the work tree.
 //	F5  denyRead and the Read deny rules always hold the entries of the runner and the
 //	    credential paths of the device.
 //	F6  Network and rule entries are checked again with the rules of the server.
@@ -83,13 +87,24 @@ var credentialPaths = []string{
 	".config/gh", ".config/gcloud", "Library/Keychains",
 }
 
-// protectedHome are paths below the home directory that allowWrite must not touch.
-var protectedHome = []string{
-	".gitconfig", ".config/git", ".bashrc", ".zshrc", ".zshenv", ".profile", ".bash_profile", ".local/bin",
+// protectedSystem are system directories that allowWrite must not touch. The shared
+// temporary directories are here too: any process of the user can plant files there. Both
+// spellings of the macOS links are listed, and the entries are resolved as well.
+var protectedSystem = []string{
+	"/etc", "/private/etc", "/usr", "/bin", "/sbin", "/var", "/private/var", "/System", "/Library",
+	"/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp",
 }
 
-// protectedSystem are system directories that allowWrite must not touch.
-var protectedSystem = []string{"/etc", "/usr", "/bin", "/sbin", "/var", "/System", "/Library"}
+// caseFold is true where a default volume ignores case. Paths are compared folded there, so
+// ~/.SSH is the same directory as ~/.ssh.
+var caseFold = runtime.GOOS == "darwin"
+
+func fold(s string) string {
+	if caseFold {
+		return strings.ToLower(s)
+	}
+	return s
+}
 
 // floorHome returns the home directory used by the floor.
 func floorHome() (string, error) {
@@ -127,7 +142,27 @@ func within(a, b string) bool {
 	if b == "/" {
 		return true
 	}
+	a, b = fold(a), fold(b)
 	return a == b || strings.HasPrefix(a, b+"/")
+}
+
+// workPath turns a "./" entry into the absolute path inside the work tree. Every other entry
+// stays as it is. The CLI is not asked what a relative path means in an inline settings
+// document: the runner writes the path it checked.
+func workPath(entry, workDir string) string {
+	rest, ok := strings.CutPrefix(entry, "./")
+	if !ok || workDir == "" {
+		return entry
+	}
+	return filepath.Join(workDir, rest)
+}
+
+func workPaths(entries []string, workDir string) []string {
+	out := make([]string, len(entries))
+	for i, e := range entries {
+		out[i] = workPath(e, workDir)
+	}
+	return out
 }
 
 // checkAllowWrite applies F4 to one entry of sandbox.filesystem.allowWrite.
@@ -137,13 +172,16 @@ func checkAllowWrite(entry string, p floorPaths) error {
 	case strings.HasPrefix(entry, "~/"):
 		abs = filepath.Join(p.Home, entry[2:])
 	case strings.HasPrefix(entry, "./"):
-		abs = filepath.Join(p.WorkDir, entry[2:])
+		if p.WorkDir == "" {
+			return violation("sandbox.filesystem.allowWrite entry %q needs a work tree (F4)", shorten(entry, 80))
+		}
+		abs = workPath(entry, p.WorkDir)
 	case strings.HasPrefix(entry, "/"):
 		abs = filepath.Clean(entry)
 	default:
 		return violation("sandbox.filesystem.allowWrite entry %q is not an absolute, ~/ or ./ path (F4)", shorten(entry, 80))
 	}
-	// roots: an entry may lie below them, but must not be or contain them.
+	// roots: an entry must not be or contain them.
 	roots := []string{"/", p.Home}
 	// trees: an entry must not be, contain or lie inside them.
 	trees := []string{p.StateDir}
@@ -151,18 +189,25 @@ func checkAllowWrite(entry string, p floorPaths) error {
 	for _, rel := range credentialPaths {
 		trees = append(trees, filepath.Join(p.Home, rel))
 	}
-	for _, rel := range protectedHome {
-		trees = append(trees, filepath.Join(p.Home, rel))
-	}
+	trees = append(trees, protectedSystem...)
+	trees = append(trees, os.TempDir())
 
-	workDirs := resolved(p.WorkDir)
+	var workDirs []string
+	if p.WorkDir != "" {
+		workDirs = resolved(p.WorkDir)
+	}
 	homes := resolved(p.Home)
 	for _, e := range resolved(abs) {
-		// The work tree of the session is writable anyway. It lies below the state
-		// directory, so it is exempt from the check of the paths around it. The form of an
-		// entry that a symbolic link in the tree resolves to is not exempt.
-		if p.WorkDir != "" && slices.ContainsFunc(workDirs, func(w string) bool { return within(e, w) }) {
+		// The work tree of the run is writable anyway, and extra write paths are allowed
+		// there and nowhere else below the home directory. The work tree lies below the
+		// state directory, so it is exempt from the check of the paths around it. The
+		// form of an entry that a symbolic link in the tree resolves to is judged on its
+		// own: it lies outside the tree.
+		if slices.ContainsFunc(workDirs, func(w string) bool { return within(e, w) }) {
 			continue
+		}
+		if slices.ContainsFunc(homes, func(h string) bool { return within(e, h) }) {
+			return violation("sandbox.filesystem.allowWrite entry %q lies below the home directory and outside the work tree of the run, which is the only place the floor allows (F4)", shorten(entry, 80))
 		}
 		for _, root := range roots {
 			for _, rr := range resolved(root) {
@@ -173,18 +218,6 @@ func checkAllowWrite(entry string, p floorPaths) error {
 		}
 		for _, tree := range trees {
 			for _, tt := range resolved(tree) {
-				if within(e, tt) || within(tt, e) {
-					return violation("sandbox.filesystem.allowWrite entry %q touches the protected path %s (F4)", shorten(entry, 80), tt)
-				}
-			}
-		}
-		// A home directory may itself lie below a system directory, as on a service
-		// account. An entry in it is not a system path then.
-		if slices.ContainsFunc(homes, func(h string) bool { return within(e, h) }) {
-			continue
-		}
-		for _, sys := range protectedSystem {
-			for _, tt := range resolved(sys) {
 				if within(e, tt) || within(tt, e) {
 					return violation("sandbox.filesystem.allowWrite entry %q touches the protected path %s (F4)", shorten(entry, 80), tt)
 				}
@@ -325,9 +358,11 @@ func mergeSettings(base runnerSettings, repo knowledge.ToolSettings, p floorPath
 			DeniedDomains  []string `json:"deniedDomains,omitempty"`
 		}{union(nil, n.AllowedDomains), union(nil, n.DeniedDomains)}
 	}
-	out.Sandbox.Filesystem.AllowWrite = union(nil, repo.Sandbox.Filesystem.AllowWrite)
-	out.Sandbox.Filesystem.DenyWrite = union(base.DenyWrite, repo.Sandbox.Filesystem.DenyWrite)
-	out.Sandbox.Filesystem.DenyRead = union(base.DenyRead, repo.Sandbox.Filesystem.DenyRead)
+	// A "./" entry becomes the absolute path in the work tree that the check saw, so the
+	// document never depends on where the CLI resolves a relative path.
+	out.Sandbox.Filesystem.AllowWrite = union(nil, workPaths(repo.Sandbox.Filesystem.AllowWrite, p.WorkDir))
+	out.Sandbox.Filesystem.DenyWrite = union(base.DenyWrite, workPaths(repo.Sandbox.Filesystem.DenyWrite, p.WorkDir))
+	out.Sandbox.Filesystem.DenyRead = union(base.DenyRead, workPaths(repo.Sandbox.Filesystem.DenyRead, p.WorkDir))
 
 	// Scalars come from the runner, whatever the repository said (F1).
 	out.Sandbox.Enabled = true

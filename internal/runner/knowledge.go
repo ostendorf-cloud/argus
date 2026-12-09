@@ -535,11 +535,20 @@ func (r *Runner) materialise(root, hash string, raw []byte, l *loadedBundle) err
 			}
 		}
 		// A directory of this name that is not the bundle is replaced. The new one is
-		// complete and verified before it takes the name.
-		if err := os.RemoveAll(final); err != nil {
-			return err
+		// complete and verified before it takes the name. The directory of a bundle that
+		// another job uses at this moment is never replaced: its hooks run from there. The
+		// lock is held, so no job can pin the hash while the directory is swapped.
+		r.kmu.Lock()
+		if r.pins[hash] > 1 || r.gate.running(hash) {
+			r.kmu.Unlock()
+			return fmt.Errorf("the cached directory of the bundle %s differs from the bundle and another job uses it. The runner does not replace it while it is in use. Try again when the running sessions end", shortHash(hash))
 		}
-		if err := os.Rename(tmp, final); err != nil {
+		err := os.RemoveAll(final)
+		if err == nil {
+			err = os.Rename(tmp, final)
+		}
+		r.kmu.Unlock()
+		if err != nil {
 			return err
 		}
 	}
@@ -623,15 +632,11 @@ func (r *Runner) pruneKnowledge(root string) {
 	if err != nil {
 		return
 	}
+	// The lock is held from the choice to the last removal, and a pin is looked at again
+	// before each removal, so a job that pins a hash in between keeps its directory.
 	r.kmu.Lock()
-	pinned := map[string]bool{}
-	for h := range r.pins {
-		pinned[h] = true
-	}
-	r.kmu.Unlock()
-	if h := r.gate.current(); h != "" {
-		pinned[h] = true
-	}
+	defer r.kmu.Unlock()
+	inUse := func(name string) bool { return r.pins[name] > 0 || r.gate.current() == name }
 	type dirInfo struct {
 		name string
 		at   time.Time
@@ -653,7 +658,7 @@ func (r *Runner) pruneKnowledge(root string) {
 	}
 	sort.Slice(bundles, func(i, j int) bool { return bundles[i].at.After(bundles[j].at) })
 	for i, b := range bundles {
-		if i < keepBundles || pinned[b.name] {
+		if i < keepBundles || inUse(b.name) {
 			continue
 		}
 		_ = os.RemoveAll(filepath.Join(root, b.name))
@@ -751,6 +756,21 @@ func (g *knowledgeGate) acquire(ctx context.Context, hash string, install func()
 	}
 }
 
+// running reports whether a session of this version runs now.
+func (g *knowledgeGate) running(hash string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.users > 0 && g.valid && g.hash == hash
+}
+
+// invalidate marks the installed version unknown, so the next job installs it again.
+func (g *knowledgeGate) invalidate() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.valid = false
+	g.wake()
+}
+
 // release ends the use of the installed version.
 func (g *knowledgeGate) release() {
 	g.mu.Lock()
@@ -784,6 +804,11 @@ func (r *Runner) enterKnowledge(ctx context.Context, job api.Job, l *loadedBundl
 	release := func() { once.Do(r.gate.release) }
 	// The gate is held, so the installed version cannot change. The check comes last: a hook
 	// is code outside the sandbox, and it runs only when its bytes are the bundle's.
+	if err := verifyInstalled(r.configDir, l); err != nil {
+		release()
+		r.gate.invalidate()
+		return nil, err
+	}
 	if err := verifyHooks(l); err != nil {
 		release()
 		return nil, fmt.Errorf("the hook files do not match the bundle: %w", err)

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -35,6 +36,9 @@ import (
 const (
 	markerFile    = ".argus-knowledge.json"
 	markerVersion = 1
+	// tempPrefix starts the name of the temporary file of an atomic write. A crash can leave
+	// one behind. The foreign check ignores it and the next install removes it.
+	tempPrefix = ".argus-tmp-"
 )
 
 // installMarker is the content of the marker file. It is written before the first change and
@@ -145,7 +149,7 @@ func writeMarker(dir string, m installMarker) error {
 
 // writeAtomic writes a file through a temporary name in the same directory and a rename.
 func writeAtomic(path string, content []byte, mode fs.FileMode) error {
-	tmp := filepath.Join(filepath.Dir(path), ".argus-tmp-"+randomName())
+	tmp := filepath.Join(filepath.Dir(path), tempPrefix+randomName())
 	if err := writeNew(tmp, content, int(mode)); err != nil {
 		_ = os.Remove(tmp)
 		return err
@@ -179,9 +183,21 @@ func foreignEntries(dir string, m installMarker) ([]string, error) {
 			return nil, err
 		}
 		for _, e := range entries {
-			s, ok := listed[e.Name()]
+			name := e.Name()
+			// A file of the Finder is no skill. It is ignored by this exact name. A
+			// temporary file of an interrupted write of the runner is its own.
+			if name == ".DS_Store" || strings.HasPrefix(name, tempPrefix) {
+				continue
+			}
+			s, ok := listed[name]
 			if !ok {
-				out = append(out, "skills/"+e.Name())
+				out = append(out, "skills/"+name)
+				continue
+			}
+			// A listed entry must be a real directory. A link is never followed: what it
+			// points at is not the runner's.
+			if e.Type()&fs.ModeSymlink != 0 || !e.IsDir() {
+				out = append(out, "skills/"+name+" (a link or a file, not a directory)")
 				continue
 			}
 			// A listed skill directory holds the listed files and nothing else.
@@ -228,6 +244,9 @@ func foreignInSkill(skills string, s markerSkill) []string {
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
+		if !d.IsDir() && strings.HasPrefix(d.Name(), tempPrefix) && d.Type().IsRegular() {
+			return nil
+		}
 		switch {
 		case d.IsDir() && dirs[rel]:
 		case d.Type().IsRegular() && files[rel]:
@@ -334,6 +353,56 @@ func (r *Runner) installKnowledge(l *loadedBundle) error {
 	return writeMarker(dir, next)
 }
 
+// verifyInstalled compares what the configuration directory holds with the bundle l: the
+// marker, every skill file with its bytes and mode, the CLAUDE.md, and no foreign entry. The
+// runner calls it under the gate before each session. A difference means that something
+// wrote there after the install, so the run fails and names the file. Nothing is repaired
+// here: the caller marks the installed version unknown, and the next job installs it again.
+func verifyInstalled(dir string, l *loadedBundle) error {
+	m, err := readMarker(dir)
+	if err != nil {
+		return err
+	}
+	if !m.Complete || m.Hash != l.hash() {
+		return fmt.Errorf("the marker %s does not name the version that should be installed", filepath.Join(dir, markerFile))
+	}
+	if foreign, err := foreignEntries(dir, m); err != nil {
+		return err
+	} else if len(foreign) > 0 {
+		return &foreignError{dir: dir, entries: foreign}
+	}
+	if l == nil {
+		return nil
+	}
+	differs := func(rel string) error {
+		return fmt.Errorf("the installed file %s in %s differs from the bundle. Something wrote there after the install, so the run is stopped and nothing is repaired in place. The next job installs the version again. Find out what changes this file", rel, dir)
+	}
+	for _, sk := range l.b.Skills {
+		for _, f := range sk.Files {
+			rel := "skills/" + sk.Name + "/" + f.Path
+			fi, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(rel)))
+			if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != fs.FileMode(f.Mode) {
+				return differs(rel)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+			if err != nil || !bytes.Equal(got, f.Content) {
+				return differs(rel)
+			}
+		}
+	}
+	if md := claudeMD(l.b); md != nil {
+		path := filepath.Join(dir, "CLAUDE.md")
+		fi, err := os.Lstat(path)
+		if err != nil || !fi.Mode().IsRegular() {
+			return differs("CLAUDE.md")
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, md) {
+			return differs("CLAUDE.md")
+		}
+	}
+	return nil
+}
+
 // crashAt lets a test stop the install between two steps.
 func (r *Runner) crashAt(stage string) error {
 	if r.installStop != nil {
@@ -347,17 +416,50 @@ func (r *Runner) crashAt(stage string) error {
 // removed only when its hash is listed.
 func removeListed(dir string, m installMarker) error {
 	skills := filepath.Join(dir, "skills")
+	if len(m.Skills) > 0 {
+		if err := requireRealDir(skills); err != nil {
+			return err
+		}
+		removeTemps(skills, false)
+	}
 	for _, s := range m.Skills {
 		root := filepath.Join(skills, s.Name)
+		if err := requireRealDir(root); err != nil {
+			return err
+		}
 		var subdirs []string
 		for _, f := range s.Files {
-			if err := os.Remove(filepath.Join(root, filepath.FromSlash(f))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			// Every directory above the file must be a real one, and the file a regular
+			// file. A link is refused, not removed and not followed.
+			parent := root
+			for _, seg := range strings.Split(filepath.ToSlash(filepath.Dir(f)), "/") {
+				if seg == "." {
+					break
+				}
+				parent = filepath.Join(parent, seg)
+				if err := requireRealDir(parent); err != nil {
+					return err
+				}
+			}
+			path := filepath.Join(root, filepath.FromSlash(f))
+			fi, err := os.Lstat(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !fi.Mode().IsRegular() {
+				return fmt.Errorf("%s is not a regular file, so the runner does not remove it", path)
+			}
+			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
 			for d := filepath.ToSlash(filepath.Dir(f)); d != "."; d = filepath.ToSlash(filepath.Dir(d)) {
 				subdirs = append(subdirs, d)
 			}
 		}
+		removeTemps(root, true)
 		// The deepest first. A directory that still holds something is kept.
 		sort.Slice(subdirs, func(i, j int) bool { return len(subdirs[i]) > len(subdirs[j]) })
 		for _, d := range subdirs {
@@ -383,6 +485,41 @@ func removeListed(dir string, m installMarker) error {
 		}
 	}
 	return nil
+}
+
+// requireRealDir accepts a missing path and a real directory. A link, a file or anything else
+// is an error: the runner never follows a link out of the configuration directory.
+func requireRealDir(path string) error {
+	fi, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case !fi.IsDir():
+		return fmt.Errorf("%s is a link or a file, not a directory, so the runner does not follow it. Move it away", path)
+	}
+	return nil
+}
+
+// removeTemps removes the temporary files that an interrupted write of the runner left in
+// dir, and below it when deep is set. It never follows a link.
+func removeTemps(dir string, deep bool) {
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != dir && !deep {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), tempPrefix) && d.Type().IsRegular() {
+			_ = os.Remove(path)
+		}
+		return nil
+	})
 }
 
 func mergeStrings(a, b []string) []string {
