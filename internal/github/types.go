@@ -44,6 +44,11 @@
 //	Tarball(ctx, repo, sha, limit) (io.ReadCloser, error)
 //	    The gzip compressed tar archive of one commit. GitHub redirects to another host.
 //	    The credential never goes there. The body is cut off at limit bytes while it is read.
+//	Tree(ctx, repo, ref, etag) (TreeResult, error)
+//	    The whole tree of a ref in one call, with the git mode of each entry. A request with the
+//	    ETag of the last answer costs no rate limit when the tree did not change.
+//	Blob(ctx, repo, sha, limit) ([]byte, error)
+//	    The content of one blob. ErrTooLarge for a blob over the limit.
 package github
 
 import (
