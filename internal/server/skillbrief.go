@@ -156,13 +156,20 @@ func skillsSection(step core.StepType, refs []string) string {
 }
 
 // skillIndex reads the index of a repository for a brief: its usable skills and the skills
-// of the active configuration state.
+// of the active configuration state. The second group holds the global skills and the skills
+// that the configuration repository keeps for this repository, and no skill of another
+// repository. Both are named with the scope global, because a brief treats them alike: the
+// skill is installed on the device and the session loads it by name.
 func (s *wsCtx) skillIndex(ctx context.Context, repositoryID string) ([]briefSkill, error) {
 	repo, err := s.store.RepoSkillIndex(ctx, repositoryID)
 	if err != nil {
 		return nil, err
 	}
-	global, err := s.store.ActiveSkillIndex(ctx)
+	target, err := s.store.GetRepository(ctx, repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	global, err := s.store.ActiveSkillIndex(ctx, target.Name)
 	if err != nil {
 		return nil, err
 	}

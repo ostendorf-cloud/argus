@@ -33,6 +33,11 @@ describe('parseKnowledgeFilters', () => {
     expect(parseKnowledgeFilters({ scope: 'global', repo: 'r1' }).repo).toBe('')
     expect(parseKnowledgeFilters({ kind: 'decision', tag: 'docs' }).tag).toBe('')
   })
+
+  it('knows the owner scope and drops its repository id', () => {
+    expect(parseKnowledgeFilters({ scope: 'owner', repo: 'r1' })).toEqual({ ...emptyKnowledgeFilters(), scope: 'owner' })
+    expect(toKnowledgeQuery({ q: '', kind: '', scope: 'owner', repo: 'r1', tag: '' })).toEqual({ scope: 'owner' })
+  })
 })
 
 describe('toKnowledgeQuery', () => {

@@ -381,7 +381,9 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 
 	// The session loads no file of the clone itself, so the repository instructions come
 	// from the start commit in the cache and reach it as system prompt text.
-	instructions, err := r.writeInstructions(ctx, job.RunID, cache, start)
+	// The rules of the owner for this repository come first. They lie in the bundle, which the
+	// runner has verified, and the repository name only picks an entry of it.
+	instructions, err := r.writeInstructions(ctx, job.RunID, cache, start, ownerRules(bundle, job.Repository))
 	if err != nil {
 		return fail("read the instructions of the repository: %v", err)
 	}

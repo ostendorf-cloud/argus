@@ -28,13 +28,16 @@ func (s *Store) RepoSkillIndex(ctx context.Context, repositoryID string) ([]Skil
 	return out, nil
 }
 
-// ActiveSkillIndex returns the skills of the active configuration state by name. It is empty
-// when no state is active.
-func (s *Store) ActiveSkillIndex(ctx context.Context) ([]SkillIndexRow, error) {
+// ActiveSkillIndex returns the skills of the active configuration state for a job of the
+// repository, by name: the global skills and the skills that belong to that repository. The
+// repository is matched without regard to case, and a skill of another repository is never
+// returned. It is empty when no state is active.
+func (s *Store) ActiveSkillIndex(ctx context.Context, repository string) ([]SkillIndexRow, error) {
 	rows, err := s.pool.Query(ctx, `SELECT k.name, k.description, k.tags, k.paths
 		FROM config_repo r
 		JOIN config_skill k ON k.workspace_id = r.workspace_id AND k.state_id = r.active_state_id
-		WHERE r.workspace_id = $1 ORDER BY k.name`, s.workspaceID)
+		WHERE r.workspace_id = $1 AND (k.repository = '' OR k.repository = lower($2)) ORDER BY k.name`,
+		s.workspaceID, repository)
 	out, err := collect(rows, err, scanSkillIndexRow)
 	if err != nil {
 		return nil, fmt.Errorf("list the skill index of the active configuration: %w", err)

@@ -74,12 +74,14 @@ let versions: MockVersion[] = [
   },
   {
     id: 'cfg_2', commit: '8c1d7e4f2a9b6c3d0e5f1a8b7c6d5e4f3a2b1c0d', refs: [{ name: 'v1.1.0', kind: 'tag' }], fetchedAgo: 2 * HOUR,
-    valid: true, problems: [], description: 'Conventions of the mock owner', skills: 2,
+    valid: true, problems: [], description: 'Conventions of the mock owner', skills: 3,
     allow: ['Bash(go test:*)', 'Bash(pnpm test:*)'], domains: ['proxy.golang.org', 'registry.npmjs.org'], hooks: ['report.sh'],
     files: {
       ...baseFiles,
       'AGENTS.md': '# Rules for every repository\n\nWrite a test for every change.\nKeep commits small.\nReport back when a step ends.\n',
       'skills/web/SKILL.md': '---\nname: web\ndescription: How to change the web app\n---\n\nRun pnpm test before you finish.\n',
+      'repositories/Widgets/Widget/AGENTS.md': '# Rules for widgets/widget\n\nUse tabs, as the project does.\n',
+      'repositories/Widgets/Widget/skills/widget-style/SKILL.md': '---\nname: widget-style\ndescription: How a change to widget is written\n---\n\nFollow the contributing guide of the project.\n',
       'skills/web/diagram.png': { omitted: 'binary' },
       'skills/web/reference.txt': { omitted: 'large' },
       'tools/claude/settings.json': settingsFile(['Bash(go test:*)', 'Bash(pnpm test:*)'], ['proxy.golang.org', 'registry.npmjs.org'], ['report.sh']),
@@ -256,9 +258,15 @@ export function configHandle(method: string, parts: string[], body: Record<strin
     if (c === undefined && method === 'GET') {
       const detail: ConfigStateDetail = {
         ...toState(version),
-        skills: Array.from({ length: version.skills }, (_, i) => ({
-          name: i === 0 ? 'review' : 'web', description: i === 0 ? 'How to review a change' : 'How to change the web app', tags: [], paths: [], ci_job: '', file_count: 1, bytes: 120,
-        })),
+        // One skill for each SKILL.md of the version. A skill below repositories/ names the repository it belongs to.
+        skills: Object.keys(version.files)
+          .flatMap((path) => {
+            const match = /^(?:repositories\/([^/]+\/[^/]+)\/)?skills\/([^/]+)\/SKILL\.md$/.exec(path)
+            return match ? [{ repository: (match[1] ?? '').toLowerCase(), name: match[2]! }] : []
+          })
+          .map(({ repository, name }) => ({
+            name, repository, description: name === 'review' ? 'How to review a change' : 'A skill of the mock owner', tags: [], paths: [], ci_job: '', file_count: 1, bytes: 120,
+          })),
         files: Object.entries(version.files).map(([path, f]) => ({ path, size: typeof f === 'string' ? f.length : 150_000, binary: typeof f === 'object' && f.omitted === 'binary' })),
       }
       return ok(detail)

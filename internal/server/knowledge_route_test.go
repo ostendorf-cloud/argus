@@ -123,20 +123,21 @@ func TestTheBundleRouteAnswersTheOwnWorkspaceOnly(t *testing.T) {
 	}
 }
 
-func TestARunnerOfAnOlderProtocolIsRefusedBecauseItWouldRunWithoutTheKnowledge(t *testing.T) {
+func TestARunnerOfAnOlderProtocolIsRefusedBecauseItWouldRunWithoutTheKnowledgeOrItsRules(t *testing.T) {
 	e := newEnv(t)
 	d := e.enrol("old")
 	e.newItem("Work")
 	// Protocol 2 is the one before the knowledge reference. It would run a session without
 	// the knowledge that the run claims. Protocol 3 would run one without the files of the job.
-	for _, protocol := range []int{1, 2, 3} {
+	// Protocol 4 would run one without the rules of the owner for the repository.
+	for _, protocol := range []int{1, 2, 3, 4} {
 		status, ref := rawPoll(e, d, protocol)
 		if status != http.StatusUpgradeRequired || ref.Reason != api.ProtocolRunnerTooOld || ref.MinRunnerProtocol != api.MinRunnerProtocol {
 			t.Fatalf("poll of protocol %d = %d %+v", protocol, status, ref)
 		}
 	}
-	if api.MinRunnerProtocol != 4 || api.ProtocolVersion != 4 {
-		t.Fatalf("protocol %d, minimum %d, want 4 and 4", api.ProtocolVersion, api.MinRunnerProtocol)
+	if api.MinRunnerProtocol != 5 || api.ProtocolVersion != 5 {
+		t.Fatalf("protocol %d, minimum %d, want 5 and 5", api.ProtocolVersion, api.MinRunnerProtocol)
 	}
 	// No job went out to the device, and none is waiting for it in a run.
 	if runs := e.runs(); len(runs) != 0 {
