@@ -48,10 +48,12 @@ type isoWS struct {
 	doneRun         Run
 	// branch is held by item. expiredRun has an expired lease. strandedItem runs a step without
 	// a run. done has a delete request.
-	branch       string
-	expiredItem  core.WorkItem
-	expiredRun   Run
-	strandedItem core.WorkItem
+	branch string
+	// hookKey is the key of the webhook of repo, delivery a remembered delivery id.
+	hookKey, delivery string
+	expiredItem       core.WorkItem
+	expiredRun        Run
+	strandedItem      core.WorkItem
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -198,6 +200,17 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 	must(err)
 	w.expiredRun = run
 	w.strandedItem = newItem("stranded item", core.PhaseRunning, core.StepImplement)
+	// A webhook of the repository and one remembered delivery.
+	hook, _, err := s.CreateWebhook(ctx, w.repo)
+	must(err)
+	w.hookKey = hook.Key
+	must(s.SetWebhookCreated(ctx, w.repo, 1000))
+	w.delivery = "delivery-" + tag
+	fresh, err := s.RecordWebhookDelivery(ctx, w.delivery, now)
+	must(err)
+	if !fresh {
+		t.Fatalf("workspace %s: the first delivery is a repeat", id)
+	}
 	time.Sleep(20 * time.Millisecond)
 	return w
 }
@@ -207,7 +220,7 @@ func (w *isoWS) markers() []string {
 	out := []string{w.email, w.login, w.pat, w.repo, w.device, w.endpoint, w.plan.ID, w.branch,
 		w.item.ID, w.run.ID, w.planItem.ID, w.planRun.ID, w.card.ID, w.parent.ID, w.child1.ID, w.child2.ID,
 		w.decision.ID, w.adr.ID, w.proposedADR.ID, w.cancelled.ID, w.done.ID, w.doneRun.ID,
-		w.expiredItem.ID, w.expiredRun.ID, w.strandedItem.ID}
+		w.expiredItem.ID, w.expiredRun.ID, w.strandedItem.ID, w.hookKey, w.delivery}
 	if w.locale != "" {
 		out = append(out, w.locale)
 	}
@@ -264,6 +277,21 @@ func (w *isoWS) snapshot(t *testing.T) string {
 	add(s.TokenRecord(ctx))
 	add(s.Token(ctx))
 	add(s.SetupComplete(ctx))
+	add(s.ListWebhooks(ctx))
+	// The sealed secret and the delivery ids no read method returns.
+	hookRows, err := s.pool.Query(ctx, `SELECT repository_id, hook_key, sealed_secret FROM repository_webhook WHERE workspace_id = $1 ORDER BY repository_id`, w.id)
+	add(collect(hookRows, err, func(row pgx.Row) ([]any, error) {
+		var repo, key string
+		var sealed []byte
+		err := row.Scan(&repo, &key, &sealed)
+		return []any{repo, key, sealed}, err
+	}))
+	deliveryRows, err := s.pool.Query(ctx, `SELECT delivery_id FROM webhook_delivery WHERE workspace_id = $1 ORDER BY delivery_id`, w.id)
+	add(collect(deliveryRows, err, func(row pgx.Row) (string, error) {
+		var id string
+		err := row.Scan(&id)
+		return id, err
+	}))
 	for _, id := range []string{w.item.ID, w.planItem.ID, w.parent.ID, w.child1.ID, w.child2.ID, w.cancelled.ID, w.done.ID} {
 		add(s.ListRuns(ctx, id))
 		add(s.ListAudit(ctx, id))
@@ -465,6 +493,30 @@ func isolationCases() map[string][]isoCase {
 				return b.CreateRun(ctx, items[0].ID, core.StepImplement, a.device, "", time.Minute)
 			}), wantMissing},
 		},
+		"CreateWebhook": {{val(func(ctx context.Context, b *Store, a *isoWS) (Webhook, error) {
+			hook, _, err := b.CreateWebhook(ctx, a.repo)
+			return hook, err
+		}), wantMissing}},
+		"DeleteWebhook": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.DeleteWebhook(ctx, a.repo)
+		}),
+		"GetWebhook": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.GetWebhook(ctx, a.repo)
+		}),
+		"ListWebhooks": {{plain((*Store).ListWebhooks), wantOwn}},
+		"RecordWebhookDelivery": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			// The id is known to A. B never sees it as its own: the answer is "a repeat".
+			return b.RecordWebhookDelivery(ctx, a.delivery, now)
+		}), wantEmpty}},
+		"SetWebhookCreated": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetWebhookCreated(ctx, a.repo, 7)
+		}),
+		"SetWebhookFailed": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetWebhookFailed(ctx, a.repo, WebhookReasonError, "changed")
+		}),
+		"TouchWebhook": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.TouchWebhook(ctx, a.repo, now)
+		}),
 		"CreateWorkItem": {{val(func(ctx context.Context, b *Store, a *isoWS) (core.WorkItem, error) {
 			return b.CreateWorkItem(ctx, core.WorkItem{RepositoryID: a.repo, Title: "x"})
 		}), wantRefused}},

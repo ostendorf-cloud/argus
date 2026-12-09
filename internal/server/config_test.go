@@ -45,7 +45,7 @@ func TestPublicConfigNeedsNoSession(t *testing.T) {
 	german := New(Config{DefaultLocale: "de-DE"}, Deps{Auth: e.srv.auth})
 	rec := httptest.NewRecorder()
 	german.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/config", nil))
-	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"default_locale":"de-DE"}` {
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"default_locale":"de-DE","webhooks":false}` {
 		t.Errorf("configured locale: %d %s", rec.Code, rec.Body)
 	}
 }

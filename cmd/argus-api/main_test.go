@@ -55,6 +55,23 @@ func TestLoadConfigDefaults(t *testing.T) {
 	}
 }
 
+func TestWebhooksAreOffUntilAURLIsSet(t *testing.T) {
+	c, err := loadConfig(env(base(nil)))
+	if err != nil || c.server.WebhookURL != "" || c.server.HookedPoll != 10*time.Minute {
+		t.Fatalf("default: %+v, %v", c.server, err)
+	}
+	// The public URL is no stand-in: only the variable of the webhooks turns them on.
+	c, err = loadConfig(env(base(map[string]string{"ARGUS_WEBHOOK_URL": "https://hooks.example/", "ARGUS_WEBHOOK_POLL": "20m"})))
+	if err != nil || c.server.WebhookURL != "https://hooks.example" || c.server.HookedPoll != 20*time.Minute {
+		t.Fatalf("set: %+v, %v", c.server, err)
+	}
+	for _, bad := range []string{"hooks.example", "ftp://hooks.example", "https://"} {
+		if _, err := loadConfig(env(base(map[string]string{"ARGUS_WEBHOOK_URL": bad}))); err == nil || !strings.Contains(err.Error(), "ARGUS_WEBHOOK_URL") {
+			t.Errorf("%q: error = %v", bad, err)
+		}
+	}
+}
+
 func TestLoadConfigReadsEverything(t *testing.T) {
 	c, err := loadConfig(env(base(map[string]string{
 		"ARGUS_LISTEN": "127.0.0.1:9000", "ARGUS_PUSH_SUBJECT": "mailto:owner@example.com",

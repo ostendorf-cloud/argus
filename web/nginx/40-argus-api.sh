@@ -1,7 +1,7 @@
 #!/bin/sh
 # Writes /tmp/nginx/api.conf, which nginx.conf includes, before nginx starts.
 #
-# ARGUS_API_UPSTREAM set, for example http://api:8080: /api, /auth and /runner are
+# ARGUS_API_UPSTREAM set, for example http://api:8080: /api, /auth, /runner and /webhooks are
 # proxied there. Not set: they answer 404.
 #
 # One template of the image cannot leave a block out, so two files exist and this script
@@ -14,7 +14,7 @@ mkdir -p "$out"
 
 if [ -z "${ARGUS_API_UPSTREAM:-}" ]; then
   cp /etc/nginx/argus/api-off.conf "$out/api.conf"
-  echo "$0: ARGUS_API_UPSTREAM is not set, /api, /auth and /runner answer 404"
+  echo "$0: ARGUS_API_UPSTREAM is not set, /api, /auth, /runner and /webhooks answer 404"
   exit 0
 fi
 
@@ -36,4 +36,4 @@ esac
 # Only this one variable is replaced. The variables of nginx such as $http_host stay.
 # shellcheck disable=SC2016
 envsubst '${ARGUS_API_UPSTREAM}' < /etc/nginx/argus/api-proxy.conf.template > "$out/api.conf"
-echo "$0: /api, /auth and /runner are proxied to $ARGUS_API_UPSTREAM"
+echo "$0: /api, /auth, /runner and /webhooks are proxied to $ARGUS_API_UPSTREAM"

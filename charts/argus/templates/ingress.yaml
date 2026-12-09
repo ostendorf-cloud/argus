@@ -23,8 +23,9 @@ spec:
     - host: {{ required "ingress.host is required" .Values.ingress.host | quote }}
       http:
         paths:
-          # One origin for the browser: the API answers these three, the frontend the rest.
-          {{- range list "/api" "/auth" "/runner" }}
+          # One origin for the browser: the API answers these, the frontend the rest. /webhooks is
+          # the receiver of the GitHub webhooks, which exists only with webhook.url.
+          {{- range list "/api" "/auth" "/runner" "/webhooks" }}
           - path: {{ . }}
             pathType: Prefix
             backend:
