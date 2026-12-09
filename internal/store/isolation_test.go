@@ -40,6 +40,10 @@ type isoWS struct {
 
 	// The configuration repository, its active state, the commit and the hash of its bundle.
 	cfgRepo, cfgState, cfgCommit, cfgHash string
+	// The index of the repository: its head commit, a skill and the tag of that skill. prepare
+	// is an open work item with an origin.
+	repoHead, repoSkill, repoTag string
+	prepare                      WorkItemInfo
 
 	// item has a running run, planItem a proposed plan and an open plan gate card.
 	item, planItem core.WorkItem
@@ -90,6 +94,17 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 	concept := "# Concept of " + tag
 	must(s.SetConcept(ctx, w.repo, concept))
 	must(s.SetRepositoryPause(ctx, w.repo, true))
+	// The index of its agent files, and an open item that adds them.
+	w.repoHead = fmt.Sprintf("%x", sha1.Sum([]byte("head-"+tag)))
+	w.repoSkill, w.repoTag = "skill-repo-"+tag, "tag-"+tag
+	must(s.ReplaceRepoKnowledge(ctx, w.repo, RepoKnowledgeWrite{HeadSHA: w.repoHead, TreeETag: `"etag-` + tag + `"`, HasAgentsMD: true,
+		DecisionBlobs: map[string]string{"docs/decisions/0001-" + tag + ".md": w.repoHead}, At: now},
+		[]RepoSkill{{Name: w.repoSkill, Path: ".agents/skills/" + w.repoSkill + "/SKILL.md", BlobSHA: w.repoHead,
+			Description: "description of " + tag, Tags: []string{w.repoTag}, Body: "body of " + tag}}))
+	var err2 error
+	w.prepare, err2 = s.CreateOriginWorkItem(ctx, core.WorkItem{RepositoryID: w.repo, Title: "prepare " + tag, Phase: core.PhaseReady,
+		Next: core.StepImplement}, "brief", Naming{CommitType: "chore", BranchSlug: "agent-files"}, "prepare")
+	must(err2)
 
 	// A configuration repository with one active state.
 	w.cfgRepo = "org/cfg-" + tag
@@ -246,7 +261,7 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 
 // markers are the strings that tell a row of this workspace in the text of a result.
 func (w *isoWS) markers() []string {
-	out := []string{w.cfgRepo, w.cfgState, w.cfgCommit, w.cfgHash, w.email, w.login, w.pat, w.profile, w.profileKey, "alt-" + w.tag + "@example.com",
+	out := []string{w.repoHead, w.repoSkill, w.repoTag, w.prepare.ID, w.cfgRepo, w.cfgState, w.cfgCommit, w.cfgHash, w.email, w.login, w.pat, w.profile, w.profileKey, "alt-" + w.tag + "@example.com",
 		w.repo, w.device, w.endpoint, w.plan.ID, w.branch,
 		w.item.ID, w.run.ID, w.planItem.ID, w.planRun.ID, w.card.ID, w.parent.ID, w.child1.ID, w.child2.ID,
 		w.decision.ID, w.adr.ID, w.proposedADR.ID, w.cancelled.ID, w.done.ID, w.doneRun.ID,
@@ -331,6 +346,11 @@ func (w *isoWS) snapshot(t *testing.T) string {
 		return []any{c, h, n}, err
 	}())
 	add(s.ListWebhooks(ctx))
+	add(s.ListRepoKnowledge(ctx))
+	add(s.RepoSkills(ctx, w.repo))
+	add(s.ListKnowledge(ctx, KnowledgeFilter{}))
+	add(s.KnowledgeTags(ctx))
+	add(s.OpenOriginRepositories(ctx, "prepare"))
 	// The sealed secret and the delivery ids no read method returns.
 	hookRows, err := s.pool.Query(ctx, `SELECT repository_id, hook_key, sealed_secret FROM repository_webhook WHERE workspace_id = $1 ORDER BY repository_id`, w.id)
 	add(collect(hookRows, err, func(row pgx.Row) ([]any, error) {
@@ -530,6 +550,42 @@ func isolationCases() map[string][]isoCase {
 			return b.CreatePlannedWorkItem(ctx, core.WorkItem{RepositoryID: a.repo, Title: "x", Phase: core.PhaseReady,
 				Next: core.StepImplement}, "body", nil, Naming{})
 		}), wantRefused}},
+		"CreateOriginWorkItem": {{val(func(ctx context.Context, b *Store, a *isoWS) (WorkItemInfo, error) {
+			return b.CreateOriginWorkItem(ctx, core.WorkItem{RepositoryID: a.repo, Title: "x", Phase: core.PhaseReady,
+				Next: core.StepImplement}, "body", Naming{CommitType: "chore", BranchSlug: "other-files"}, "other")
+		}), wantRefused}},
+		"GetRepoKnowledge": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.GetRepoKnowledge(ctx, a.repo)
+		}),
+		"KnowledgeTags": {{plain((*Store).KnowledgeTags), wantOwn}},
+		"ListKnowledge": {
+			{val(func(ctx context.Context, b *Store, a *isoWS) ([]KnowledgeRow, error) {
+				return b.ListKnowledge(ctx, KnowledgeFilter{})
+			}), wantOwn},
+			{val(func(ctx context.Context, b *Store, a *isoWS) ([]KnowledgeRow, error) {
+				return b.ListKnowledge(ctx, KnowledgeFilter{RepositoryID: a.repo, Tag: a.repoTag})
+			}), wantEmpty},
+		},
+		"ListRepoKnowledge": {{plain((*Store).ListRepoKnowledge), wantOwn}},
+		"OpenOriginRepositories": {{val(func(ctx context.Context, b *Store, a *isoWS) (map[string]bool, error) {
+			return b.OpenOriginRepositories(ctx, "prepare")
+		}), wantOwn}},
+		"OpenOriginWorkItem": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			// A has an open prepare item in its repository. For B the repository does not exist.
+			return b.OpenOriginWorkItem(ctx, a.repo, "prepare")
+		}), wantEmpty}},
+		"RecordRepoCheck": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.RecordRepoCheck(ctx, a.repo, RepoCheck{At: now, Err: "x"})
+		}),
+		"RepoSkills": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]RepoSkill, error) {
+			return b.RepoSkills(ctx, a.repo)
+		}), wantEmpty}},
+		"RepositoriesDueForKnowledge": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]Repository, error) {
+			return b.RepositoriesDueForKnowledge(ctx, now.Add(time.Hour))
+		}), wantOwn}},
+		"ReplaceRepoKnowledge": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.ReplaceRepoKnowledge(ctx, a.repo, RepoKnowledgeWrite{HeadSHA: "x", At: now}, []RepoSkill{{Name: "x", Path: "x", BlobSHA: "x"}})
+		}),
 		"CreateRepository": {{val(func(ctx context.Context, b *Store, a *isoWS) (string, error) {
 			// The name of A is free in B: names are unique per workspace.
 			return b.CreateRepository(ctx, "org/"+a.tag)

@@ -562,6 +562,10 @@ rename to "t\303\266b.go"
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The mode of the index line has its own test, see link_test.go.
+			for i := range d.Files {
+				d.Files[i].IndexMode = ""
+			}
 			if !reflect.DeepEqual(d.Files, tc.want) {
 				t.Errorf("files =\n%+v\nwant\n%+v", d.Files, tc.want)
 			}

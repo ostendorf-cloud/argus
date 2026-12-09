@@ -121,6 +121,9 @@ type fakeGitHub struct {
 	// configs are the configuration repositories, see configfake_test.go.
 	configs map[string]*fakeConfigRepo
 
+	// repoTrees are the trees of target repositories, see repoknowledge_test.go.
+	repoTrees map[string]*fakeRepoTree
+
 	// hooks are the webhooks CreateHook made, hookErr fails it, deleted are the ids DeleteHook
 	// got, deleteHookErr fails it. getPRCalls counts the reads of a pull request.
 	hooks         []fakeHook

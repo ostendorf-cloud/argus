@@ -121,19 +121,19 @@ func (s *wsCtx) syncConfig(ctx context.Context, repo store.ConfigRepo, force boo
 	}
 }
 
-// configErrorOf says what kind of failure err is and what to tell the owner.
+// configErrorOf says what kind of failure err is and what to tell the owner. The text is fixed
+// for each known cause. What GitHub or the archive reader said stays in the log: it can hold
+// upstream text, paths and names from a repository that other people write to.
 func configErrorOf(err error) (kind, text string) {
 	switch {
 	case errors.Is(err, ErrNoGitHubToken):
 		return api.ConfigErrToken, "the workspace has no usable GitHub token"
 	case errors.Is(err, github.ErrNotFound), errors.Is(err, github.ErrUnauthorized):
 		return api.ConfigErrUnreachable, "GitHub does not show the repository to your token"
+	case errors.Is(err, github.ErrRateLimited):
+		return api.ConfigErrFailed, "GitHub limits the requests of your token for now"
 	}
-	msg := err.Error()
-	if len(msg) > 300 {
-		msg = msg[:300]
-	}
-	return api.ConfigErrFailed, msg
+	return api.ConfigErrFailed, "GitHub did not answer, or the files could not be read"
 }
 
 // refOrder lists the refs of a check in the order their archives are fetched: the head, then

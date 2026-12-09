@@ -954,6 +954,12 @@ func TestAgentConfigurationInTheDiffIsRed(t *testing.T) {
 			[]string{"./.claude/"}, nil},
 		{"the plan names a directory below .claude", file(".claude/skills/x/SKILL.md") + file(".claude/settings.json"),
 			[]string{".claude/skills/**"}, []string{".claude/settings.json"}},
+		{"inside .agents", file(".agents/skills/x/SKILL.md") + file("sub/.AGENTS/skills/y/SKILL.md"), []string{"sub"},
+			[]string{".agents/skills/x/SKILL.md", "sub/.AGENTS/skills/y/SKILL.md"}},
+		{"the plan names the .agents directory", file(".agents/skills/x/SKILL.md"), []string{".agents/"}, nil},
+		{"the plan names a directory below .agents", file(".agents/skills/x/SKILL.md") + file(".agents/other/y.md"),
+			[]string{".agents/skills"}, []string{".agents/other/y.md"}},
+		{"similar names of .agents", file("agents/x.md") + file("my.agents/x"), nil, nil},
 		{"a diff that does not parse", "not a diff", nil, nil},
 	} {
 		var got []string

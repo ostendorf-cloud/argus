@@ -412,12 +412,21 @@ What exists now:
 - The user activates a state or rolls back. Loosening changes need their own confirmation. The history records who did it.
 - A run stores the commit of the active state.
 - A job names the active state. The runner downloads the bundle by its hash, verifies it, installs the skills and the `AGENTS.md` (as `CLAUDE.md`) into the configuration directory of the sessions, and runs the session inside the floor. Hooks run from a content addressed copy and only when their hash matches. Sessions at the same time on one device share one installed state.
+- The server indexes the knowledge of each target repository: `AGENTS.md`, `CLAUDE.md`, the link `.claude/skills`, the skills under `.agents/skills` and `docs/concept.md`. The user guide is `docs/user/2.guides/5.repository-knowledge.md`.
+- The app searches the skills of the active state and of every repository in the Knowledge view.
+- The button Prepare this repository makes a ready slice that adds the missing files. Argus never adds them by itself.
 
 What follows:
 
-1. The server indexes the knowledge of each target repository, and the app searches all of it.
-2. Briefs name skills and decision records per slice.
-3. Decision records and the concept become files.
+1. Briefs name skills and decision records per slice. A session reads a repository skill as a file that the brief names.
+2. Decision records and the concept become files.
+
+Repository knowledge, as built:
+
+- Argus reads the head of the default branch with one tree call and an ETag. It reads a file only when its blob changed. It reads on adding a repository, after a merge by Argus, every 15 minutes and on a button.
+- A skill of a repository is checked like a global one but gently: a skill with an error is indexed with its problem and never used. A symbolic link is never followed.
+- A pull request that adds or changes files in `.claude/` or `.agents/` without the plan naming them turns the pre-check red. The prepare item names exactly its files.
+- The index holds the blob and the text of `docs/concept.md` and the blob names of `docs/decisions/*.md` for the later changes. It does not use them yet.
 
 A job carries the state that was active when the server built it, so a device never runs a state that is older than that. Not decided: whether the active state is shown per device.
 

@@ -8,7 +8,7 @@ import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
 import RepositoryPicker from '../components/RepositoryPicker.vue'
 import SkeletonList from '../components/SkeletonList.vue'
-import { lp, t } from '../i18n'
+import { lp, t, tn } from '../i18n'
 import { serverFeatures } from '../lib/config'
 import { formatDate, formatDateTime } from '../lib/format'
 import { usePolling } from '../lib/poll'
@@ -160,6 +160,61 @@ onMounted(async () => {
   if (repository && serverFeatures.webhooks) await createHook(repository)
 })
 
+const knowledgeBusy = ref('')
+
+/** The text for the code of a failed read. A code the app does not know shows the general text. */
+function errorText(code: string): string {
+  switch (code) {
+    case 'not_found':
+      return t('repo.knowledge.errorNotFound')
+    case 'token':
+      return t('repo.knowledge.errorToken')
+    case 'rate_limited':
+      return t('repo.knowledge.errorRateLimited')
+    case 'truncated':
+      return t('repo.knowledge.errorTruncated')
+    case 'unexpected':
+      return t('repo.knowledge.errorUnexpected')
+    default:
+      return t('repo.knowledge.errorFailed')
+  }
+}
+
+/** True when the repository has the three files that make it readable for any agent. */
+function hasAllAgentFiles(knowledge: Repository['knowledge']): boolean {
+  return knowledge.has_agents_md && knowledge.has_claude_md && knowledge.has_skills_link
+}
+
+/** "Prepare this repository" shows while a read found something missing and no item adds it. */
+function canPrepare(knowledge: Repository['knowledge']): boolean {
+  return knowledge.indexed && !hasAllAgentFiles(knowledge) && !knowledge.prepare_open
+}
+
+/** Makes the work item that adds the agent files. A 409 says one is open already. */
+async function prepare(repository: Repository): Promise<void> {
+  knowledgeBusy.value = repository.id
+  try {
+    await api.prepareRepository(repository.id)
+  } catch (cause) {
+    reportError(cause)
+  } finally {
+    knowledgeBusy.value = ''
+  }
+  await refresh()
+}
+
+/** Reads the agent files of the repository now. */
+async function refreshKnowledge(repository: Repository): Promise<void> {
+  knowledgeBusy.value = repository.id
+  try {
+    repository.knowledge = await api.refreshRepositoryKnowledge(repository.id)
+  } catch (cause) {
+    reportError(cause)
+  } finally {
+    knowledgeBusy.value = ''
+  }
+}
+
 async function setPaused(repository: Repository, event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const wanted = input.checked
@@ -214,6 +269,7 @@ async function remove(repository: Repository): Promise<void> {
             <th scope="col" class="fit">{{ t('repo.defaultBranch') }}</th>
             <th scope="col" class="fit">{{ t('repo.colProfile') }}</th>
             <th scope="col" class="fit">{{ t('repo.colConcept') }}</th>
+            <th scope="col">{{ t('repo.colAgentFiles') }}</th>
             <th v-if="serverFeatures.webhooks" scope="col" class="fit">{{ t('repo.colWebhook') }}</th>
             <th scope="col" class="fit">{{ t('repo.colState') }}</th>
             <th scope="col" class="fit"><span class="sr-only">{{ t('state.actions') }}</span></th>
@@ -247,6 +303,64 @@ async function remove(repository: Repository): Promise<void> {
                 }}</span>
               </template>
               <span v-else class="muted">{{ t('repo.noConcept') }}</span>
+            </td>
+            <td :data-label="t('repo.colAgentFiles')" data-test="knowledge-cell">
+              <!-- Text from the repository stays out of this cell: only counts and fixed names show. -->
+              <span v-if="!repository.knowledge.indexed" class="muted" data-test="knowledge-unread">{{
+                repository.knowledge.refreshing ? t('repo.knowledge.reading') : t('repo.knowledge.unread')
+              }}</span>
+              <span v-else class="row marks" data-test="knowledge-marks">
+                <span class="badge" :class="repository.knowledge.has_agents_md ? 'good' : 'warn'" data-test="mark-agents">{{
+                  repository.knowledge.has_agents_md ? 'AGENTS.md' : t('repo.knowledge.noAgents')
+                }}</span>
+                <span class="badge" :class="repository.knowledge.has_claude_md ? 'good' : 'warn'" data-test="mark-claude">{{
+                  repository.knowledge.has_claude_md ? 'CLAUDE.md' : t('repo.knowledge.noClaude')
+                }}</span>
+                <span class="badge" :class="repository.knowledge.has_skills_link ? 'good' : 'warn'" data-test="mark-link">{{
+                  repository.knowledge.has_skills_link ? t('repo.knowledge.link') : t('repo.knowledge.noLink')
+                }}</span>
+                <span class="badge" data-test="mark-skills">{{ tn('count.skills', repository.knowledge.skill_count) }}</span>
+                <span v-if="repository.knowledge.skill_problems > 0" class="badge bad" data-test="mark-problems">{{
+                  t('repo.knowledge.problems', { count: repository.knowledge.skill_problems })
+                }}</span>
+              </span>
+              <span v-if="repository.knowledge.error !== ''" class="sub form-error" data-test="knowledge-error">{{
+                t('repo.knowledge.error', { reason: errorText(repository.knowledge.error) })
+              }}</span>
+              <span v-if="repository.knowledge.instruction_link" class="sub" data-test="instruction-link-hint">{{
+                t('repo.knowledge.instructionLink')
+              }}</span>
+              <span v-if="repository.knowledge.note !== ''" class="sub" data-test="knowledge-note">{{
+                repository.knowledge.note
+              }}</span>
+              <span v-if="repository.knowledge.prepare_open" class="sub" data-test="prepare-open">
+                {{ t('repo.knowledge.prepareOpen') }}
+                <RouterLink :to="lp('/work')">{{ t('repo.knowledge.toWork') }}</RouterLink>
+              </span>
+              <span class="btn-group">
+                <button
+                  v-if="canPrepare(repository.knowledge)"
+                  type="button"
+                  class="btn small"
+                  data-test="prepare"
+                  :disabled="knowledgeBusy === repository.id"
+                  :title="t('repo.knowledge.prepareHelp')"
+                  :aria-label="t('repo.knowledge.prepareLabel', { name: repository.name })"
+                  @click="prepare(repository)"
+                >
+                  {{ t('repo.knowledge.prepare') }}
+                </button>
+                <button
+                  type="button"
+                  class="btn small"
+                  data-test="knowledge-refresh"
+                  :disabled="knowledgeBusy === repository.id || repository.knowledge.refreshing"
+                  :aria-label="t('repo.knowledge.refreshLabel', { name: repository.name })"
+                  @click="refreshKnowledge(repository)"
+                >
+                  {{ t('repo.knowledge.refresh') }}
+                </button>
+              </span>
             </td>
             <td v-if="serverFeatures.webhooks" :data-label="t('repo.colWebhook')" data-test="webhook-cell">
               <span v-if="repository.webhook.state === 'off'" class="muted">{{ t('repo.hookOff') }}</span>
@@ -389,3 +503,11 @@ async function remove(repository: Repository): Promise<void> {
     </form>
   </ModalDialog>
 </template>
+
+<style scoped>
+/* The marks wrap inside a narrow cell. */
+.marks {
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+</style>

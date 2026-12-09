@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -102,6 +103,8 @@ func (s *wsCtx) tick(ctx context.Context) {
 	s.cleanup(ctx)
 	// The check of the configuration repository runs in the background, also during a pause.
 	s.startConfigSync(ctx)
+	// So does the read of the agent files of the repositories.
+	s.startRepoKnowledgeSweep(ctx)
 
 	pauses, err := s.store.Pauses(ctx)
 	if err != nil {
@@ -441,13 +444,17 @@ func finding(f precheck.Finding) string {
 // agentConfigNames are the files that steer an agent, wherever they lie in the tree.
 var agentConfigNames = []string{"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json"}
 
+// agentConfigDirs are the directories whose content steers an agent: .claude for the claude
+// CLI, .agents for the skills that a repository carries for every agent.
+var agentConfigDirs = []string{".claude", ".agents"}
+
 // agentConfig reports whether p is configuration an agent session loads by itself: a file
-// with one of the agentConfigNames, or anything inside a directory named .claude. dir is
-// that .claude directory, or empty. Names compare without case, as some file systems do.
+// with one of the agentConfigNames, or anything inside a directory named .claude or .agents.
+// dir is that directory, or empty. Names compare without case, as some file systems do.
 func agentConfig(p string) (dir string, ok bool) {
 	parts := strings.Split(p, "/")
 	for i, part := range parts {
-		if strings.EqualFold(part, ".claude") {
+		if slices.ContainsFunc(agentConfigDirs, func(d string) bool { return strings.EqualFold(part, d) }) {
 			return strings.Join(parts[:i+1], "/"), true
 		}
 	}
@@ -462,7 +469,13 @@ func agentConfig(p string) (dir string, ok bool) {
 // agentConfigFindings lists the files of the diff that change agent configuration without
 // the plan naming them. The reviewer runs in a checkout of the change, so such a file
 // would steer the review of the change that brings it. A planned parent directory is not
-// enough: the plan must name the file itself, or a directory at or below its .claude directory.
+// enough: the plan must name the file itself, or a directory at or below its .claude or
+// .agents directory.
+//
+// The planned path .claude/skills, written without a wildcard or a trailing slash, names the
+// link of that name and nothing below it. A link in .claude or .agents is accepted only as
+// .claude/skills with the target ../.agents/skills, whatever the plan says. The target of a
+// link is the one added line of its diff.
 func agentConfigFindings(raw string, planned []string) []precheck.Finding {
 	diff, err := precheck.Parse(raw)
 	if err != nil {
@@ -472,13 +485,16 @@ func agentConfigFindings(raw string, planned []string) []precheck.Finding {
 	named := func(file, dir string) bool {
 		for _, q := range planned {
 			q = strings.TrimSpace(q)
+			// A bare .claude/skills is the link and has no content to name.
+			linkOnly := !strings.HasSuffix(q, "/") && !strings.HasSuffix(q, "/**") && !strings.HasSuffix(q, "/*") &&
+				strings.TrimPrefix(path.Clean("/"+q), "/") == allowedLink
 			q = strings.TrimSuffix(strings.TrimSuffix(q, "/**"), "/*")
 			q = strings.TrimPrefix(path.Clean("/"+q), "/")
 			if q == file {
 				return true
 			}
 			inside := q == dir || strings.HasPrefix(q, dir+"/")
-			if dir != "" && inside && strings.HasPrefix(file, q+"/") {
+			if dir != "" && inside && !linkOnly && strings.HasPrefix(file, q+"/") {
 				return true
 			}
 		}
@@ -497,8 +513,57 @@ func agentConfigFindings(raw string, planned []string) []precheck.Finding {
 			out = append(out, precheck.Finding{Check: "agent-config", Severity: precheck.SeverityRed, File: p,
 				Message: "changes agent configuration"})
 		}
+		if msg := linkProblem(f); msg != "" {
+			out = append(out, precheck.Finding{Check: "agent-config-link", Severity: precheck.SeverityRed, File: f.NewPath, Message: msg})
+		}
 	}
 	return out
+}
+
+// allowedLink and allowedTarget are the one link a repository may add in an agent configuration
+// directory: the .claude CLI finds the skills of .agents through it.
+const (
+	allowedLink   = ".claude/skills"
+	allowedTarget = "../.agents/skills"
+)
+
+// linkProblem says what is wrong with a symbolic link that a file of the diff adds or changes
+// as agent configuration: inside a .claude or .agents directory, or under one of the names
+// CLAUDE.md, CLAUDE.local.md, AGENTS.md and .mcp.json. It is empty for any other file and for
+// the two accepted links: .claude/skills to ../.agents/skills, and a CLAUDE.md to AGENTS.md
+// next to it. The reverse, an AGENTS.md that points at CLAUDE.md, is not accepted.
+func linkProblem(f precheck.File) string {
+	if f.NewPath == "" {
+		return ""
+	}
+	dir, ok := agentConfig(f.NewPath)
+	if !ok {
+		return ""
+	}
+	// A rename or copy without any change shows neither the mode nor the content, so a link
+	// cannot be told from a file. The rename of a named file such as AGENTS.md has its own finding.
+	moved := f.Status == precheck.StatusRenamed || (f.Status == precheck.StatusAdded && f.OldPath != "")
+	if moved && dir != "" && f.NewMode == "" && f.IndexMode == "" {
+		return "a renamed or copied file in agent configuration whose mode the diff does not show"
+	}
+	if !f.IsLink() {
+		return ""
+	}
+	target, shown := f.LinkTarget()
+	if !shown {
+		return "a link in agent configuration whose target the diff does not show"
+	}
+	resolved := path.Join(path.Dir(f.NewPath), target)
+	if path.IsAbs(target) || resolved == ".." || strings.HasPrefix(resolved, "../") {
+		return "a link in agent configuration points outside the repository"
+	}
+	if f.NewPath == allowedLink && target == allowedTarget {
+		return ""
+	}
+	if path.Base(f.NewPath) == "CLAUDE.md" && target == "AGENTS.md" {
+		return ""
+	}
+	return "a link in agent configuration, only " + allowedLink + " to " + allowedTarget + " and CLAUDE.md to AGENTS.md are accepted"
 }
 
 // runPrechecks checks the diff and the commits of the pull request in code and stores the
@@ -614,5 +679,10 @@ func (s *wsCtx) merge(ctx context.Context, item store.WorkItemInfo, repo store.R
 		}
 	}
 	_, err = s.apply(ctx, item.ID, merged)
+	if err == nil {
+		// The merge may have changed the agent files. The read runs in the background.
+		// The context of the item ends with this pass, the read must outlive it.
+		s.startRepoRefresh(context.WithoutCancel(ctx), repo, true)
+	}
 	return err
 }

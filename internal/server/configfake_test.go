@@ -149,6 +149,14 @@ func (f *fakeGitHub) Tags(_ context.Context, repo, etag string) (github.TagList,
 }
 
 func (f *fakeGitHub) BranchHead(_ context.Context, repo, _ string) (string, error) {
+	f.mu.Lock()
+	t, isTarget := f.repoTrees[repo]
+	f.mu.Unlock()
+	if isTarget {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return t.head, nil
+	}
 	r, err := f.lookupConfig(repo)
 	if err != nil {
 		return "", err

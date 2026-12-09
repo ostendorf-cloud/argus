@@ -54,6 +54,9 @@ type GitHub interface {
 	Tags(ctx context.Context, repo, etag string) (github.TagList, error)
 	BranchHead(ctx context.Context, repo, branch string) (string, error)
 	Tarball(ctx context.Context, repo, sha string, limit int64) (io.ReadCloser, error)
+	// Tree and Blob read the files of a target repository for its knowledge index.
+	Tree(ctx context.Context, repo, ref, etag string) (github.TreeResult, error)
+	Blob(ctx context.Context, repo, sha string, limit int64) ([]byte, error)
 	CreateHook(ctx context.Context, repo, hookURL, secret string) (int64, error)
 	DeleteHook(ctx context.Context, repo string, hookID int64) error
 }
@@ -178,6 +181,12 @@ type wsMemory struct {
 	// configSyncing is set while a check of the configuration repository runs. It is a flag and
 	// no lock: nothing waits on it, a second check simply does not start.
 	configSyncing atomic.Bool
+	// repoSweeping is set while the background pass over the repositories that are due runs.
+	// repoBusy holds the repositories whose index is being read now. Both are flags: nothing
+	// waits on them, and nothing holds repoMu while GitHub is called.
+	repoSweeping atomic.Bool
+	repoMu       sync.Mutex
+	repoBusy     map[string]bool
 	// The rest is the memory of the reconcile loop. Only the pass of the workspace touches it.
 	// greenSeen maps a work item to the head commit CI was green for in the pass before.
 	greenSeen map[string]string
@@ -197,7 +206,7 @@ func (s *Server) memoryOf(workspaceID string) *wsMemory {
 	defer s.memoriesMu.Unlock()
 	m, ok := s.memories[workspaceID]
 	if !ok {
-		m = &wsMemory{greenSeen: map[string]string{}, failingSince: map[string]time.Time{},
+		m = &wsMemory{repoBusy: map[string]bool{}, greenSeen: map[string]string{}, failingSince: map[string]time.Time{},
 			lastObserved: map[string]time.Time{}, pokes: map[string]bool{}}
 		s.memories[workspaceID] = m
 	}

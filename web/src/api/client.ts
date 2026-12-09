@@ -13,6 +13,7 @@ import type {
   DevicePatch,
   EnrolmentToken,
   GitHubRepositories,
+  KnowledgeList,
   Me,
   Msg,
   NewADR,
@@ -31,6 +32,7 @@ import type {
   PushKey,
   PushSubscriptionBody,
   RateLimit,
+  RepoKnowledgeDetail,
   Repository,
   RepositoryPatch,
   Settings,
@@ -198,6 +200,21 @@ export const api = {
     request<Repository>('PATCH', `${v1}/repositories/${id(repositoryId)}`, body),
   removeRepository: (repositoryId: string) =>
     request<void>('DELETE', `${v1}/repositories/${id(repositoryId)}`),
+  repositoryKnowledge: (repositoryId: string) =>
+    request<RepoKnowledgeDetail>('GET', `${v1}/repositories/${id(repositoryId)}/knowledge`),
+  /** Reads the agent files of the repository now. */
+  refreshRepositoryKnowledge: (repositoryId: string) =>
+    request<RepoKnowledgeDetail>('POST', `${v1}/repositories/${id(repositoryId)}/knowledge/refresh`),
+  /** Makes the work item that adds the agent files. The server answers 409 while one is open. */
+  prepareRepository: (repositoryId: string) =>
+    request<WorkItem>('POST', `${v1}/repositories/${id(repositoryId)}/prepare`),
+  /** The skills of the active configuration state and of every repository. */
+  knowledge: (filters: { q?: string; scope?: string; repository_id?: string; tag?: string }) => {
+    const query = Object.entries(filters)
+      .filter(([, value]) => typeof value === 'string' && value.trim() !== '')
+      .map(([key, value]) => `${key}=${encodeURIComponent(String(value))}`)
+    return request<KnowledgeList>('GET', `${v1}/knowledge${query.length > 0 ? `?${query.join('&')}` : ''}`)
+  },
   /** Creates the webhook. A GitHub login without the scope answers the state needs_scope. */
   createWebhook: (repositoryId: string) =>
     request<Repository>('POST', `${v1}/repositories/${id(repositoryId)}/webhook`),
