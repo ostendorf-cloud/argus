@@ -3,7 +3,6 @@ package runner
 import (
 	"context"
 	"crypto/ed25519"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/knowledge"
 )
 
 const (
@@ -25,33 +25,72 @@ const (
 	finishAttempts      = 5
 )
 
-// sessionSettings is passed to every session with --settings. The sandbox decides about
-// shell commands, and a push stays denied: only the runner holds a credential. The caches
-// and the enrolment are denied twice, because sandbox paths bind shell commands and Read
-// rules bind the file tools. A Read rule takes `//` for an absolute path. The credential
-// file of the configuration directory is denied for reading and writing.
-func (r *Runner) sessionSettings() string {
-	type filesystem struct {
-		DenyRead []string `json:"denyRead"`
+// sessionSettings is passed to every session with --settings. It is the merge of the
+// entries of the runner with the settings of the bundle, inside the floor (floor.go). l is
+// the bundle of the job, nil for the empty set, and workDir is the work tree of the session.
+// A violation of the floor is an error and the session does not start.
+func (r *Runner) sessionSettings(l *loadedBundle, workDir string) (string, error) {
+	home, err := floorHome()
+	if err != nil {
+		return "", err
 	}
-	type sandbox struct {
-		Enabled                  bool       `json:"enabled"`
-		FailIfUnavailable        bool       `json:"failIfUnavailable"`
-		AutoAllowBashIfSandboxed bool       `json:"autoAllowBashIfSandboxed"`
-		AllowUnsandboxedCommands bool       `json:"allowUnsandboxedCommands"`
-		Filesystem               filesystem `json:"filesystem"`
+	var repo knowledge.ToolSettings
+	paths := floorPaths{Home: home, StateDir: r.opts.Dir, WorkDir: workDir, ConfigDirs: r.configDirs()}
+	if l != nil {
+		if repo, err = parseBundleSettings(l.b.Settings); err != nil {
+			return "", err
+		}
+		paths.HooksDir = l.hooksDir()
+		paths.HookFiles = map[string]bool{}
+		for _, h := range l.b.Hooks {
+			paths.HookFiles[h.Path] = true
+		}
 	}
-	type permissions struct {
-		Deny []string `json:"deny"`
+	return mergeSettings(r.baseSettings(home), repo, paths)
+}
+
+// configDirs is the configuration directory as given and, when it differs, with its symbolic
+// links resolved. A rule names both: a sandbox rule may match the resolved path.
+func (r *Runner) configDirs() []string {
+	dirs := []string{r.configDir}
+	if resolved, err := filepath.EvalSymlinks(r.configDir); err == nil && resolved != r.configDir {
+		dirs = append(dirs, resolved)
 	}
+	return dirs
+}
+
+// baseSettings are the entries of the runner. The sandbox decides about shell commands, and
+// a push stays denied: only the runner holds a credential. The caches and the enrolment are
+// denied twice, because sandbox paths bind shell commands and Read rules bind the file
+// tools. A Read rule takes `//` for an absolute path. The credential file of the
+// configuration directory is denied for reading and writing. What the runner installs in the
+// configuration directory and its hooks are denied for writing: skills, rules, the
+// CLAUDE.md, the marker and the knowledge cache.
+func (r *Runner) baseSettings(home string) runnerSettings {
 	// A session needs its clone and `argus`, nothing else of the state directory.
 	repos := filepath.Join(r.opts.Dir, "repos")
 	key := filepath.Join(r.opts.Dir, keyFile)
 	config := filepath.Join(r.opts.Dir, configFile)
 	signing := filepath.Join(r.opts.Dir, signingKeyFile)
 	rule := func(path string) string { return "Read(/" + filepath.ToSlash(path) + ")" }
+	edit := func(path string) string { return "Edit(/" + filepath.ToSlash(path) + ")" }
 	deny := []string{"Bash(git push *)", rule(repos + "/**"), rule(key), rule(config), rule(signing)}
 	denyRead := []string{repos, key, config, signing}
+	var denyWrite []string
+	// The credential paths of the device are out of reach for the file tools and the sandbox.
+	for _, rel := range credentialPaths {
+		for _, p := range resolved(filepath.Join(home, rel)) {
+			deny = append(deny, rule(p), rule(p+"/**"))
+			denyRead = append(denyRead, p)
+			denyWrite = append(denyWrite, p)
+		}
+	}
+	// The installed knowledge and its cache. Hook files run outside the sandbox, so no
+	// session may change them.
+	for _, p := range resolved(r.knowledgeRoot()) {
+		deny = append(deny, edit(p+"/**"))
+		denyWrite = append(denyWrite, p)
+	}
 	// A provided signing key file lies anywhere. It is denied by its own path and by the target
 	// of a symlink, because a sandbox rule may match the resolved path.
 	// The socket of a signing agent is denied the same way. A read rule is no proof that the
@@ -73,31 +112,24 @@ func (r *Runner) sessionSettings() string {
 	// itself, and these rules bind the tools of the session only. A rule names the directory
 	// both as given and with its symlinks resolved. On macOS the login is in the keychain
 	// and no rule here covers that.
-	configDirs := []string{r.configDir}
-	if resolved, err := filepath.EvalSymlinks(r.configDir); err == nil && resolved != r.configDir {
-		configDirs = append(configDirs, resolved)
-	}
-	for _, dir := range configDirs {
+	for _, dir := range r.configDirs() {
 		creds := filepath.Join(dir, credentialsFile)
-		deny = append(deny, rule(creds), "Edit(/"+filepath.ToSlash(creds)+")")
+		deny = append(deny, rule(creds), edit(creds))
 		denyRead = append(denyRead, creds)
-		// What a session wrote here would load in the next one: settings carry hooks.
-		for _, name := range []string{"settings.json", "settings.local.json", "CLAUDE.md"} {
-			deny = append(deny, "Edit(/"+filepath.ToSlash(filepath.Join(dir, name))+")")
+		// What a session wrote here would load in the next one: settings carry hooks, and
+		// skills and the CLAUDE.md are instructions.
+		for _, name := range []string{"settings.json", "settings.local.json", "CLAUDE.md", markerFile} {
+			path := filepath.Join(dir, name)
+			deny = append(deny, edit(path))
+			denyWrite = append(denyWrite, path)
+		}
+		for _, name := range []string{"skills", "rules"} {
+			path := filepath.Join(dir, name)
+			deny = append(deny, edit(path+"/**"))
+			denyWrite = append(denyWrite, path)
 		}
 	}
-	b, err := json.Marshal(struct {
-		Permissions permissions `json:"permissions"`
-		Sandbox     sandbox     `json:"sandbox"`
-	}{
-		permissions{Deny: deny},
-		sandbox{Enabled: true, FailIfUnavailable: true, AutoAllowBashIfSandboxed: true,
-			Filesystem: filesystem{DenyRead: denyRead}},
-	})
-	if err != nil {
-		panic(err) // strings and booleans always marshal
-	}
-	return string(b)
+	return runnerSettings{Deny: deny, DenyRead: denyRead, DenyWrite: denyWrite}
 }
 
 // sessionEnvNames and sessionEnvPrefixes list what a session inherits from the runner.
@@ -162,6 +194,14 @@ type Runner struct {
 	locks       map[string]*sync.Mutex
 	inventory   api.Inventory
 	inventoryAt time.Time
+
+	// gate lets the sessions that run at the same time use one installed version of the
+	// knowledge. kmu guards pins, the bundle hashes that jobs are about to use.
+	gate knowledgeGate
+	kmu  sync.Mutex
+	pins map[string]int
+	// installStop lets a test stop an install between two steps. Only tests set it.
+	installStop func(stage string) error
 
 	// Tests shorten these.
 	retryBase time.Duration

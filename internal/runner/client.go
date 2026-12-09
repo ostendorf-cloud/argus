@@ -68,16 +68,29 @@ func newClient(base, deviceID string, key ed25519.PrivateKey) *client {
 
 // post sends in as JSON and decodes the answer into out. Both may be nil.
 func (c *client) post(ctx context.Context, path string, in, out any) error {
+	data, err := c.postBytes(ctx, path, in, maxResponseBytes)
+	if err != nil {
+		return err
+	}
+	if out == nil || len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	return json.Unmarshal(data, out)
+}
+
+// postBytes sends in as JSON and returns the answer as it is. It reads at most limit bytes of a
+// successful answer and fails when the server sends more.
+func (c *client) postBytes(ctx context.Context, path string, in any, limit int64) ([]byte, error) {
 	var body []byte
 	if in != nil {
 		var err error
 		if body, err = json.Marshal(in); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if c.key != nil {
@@ -85,26 +98,32 @@ func (c *client) post(ctx context.Context, path string, in, out any) error {
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
-	if err != nil {
-		return err
+	ok := resp.StatusCode >= 200 && resp.StatusCode <= 299
+	read := limit
+	if !ok {
+		// An error text is short. Keep what a poll refusal needs, no more.
+		read = min(limit, 1<<20)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, read+1))
+	if err != nil {
+		return nil, err
+	}
+	if ok && int64(len(data)) > limit {
+		return nil, fmt.Errorf("the answer of the server is larger than %d bytes", limit)
+	}
+	if !ok {
 		var e struct {
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(data, &e) != nil || e.Error == "" {
 			e.Error = shorten(strings.TrimSpace(string(data)), 200)
 		}
-		return &statusError{Code: resp.StatusCode, Text: e.Error, Body: data}
+		return nil, &statusError{Code: resp.StatusCode, Text: e.Error, Body: data}
 	}
-	if out == nil || len(bytes.TrimSpace(data)) == 0 {
-		return nil
-	}
-	return json.Unmarshal(data, out)
+	return data, nil
 }
 
 // protocolRefusal returns the structured refusal of a poll, or false for any other error.

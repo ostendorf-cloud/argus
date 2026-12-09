@@ -597,6 +597,7 @@ export default {
     'check.git': 'Git',
     'check.claude': 'Claude Code',
     'check.claude_login': 'Claude-Anmeldung',
+    'check.knowledge': 'Wissensverzeichnis',
     'check.sandbox': 'Sandbox',
     'check.signing': 'Commit-Signatur',
     'device.signingKey': 'Signaturschlüssel',

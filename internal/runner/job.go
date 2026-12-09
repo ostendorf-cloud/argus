@@ -287,6 +287,13 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 			return fail("ssh-keygen is missing on the device, so its commits cannot be signed: install OpenSSH")
 		}
 	}
+	// The knowledge of the job comes before any clone work: a bundle that does not verify
+	// fails the run before it costs anything. The empty set needs no download.
+	bundle, unpin, err := r.fetchBundle(ctx, job.Knowledge)
+	if err != nil {
+		return fail("fetch the configuration: %v", err)
+	}
+	defer unpin()
 	// Only now are the paths of the job safe to remove.
 	defer r.removeClone(job)
 	start, err := r.prepare(ctx, job)
@@ -309,13 +316,27 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		defer func() { _ = os.Remove(instructions) }()
 	}
 
+	// The settings pass the floor before the gate: a configuration that violates it fails the
+	// run without it waiting for other sessions.
+	settings, err := r.sessionSettings(bundle, wt)
+	if err != nil {
+		return fail("%v", err)
+	}
+	// Sessions at the same time share one installed version. The gate is held until the
+	// session ends, and the hook files are checked against the bundle once it is held.
+	release, err := r.enterKnowledge(ctx, job, bundle)
+	if err != nil {
+		return fail("install the configuration: %v", err)
+	}
+	defer release()
+
 	res, err := session.Run(ctx, session.Spec{
 		WorkDir:                wt,
 		Prompt:                 job.Prompt,
 		Model:                  job.Model,
 		Effort:                 job.Effort,
 		AppendSystemPromptFile: instructions,
-		SettingsJSON:           r.sessionSettings(),
+		SettingsJSON:           settings,
 		BaseEnv:                r.sessionBaseEnv(),
 		MaxContextTokens:       job.MaxContextTokens,
 		MaxWallTime:            time.Duration(job.MaxWallSeconds) * time.Second,
@@ -340,6 +361,8 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 			"GIT_CONFIG_VALUE_0": "false",
 		},
 	}, p.onEvent)
+	// The session is over: another version may be installed from here on.
+	release()
 	if err != nil {
 		return fail("start the session: %v", err)
 	}
