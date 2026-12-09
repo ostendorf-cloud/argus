@@ -70,6 +70,17 @@ describe('RepositoryPicker', () => {
     expect(view.emitted('pick')).toBeUndefined()
   })
 
+  it('lets a repository that Argus has be picked when the form allows it, but never an archived one', async () => {
+    stubFetch(() => ({ body: { repositories: list, truncated: false } }))
+    wrapper = mount(RepositoryPicker, { attachTo: document.body, props: { allowAdded: true } })
+    await flushPromises()
+    const options = wrapper.findAll('[data-test="repo-option"]')
+    expect(options[2]?.attributes('aria-disabled')).toBe('false')
+    await options[1]?.trigger('click')
+    await options[2]?.trigger('click')
+    expect(wrapper.emitted('pick')).toEqual([[list[2]]])
+  })
+
   it('works with the keyboard and skips entries that cannot be picked', async () => {
     const { view } = await mountPicker()
     const input = view.get('[data-test="repo-search"]')

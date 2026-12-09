@@ -94,6 +94,16 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	route(mux, "DELETE /api/v1/repositories/{id}", (*wsCtx).removeRepository)
 	route(mux, "GET /api/v1/repositories/{id}/concept", (*wsCtx).getConcept)
 	route(mux, "PUT /api/v1/repositories/{id}/concept", (*wsCtx).putConcept)
+	// The configuration repository. The path is not /api/v1/config: that one answers the web
+	// app before the login.
+	route(mux, "GET /api/v1/knowledge/config", (*wsCtx).getConfig)
+	route(mux, "PUT /api/v1/knowledge/config/repository", (*wsCtx).putConfigRepository)
+	route(mux, "DELETE /api/v1/knowledge/config/repository", (*wsCtx).deleteConfigRepository)
+	route(mux, "POST /api/v1/knowledge/config/check", (*wsCtx).checkConfig)
+	route(mux, "GET /api/v1/knowledge/config/states/{id}", (*wsCtx).getConfigState)
+	route(mux, "GET /api/v1/knowledge/config/states/{id}/diff", (*wsCtx).diffConfigState)
+	route(mux, "POST /api/v1/knowledge/config/states/{id}/activate", (*wsCtx).activateConfigState)
+	route(mux, "POST /api/v1/knowledge/config/rollback", (*wsCtx).rollbackConfig)
 	route(mux, "GET /api/v1/work-items", (*wsCtx).listWorkItems)
 	route(mux, "POST /api/v1/work-items", (*wsCtx).createWorkItem)
 	route(mux, "GET /api/v1/work-items/{id}", (*wsCtx).getWorkItem)
@@ -157,7 +167,7 @@ func toLimits(l core.Limits) api.Limits {
 func toRun(r store.RunInfo) api.Run {
 	out := api.Run{
 		ID: r.ID, WorkItemID: r.WorkItemID, Step: string(r.Step), DeviceID: r.DeviceID, DeviceName: r.DeviceName,
-		SessionID: r.SessionID, Model: r.Model, Effort: r.Effort, ModelUsed: r.ModelUsed, Status: string(r.Status), StartedAt: r.StartedAt,
+		SessionID: r.SessionID, Model: r.Model, Effort: r.Effort, ModelUsed: r.ModelUsed, ConfigCommit: r.ConfigCommit, Status: string(r.Status), StartedAt: r.StartedAt,
 		FinishedAt: r.FinishedAt, Usage: api.Usage(r.Usage), ContextTokens: r.ContextTokens, Error: r.Error,
 	}
 	// The server wrote the column itself, a result that does not parse stays empty.

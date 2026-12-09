@@ -13,6 +13,7 @@ function run(id: string, startedAt: string): Run {
     model: 'm',
     effort: 'medium',
     model_used: '',
+    config_commit: '',
     status: 'succeeded',
     started_at: startedAt,
     finished_at: null,

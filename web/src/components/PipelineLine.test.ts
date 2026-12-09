@@ -27,6 +27,7 @@ function run(step: string): Run {
     model: '',
     effort: '',
     model_used: '',
+    config_commit: '',
     status: 'succeeded',
     started_at: '2026-12-01T00:00:00Z',
     finished_at: null,

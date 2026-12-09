@@ -273,6 +273,7 @@ const someRun: Run = {
   model: 'claude-sonnet-5-5',
   effort: 'medium',
   model_used: '',
+  config_commit: '',
   status: 'succeeded',
   started_at: '2026-12-01T01:00:00Z',
   finished_at: '2026-12-01T01:10:00Z',
@@ -452,6 +453,18 @@ describe('WorkItemView tabs', () => {
     await flushPromises()
     expect(router.currentRoute.value.query.tab).toBe('history')
     expect(selected(view)).toBe('history')
+  })
+
+  it('shows the short configuration commit of a run, and nothing for a run without one', async () => {
+    const withConfig: Run = { ...someRun, id: 'run2', config_commit: '3f9a1c2e8b7d4a6f5e0c9b8a7d6e5f4a3b2c1d0e' }
+    server(item({ runs: [someRun, withConfig] }))
+    const view = mountView()
+    await router.push('/en-US/work/wi1?tab=runs')
+    await flushPromises()
+    const marks = view.findAll('[data-test="run-config-commit"]')
+    expect(marks).toHaveLength(1)
+    expect(marks[0]?.text()).toBe('Configuration 3f9a1c2')
+    expect(marks[0]?.attributes('title')).toBe(withConfig.config_commit)
   })
 
   it('falls back to the default for a tab that is not offered', async () => {

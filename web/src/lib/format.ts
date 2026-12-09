@@ -130,6 +130,11 @@ export function formatRelative(iso: string | null | undefined, now: Date = new D
   return formatDate(iso)
 }
 
+/** The first seven characters of a commit SHA. An empty value stays empty. */
+export function shortCommit(sha: string): string {
+  return sha.slice(0, 7)
+}
+
 /** Date and time in the local time zone, for example "Dec 7, 2026, 2:05 PM". */
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '-'

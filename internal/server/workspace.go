@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sync/atomic"
 
@@ -202,6 +203,26 @@ func (g *guardedGitHub) BranchExists(ctx context.Context, repo, branch string) (
 	return ok, g.check(err)
 }
 
+func (g *guardedGitHub) Repo(ctx context.Context, repo string) (github.RepoInfo, error) {
+	i, err := g.GitHub.Repo(ctx, repo)
+	return i, g.check(err)
+}
+
+func (g *guardedGitHub) Tags(ctx context.Context, repo, etag string) ([]github.Tag, string, bool, error) {
+	t, e, nm, err := g.GitHub.Tags(ctx, repo, etag)
+	return t, e, nm, g.check(err)
+}
+
+func (g *guardedGitHub) BranchHead(ctx context.Context, repo, branch string) (string, error) {
+	h, err := g.GitHub.BranchHead(ctx, repo, branch)
+	return h, g.check(err)
+}
+
+func (g *guardedGitHub) Tarball(ctx context.Context, repo, sha string, limit int64) (io.ReadCloser, error) {
+	rc, err := g.GitHub.Tarball(ctx, repo, sha, limit)
+	return rc, g.check(err)
+}
+
 // missingGitHub is the GitHub client of a workspace without a token.
 type missingGitHub struct{}
 
@@ -237,6 +258,19 @@ func (missingGitHub) CommentPR(context.Context, string, int, string) error { ret
 func (missingGitHub) DeleteBranch(context.Context, string, string) error   { return ErrNoGitHubToken }
 func (missingGitHub) BranchExists(context.Context, string, string) (bool, error) {
 	return false, ErrNoGitHubToken
+}
+
+func (missingGitHub) Repo(context.Context, string) (github.RepoInfo, error) {
+	return github.RepoInfo{}, ErrNoGitHubToken
+}
+func (missingGitHub) Tags(context.Context, string, string) ([]github.Tag, string, bool, error) {
+	return nil, "", false, ErrNoGitHubToken
+}
+func (missingGitHub) BranchHead(context.Context, string, string) (string, error) {
+	return "", ErrNoGitHubToken
+}
+func (missingGitHub) Tarball(context.Context, string, string, int64) (io.ReadCloser, error) {
+	return nil, ErrNoGitHubToken
 }
 
 // unavailableGitHub is the GitHub client of a workspace whose access token is expired and could
@@ -276,6 +310,19 @@ func (u unavailableGitHub) CommentPR(context.Context, string, int, string) error
 func (u unavailableGitHub) DeleteBranch(context.Context, string, string) error   { return u.err }
 func (u unavailableGitHub) BranchExists(context.Context, string, string) (bool, error) {
 	return false, u.err
+}
+
+func (u unavailableGitHub) Repo(context.Context, string) (github.RepoInfo, error) {
+	return github.RepoInfo{}, u.err
+}
+func (u unavailableGitHub) Tags(context.Context, string, string) ([]github.Tag, string, bool, error) {
+	return nil, "", false, u.err
+}
+func (u unavailableGitHub) BranchHead(context.Context, string, string) (string, error) {
+	return "", u.err
+}
+func (u unavailableGitHub) Tarball(context.Context, string, string, int64) (io.ReadCloser, error) {
+	return nil, u.err
 }
 
 // wsOf loads the workspace and makes its context. An unknown workspace gets store.ErrNotFound.

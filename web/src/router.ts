@@ -11,6 +11,7 @@ import {
 } from './i18n'
 import AdrView from './views/AdrView.vue'
 import ConceptView from './views/ConceptView.vue'
+import ConfigVersionView from './views/ConfigVersionView.vue'
 import DecisionsView from './views/DecisionsView.vue'
 import DevicesView from './views/DevicesView.vue'
 import InboxView from './views/InboxView.vue'
@@ -71,6 +72,12 @@ const pages: RouteRecordRaw[] = [
     component: AdrView,
     props: (route) => ({ id: String(route.params.id) }),
     meta: { titleKey: 'nav.adr' },
+  },
+  {
+    path: 'knowledge/config',
+    name: 'config-versions',
+    component: ConfigVersionView,
+    meta: { titleKey: 'nav.configVersions' },
   },
   { path: 'settings', name: 'settings', component: SettingsView, meta: { titleKey: 'nav.settings' } },
   { path: 'profile', name: 'profile', component: ProfileView, meta: { titleKey: 'nav.profile' } },

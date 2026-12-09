@@ -261,7 +261,7 @@ Throttling, stage 3:
 
 ## Knowledge and conventions
 
-- ADRs, decisions and conventions live in Argus, not in repository files. Writing accepted ADRs into a repository is a backlog item.
+- ADRs and decisions live in Argus for now. Conventions and skills come from the configuration repository, see Configuration repository. Writing accepted ADRs into a repository is a backlog item.
 - Every inbox answer is stored as a decision from stage 1 on, see Decisions and ADRs.
 - Each repository has one concept document in Argus, stored and shown from stage 1 on. Search follows in stage 4.
 
@@ -379,6 +379,45 @@ Stage 2, plan step with slicing and plan gate.
 | Old runners | A runner without the plan step fails a plan job. The devices update first. No version gate. |
 | Concept change | The plan may propose a change of the concept document. The owner decides at the gate. No session writes the concept. |
 
+## Configuration repository
+
+Decided by the owner on 2026-12-08. It replaces the backlog item "Managed session configuration". The user guide is `docs/user/2.guides/4.configuration-repository.md`.
+
+The source of knowledge is a configuration repository per user, not the database.
+The database indexes it and the app shows it.
+
+| Topic | Decision |
+|---|---|
+| Source | One configuration repository per user. The user names it in the profile. It starts empty and new. The old skills are not taken over as they are. |
+| Layout | `argus.yaml`, `AGENTS.md`, `skills/<name>/SKILL.md`, `tools/claude/settings.json` with its `hooks/`, `tools/codex/config.toml`, `decisions/` and `docs/decisions/`. `pipeline/` comes later. |
+| Skills | The Agent Skills format. Argus metadata sits under `metadata` with the prefix `argus-`: paths, tags and the CI job. No MCP server. |
+| Reading | Through the GitHub API with the token of the user. One archive per commit. No git on the server. |
+| Candidates | The tags and the head of the default branch. The head is marked untagged. |
+| Identity of a state | The commit SHA. A tag that moves is a new candidate. |
+| Checking | Every state is checked in full. An invalid state is stored with its problems and can never be activated. |
+| Activation | The owner activates one state. It stays active until the owner activates another one or rolls back. Each run stores the commit that was active. |
+| Loosening | A change that loosens sandbox, permissions or hooks is shown apart and confirmed apart. A rollback needs the same confirmation. |
+| Hooks | Supported from the first version. The owner needs them to tell sessions when to report back or ask, and to enforce rules. Every change of a hook or a hook script is a loosening change. |
+| Floor | A fixed floor in the runner that the repository cannot switch off: sandbox on and failing closed, no command outside the sandbox, no access to keys and credentials, no hooks from the working tree of a target repository. |
+| Target repositories | They carry their own conventions in `AGENTS.md` and `.agents/skills/`. There is no switch per repository. |
+| Decision records | They become files in `docs/decisions/` of the repository they belong to. The database keeps an index. |
+
+What exists now:
+
+- The user names the repository in the profile. Argus checks it every 5 minutes and on request.
+- It validates and stores every candidate state with its files and skills. It shows the diff between the active state and a candidate.
+- The user activates a state or rolls back. Loosening changes need their own confirmation. The history records who did it.
+- A run stores the commit of the active state.
+
+What follows:
+
+1. The runner downloads the active state, installs it and applies the floor.
+2. The server indexes the knowledge of each target repository, and the app searches all of it.
+3. Briefs name skills and decision records per slice.
+4. Decision records and the concept become files.
+
+Not decided: whether the active state is shown per device, and how a device that runs an old state is handled.
+
 ## Owner rules
 
 Asked for by the owner on 2026-12-07: Argus needs one place for rules that hold everywhere.
@@ -474,16 +513,6 @@ Asked for by the owner on 2026-12-08. Out of scope of the first ADR change.
 - Accepted ADRs live in Argus. Later a work item exports them as Markdown files to `docs/decisions` of the repository, one file per record, so they travel with the code.
 - The export goes through a pull request like any other change. No session writes the records.
 - Open: whether the files or Argus win when both change, and how superseded and rejected records show up in the files.
-
-### Managed session configuration
-
-Follows the change that gives sessions a configuration directory of their own. Not built yet.
-
-- Today the directory holds only what Claude Code writes there. Argus puts nothing into it.
-- Later its content comes from the configuration repository: skills, hooks, rules and settings.
-- The runner fetches that content per release of the configuration, the way the pipeline definition is loaded.
-- The app shows the active version per device, so a device on an old version is visible.
-- Open: how the runner replaces the content without touching the login and the history in the same directory.
 
 ### Linked GitHub account
 

@@ -117,6 +117,9 @@ type fakeGitHub struct {
 	reachable github.RepoList
 	listErr   error
 	listCalls int
+
+	// configs are the configuration repositories, see configfake_test.go.
+	configs map[string]*fakeConfigRepo
 }
 
 func (f *fakeGitHub) ListRepositories(context.Context) (github.RepoList, error) {
