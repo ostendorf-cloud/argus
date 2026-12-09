@@ -38,7 +38,7 @@ async function mountView(stored: DecisionRecord): Promise<VueWrapper> {
   const stub = stubFetch((request) => {
     const target = new URL(request.url, 'http://test.local')
     if (target.pathname === '/api/v1/repositories') {
-      return { body: [{ id: 'r1', name: 'acme/app', default_branch: 'main', paused: false, concept_updated_at: null, created_at: '2026-11-01T00:00:00Z' }] }
+      return { body: [{ id: 'r1', name: 'acme/app', default_branch: 'main', paused: false, created_at: '2026-11-01T00:00:00Z' }] }
     }
     if (request.method === 'POST' && target.pathname === '/api/v1/decision-records') return { status: 201, body: { work_item_id: 'wi-new' } }
     if (target.pathname === `/api/v1/decision-records/${stored.id}`) return { body: stored }

@@ -41,8 +41,8 @@ const noHook: Repository['webhook'] = {
   last_delivery_at: null,
 }
 const repositories: Repository[] = [
-  { id: 'r1', name: 'acme/app', default_branch: 'main', paused: false, concept_updated_at: '2026-12-05T10:00:00Z', created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook, knowledge: noKnowledge },
-  { id: 'r2', name: 'acme/empty', default_branch: 'main', paused: false, concept_updated_at: null, created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook, knowledge: noKnowledge },
+  { id: 'r1', name: 'acme/app', default_branch: 'main', paused: false, created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook, knowledge: { ...noKnowledge, has_concept: true } },
+  { id: 'r2', name: 'acme/empty', default_branch: 'main', paused: false, created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook, knowledge: noKnowledge },
 ]
 
 const conceptText = '# App concept\n\nIntro.\n\n## Goal\n\nText.\n\n### Detail\n\nMore.\n\n## Pipeline\n\nEnd.\n'
@@ -104,8 +104,8 @@ function server(): void {
   profile = profileOf({ git_name: 'Ada Lovelace', git_email: 'ada@example.org', token: storedToken })
   account = { account_state: 'active' }
   concepts = {
-    r1: { text: conceptText, updated_at: '2026-12-05T10:00:00Z' },
-    r2: { text: '', updated_at: null },
+    r1: { text: conceptText, source_url: 'https://github.com/acme/app/blob/abc123/docs/concept.md', head_sha: 'abc123', exists: true },
+    r2: { text: '', source_url: '', head_sha: 'abc123', exists: false },
   }
   const stub = stubFetch((request) => {
     const path = new URL(request.url, 'http://test.local').pathname
@@ -114,10 +114,10 @@ function server(): void {
     if (concept) {
       const id = concept[1] ?? ''
       if (!concepts[id]) return { status: 404, body: { error: 'repository not found' } }
-      if (request.method === 'PUT') {
-        concepts[id] = { text: (request.body as Concept).text, updated_at: '2026-12-07T12:00:00Z' }
-      }
       return { body: concepts[id] }
+    }
+    if (/^\/api\/v1\/repositories\/[^/]+\/concept\/generate$/.test(path)) {
+      return { body: { id: 'w-generated', title: 'Write the concept' } }
     }
     switch (key) {
       case 'GET /api/v1/cards':
@@ -958,8 +958,30 @@ describe('concept document', () => {
       const id = (link.attributes('href') ?? '').slice(1)
       expect(app.find(`.document [id="${id}"]`).text()).toBe(link.text())
     }
-    expect(app.find('[data-test="concept-updated"]').text()).toContain('Last updated')
+    // The file is read-only here, and the source link names the commit.
+    expect(app.find('[data-test="concept-source"]').text()).toContain('Change it through a work item')
+    expect(app.find('[data-test="concept-source"] a').attributes('href')).toBe('https://github.com/acme/app/blob/abc123/docs/concept.md')
     expect(app.find('.document .markdown').classes()).toContain('prose')
+    expect(app.find('textarea').exists()).toBe(false)
+    expect(app.find('[data-test="concept-generate"]').exists()).toBe(false)
+  })
+
+  it('opens the form of a work item with the repository and a title from the change link', async () => {
+    const app = await start('/en-US/repositories/r1/concept')
+    const link = app.find('[data-test="concept-change"]')
+    expect(link.text()).toBe('Change through a work item')
+    await link.trigger('click')
+    await flushPromises()
+    expect(path()).toBe('/en-US/work')
+    const dialog = app.find('dialog[aria-label="Add work item"]')
+    expect((dialog.find('select').element as HTMLSelectElement).value).toBe('r1')
+    expect((dialog.find('input[type="text"]').element as HTMLInputElement).value).toBe('Change the concept')
+  })
+
+  it('shows no change link and offers no editor for a repository without a concept file', async () => {
+    const app = await start('/en-US/repositories/r2/concept')
+    expect(app.find('[data-test="concept-change"]').exists()).toBe(false)
+    expect(app.find('textarea').exists()).toBe(false)
   })
 
   it('puts the heading into the address when a link of the contents is used', async () => {
@@ -969,52 +991,27 @@ describe('concept document', () => {
     expect(path()).toBe('/en-US/repositories/r1/concept#doc-goal')
   })
 
-  it('invites to write a concept that is empty', async () => {
+  it('offers to generate a concept when the file is missing', async () => {
     const app = await start('/en-US/repositories/r2/concept')
     const empty = app.find('[data-test="concept-empty"]')
-    expect(empty.text()).toContain('No concept document yet')
-    expect(empty.text()).toContain('what this repository is for')
+    expect(empty.text()).toContain('No concept file yet')
+    expect(empty.text()).toContain('docs/concept.md')
     expect(app.find('[data-test="toc"]').exists()).toBe(false)
 
-    await empty.find('button').trigger('click')
-    expect(app.find('textarea#concept-r2').exists()).toBe(true)
-  })
-
-  it('switches to the editor with a live preview and saves', async () => {
-    const app = await start('/en-US/repositories/r1/concept')
-    await app.find('[data-test="concept-edit"]').trigger('click')
-
-    const source = app.find('textarea#concept-r1')
-    expect((source.element as HTMLTextAreaElement).value).toBe(conceptText)
-    expect(app.find('[data-test="concept-save"]').attributes('disabled')).toBeDefined()
-
-    await source.setValue('# New title\n\n## Only section\n')
-    expect(app.find('.preview h1').text()).toBe('New title')
-    await app.find('[data-test="concept-save"]').trigger('click')
+    await empty.find('[data-test="concept-generate"]').trigger('click')
     await flushPromises()
-
-    const put = requests.find((request) => request.method === 'PUT')
-    expect(put?.url).toBe('/api/v1/repositories/r1/concept')
-    expect((put?.body as Concept).text).toBe('# New title\n\n## Only section\n')
-    expect(app.find('textarea#concept-r1').exists()).toBe(false)
-    expect(app.findAll('[data-test="toc"] a').map((link) => link.text())).toEqual(['New title', 'Only section'])
-  })
-
-  it('asks before it throws unsaved text away', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
-    const app = await start('/en-US/repositories/r1/concept')
-    await app.find('[data-test="concept-edit"]').trigger('click')
-    await app.find('textarea#concept-r1').setValue('changed')
-    await flushPromises()
-
-    await app.find('[data-test="concept-cancel"]').trigger('click')
-    expect(confirm).toHaveBeenCalledTimes(1)
-    expect(app.find('textarea#concept-r1').exists()).toBe(true)
-
-    confirm.mockReturnValue(true)
-    await app.find('[data-test="concept-cancel"]').trigger('click')
-    expect(app.find('textarea#concept-r1').exists()).toBe(false)
+    const post = requests.find((request) => request.method === 'POST')
+    expect(post?.url).toBe('/api/v1/repositories/r2/concept/generate')
+    // The owner lands on the work item that writes the file.
+    expect(path()).toBe('/en-US/work/w-generated')
     expect(requests.some((request) => request.method === 'PUT')).toBe(false)
+  })
+
+  it('says that a concept file the index keeps no text of is too large to show', async () => {
+    concepts.r1 = { text: '', source_url: 'https://github.com/acme/app/blob/abc123/docs/concept.md', head_sha: 'abc123', exists: true }
+    const app = await start('/en-US/repositories/r1/concept')
+    expect(app.find('[data-test="concept-too-large"]').exists()).toBe(true)
+    expect(app.find('[data-test="concept-source"] a').exists()).toBe(true)
   })
 
   it('says so when the repository does not exist', async () => {
@@ -1030,7 +1027,7 @@ describe('concept document', () => {
       '/de-DE/repositories/r1/concept',
       '/de-DE/repositories/r2/concept',
     ])
-    expect(links.map((link) => link.text())).toEqual(['Konzept lesen', 'Konzept schreiben'])
+    expect(links.map((link) => link.text())).toEqual(['Konzept lesen', 'Konzept anlegen'])
   })
 })
 

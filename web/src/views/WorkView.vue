@@ -58,6 +58,16 @@ const items = ref<WorkItem[] | null>(null)
 const repositories = ref<Repository[]>([])
 const formOpen = ref(false)
 
+// A link such as the one of the concept page opens the form with a repository and a title. The
+// query is read once and then removed, so a reload does not open the form again.
+const prefill = ref<{ repository_id: string; title: string } | null>(null)
+if (route.query.new === '1') {
+  const text = (value: unknown): string => (typeof value === 'string' ? value : '')
+  prefill.value = { repository_id: text(route.query.repository), title: text(route.query.title) }
+  formOpen.value = true
+  void router.replace({ query: {} })
+}
+
 async function load(): Promise<void> {
   const wanted = state.value
   try {
@@ -280,7 +290,7 @@ function onCreated(): void {
         <RouterLink class="btn primary" :to="lp('/repositories')">{{ t('work.connectRepository') }}</RouterLink>
       </div>
     </div>
-    <WorkItemForm v-else :repositories="repositories" @created="onCreated" @cancel="formOpen = false" />
+    <WorkItemForm v-else :repositories="repositories" :initial="prefill" @created="onCreated" @cancel="formOpen = false" />
   </ModalDialog>
 </template>
 

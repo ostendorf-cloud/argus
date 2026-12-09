@@ -1,18 +1,17 @@
 <script setup lang="ts">
-// The concept document of a repository, made for reading: one column of text with a table
-// of contents. "Edit" switches to the editor with a live preview.
+// The concept of a repository is the file docs/concept.md. This page shows the file of the
+// default branch, made for reading: one column of text with a table of contents. A change goes
+// through a work item, and a missing file can be generated.
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError } from '../api/client'
 import type { Concept, Repository } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
-import ConceptEditor from '../components/ConceptEditor.vue'
 import EmptyState from '../components/EmptyState.vue'
 import MarkdownText from '../components/MarkdownText.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import { lp, t } from '../i18n'
-import { formatDateTime } from '../lib/format'
 import { HEADING_PREFIX, renderDocument } from '../lib/markdown'
 import { useMediaQuery } from '../lib/media'
 import { reportError } from '../state'
@@ -27,8 +26,7 @@ const router = useRouter()
 const repository = ref<Repository | null>(null)
 const concept = ref<Concept | null>(null)
 const missing = ref(false)
-const editing = ref(false)
-const dirty = ref(false)
+const generating = ref(false)
 
 async function load(): Promise<void> {
   const wanted = props.id
@@ -46,21 +44,25 @@ async function load(): Promise<void> {
   }
 }
 
-// No polling here: a refresh under the reader or the writer would only disturb.
+// No polling here: a refresh under the reader would only disturb.
 onMounted(load)
 watch(
   () => props.id,
   () => {
     concept.value = null
     repository.value = null
-    editing.value = false
-    dirty.value = false
     void load()
   },
 )
 
 const document_ = computed(() => renderDocument(concept.value?.text ?? ''))
-const empty = computed(() => (concept.value?.text ?? '').trim() === '')
+// The file exists, but the index keeps no text of it: it is larger than the index holds.
+const tooLarge = computed(() => concept.value?.exists === true && (concept.value.text ?? '').trim() === '')
+// The link opens the form of a new work item for this repository.
+const changeLink = computed(() => ({
+  path: lp('/work'),
+  query: { new: '1', repository: props.id, title: t('concept.changeTitle') },
+}))
 const title = computed(() => repository.value?.name ?? t('nav.concept'))
 // A single heading needs no table of contents.
 const showToc = computed(() => document_.value.toc.length > 1)
@@ -99,67 +101,52 @@ async function jump(id: string, event: Event): Promise<void> {
   scrollTo(id)
 }
 
-function startEdit(): void {
-  dirty.value = false
-  editing.value = true
+// The button makes a work item that writes the file. The answer is the item, so the owner lands
+// on it and reads the pull request when it is there.
+async function generate(): Promise<void> {
+  if (generating.value) return
+  generating.value = true
+  try {
+    const item = await api.generateConcept(props.id)
+    await router.push(lp(`/work/${item.id}`))
+  } catch (cause) {
+    reportError(cause)
+  } finally {
+    generating.value = false
+  }
 }
-
-function stopEdit(): void {
-  if (dirty.value && !window.confirm(t('concept.discardConfirm'))) return
-  dirty.value = false
-  editing.value = false
-}
-
-function onSaved(saved: Concept): void {
-  concept.value = saved
-  dirty.value = false
-  editing.value = false
-}
-
-// The language switch keeps this page: it is no leave, so it asks nothing.
-onBeforeRouteLeave((to) => {
-  if (to.name === route.name && to.params.id === route.params.id) return true
-  return !dirty.value || window.confirm(t('concept.discardConfirm'))
-})
 </script>
 
 <template>
-  <PageHeader :title="title" keep-title :width="editing ? 'wide' : 'normal'">
+  <PageHeader :title="title" keep-title>
     <template #above>
       <p class="crumbs small">
         <RouterLink :to="lp('/repositories')">{{ t('nav.repositories') }}</RouterLink>
         <span class="muted"> / {{ t('nav.concept') }}</span>
       </p>
     </template>
-    <template v-if="concept && !editing" #actions>
-      <button type="button" class="btn" data-test="concept-edit" @click="startEdit">
+    <template v-if="concept && concept.exists" #actions>
+      <RouterLink class="btn" :to="changeLink" data-test="concept-change">
         <AppIcon name="edit" :size="18" />
-        {{ t('concept.edit') }}
-      </button>
+        {{ t('concept.change') }}
+      </RouterLink>
     </template>
   </PageHeader>
 
-  <div class="page" :class="{ wide: editing }">
+  <div class="page">
     <EmptyState v-if="missing" icon="repositories" :title="t('concept.missingTitle')" :hint="t('concept.missingHint')">
       <RouterLink class="btn" :to="lp('/repositories')">{{ t('concept.backToRepositories') }}</RouterLink>
     </EmptyState>
 
     <SkeletonList v-else-if="concept === null" :rows="5" tall :label="t('concept.loading')" />
 
-    <ConceptEditor
-      v-else-if="editing"
-      :repository-id="id"
-      :concept="concept"
-      @saved="onSaved"
-      @cancel="stopEdit"
-      @dirty="dirty = $event"
-    />
-
-    <EmptyState v-else-if="empty" icon="book" :title="t('concept.emptyTitle')" :hint="t('concept.emptyHint')" data-test="concept-empty">
-      <button type="button" class="btn primary" @click="startEdit">{{ t('concept.write') }}</button>
+    <EmptyState v-else-if="!concept.exists" icon="book" :title="t('concept.missing')" :hint="t('concept.generateHelp')" data-test="concept-empty">
+      <button type="button" class="btn primary" :disabled="generating" data-test="concept-generate" @click="generate">
+        {{ t('concept.generate') }}
+      </button>
     </EmptyState>
 
-    <div v-else class="reading" :class="{ 'with-toc': showToc }">
+    <div v-else class="reading" :class="{ 'with-toc': showToc && !tooLarge }">
       <nav v-if="showToc" class="toc" :aria-label="t('concept.contents')" data-test="toc">
         <details :open="wideToc || tocOpen" @toggle="onTocToggle">
           <summary>{{ t('concept.contents') }}</summary>
@@ -172,14 +159,14 @@ onBeforeRouteLeave((to) => {
       </nav>
 
       <article class="document">
-        <p class="updated muted small" data-test="concept-updated">
-          {{
-            concept.updated_at
-              ? t('concept.updatedAt', { time: formatDateTime(concept.updated_at) })
-              : t('concept.neverSaved')
-          }}
+        <p class="updated muted small" data-test="concept-source">
+          {{ t('concept.readOnly') }}
+          <a v-if="concept.source_url" :href="concept.source_url" target="_blank" rel="noopener noreferrer">{{
+            t('concept.source')
+          }}</a>
         </p>
-        <MarkdownText :html="document_.html" prose />
+        <p v-if="tooLarge" class="muted" data-test="concept-too-large">{{ t('concept.tooLarge') }}</p>
+        <MarkdownText v-else :html="document_.html" prose />
       </article>
     </div>
   </div>

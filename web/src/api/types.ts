@@ -165,7 +165,6 @@ export interface Repository {
   name: string
   default_branch: string
   paused: boolean
-  concept_updated_at: string | null
   created_at: string
   /** The identity profile the repository uses. Always set. */
   profile_id: string
@@ -198,6 +197,8 @@ export interface RepoKnowledge {
   instruction_link: boolean
   skill_count: number
   skill_problems: number
+  /** True when docs/concept.md exists on the default branch. */
+  has_concept: boolean
   head_sha: string
   /** True while a read of the repository runs. */
   refreshing: boolean
@@ -303,9 +304,12 @@ export interface RepositoryPatch {
   profile_id?: string | null
 }
 
+/** The file docs/concept.md of a repository as the index shows it. The text is data of the repository. */
 export interface Concept {
   text: string
-  updated_at: string | null
+  source_url: string
+  head_sha: string
+  exists: boolean
 }
 
 export interface Limits {
@@ -559,6 +563,7 @@ export type CardReason =
   | 'plan_gate'
   | 'commit_signature'
   | 'commit_subject'
+  | 'concept_stale'
 
 /** One answer a card offers. The key is set on options of the server, empty on options of a session. */
 export interface CardOption {

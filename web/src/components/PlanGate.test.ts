@@ -516,7 +516,7 @@ describe('PlanGate, concept change', () => {
     const gate = mountGate(item(withConcept({ concept_stale: true })))
     await flushPromises()
 
-    expect(gate.find('[data-test="plan-concept-stale"]').text()).toContain('changed after the plan session read it')
+    expect(gate.find('[data-test="plan-concept-stale"]').text()).toContain('docs/concept.md changed in the repository after the plan session read it')
     expect(gate.find('[data-test="concept-accept"]').attributes('disabled')).toBeDefined()
     expect(gate.find('[data-test="concept-edit"]').attributes('disabled')).toBeDefined()
     expect(gate.find('[data-test="concept-reject"]').attributes('disabled')).toBeUndefined()

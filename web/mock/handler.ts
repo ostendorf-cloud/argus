@@ -112,10 +112,10 @@ export function setMockWebhooks(on: boolean): void {
 const noHook = (): Webhook => ({
   state: 'off', reason_code: '', reason: '', token_kind: 'classic', verified_at: null, last_delivery_at: null,
 })
-const knowledgeOf = (have: { agents: boolean; claude: boolean; link: boolean; skills: number; problems?: number }): RepoKnowledge => ({
+const knowledgeOf = (have: { agents: boolean; claude: boolean; link: boolean; skills: number; problems?: number; concept?: boolean }): RepoKnowledge => ({
   indexed: true, refreshed_at: new Date(Date.now() - 12 * MINUTE).toISOString(), error: '', note: '',
   has_agents_md: have.agents, has_claude_md: have.claude, has_skills_link: have.link, instruction_link: false,
-  skill_count: have.skills, skill_problems: have.problems ?? 0, head_sha: '3f9c1d2a8b7e4c5d6f708192a3b4c5d6e7f80912',
+  skill_count: have.skills, skill_problems: have.problems ?? 0, has_concept: have.concept ?? false, head_sha: '3f9c1d2a8b7e4c5d6f708192a3b4c5d6e7f80912',
   refreshing: false, prepare_open: false,
 })
 /** The skills the mock repositories carry. A repository without an entry has none. */
@@ -243,15 +243,15 @@ let counter = 100
 const nextId = (prefix: string): string => `${prefix}_${(counter++).toString(36)}`
 
 const repositories: Repository[] = [
-  { id: 'repo_argus', name: 'acme/argus', default_branch: 'main', paused: false, concept_updated_at: ago(2 * DAY), created_at: ago(20 * DAY),
+  { id: 'repo_argus', name: 'acme/argus', default_branch: 'main', paused: false, created_at: ago(20 * DAY),
     profile_id: 'prof_default', profile_label: '',
     webhook: { ...noHook(), state: 'verified', verified_at: ago(19 * DAY), last_delivery_at: ago(5 * MINUTE) },
-    knowledge: knowledgeOf({ agents: true, claude: true, link: true, skills: 2, problems: 1 }) },
-  { id: 'repo_infra', name: 'acme/infrastructure', default_branch: 'main', paused: true, concept_updated_at: ago(9 * DAY), created_at: ago(18 * DAY),
+    knowledge: knowledgeOf({ agents: true, claude: true, link: true, skills: 2, problems: 1, concept: true }) },
+  { id: 'repo_infra', name: 'acme/infrastructure', default_branch: 'main', paused: true, created_at: ago(18 * DAY),
     profile_id: 'prof_work', profile_label: '',
     webhook: { ...noHook(), state: 'failed', reason_code: 'permission', reason: 'Not Found' },
-    knowledge: knowledgeOf({ agents: true, claude: false, link: false, skills: 0 }) },
-  { id: 'repo_site', name: 'example-org/website', default_branch: 'trunk', paused: false, concept_updated_at: null, created_at: ago(5 * DAY),
+    knowledge: knowledgeOf({ agents: true, claude: false, link: false, skills: 0, concept: true }) },
+  { id: 'repo_site', name: 'example-org/website', default_branch: 'trunk', paused: false, created_at: ago(5 * DAY),
     profile_id: 'prof_default', profile_label: '', webhook: noHook(),
     knowledge: knowledgeOf({ agents: false, claude: false, link: false, skills: 0 }) },
 ]
@@ -279,6 +279,19 @@ const repoView = (r: Repository): Repository => {
 function hookAfterCreate(): Webhook {
   const oauth = profile.token?.kind === 'oauth' && !profile.token.scopes.includes('admin:repo_hook')
   return { ...noHook(), state: oauth ? 'needs_scope' : 'pending', token_kind: profile.token?.kind ?? 'classic' }
+}
+
+/** The repositories with an open work item that writes the concept. */
+const conceptItems = new Set<string>()
+const mockHead ='3f9c2b7a1d4e5f60718293a4b5c6d7e8f9012345'
+
+/** The fields of a concept that do not depend on its text: where the file lives and whether it exists. */
+function conceptFile(repository: string, exists: boolean): Omit<Concept, 'text'> {
+  return {
+    source_url: exists ? `https://github.com/${repository}/blob/${mockHead}/docs/concept.md` : '',
+    head_sha: mockHead,
+    exists,
+  }
 }
 
 const concepts: Record<string, Concept> = {
@@ -339,10 +352,13 @@ const concepts: Record<string, Concept> = {
       '<script>alert("this must not run")</script>',
       '',
     ].join('\n'),
-    updated_at: ago(2 * DAY),
+    ...conceptFile('acme/argus', true),
   },
-  repo_infra: { text: '# Infrastructure\n\nEverything is OpenTofu. Nothing is changed by hand.\n', updated_at: ago(9 * DAY) },
-  repo_site: { text: '', updated_at: null },
+  repo_infra: {
+    text: '# Infrastructure\n\nEverything is OpenTofu. Nothing is changed by hand.\n',
+    ...conceptFile('acme/infrastructure', true),
+  },
+  repo_site: { text: '', ...conceptFile('example-org/website', false) },
 }
 
 // One window per verdict, for the usage view and the device card.
@@ -1165,12 +1181,12 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       const wanted = String(body.profile_id ?? '')
       if (wanted !== '' && !identities.some((entry) => entry.id === wanted)) return fail(400, 'profile_id names no profile')
       const repository: Repository = {
-        id: nextId('repo'), name, default_branch: String(body.default_branch || 'main'), paused: false, concept_updated_at: null, created_at: new Date().toISOString(),
+        id: nextId('repo'), name, default_branch: String(body.default_branch || 'main'), paused: false, created_at: new Date().toISOString(),
         profile_id: wanted, profile_label: '', webhook: noHook(),
         knowledge: knowledgeOf({ agents: false, claude: false, link: false, skills: 0 }),
       }
       repositories.push(repository)
-      concepts[repository.id] = { text: '', updated_at: null }
+      concepts[repository.id] = { text: '', ...conceptFile(name, false) }
       if (body.webhook === true && mockWebhooks) repository.webhook = hookAfterCreate()
       return ok(repoView(repository))
     }
@@ -1266,13 +1282,21 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
     }
     case 'GET repositories/:id/concept':
       return concepts[id as string] ? ok(concepts[id as string]) : fail(404, 'repository not found')
-    case 'PUT repositories/:id/concept': {
+    case 'POST repositories/:id/concept/generate': {
       const repository = repositories.find((r) => r.id === id)
       if (!repository) return fail(404, 'repository not found')
-      const concept: Concept = { text: String(body.text ?? ''), updated_at: new Date().toISOString() }
-      concepts[repository.id] = concept
-      repository.concept_updated_at = concept.updated_at
-      return ok(concept)
+      if (concepts[repository.id]?.exists || conceptItems.has(repository.id)) {
+        return { status: 409, body: { error: 'docs/concept.md exists already', msg: { key: 'err.conceptExists' } } }
+      }
+      const item = makeItem({
+        id: nextId('wi'), repository_id: repository.id, title: 'Write the concept', body: 'Write docs/concept.md from the code.',
+        phase: 'ready', next_step: 'implement', commit_type: 'docs', branch_slug: 'concept', priority: 1, attempts: 0,
+        created_at: new Date().toISOString(), planned_paths: ['docs/concept.md'], generated_paths: [],
+        limits: { ...defaultLimits },
+      })
+      items.push(item)
+      conceptItems.add(repository.id)
+      return ok(listView(item))
     }
 
     case 'GET work-items': {
@@ -1390,10 +1414,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       if (info.concept_state === 'proposed') {
         if (body.concept !== 'accept' && body.concept !== 'reject') return fail(400, 'the plan proposes a concept change, set concept to accept or reject')
         if (body.concept === 'accept') {
-          const text = typeof body.concept_text === 'string' && body.concept_text !== '' ? body.concept_text : info.concept_change?.text ?? ''
-          concepts[item.repository_id] = { text, updated_at: new Date().toISOString() }
-          const repository = repositories.find((r) => r.id === item.repository_id)
-          if (repository) repository.concept_updated_at = concepts[item.repository_id]?.updated_at ?? null
+          // The text is attached to the first slice as a file. It reaches the repository with that pull request.
           info.concept_state = 'accepted'
           audit(item.id, 0, 'concept_updated', `the owner accepted the concept change: ${info.concept_change?.reason ?? ''}`)
         } else {

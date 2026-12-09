@@ -216,8 +216,8 @@ export const api = {
     request<Repository>('DELETE', `${v1}/repositories/${id(repositoryId)}/webhook${force ? '?force=1' : ''}`),
   concept: (repositoryId: string) =>
     request<Concept>('GET', `${v1}/repositories/${id(repositoryId)}/concept`),
-  putConcept: (repositoryId: string, body: Concept) =>
-    request<Concept>('PUT', `${v1}/repositories/${id(repositoryId)}/concept`, body),
+  generateConcept: (repositoryId: string) =>
+    request<WorkItem>('POST', `${v1}/repositories/${id(repositoryId)}/concept/generate`),
 
   workItems: (state: ListState = 'open') => list<WorkItem>(`${v1}/work-items?state=${state}`),
   addWorkItem: (body: NewWorkItem) => request<WorkItem>('POST', `${v1}/work-items`, body),
