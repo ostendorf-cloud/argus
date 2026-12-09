@@ -51,6 +51,12 @@ const fakeClaudeScript = `#!/bin/sh
 [ -d "$ARGUS_OUT" ] && [ "$(cd "$ARGUS_OUT/.." && pwd -P)" = "$(pwd -P)" ] || { echo "not in a session" >&2; exit 7; }
 cat > "$FAKE_DIR/prompt"
 printf '%s\n' "$@" > "$FAKE_DIR/args"
+# The file of --append-system-prompt-file is gone after the run, so keep a copy.
+prev=
+for a in "$@"; do
+  [ "$prev" = "--append-system-prompt-file" ] && cp "$a" "$FAKE_DIR/instructions"
+  prev="$a"
+done
 env > "$FAKE_DIR/env"
 git diff --quiet origin/main...HEAD 2>/dev/null
 [ $? -le 1 ] || { echo "origin/main does not resolve" >&2; exit 9; }

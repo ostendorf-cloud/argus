@@ -299,17 +299,28 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		return fail("%v", err)
 	}
 
+	// The session loads no file of the clone itself, so the repository instructions come
+	// from the start commit in the cache and reach it as system prompt text.
+	instructions, err := r.writeInstructions(ctx, job.RunID, cache, start)
+	if err != nil {
+		return fail("read the instructions of the repository: %v", err)
+	}
+	if instructions != "" {
+		defer func() { _ = os.Remove(instructions) }()
+	}
+
 	res, err := session.Run(ctx, session.Spec{
-		WorkDir:          wt,
-		Prompt:           job.Prompt,
-		Model:            job.Model,
-		Effort:           job.Effort,
-		SettingsJSON:     r.sessionSettings(),
-		BaseEnv:          r.sessionBaseEnv(),
-		MaxContextTokens: job.MaxContextTokens,
-		MaxWallTime:      time.Duration(job.MaxWallSeconds) * time.Second,
-		ClaudePath:       r.opts.ClaudePath,
-		KillGrace:        r.killGrace,
+		WorkDir:                wt,
+		Prompt:                 job.Prompt,
+		Model:                  job.Model,
+		Effort:                 job.Effort,
+		AppendSystemPromptFile: instructions,
+		SettingsJSON:           r.sessionSettings(),
+		BaseEnv:                r.sessionBaseEnv(),
+		MaxContextTokens:       job.MaxContextTokens,
+		MaxWallTime:            time.Duration(job.MaxWallSeconds) * time.Second,
+		ClaudePath:             r.opts.ClaudePath,
+		KillGrace:              r.killGrace,
 		// The session gets no git credential. It commits locally, the runner pushes.
 		Env: map[string]string{
 			"ARGUS_OUT": out,

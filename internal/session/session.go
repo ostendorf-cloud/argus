@@ -51,9 +51,15 @@ type Spec struct {
 	// not pass it on to a session.
 	Effort string
 	// SettingsJSON is passed to --settings. Empty leaves the flag out. Nothing is written
-	// into WorkDir: a headless session in a folder nobody trusted ignores the allow rules
-	// of project settings.
+	// into WorkDir. The session reads settings from the configuration directory and from
+	// this flag only (--setting-sources user): no settings file, hook or skill of WorkDir
+	// takes effect, and neither does its CLAUDE.md or AGENTS.md. Those instructions come
+	// through AppendSystemPromptFile.
 	SettingsJSON string
+	// AppendSystemPromptFile is passed to --append-system-prompt-file. Empty leaves the flag
+	// out. It carries the instructions of the repository, which the CLI does not load from
+	// WorkDir with the setting source user.
+	AppendSystemPromptFile string
 	// ResumeID continues an earlier session when set.
 	ResumeID string
 	// MaxContextTokens stops the session when the context grows beyond it. Zero means no limit.
@@ -370,10 +376,13 @@ func buildArgs(s Spec) []string {
 		args = append(args, "--effort", s.Effort)
 	}
 	args = append(args,
-		"--setting-sources", "project",
+		"--setting-sources", "user",
 		"--permission-mode", "acceptEdits",
 		"--permission-prompts", "none",
 	)
+	if s.AppendSystemPromptFile != "" {
+		args = append(args, "--append-system-prompt-file", s.AppendSystemPromptFile)
+	}
 	if s.SettingsJSON != "" {
 		args = append(args, "--settings", s.SettingsJSON)
 	}
