@@ -105,6 +105,30 @@ func TestSearchRanksANameHitBeforeABodyHit(t *testing.T) {
 	}
 }
 
+func TestTheSkillIndexOfARepositoryLeavesOutASkillWithAProblem(t *testing.T) {
+	d := newTestDB(t)
+	s := d.Workspace(DefaultWorkspaceID)
+	ctx := t.Context()
+	repo, _ := s.CreateRepository(ctx, "acme/app")
+	good := skillRow("good", "A good skill", "b1")
+	bad := skillRow("broken", "A broken skill", "b2")
+	bad.Problem = "the file is larger than 64 KiB"
+	w := RepoKnowledgeWrite{HeadSHA: cfgSHA(1), At: time.Now()}
+	if err := s.ReplaceRepoKnowledge(ctx, repo, w, []RepoSkill{bad, good}); err != nil {
+		t.Fatal(err)
+	}
+	index, err := s.RepoSkillIndex(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(index) != 1 || index[0].Name != "good" {
+		t.Fatalf("index = %+v, want only the skill without a problem", index)
+	}
+	if all, _ := s.RepoSkills(ctx, repo); len(all) != 2 {
+		t.Fatalf("the broken skill must stay stored, skills = %+v", all)
+	}
+}
+
 func TestAReplaceKeepsOnlyTheNewSkillsAndACheckKeepsTheRows(t *testing.T) {
 	d := newTestDB(t)
 	s := d.Workspace(DefaultWorkspaceID)

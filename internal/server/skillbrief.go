@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
@@ -65,12 +66,12 @@ func skillIndexSection(index []briefSkill) string {
 	for i, k := range index {
 		line := "- " + k.Ref
 		if len(k.Tags) > 0 {
-			line += " [" + strings.Join(k.Tags, ", ") + "]"
+			line += " [" + indexText(strings.Join(k.Tags, ", ")) + "]"
 		}
 		if len(k.Paths) > 0 {
-			line += " (" + strings.Join(k.Paths, ", ") + ")"
+			line += " (" + indexText(strings.Join(k.Paths, ", ")) + ")"
 		}
-		line += ": " + cutWords(oneLine(k.Description), briefSkillDescription) + "\n"
+		line += ": " + cutWords(indexText(k.Description), briefSkillDescription) + "\n"
 		if i >= briefSkillLines || used+utf8.RuneCountInString(line) > briefSkillRunes {
 			left = true
 			break
@@ -82,6 +83,18 @@ func skillIndexSection(index []briefSkill) string {
 		b.WriteString("\n[More skills are left out here.]\n")
 	}
 	return b.String()
+}
+
+// indexText makes text from a repository fit on one line of the index: a control character,
+// a line break or a tab becomes a space, and runs of spaces become one.
+func indexText(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == ' ' || r == ' ' {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(s, "�"))
+	return oneLine(s)
 }
 
 // skillsForStep returns the names a step brief carries: the names the plan stored that the
