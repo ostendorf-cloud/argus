@@ -72,6 +72,7 @@ That GitHub shows the signed commits of the runner as verified is not verified y
 - [Kubernetes](docs/user/2.guides/2.kubernetes.md): the chart, the Secret, Ingress, the token key.
 - [GitHub](docs/user/2.guides/3.github.md): your token, pull requests, CI, commit rules.
 - [Configuration repository](docs/user/2.guides/4.configuration-repository.md): layout, checks, versions, activation.
+- [Repository knowledge](docs/user/2.guides/5.repository-knowledge.md): the files a repository carries, how Argus reads them, prepare, the Knowledge view.
 - [Configuration](docs/user/3.reference/1.configuration.md): every environment variable of the server.
 - [Runner CLI](docs/user/3.reference/2.runner-cli.md): every command of `argus-runner` and `argus`.
 - [Security](docs/user/3.reference/3.security.md): what a session can reach and what is verified.
