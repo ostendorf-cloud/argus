@@ -75,11 +75,23 @@ func (e *foreignError) Error() string {
 		more = fmt.Sprintf(" and %d more", len(shown)-10)
 		shown = shown[:10]
 	}
-	return fmt.Sprintf("the configuration directory %s holds entries that Argus did not write: %s%s. "+
+	text := fmt.Sprintf("the configuration directory %s holds entries that Argus did not write: %s%s. "+
 		"Sessions load them as skills and instructions, so they would run outside the active configuration. "+
 		"Move them out of that directory, then the next run installs the configuration. Argus deleted nothing",
 		e.dir, strings.Join(shown, ", "), more)
+	if slices.Contains(e.entries, syncedSkills) {
+		text += ". " + syncedNote
+	}
+	return text
 }
+
+// syncedSkills is the folder in which the CLI itself puts the skills of the signed-in account.
+const syncedSkills = "skills/synced"
+
+// syncedNote says what skills/synced is. The runner switches the sync off with
+// syncClaudeAiSkills=false, so the folder does not come back once it is removed.
+const syncedNote = "skills/synced holds the skills of your Claude account, which the CLI wrote itself. " +
+	"The runner now switches that sync off, so you can remove the folder once and it does not come back"
 
 // readMarker reads the marker of dir. A missing file is an empty marker. A marker that does
 // not parse, or that names a path outside skills/, is an error: the runner then cannot tell

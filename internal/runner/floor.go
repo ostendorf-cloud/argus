@@ -303,8 +303,11 @@ type settingsOut struct {
 			DenyRead   []string `json:"denyRead"`
 		} `json:"filesystem"`
 	} `json:"sandbox"`
-	DisableSkillShellExecution bool                             `json:"disableSkillShellExecution"`
-	Hooks                      map[string][]knowledge.HookGroup `json:"hooks,omitempty"`
+	DisableSkillShellExecution bool `json:"disableSkillShellExecution"`
+	// SyncClaudeAiSkills stays false: the CLI would write the skills of the signed-in account
+	// into skills/synced of the configuration directory and load them.
+	SyncClaudeAiSkills bool                             `json:"syncClaudeAiSkills"`
+	Hooks              map[string][]knowledge.HookGroup `json:"hooks,omitempty"`
 }
 
 // union returns the entries of the runner followed by the entries of the repository that are
@@ -370,6 +373,7 @@ func mergeSettings(base runnerSettings, repo knowledge.ToolSettings, p floorPath
 	out.Sandbox.AllowUnsandboxedCommands = false
 	out.Sandbox.AutoAllowBashIfSandboxed = true
 	out.DisableSkillShellExecution = true
+	out.SyncClaudeAiSkills = false
 
 	b, err := json.Marshal(out)
 	if err != nil {
@@ -389,7 +393,7 @@ func checkFloorResult(raw []byte, base runnerSettings, p floorPaths) error {
 		return err
 	}
 	if !got.Sandbox.Enabled || !got.Sandbox.FailIfUnavailable || got.Sandbox.AllowUnsandboxedCommands ||
-		!got.Sandbox.AutoAllowBashIfSandboxed || !got.DisableSkillShellExecution {
+		!got.Sandbox.AutoAllowBashIfSandboxed || !got.DisableSkillShellExecution || got.SyncClaudeAiSkills {
 		return violation("a scalar of the sandbox is not as the runner sets it (F1)")
 	}
 	for _, rule := range base.Deny {

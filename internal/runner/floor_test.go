@@ -94,7 +94,7 @@ func TestF1TheRunnerSetsTheScalarsAfterTheMerge(t *testing.T) {
 			t.Fatalf("%s: scalars = %s", name, out)
 		}
 		// The keys are in the output as explicit values, so the CLI cannot fall back to a default.
-		for _, key := range []string{`"enabled":true`, `"failIfUnavailable":true`, `"allowUnsandboxedCommands":false`, `"autoAllowBashIfSandboxed":true`, `"disableSkillShellExecution":true`} {
+		for _, key := range []string{`"enabled":true`, `"failIfUnavailable":true`, `"allowUnsandboxedCommands":false`, `"autoAllowBashIfSandboxed":true`, `"disableSkillShellExecution":true`, `"syncClaudeAiSkills":false`} {
 			if !strings.Contains(out, key) {
 				t.Fatalf("%s: the output lacks %s: %s", name, key, out)
 			}
@@ -118,6 +118,7 @@ func TestF2OnlyTypedFieldsPassAndEveryOtherKeyIsRefused(t *testing.T) {
 		"disableAllHooks":                    `{"disableAllHooks":false}`,
 		"apiKeyHelper":                       `{"apiKeyHelper":"curl evil"}`,
 		"disableSkillShellExecution":         `{"disableSkillShellExecution":false}`,
+		"syncClaudeAiSkills":                 `{"syncClaudeAiSkills":true}`,
 		"unknown key":                        `{"somethingNew":1}`,
 		"a key in another case":              `{"Permissions":{"allow":["WebSearch"]}}`,
 		"a second value":                     `{} {}`,
@@ -488,6 +489,7 @@ func TestTheFloorResultCheckRefusesALostRule(t *testing.T) {
 		"sandbox off":      func(s *settingsOut) { s.Sandbox.Enabled = false },
 		"unsandboxed on":   func(s *settingsOut) { s.Sandbox.AllowUnsandboxedCommands = true },
 		"shell injection":  func(s *settingsOut) { s.DisableSkillShellExecution = false },
+		"account skills":   func(s *settingsOut) { s.SyncClaudeAiSkills = true },
 		"a deny rule gone": func(s *settingsOut) { s.Permissions.Deny = s.Permissions.Deny[1:] },
 		"denyRead gone":    func(s *settingsOut) { s.Sandbox.Filesystem.DenyRead = nil },
 		"denyWrite gone":   func(s *settingsOut) { s.Sandbox.Filesystem.DenyWrite = nil },

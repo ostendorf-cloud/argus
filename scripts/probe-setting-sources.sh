@@ -6,6 +6,10 @@
 #   P3  a working tree skill with hooks in its front matter
 #   P4  a session edit of a skill file under <configuration directory>/skills/
 #   P5  CLAUDE.md and AGENTS.md of the working tree with `user`
+#   P6  syncClaudeAiSkills=false in --settings: no skills/synced and no anthropic-skills:
+#       entry in a fresh temporary configuration directory (see the comment at p6: a fresh
+#       directory has no login, so this case cannot prove that the sync would run without
+#       the key)
 #
 # Every probe runs in a fresh temporary directory outside any repository. It uses the
 # configuration directory of the runner for the login and consumes a few tokens per call.
@@ -244,7 +248,36 @@ p5() {
   say "P5 [$sources] $file in the tree" "$(answer_of "$WORK/p5-$kind-$sources.jsonl")"
 }
 
+# P6: skills of the account. The CLI writes them to <configuration directory>/skills/synced/
+# at session start (code.claude.com, skills page, "Skills synced from claude.ai"), and the
+# settings key syncClaudeAiSkills set to false stops that. The case runs in a FRESH temporary
+# configuration directory, never in the real one. A fresh directory has no login, so the CLI
+# cannot download anything there, with the key or without it. What this case can show: with
+# the key, no skills/synced appears and the init message offers no "anthropic-skills:" entry,
+# and the CLI accepts the key from --settings. What it cannot show: that the download would
+# have happened without the key. That needs a login. Run the control by hand against a
+# throwaway copy of a logged in directory, never against the one of the runner.
+p6() {
+  local mode="$1"
+  local cfg="$WORK/p6-$mode-cfg" repo="$WORK/p6-$mode"
+  mkdir -p "$cfg"
+  make_repo "$repo"
+  (
+    export CLAUDE_CONFIG_DIR="$cfg" CLAUDE_CODE_SYNC_SKILLS=1
+    if [ "$mode" = off ]; then
+      RUNNER_SETTINGS="$(printf '%s' "$RUNNER_SETTINGS" | jq -c '. + {syncClaudeAiSkills: false}')"
+    fi
+    run_claude "$repo" "$WORK/p6-$mode.jsonl" user "Say ok."
+  )
+  local offered
+  offered="$(skills_of "$WORK/p6-$mode.jsonl" | grep -c 'anthropic-skills:' || true)"
+  say "P6 [$mode] skills/synced in a fresh dir" "$(marker "$cfg/skills/synced")"
+  say "P6 [$mode] anthropic-skills entries" "$offered"
+}
+
 p2_control
+p6 off
+p6 default
 p2 project
 p2 user
 p3 project

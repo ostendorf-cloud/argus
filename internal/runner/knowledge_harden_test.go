@@ -4,6 +4,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,6 +87,37 @@ func TestALinkInPlaceOfAnInstalledSkillIsForeignAndNothingIsRemovedThroughIt(t *
 				t.Fatalf("removeListed changed a file behind the link\nbefore: %v\nafter: %v", before, after)
 			}
 		})
+	}
+}
+
+func TestASyncedAccountSkillsFolderIsForeignAndTheMessageSaysWhatItIs(t *testing.T) {
+	e := newEnv(t, "")
+	cfg := e.runner.configDir
+	writeFile(t, filepath.Join(cfg, "skills", "synced", "pdf", "SKILL.md"), "from the account")
+	err := e.runner.installKnowledge(nil)
+	var fe *foreignError
+	if err == nil || !errors.As(err, &fe) {
+		t.Fatalf("err = %v, want a foreign entry error", err)
+	}
+	for _, want := range []string{"skills/synced", "skills of your Claude account", "the CLI wrote itself", "switches that sync off", "remove the folder once"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the error lacks %q: %v", want, err)
+		}
+	}
+	// The same words reach the doctor, and nothing was deleted.
+	if c := knowledgeCheck(e.state); c.OK || !strings.Contains(c.Detail, "skills of your Claude account") {
+		t.Fatalf("doctor = %+v", c)
+	}
+	if _, err := os.Stat(filepath.Join(cfg, "skills", "synced", "pdf", "SKILL.md")); err != nil {
+		t.Fatal("the folder was touched")
+	}
+	// Any other name gets no such explanation.
+	if err := os.RemoveAll(filepath.Join(cfg, "skills", "synced")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(cfg, "skills", "mine", "SKILL.md"), "x")
+	if err := e.runner.installKnowledge(nil); err == nil || strings.Contains(err.Error(), "Claude account") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
