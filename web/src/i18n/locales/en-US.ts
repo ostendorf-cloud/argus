@@ -326,6 +326,7 @@ export default {
   'workItem.cards': 'Cards',
   'workItem.feedback': 'Feedback for the next step',
   'workItem.pathsAndLimits': 'Paths and limits',
+  'workItem.skills': 'Skills named for this change',
   'workItem.timeline': 'Timeline',
   'workItem.timelineEmpty': 'Nothing happened yet.',
   'workItem.runOf': 'Run: {step}',
@@ -387,6 +388,10 @@ export default {
   'plan.paths': 'Planned paths',
   'plan.generatedPaths': 'Generated paths',
   'plan.acceptance': 'Acceptance criteria',
+  'plan.slice.skills': 'Skills the implementer must follow',
+  'plan.slice.skillsHint': 'The brief names these skills. Skills that match the planned paths are added when the job starts.',
+  'plan.slice.noSkills': 'None named',
+  'plan.slice.removeSkill': 'Remove skill {name}',
   'plan.sliceKey': 'Key',
   'plan.branch': 'Branch',
   'plan.sliceType': 'Type of the change',
@@ -836,6 +841,8 @@ export default {
   'srv.reason.approved': 'Approved.',
   'srv.note.conceptDropped':
     '{summary} (A concept change was dropped: the concept is longer than a brief shows.)',
+  'srv.note.skillsDropped':
+    '{summary} (Skills that the index does not hold were dropped from the plan: {names}.)',
 
   // Cards
   'srv.card.planRound':

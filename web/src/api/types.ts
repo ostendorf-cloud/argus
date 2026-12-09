@@ -445,6 +445,8 @@ export interface Slice {
   estimated_lines: number
   planned_paths: string[]
   generated_paths: string[]
+  /** Skills the implementer must follow: `global:<name>` or `repo:<name>`. Absent means none. */
+  skills?: string[]
 }
 
 /** A proposal for a new concept document of the repository. */
@@ -690,6 +692,8 @@ export interface WorkItemDetail extends WorkItem {
   summary?: string
   planned_paths: string[] | null
   generated_paths: string[] | null
+  /** The skills the plan named for this slice, `global:<name>` or `repo:<name>`. */
+  skills: string[] | null
   feedback: string
   limits: Limits
   runs: Run[] | null

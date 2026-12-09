@@ -82,6 +82,7 @@ function item(plan: PlanInfo | null, fields: Partial<WorkItemDetail> = {}): Work
     body: 'The idea.',
     planned_paths: [],
     generated_paths: [],
+    skills: [],
     feedback: '',
     limits: { max_changed_lines: 5000, max_context_tokens: 150000, max_rework_rounds: 5, max_attempts: 3, max_ci_reruns: 1, max_plan_rounds: 3 },
     runs: [],
@@ -187,6 +188,39 @@ describe('PlanGate', () => {
     const body = posts(requests)[0]?.body as { plan: { slices: Slice[] } }
     expect(body.plan.slices[0]?.summary).toBe('Neu.')
     expect('summary' in (body.plan.slices[1] ?? {})).toBe(false)
+  })
+
+  it('shows the skills of a slice and lets the owner remove one in the edit', async () => {
+    const { requests } = server()
+    const gate = mountGate(
+      item(planInfo({ slices: [slice('a', { skills: ['repo:api', 'global:review'] }), slice('b')] })),
+    )
+    await flushPromises()
+    const articles = gate.findAll('article.slice')
+    expect(articles[0]?.find('[data-test="slice-skills"]').text()).toContain('repo:api')
+    expect(articles[0]?.find('[data-test="slice-skills"]').text()).toContain('global:review')
+    expect(articles[1]?.find('[data-test="slice-skills"]').exists()).toBe(false)
+
+    await gate.find('[data-test="plan-edit"]').trigger('click')
+    expect(gate.findAll('[data-test="plan-edit-skills"]')).toHaveLength(1)
+    await gate.findAll('[data-test="plan-remove-skill"]')[0]?.trigger('click')
+    await gate.find('[data-test="plan-approve"]').trigger('click')
+    await flushPromises()
+    const body = posts(requests)[0]?.body as { plan: { slices: Slice[] } }
+    expect(body.plan.slices[0]?.skills).toEqual(['global:review'])
+    expect('skills' in (body.plan.slices[1] ?? {})).toBe(false)
+  })
+
+  it('leaves the skills out of the plan when the owner removes the last one', async () => {
+    const { requests } = server()
+    const gate = mountGate(item(planInfo({ slices: [slice('a', { skills: ['repo:api'] })] })))
+    await flushPromises()
+    await gate.find('[data-test="plan-edit"]').trigger('click')
+    await gate.find('[data-test="plan-remove-skill"]').trigger('click')
+    await gate.find('[data-test="plan-approve"]').trigger('click')
+    await flushPromises()
+    const body = posts(requests)[0]?.body as { plan: { slices: Slice[] } }
+    expect('skills' in (body.plan.slices[0] ?? {})).toBe(false)
   })
 
   it('says when one slice is implemented by the work item itself', async () => {

@@ -39,6 +39,7 @@ interface DraftSlice {
   generated: string
   lines: number | ''
   depends: string[]
+  skills: string[]
 }
 
 const editing = ref(false)
@@ -57,6 +58,7 @@ function toDraft(slice: Slice): DraftSlice {
     generated: slice.generated_paths.join('\n'),
     lines: slice.estimated_lines,
     depends: [...slice.depends_on],
+    skills: [...(slice.skills ?? [])],
   }
 }
 
@@ -84,6 +86,8 @@ function toPlan(): Plan {
       estimated_lines: Number(slice.lines) || 0,
       planned_paths: splitLines(slice.planned),
       generated_paths: splitLines(slice.generated),
+      // No names is left out, like an empty summary.
+      ...(slice.skills.length === 0 ? {} : { skills: [...slice.skills] }),
     })),
   }
 }
@@ -103,6 +107,7 @@ function addSlice(): void {
     generated: '',
     lines: 100,
     depends: [],
+    skills: [],
   })
 }
 
@@ -113,6 +118,10 @@ function removeSlice(key: string): void {
 
 function toggleDependency(slice: DraftSlice, key: string, on: boolean): void {
   slice.depends = on ? [...slice.depends.filter((other) => other !== key), key] : slice.depends.filter((other) => other !== key)
+}
+
+function removeSkill(slice: DraftSlice, name: string): void {
+  slice.skills = slice.skills.filter((other) => other !== name)
 }
 
 // ---- concept change -----------------------------------------------------------------
@@ -359,6 +368,12 @@ function keyFor(index: number, name: string): string {
               <li v-for="(criterion, at) in slice.acceptance" :key="at" class="prewrap">{{ criterion }}</li>
             </ul>
           </div>
+          <div v-if="(slice.skills ?? []).length > 0" class="stack tight" data-test="slice-skills">
+            <h5>{{ t('plan.slice.skills') }}</h5>
+            <div class="row">
+              <code v-for="name in slice.skills" :key="name" class="badge neutral">{{ name }}</code>
+            </div>
+          </div>
           <details>
             <summary>{{ t('plan.paths') }} ({{ slice.planned_paths.length }})</summary>
             <pre class="codeblock">{{ slice.planned_paths.join('\n') }}</pre>
@@ -422,6 +437,24 @@ function keyFor(index: number, name: string): string {
               <label :for="keyFor(index, 'generated')">{{ t('plan.sliceGenerated') }}</label>
               <textarea :id="keyFor(index, 'generated')" v-model="slice.generated" class="code" rows="3"></textarea>
             </div>
+          </div>
+          <div v-if="slice.skills.length > 0" class="field" data-test="plan-edit-skills">
+            <span class="label">{{ t('plan.slice.skills') }}</span>
+            <div class="row">
+              <span v-for="name in slice.skills" :key="name" class="badge neutral">
+                <code>{{ name }}</code>
+                <button
+                  type="button"
+                  class="btn small"
+                  data-test="plan-remove-skill"
+                  :aria-label="t('plan.slice.removeSkill', { name })"
+                  @click="removeSkill(slice, name)"
+                >
+                  ×
+                </button>
+              </span>
+            </div>
+            <span class="hint">{{ t('plan.slice.skillsHint') }}</span>
           </div>
           <div class="field">
             <label :for="keyFor(index, 'lines')">{{ t('plan.sliceLines') }}</label>
