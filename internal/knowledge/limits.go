@@ -13,6 +13,9 @@ import "fmt"
 const (
 	// MaxSkillsPerState is the largest number of skills in a configuration repository.
 	MaxSkillsPerState = 200
+	// MaxBundleSkills is the largest number of skills in a bundle: the skills of the state and
+	// the skill that Argus generates from the global decision records.
+	MaxBundleSkills = MaxSkillsPerState + 1
 	// MaxSkillsPerRepository is the largest number of skills that Argus indexes in a target repository.
 	MaxSkillsPerRepository = 100
 	// MaxSkillFile is the largest SKILL.md in bytes.

@@ -53,7 +53,11 @@ type isoWS struct {
 	// parent was sliced into child1 and child2, which waits for child1.
 	parent, child1, child2 core.WorkItem
 	decision               DecisionInfo
-	adr, proposedADR       api.ADR
+	// repoRecord is a record file of the repository, globalRecord one of the configuration
+	// repository. recItem is the work item that adds a record file, recFile the file.
+	repoRecord, globalRecord RecordRow
+	recItem                  WorkItemInfo
+	recFile                  WorkItemFile
 	// cancelled has a pending cleanup, done a finished run.
 	cancelled, done core.WorkItem
 	doneRun         Run
@@ -100,7 +104,9 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 	must(s.ReplaceRepoKnowledge(ctx, w.repo, RepoKnowledgeWrite{HeadSHA: w.repoHead, TreeETag: `"etag-` + tag + `"`, HasAgentsMD: true,
 		DecisionBlobs: map[string]string{"docs/decisions/0001-" + tag + ".md": w.repoHead}, At: now},
 		[]RepoSkill{{Name: w.repoSkill, Path: ".agents/skills/" + w.repoSkill + "/SKILL.md", BlobSHA: w.repoHead,
-			Description: "description of " + tag, Tags: []string{w.repoTag}, Body: "body of " + tag}}))
+			Description: "description of " + tag, Tags: []string{w.repoTag}, Body: "body of " + tag}},
+		[]RecordWrite{{Path: "docs/decisions/0001-record-" + tag + ".md", BlobSHA: w.repoHead, ContentSHA256: "sha-record-" + tag, Number: 1,
+			Slug: "record-" + tag, Title: "Record of " + tag, Status: "accepted", Date: "2026-12-08", Summary: "summary of " + tag, Body: "body of record " + tag}}))
 	var err2 error
 	w.prepare, err2 = s.CreateOriginWorkItem(ctx, core.WorkItem{RepositoryID: w.repo, Title: "prepare " + tag, Phase: core.PhaseReady,
 		Next: core.StepImplement}, "brief", Naming{CommitType: "chore", BranchSlug: "agent-files"}, "prepare")
@@ -120,8 +126,23 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 		Skills: []ConfigSkill{{Name: "skill-" + tag, Description: "a skill", Tags: []string{"t"}, Paths: []string{"a/**"}}}})
 	must(err)
 	w.cfgState = cfg.ID
-	_, err = s.ActivateConfigState(ctx, ConfigActivateParams{StateID: cfg.ID, Kind: ConfigActivate, UserID: "user-" + tag, At: now})
+	_, err = s.ActivateConfigState(ctx, ConfigActivateParams{StateID: cfg.ID, Kind: ConfigActivate, UserID: "user-" + tag, At: now,
+		Records: []RecordWrite{{Path: "decisions/0001-global-" + tag + ".md", ContentSHA256: "sha-global-" + tag, Number: 1,
+			Slug: "global-" + tag, Title: "Global record of " + tag, Status: "accepted", Date: "2026-12-08", Summary: "global summary of " + tag,
+			Body: "global body of " + tag}}})
 	must(err)
+	records, err := s.ListRecords(ctx, RecordFilter{WithGlobal: true})
+	must(err)
+	for _, r := range records {
+		if r.RepositoryID == "" {
+			w.globalRecord = r
+		} else {
+			w.repoRecord = r
+		}
+	}
+	if w.globalRecord.ID == "" || w.repoRecord.ID == "" {
+		t.Fatalf("workspace %s: the record files are missing: %+v", id, records)
+	}
 	w.device, err = s.CreateDevice(ctx, NewDevice{Name: "device-" + tag, PublicKey: bytes.Repeat([]byte(tag[3:]), 32), Slots: 16})
 	must(err)
 	w.token = []byte("token-" + tag)
@@ -222,11 +243,17 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 	if w.decision.ID == "" {
 		t.Fatalf("workspace %s: the decision is missing", id)
 	}
-	w.adr, err = s.CreateADR(ctx, NewADR{NewADR: api.NewADR{ADRProposal: proposal("Use SQLite " + tag),
-		RepositoryID: w.repo, Status: api.ADRAccepted, DecisionID: w.decision.ID}})
+	w.recItem, err = s.CreateRecordWorkItem(ctx, RecordWorkItem{RepositoryID: w.repo, Title: "Record decision: Use SQLite " + tag,
+		ChangeTitle: "record decision: Use SQLite", Body: "add the record", Target: DecisionsPath, BranchSlug: "decision-sqlite",
+		File: NewWorkItemFile{Kind: FileKindDecision, Target: DecisionsPath, Slug: "use-sqlite-" + tag, Content: "text of " + tag,
+			DecisionID: w.decision.ID}})
 	must(err)
-	w.proposedADR, err = s.CreateADR(ctx, newADR(w.repo, "draft "+tag, api.ADRProposed))
+	files, err := s.WorkItemFiles(ctx, w.recItem.ID)
 	must(err)
+	if len(files) != 1 {
+		t.Fatalf("workspace %s: want one attached file, got %d", id, len(files))
+	}
+	w.recFile = files[0]
 
 	w.cancelled = newItem("cancelled item", core.PhaseCancelled, core.StepImplement)
 	must(s.RequestCleanup(ctx, w.cancelled.ID))
@@ -264,7 +291,7 @@ func (w *isoWS) markers() []string {
 	out := []string{w.repoHead, w.repoSkill, w.repoTag, w.prepare.ID, w.cfgRepo, w.cfgState, w.cfgCommit, w.cfgHash, w.email, w.login, w.pat, w.profile, w.profileKey, "alt-" + w.tag + "@example.com",
 		w.repo, w.device, w.endpoint, w.plan.ID, w.branch,
 		w.item.ID, w.run.ID, w.planItem.ID, w.planRun.ID, w.card.ID, w.parent.ID, w.child1.ID, w.child2.ID,
-		w.decision.ID, w.adr.ID, w.proposedADR.ID, w.cancelled.ID, w.done.ID, w.doneRun.ID,
+		w.decision.ID, w.repoRecord.ID, w.globalRecord.ID, w.recItem.ID, w.recFile.ID, "record-" + w.tag, "global-" + w.tag, "use-sqlite-" + w.tag, w.cancelled.ID, w.done.ID, w.doneRun.ID,
 		w.expiredItem.ID, w.expiredRun.ID, w.strandedItem.ID, w.hookKey, w.delivery}
 	if w.locale != "" {
 		out = append(out, w.locale)
@@ -303,7 +330,7 @@ func (w *isoWS) snapshot(t *testing.T) string {
 	add(s.ListWorkItemInfos(ctx, true))
 	add(s.ListCards(ctx, true))
 	add(s.ListDecisions(ctx, DecisionFilter{}))
-	add(s.ListADRs(ctx, ADRFilter{}))
+	add(s.ListRecords(ctx, RecordFilter{}))
 	add(s.ListRepositories(ctx))
 	add(s.ListDeviceInfos(ctx))
 	add(s.ListPushSubscriptions(ctx))
@@ -372,9 +399,25 @@ func (w *isoWS) snapshot(t *testing.T) string {
 		add(s.ListAudit(ctx, id))
 		add(s.ListCardsOf(ctx, id))
 	}
-	for _, a := range []api.ADR{w.adr, w.proposedADR} {
-		add(s.GetADR(ctx, a.ID))
-	}
+	add(s.GetRecord(ctx, w.repoRecord.ID))
+	// The global record goes with the configuration repository, which a workspace may clear.
+	addConfig(s.GetRecord(ctx, w.globalRecord.ID))
+	add(s.RecordFiles(ctx, w.repo))
+	add(s.RecordNumbers(ctx, w.repo))
+	add(s.RecordNumbers(ctx, ""))
+	add(s.WorkItemFiles(ctx, w.recItem.ID))
+	add(s.PendingWorkItemFiles(ctx, w.recItem.ID))
+	add(s.ProposalTitles(ctx, w.repo, "accepted", 10))
+	own, global, more, err := s.BriefRecords(ctx, w.repo)
+	add(multi{own, global, more}, err)
+	// The state and the hash of the attached files, which no read method returns.
+	filesRows, err := s.pool.Query(ctx, `SELECT id, state, sha256, decision_id FROM work_item_file WHERE workspace_id = $1 ORDER BY id`, w.id)
+	add(collect(filesRows, err, func(row pgx.Row) ([]any, error) {
+		var id, state, sum string
+		var decision *string
+		err := row.Scan(&id, &state, &sum, &decision)
+		return []any{id, state, sum, decision}, err
+	}))
 	add(s.GetRunInfo(ctx, w.run.ID))
 	add(s.ExpiredRuns(ctx))
 	add(s.StrandedWorkItems(ctx, 0))
@@ -517,31 +560,66 @@ func isolationCases() map[string][]isoCase {
 			// The branch is in use by an open item of A.
 			return b.BranchInUse(ctx, a.repo, a.branch)
 		}), wantEmpty}},
-		"BriefADRs": {{func(ctx context.Context, b *Store, a *isoWS) (any, error) {
-			accepted, rejected, more, err := b.BriefADRs(ctx, a.repo)
-			return multi{accepted, rejected, more}, err
-		}, wantEmpty}},
+		"BriefRecords": {{func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			// B has global records of its own, so the answer is not empty.
+			own, global, more, err := b.BriefRecords(ctx, a.repo)
+			return multi{own, global, more}, err
+		}, wantOwn}},
+		"AddWorkItemFile": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, err := b.AddWorkItemFile(ctx, a.item.ID, NewWorkItemFile{Kind: FileKindDecision, Target: DecisionsPath, Slug: "x", Content: "x"})
+			return err
+		}),
+		"WorkItemFiles": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]WorkItemFile, error) {
+			return b.WorkItemFiles(ctx, a.recItem.ID)
+		}), wantEmpty}},
+		"PendingWorkItemFiles": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]WorkItemFile, error) {
+			return b.PendingWorkItemFiles(ctx, a.recItem.ID)
+		}), wantEmpty}},
+		"ProposalTitles": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
+			return b.ProposalTitles(ctx, a.repo, "accepted", 10)
+		}), wantEmpty}},
+		"RejectedTitles": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
+			return b.RejectedTitles(ctx, a.repo)
+		}), wantEmpty}},
+		"RecordByNumber": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.RecordByNumber(ctx, a.repo, 1)
+		}),
+		"RecordFiles": {{val(func(ctx context.Context, b *Store, a *isoWS) (map[string]RecordRow, error) {
+			return b.RecordFiles(ctx, a.repo)
+		}), wantEmpty}},
+		"RecordNumbers": {{val(func(ctx context.Context, b *Store, a *isoWS) (map[int]bool, error) {
+			return b.RecordNumbers(ctx, a.repo)
+		}), wantEmpty}},
+		"ReplaceRecords": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.ReplaceRecords(ctx, a.repo, "x", []RecordWrite{{Path: "docs/decisions/0001-x.md", Number: 1, Slug: "x"}})
+		}),
+		"GetRecord": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.GetRecord(ctx, a.repoRecord.ID)
+		}),
+		"ListRecords": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]RecordRow, error) {
+			return b.ListRecords(ctx, RecordFilter{RepositoryID: a.repo, WithGlobal: true})
+		}), wantOwn}},
+		"CreateRecordWorkItem": {
+			{val(func(ctx context.Context, b *Store, a *isoWS) (WorkItemInfo, error) {
+				return b.CreateRecordWorkItem(ctx, RecordWorkItem{RepositoryID: a.repo, Title: "x", Target: DecisionsPath, BranchSlug: "decision-x",
+					File: NewWorkItemFile{Kind: FileKindDecision, Target: DecisionsPath, Slug: "x", Content: "x"}})
+			}), wantRefused},
+			{val(func(ctx context.Context, b *Store, a *isoWS) (WorkItemInfo, error) {
+				// The decision of A must not be promotable from B, even into a repository of B.
+				repos, err := b.ListRepositories(ctx)
+				if err != nil || len(repos) == 0 {
+					return WorkItemInfo{}, fmt.Errorf("workspace %s has no repository: %v", b.WorkspaceID(), err)
+				}
+				return b.CreateRecordWorkItem(ctx, RecordWorkItem{RepositoryID: repos[0].ID, Title: "x", Target: DecisionsPath, BranchSlug: "decision-x",
+					File: NewWorkItemFile{Kind: FileKindDecision, Target: DecisionsPath, Slug: "x", Content: "x", DecisionID: a.decision.ID}})
+			}), wantMissing},
+		},
 		"ClaimBranch": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
 			return b.ClaimBranch(ctx, a.item.ID, "branch")
 		}), wantEmpty}},
 		"ClearDeleteRequest": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.ClearDeleteRequest(ctx, a.item.ID)
 		}),
-		"CreateADR": {
-			{val(func(ctx context.Context, b *Store, a *isoWS) (api.ADR, error) {
-				return b.CreateADR(ctx, newADR(a.repo, "x", ""))
-			}), wantMissing},
-			{val(func(ctx context.Context, b *Store, a *isoWS) (api.ADR, error) {
-				n := newADR("", "x", "")
-				n.DecisionID = a.decision.ID
-				return b.CreateADR(ctx, n)
-			}), wantMissing},
-			{val(func(ctx context.Context, b *Store, a *isoWS) (api.ADR, error) {
-				n := newADR("", "x", "")
-				n.SupersedesID = a.adr.ID
-				return b.CreateADR(ctx, n)
-			}), wantMissing},
-		},
 		"CreateDevice": {{val(func(ctx context.Context, b *Store, a *isoWS) (string, error) {
 			return b.CreateDevice(ctx, NewDevice{Name: "created", PublicKey: []byte("created-key-" + b.WorkspaceID())})
 		}), wantOwn}},
@@ -592,7 +670,8 @@ func isolationCases() map[string][]isoCase {
 			return b.RepositoriesDueForKnowledge(ctx, now.Add(time.Hour))
 		}), wantOwn}},
 		"ReplaceRepoKnowledge": missing(func(ctx context.Context, b *Store, a *isoWS) error {
-			return b.ReplaceRepoKnowledge(ctx, a.repo, RepoKnowledgeWrite{HeadSHA: "x", At: now}, []RepoSkill{{Name: "x", Path: "x", BlobSHA: "x"}})
+			return b.ReplaceRepoKnowledge(ctx, a.repo, RepoKnowledgeWrite{HeadSHA: "x", At: now}, []RepoSkill{{Name: "x", Path: "x", BlobSHA: "x"}},
+				[]RecordWrite{{Path: "docs/decisions/0001-x.md", Number: 1, Slug: "x"}})
 		}),
 		"CreateRepository": {{val(func(ctx context.Context, b *Store, a *isoWS) (string, error) {
 			// The name of A is free in B: names are unique per workspace.
@@ -669,7 +748,6 @@ func isolationCases() map[string][]isoCase {
 		"FinishVerify": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.FinishVerify(ctx, a.cancelled.ID)
 		}),
-		"GetADR":  lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) { return b.GetADR(ctx, a.adr.ID) }),
 		"GetCard": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) { return b.GetCard(ctx, a.card.ID) }),
 		"GetConcept": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
 			return b.GetConcept(ctx, a.repo)
@@ -701,9 +779,6 @@ func isolationCases() map[string][]isoCase {
 		"LatestPlan": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
 			return b.LatestPlan(ctx, a.planItem.ID)
 		}),
-		"ListADRs": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]api.ADR, error) {
-			return b.ListADRs(ctx, ADRFilter{RepositoryID: a.repo, WithGlobal: true})
-		}), wantEmpty}},
 		"ListAudit": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]AuditEntry, error) {
 			return b.ListAudit(ctx, a.item.ID)
 		}), wantEmpty}},
@@ -747,11 +822,7 @@ func isolationCases() map[string][]isoCase {
 		"MarkRunLost": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.MarkRunLost(ctx, a.run.ID, "lost")
 		}),
-		"OwnerLocale": {{plain((*Store).OwnerLocale), wantOwn}},
-		"PatchADR": missing(func(ctx context.Context, b *Store, a *isoWS) error {
-			_, err := b.PatchADR(ctx, a.proposedADR.ID, api.ADRPatch{Title: ptr("changed")})
-			return err
-		}),
+		"OwnerLocale":  {{plain((*Store).OwnerLocale), wantOwn}},
 		"Pauses":       {{plain((*Store).Pauses), wantOwn}},
 		"Profile":      {{plain((*Store).Profile), wantOwn}},
 		"ListProfiles": {{plain((*Store).ListProfiles), wantOwn}},
@@ -860,10 +931,6 @@ func isolationCases() map[string][]isoCase {
 		}), wantOwn}},
 		"SeenDevice": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SeenDevice(ctx, a.device, []byte("{}"))
-		}),
-		"SetADRStatus": missing(func(ctx context.Context, b *Store, a *isoWS) error {
-			_, err := b.SetADRStatus(ctx, a.proposedADR.ID, api.ADRAccepted)
-			return err
 		}),
 		"SetBranch": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetBranch(ctx, a.item.ID, "branch")

@@ -134,8 +134,13 @@ func TestWorkspaceMigrationOnADatabaseFilledAtTheLastMigration(t *testing.T) {
 	}
 	// The query of a work item names a column of a later migration, which also empties the
 	// tables of this fixture. The column alone is added, so the store can read the old rows.
-	if _, err := d.pool.Exec(ctx, `ALTER TABLE work_item ADD COLUMN knowledge_skills text[] NOT NULL DEFAULT '{}'`); err != nil {
-		t.Fatal(err)
+	for _, stmt := range []string{
+		`ALTER TABLE work_item ADD COLUMN knowledge_skills text[] NOT NULL DEFAULT '{}'`,
+		`ALTER TABLE work_item ADD COLUMN knowledge_decisions text[] NOT NULL DEFAULT '{}'`,
+	} {
+		if _, err := d.pool.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// The store of this build reads the migrated rows, and the two tables that got a
 	// workspace_id carry the one of their parent row.
@@ -145,11 +150,18 @@ func TestWorkspaceMigrationOnADatabaseFilledAtTheLastMigration(t *testing.T) {
 	if deps, err := d.Workspace(DefaultWorkspaceID).ListDependencies(ctx, "child-a"); err != nil || len(deps) != 1 || deps[0].ID != "item-a" {
 		t.Errorf("dependencies of child-a = %+v, err = %v", deps, err)
 	}
-	if a, err := d.Workspace(DefaultWorkspaceID).GetADR(ctx, "adr-a"); err != nil || len(a.Events) != 1 {
-		t.Errorf("adr-a = %+v, err = %v", a, err)
-	}
-	if _, err := d.Workspace(DefaultWorkspaceID).GetADR(ctx, "adr-b"); err == nil {
-		t.Error("adr-b is visible in the default workspace")
+	// The tables of the records are gone in this build, so the rows are read in SQL.
+	for id, want := range map[string]struct {
+		workspace string
+		events    int
+	}{"adr-a": {DefaultWorkspaceID, 1}, "adr-b": {"other", 1}} {
+		var workspace string
+		var events int
+		err := d.pool.QueryRow(ctx, `SELECT a.workspace_id, (SELECT count(*) FROM adr_event e WHERE e.adr_id = a.id AND e.workspace_id = a.workspace_id)
+			FROM adr a WHERE a.id = $1`, id).Scan(&workspace, &events)
+		if err != nil || workspace != want.workspace || events != want.events {
+			t.Errorf("%s: workspace %q with %d events, err = %v, want %+v", id, workspace, events, err, want)
+		}
 	}
 	for _, q := range []string{
 		`SELECT count(*) FROM work_item_dependency d JOIN work_item w ON w.id = d.work_item_id
