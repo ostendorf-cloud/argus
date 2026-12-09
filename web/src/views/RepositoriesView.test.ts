@@ -225,6 +225,7 @@ describe('RepositoriesView webhook', () => {
   function hookServer(repositories: Repository[], hookReply: (id: string) => Reply) {
     return stubFetch((request) => {
       if (request.method === 'GET' && request.url === '/api/v1/repositories') return { body: repositories }
+      if (request.method === 'GET' && request.url === '/api/v1/profile') return { body: profile }
       if (request.url.startsWith('/api/v1/github/repositories')) return { body: { repositories: [], truncated: false } }
       const match = /^\/api\/v1\/repositories\/([^/]+)\/webhook(\?force=1)?$/.exec(request.url)
       if (match && request.method === 'POST') return hookReply(match[1] as string)
@@ -262,6 +263,7 @@ describe('RepositoriesView webhook', () => {
     expect(requests.filter((r) => r.method === 'POST')[0]?.body).toEqual({
       name: 'acme/hooked',
       default_branch: '',
+      profile_id: 'p1',
       webhook: true,
     })
   })
@@ -276,7 +278,7 @@ describe('RepositoriesView webhook', () => {
     await view.get('#repo-name').setValue('acme/plain')
     await view.get('form').trigger('submit')
     await flushPromises()
-    expect(requests.filter((r) => r.method === 'POST')[0]?.body).toEqual({ name: 'acme/plain', default_branch: '' })
+    expect(requests.filter((r) => r.method === 'POST')[0]?.body).toEqual({ name: 'acme/plain', default_branch: '', profile_id: 'p1' })
   })
 
   it('shows the state and the actions of each hook', async () => {
