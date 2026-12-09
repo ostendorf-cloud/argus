@@ -86,7 +86,11 @@ type NewConfigFile struct {
 
 // ConfigSkill is a skill of a state.
 type ConfigSkill struct {
-	Name          string
+	Name string
+	// Repository is the lower case owner/name the skill belongs to, empty for a global skill.
+	Repository string
+	// Path is the path of the SKILL.md in the configuration repository.
+	Path          string
 	Description   string
 	License       string
 	Compatibility string
@@ -346,10 +350,10 @@ func (s *Store) UpsertConfigState(ctx context.Context, repository string, n NewC
 		}
 		for _, k := range n.Skills {
 			b.Queue(`INSERT INTO config_skill (workspace_id, state_id, name, description, license, compatibility, metadata,
-					tags, tag_text, paths, ci_job, body, file_count, bytes)
-				VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, array_to_string($8::text[], ' '), $9, $10, $11, $12, $13)`,
+					tags, tag_text, paths, ci_job, body, file_count, bytes, repository, path)
+				VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, array_to_string($8::text[], ' '), $9, $10, $11, $12, $13, $14, $15)`,
 				s.workspaceID, id, k.Name, k.Description, k.License, k.Compatibility, jsonOr(k.Metadata, "{}"),
-				nonNil(k.Tags), nonNil(k.Paths), k.CIJob, k.Body, k.FileCount, k.Bytes)
+				nonNil(k.Tags), nonNil(k.Paths), k.CIJob, k.Body, k.FileCount, k.Bytes, k.Repository, k.Path)
 		}
 		if b.Len() == 0 {
 			return nil
@@ -455,12 +459,12 @@ func (s *Store) ConfigSkills(ctx context.Context, stateID string) ([]ConfigSkill
 		return nil, err
 	}
 	rows, err := s.pool.Query(ctx, `SELECT name, description, license, compatibility, metadata, tags, paths, ci_job,
-			body, file_count, bytes
+			body, file_count, bytes, repository, path
 		FROM config_skill WHERE state_id = $1 AND workspace_id = $2 ORDER BY name`, stateID, s.workspaceID)
 	out, err := collect(rows, err, func(row pgx.Row) (ConfigSkill, error) {
 		var k ConfigSkill
 		err := row.Scan(&k.Name, &k.Description, &k.License, &k.Compatibility, &k.Metadata, &k.Tags, &k.Paths,
-			&k.CIJob, &k.Body, &k.FileCount, &k.Bytes)
+			&k.CIJob, &k.Body, &k.FileCount, &k.Bytes, &k.Repository, &k.Path)
 		return k, err
 	})
 	if err != nil {

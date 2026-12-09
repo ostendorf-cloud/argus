@@ -23,12 +23,28 @@ type KnowledgeBundle struct {
 	// Hooks are the files of tools/claude/hooks, sorted by path. The paths are relative to
 	// the hooks directory and the mode is always 0755.
 	Hooks []BundleFile `json:"hooks"`
+	// Repositories are the instructions of the owner for repositories of other people, one
+	// entry per repository that has an AGENTS.md below repositories/ in the configuration
+	// repository, sorted by name. It is left out when there are none, so a bundle without
+	// them keeps its bytes.
+	Repositories []BundleRepository `json:"repositories,omitempty"`
 }
 
-// BundleSkill is one skill with all its files.
+// BundleRepository holds the instructions of the owner for one target repository.
+type BundleRepository struct {
+	// Name is owner/name in lower case. The runner matches it with the lower case name of the job.
+	Name         string `json:"name"`
+	Instructions string `json:"instructions"`
+}
+
+// BundleSkill is one skill with all its files. Skill names are unique in a bundle, so every
+// skill is installed next to the others whatever repository it belongs to.
 type BundleSkill struct {
-	Name  string       `json:"name"`
-	Files []BundleFile `json:"files"`
+	Name string `json:"name"`
+	// Repository is the lower case owner/name that the skill belongs to. It is empty for a
+	// global skill. It decides which jobs name the skill in their brief, not what is installed.
+	Repository string       `json:"repository,omitempty"`
+	Files      []BundleFile `json:"files"`
 }
 
 // BundleFile is one regular file of a bundle. Mode is 0644 or 0755. SHA256 is the lower

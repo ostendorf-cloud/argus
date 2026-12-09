@@ -11,8 +11,19 @@ import "fmt"
 
 // Caps on what a state may hold.
 const (
-	// MaxSkillsPerState is the largest number of skills in a configuration repository.
+	// MaxSkillsPerState is the largest number of skills in a configuration repository. The
+	// global skills and the skills below repositories/ count together.
 	MaxSkillsPerState = 200
+	// MaxRuleDirs is the largest number of directories below repositories/ in one state.
+	MaxRuleDirs = 50
+	// MaxRuleInstructions is the largest repositories/<owner>/<name>/AGENTS.md in bytes.
+	MaxRuleInstructions = 32 << 10
+	// MaxRuleDirSkills is the largest number of skills in one directory below repositories/.
+	MaxRuleDirSkills = 50
+	// MaxRuleOwner and MaxRuleName are the longest owner and repository name of a directory
+	// below repositories/, as GitHub allows them.
+	MaxRuleOwner = 39
+	MaxRuleName  = 100
 	// MaxBundleSkills is the largest number of skills in a bundle: the skills of the state and
 	// the skill that Argus generates from the global decision records.
 	MaxBundleSkills = MaxSkillsPerState + 1

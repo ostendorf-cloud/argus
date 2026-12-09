@@ -279,6 +279,9 @@ func (s *wsCtx) fetchConfigState(ctx context.Context, repository string, o refOr
 		n.Manifest = mustJSON(st.Manifest)
 		n.Settings = json.RawMessage(st.SettingsJSON)
 		n.Skills = configSkills(st.Skills)
+		for _, rules := range st.Rules {
+			n.Skills = append(n.Skills, configSkills(rules.Skills)...)
+		}
 	}
 	return s.storeState(ctx, repository, n)
 }
@@ -354,7 +357,7 @@ func configSkills(skills []knowledge.Skill) []store.ConfigSkill {
 		for _, b := range sk.Files {
 			total += len(b)
 		}
-		out = append(out, store.ConfigSkill{Name: sk.Name, Description: sk.Description, License: sk.License,
+		out = append(out, store.ConfigSkill{Name: sk.Name, Repository: sk.Repository, Path: sk.SourcePath, Description: sk.Description, License: sk.License,
 			Compatibility: sk.Compatibility, Metadata: mustJSON(nonNilMap(sk.Metadata)), Tags: sk.Meta.Tags,
 			Paths: sk.Meta.Paths, CIJob: sk.Meta.CIJob, Body: string(sk.Body), FileCount: len(sk.Files), Bytes: total})
 	}
@@ -558,7 +561,7 @@ func (s *wsCtx) getConfigState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, k := range skills {
-		out.Skills = append(out.Skills, api.ConfigSkill{Name: k.Name, Description: k.Description, Tags: nonNil(k.Tags), Paths: nonNil(k.Paths),
+		out.Skills = append(out.Skills, api.ConfigSkill{Name: k.Name, Repository: k.Repository, Description: k.Description, Tags: nonNil(k.Tags), Paths: nonNil(k.Paths),
 			CIJob: k.CIJob, FileCount: k.FileCount, Bytes: k.Bytes})
 	}
 	files, err := s.store.ConfigFiles(ctx, st.ID)
