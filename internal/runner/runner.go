@@ -215,6 +215,9 @@ type Runner struct {
 	binDir string
 	// configDir is CLAUDE_CONFIG_DIR of every session.
 	configDir string
+	// sizes remembers the size of idle build caches, so the size limit does not walk them all
+	// at each job start.
+	sizes sizeMemo
 
 	mu          sync.Mutex
 	locks       map[string]*sync.Mutex
