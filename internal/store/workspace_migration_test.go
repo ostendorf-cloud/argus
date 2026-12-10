@@ -140,6 +140,7 @@ func TestWorkspaceMigrationOnADatabaseFilledAtTheLastMigration(t *testing.T) {
 	for _, stmt := range []string{
 		`ALTER TABLE work_item ADD COLUMN knowledge_skills text[] NOT NULL DEFAULT '{}'`,
 		`ALTER TABLE work_item ADD COLUMN knowledge_decisions text[] NOT NULL DEFAULT '{}'`,
+		`ALTER TABLE work_item ADD COLUMN knowledge_references jsonb NOT NULL DEFAULT '[]'`,
 	} {
 		if _, err := d.pool.Exec(ctx, stmt); err != nil {
 			t.Fatal(err)

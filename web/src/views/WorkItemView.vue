@@ -462,6 +462,13 @@ async function retryCleanup(): Promise<void> {
             <code v-for="name in item.skills" :key="name" class="badge neutral">{{ name }}</code>
           </div>
         </div>
+        <div v-if="(item.references?.length ?? 0) > 0" class="stack tight" data-test="item-references">
+          <h3>{{ t('workItem.references') }}</h3>
+          <p v-for="reference in item.references" :key="reference.repository">
+            <code>{{ reference.repository }}</code>
+            <span class="muted small"> · {{ reference.why }}</span>
+          </p>
+        </div>
         <details v-if="(item.planned_paths?.length ?? 0) + (item.generated_paths?.length ?? 0) > 0">
           <summary>{{ t('workItem.pathsAndLimits') }}</summary>
           <div class="stack">

@@ -87,7 +87,28 @@ type Slice struct {
 	// that the configuration repository keeps for this repository. At most
 	// MaxSliceDecisions. The server drops names that its index does not hold.
 	Decisions []string `json:"decisions,omitempty"`
+	// References names repositories of the same workspace that the implementer may read, at
+	// most MaxSliceReferences. The server drops names that are not registered in the workspace
+	// and the target repository itself.
+	References []SliceReference `json:"references,omitempty"`
 }
+
+// SliceReference is one repository a slice may read: "owner/name" and one line why.
+type SliceReference struct {
+	Repository string `json:"repository"`
+	Why        string `json:"why"`
+}
+
+// Limits of the reference repositories of a slice.
+const (
+	// MaxSliceReferences is the largest number of reference repositories of one slice.
+	MaxSliceReferences = 2
+	// MaxReferenceWhy is the longest reason of a reference in characters.
+	MaxReferenceWhy = 200
+)
+
+// ReferenceRepoRE is the form of a repository name in a reference: "owner/name".
+var ReferenceRepoRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // ConceptChange is a proposal for a new concept document.
 type ConceptChange struct {
@@ -320,7 +341,32 @@ func (s Slice) validate(n, maxChangedLines int, keys map[string]bool) error {
 		}
 		seenRecord[d] = true
 	}
+	if len(s.References) > MaxSliceReferences {
+		return fmt.Errorf("%s names %d reference repositories, the limit is %d", where, len(s.References), MaxSliceReferences)
+	}
+	seenRef := map[string]bool{}
+	for _, ref := range s.References {
+		if !ReferenceRepoRE.MatchString(ref.Repository) || strings.Contains(ref.Repository, "..") {
+			return fmt.Errorf("%s names the reference repository %q, which is not owner/name", where, shortText(ref.Repository))
+		}
+		key := strings.ToLower(ref.Repository)
+		if seenRef[key] {
+			return fmt.Errorf("%s names the reference repository %q twice", where, ref.Repository)
+		}
+		seenRef[key] = true
+		if err := text(where+" reference reason", ref.Why, 1, MaxReferenceWhy, false); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// shortText cuts a text that goes into an error message.
+func shortText(s string) string {
+	if r := []rune(s); len(r) > 60 {
+		return string(r[:60]) + "..."
+	}
+	return s
 }
 
 // SkillRefRE is the form of a skill name in a plan.

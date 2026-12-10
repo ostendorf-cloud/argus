@@ -51,6 +51,9 @@ type briefInput struct {
 	SkillIndex []briefSkill
 	// EarlierWork is the similar finished work of the workspace. Only the plan step reads it.
 	EarlierWork []briefEarlier
+	// ReferenceTargets is true when the workspace has a repository besides the target, so a
+	// slice may name a reference. Only the plan step reads it.
+	ReferenceTargets bool
 	// Skills are the names the other steps follow, "global:<name>" or "repo:<name>".
 	Skills []string
 	// CommitType is the Conventional Commits type of the change.
@@ -253,7 +256,7 @@ func buildPlanBrief(in briefInput) string {
   The server cuts the rest. Leave out a tour of the repository, a file list, the idea restated and notes on the process or the tool.
 - Give at most 5 acceptance criteria, one short line each.
 - Use short active sentences of at most 20 words, no filler.
-`)+skillDeliver(in)+recordDeliver(in))
+`)+skillDeliver(in)+recordDeliver(in)+referenceDeliver(in))
 	section(&b, "Limits", fmt.Sprintf(strings.TrimSpace(`
 - At most %d changed lines per slice, generated files not counted.
 - One session of at most %d tokens of context per slice.

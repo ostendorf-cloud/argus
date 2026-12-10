@@ -432,10 +432,10 @@ func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkIte
 		sl := plan.Slices[0]
 		_, err := tx.Exec(ctx, `UPDATE work_item SET body = $2, planned_paths = $3, generated_paths = $4,
 				commit_type = $5, branch_slug = $6, summary = $7, change_title = $8, knowledge_skills = $10,
-				knowledge_decisions = $11
+				knowledge_decisions = $11, knowledge_references = $12
 				WHERE id = $1 AND workspace_id = $9`,
 			parent.ID, a.Bodies[0], nonNil(sl.PlannedPaths), nonNil(sl.GeneratedPaths), sl.Type, sl.Branch, sl.Summary, sl.Title,
-			s.workspaceID, nonNil(sl.Skills), nonNil(sl.Decisions))
+			s.workspaceID, nonNil(sl.Skills), nonNil(sl.Decisions), nonNilSliceRefs(sl.References))
 		return map[string]string{sl.Key: parent.ID}, err
 	}
 	ids := make(map[string]string, len(plan.Slices))
@@ -454,10 +454,10 @@ func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkIte
 		ids[sl.Key] = child.ID
 		if _, err := tx.Exec(ctx, `UPDATE work_item SET body = $2, generated_paths = $3, slice_key = $4,
 				paused_by_parent = $5, commit_type = $6, branch_slug = $7, summary = $8, change_title = $9,
-				knowledge_skills = $11, knowledge_decisions = $12
+				knowledge_skills = $11, knowledge_decisions = $12, knowledge_references = $13
 				WHERE id = $1 AND workspace_id = $10`,
 			child.ID, a.Bodies[i], nonNil(sl.GeneratedPaths), sl.Key, parent.Paused, sl.Type, sl.Branch, sl.Summary, sl.Title,
-			s.workspaceID, nonNil(sl.Skills), nonNil(sl.Decisions)); err != nil {
+			s.workspaceID, nonNil(sl.Skills), nonNil(sl.Decisions), nonNilSliceRefs(sl.References)); err != nil {
 			return nil, err
 		}
 		if err := appendAudit(ctx, tx, s.workspaceID, child.ID, "sliced", "",
@@ -475,6 +475,14 @@ func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkIte
 		}
 	}
 	return ids, nil
+}
+
+// nonNilSliceRefs gives the column of references an empty array, never null.
+func nonNilSliceRefs(in []api.SliceReference) []api.SliceReference {
+	if in == nil {
+		return []api.SliceReference{}
+	}
+	return in
 }
 
 func nonNil(in []string) []string {
