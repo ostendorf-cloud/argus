@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -324,6 +326,66 @@ func TestAStoredPipelineThatBreaksTheRuleStopsTheItem(t *testing.T) {
 	got := e.detail(item.ID)
 	if got.Phase != "waiting_owner" || got.CardReason != "unavailable" {
 		t.Fatalf("item = %s %s", got.Phase, got.CardReason)
+	}
+}
+
+// A plan that drops references and names an unknown pipeline shows both notes.
+func TestAPlanWithSeveralDroppedPartsKeepsEveryNote(t *testing.T) {
+	e := pipelineEnv(t)
+	d := e.enrol("laptop")
+	s := testSlice("a")
+	s.Pipeline = "nope"
+	s.References = []api.SliceReference{{Repository: "not/registered", Why: "reads it"}}
+	_, detail := e.toGate(d, testPlan(s))
+	// The message nests the notes, so the encoded form holds every key.
+	found := false
+	for _, a := range detail.Audit {
+		if a.Event != "planned" || a.Msg == nil {
+			continue
+		}
+		raw, err := json.Marshal(a.Msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "note.pipelinesDropped") && strings.Contains(string(raw), "note.referencesDropped") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the message keeps one note only: %+v", detail.Audit)
+	}
+	if audited(detail, "planned", "replaced by the default: nope") != 1 || audited(detail, "planned", "not/registered") != 1 {
+		t.Fatalf("the reason lacks a note: %+v", detail.Audit)
+	}
+}
+
+// Broken items are no candidates. More of them than the skip budget of a poll must not hide the
+// healthy item that stands behind them.
+func TestBrokenItemsBeyondTheSkipBudgetDoNotHideAHealthyItem(t *testing.T) {
+	e := newEnv(t)
+	d := e.enrol("laptop")
+	var broken []api.WorkItem
+	for i := range maxSkippedItems + 3 {
+		broken = append(broken, e.newItem(fmt.Sprintf("Broken %d", i)))
+	}
+	healthy := e.newItem("Healthy")
+	bad := `{"version":1,"name":"bad","description":"d","kind":"development","steps":[` +
+		`{"id":"i","kind":"implement"},{"id":"p","kind":"precheck"},` +
+		`{"id":"w","kind":"session","brief":"b","access":"write","result":"notes"},` +
+		`{"id":"r","kind":"review"},{"id":"m","kind":"merge"}]}`
+	if _, err := e.pool.Exec(context.Background(),
+		`UPDATE work_item SET pipeline = $1::jsonb, pipeline_name = 'bad' WHERE title LIKE 'Broken %'`, bad); err != nil {
+		t.Fatal(err)
+	}
+	job := e.pollWith(d)
+	if job == nil || job.WorkItemID != healthy.ID {
+		t.Fatalf("job = %+v, want the healthy item", job)
+	}
+	for _, b := range broken {
+		got := e.detail(b.ID)
+		if got.Phase != "waiting_owner" || got.CardReason != "unavailable" {
+			t.Fatalf("%s = %s %s", b.Title, got.Phase, got.CardReason)
+		}
 	}
 }
 

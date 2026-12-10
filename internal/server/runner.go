@@ -430,6 +430,11 @@ func (s *wsCtx) assignment(ctx context.Context, deviceID string) (*scheduler.Ass
 	if err != nil {
 		return nil, err
 	}
+	// An item whose pipeline breaks a rule is no candidate. It gets its card here, so it never
+	// uses up the skip budget of a poll and never hides the healthy items behind it.
+	if items, err = s.dropBrokenItems(ctx, items); err != nil {
+		return nil, err
+	}
 	devices, err := s.store.ListDevices(ctx)
 	if err != nil {
 		return nil, err
@@ -483,6 +488,25 @@ func (s *wsCtx) assignment(ctx context.Context, deviceID string) (*scheduler.Ass
 		}
 	}
 	return nil, nil
+}
+
+// dropBrokenItems removes the items with a pipeline problem from the candidates. A ready item
+// among them gets the card of the problem. An item that waits already has its card.
+func (s *wsCtx) dropBrokenItems(ctx context.Context, items []core.WorkItem) ([]core.WorkItem, error) {
+	out := items[:0:0]
+	for _, it := range items {
+		if scheduler.StageProblem(it) == "" {
+			out = append(out, it)
+			continue
+		}
+		if it.Phase != core.PhaseReady {
+			continue
+		}
+		if _, err := s.apply(ctx, it.ID, scheduler.Event{Kind: scheduler.EventStepStarted, Time: s.now()}); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // deviceOffers checks that a job may name the key on the device. An empty key means the first
