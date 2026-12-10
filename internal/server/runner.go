@@ -507,6 +507,25 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 			return nil, err
 		}
 	}
+	// A fork that is gone, or no longer a fork of the repository, fails the step: nothing is
+	// fetched from it and nothing is pushed to it.
+	if run.Step != core.StepPlan {
+		if err := s.checkFork(ctx, repo); err != nil {
+			return nil, err
+		}
+	}
+	// The settings of the repository are read with the repository, so a plan that was approved
+	// before they changed is stopped here too.
+	if run.Step.Pushes() {
+		k, err := s.store.GetRepoKnowledge(ctx, repo.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		existing := existingFiles{known: k.RefreshedAt != nil, agents: k.HasAgentsMD, claude: k.HasClaudeMD, link: k.HasSkillsLink}
+		if why := policyRefusal(repo.Policy, item.PlannedPaths, existing); why != "" {
+			return nil, errors.New(why)
+		}
+	}
 	// A plan step changes nothing, so it has no branch.
 	if item.Branch == "" && run.Step != core.StepPlan {
 		branch, err := s.pickBranch(ctx, item, repo)
@@ -598,6 +617,7 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 		}
 	}
 	if run.Step == core.StepPlan {
+		in.NoConceptChange, in.NoDecisionRecords = !repo.Policy.WriteConcept, !repo.Policy.WriteDecisions
 		if err := s.planBriefInput(ctx, &in, item); err != nil {
 			return nil, err
 		}
@@ -622,6 +642,8 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 	}
 	if run.Step != core.StepPlan {
 		job.CommitType = commitType(item.CommitType)
+		// The runner fetches the branch from the fork and pushes it there. The base stays upstream.
+		job.PushRepository = repo.Policy.Fork
 	}
 	// Only a step that pushes signs, so only its job names a key.
 	if run.Step.Pushes() {
@@ -774,6 +796,18 @@ func (s *wsCtx) token(w http.ResponseWriter, r *http.Request, dev store.DeviceIn
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), tokenTimeout)
 	defer cancel()
+	// The fork may have changed during the session. The token for the push is not given to a
+	// place that is not the fork of the repository any more.
+	repo, err := s.store.GetRepository(ctx, item.RepositoryID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.checkFork(ctx, repo); err != nil {
+		s.log.Warn("no push token, the fork does not check out", "repository", repo.Name, "error", err)
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
 	token, err := s.gh.RepoToken(ctx, item.RepositoryName, true)
 	if err != nil {
 		s.log.Warn("no git token", "repository", item.RepositoryName, "error", err)

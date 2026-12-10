@@ -201,10 +201,17 @@ func (s *Store) applyInTx(ctx context.Context, tx pgx.Tx, id string, e scheduler
 	if err != nil {
 		return scheduler.Decision{}, notFound(err)
 	}
+	// The scheduler reads the policy of the repository as it is now.
+	policy, err := s.policyOf(ctx, tx, w.RepositoryID)
+	if err != nil {
+		return scheduler.Decision{}, err
+	}
+	w.Handoff = policy.Handoff()
 	d, err := scheduler.Apply(w, e)
 	if err != nil {
 		return scheduler.Decision{}, &applyFailure{err}
 	}
+	d.Item.Handoff = core.Handoff{}
 	return d, s.saveDecision(ctx, tx, e, d)
 }
 

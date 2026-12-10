@@ -19,6 +19,7 @@ import type {
   SigningKeyStatus,
   RepoKnowledge,
   Repository,
+  RepositoryPolicy,
   Run,
   Slice,
   Usage,
@@ -37,6 +38,8 @@ export interface MockResponse {
 }
 
 const MINUTE = 60_000
+/** The login of the mock owner: a fork under it passes the check. */
+const mockOwner = 'mock-owner'
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 const now = Date.now()
@@ -111,6 +114,10 @@ export function setMockWebhooks(on: boolean): void {
 
 const noHook = (): Webhook => ({
   state: 'off', reason_code: '', reason: '', token_kind: 'classic', verified_at: null, last_delivery_at: null,
+})
+const defaultPolicy = (): RepositoryPolicy => ({
+  write_agent_files: true, change_instruction_files: true, write_skills: true, write_decisions: true, write_concept: true,
+  use_repository_knowledge: true, argus_merges: true, pull_request_mode: 'ready', branch_done: 'owner', fork: '',
 })
 const knowledgeOf = (have: { agents: boolean; claude: boolean; link: boolean; skills: number; problems?: number; concept?: boolean }): RepoKnowledge => ({
   indexed: true, refreshed_at: new Date(Date.now() - 12 * MINUTE).toISOString(), error: '', note: '',
@@ -246,14 +253,14 @@ const repositories: Repository[] = [
   { id: 'repo_argus', name: 'acme/argus', default_branch: 'main', paused: false, created_at: ago(20 * DAY),
     profile_id: 'prof_default', profile_label: '',
     webhook: { ...noHook(), state: 'verified', verified_at: ago(19 * DAY), last_delivery_at: ago(5 * MINUTE) },
-    knowledge: knowledgeOf({ agents: true, claude: true, link: true, skills: 2, problems: 1, concept: true }) },
+    knowledge: knowledgeOf({ agents: true, claude: true, link: true, skills: 2, problems: 1, concept: true }), policy: defaultPolicy() },
   { id: 'repo_infra', name: 'acme/infrastructure', default_branch: 'main', paused: true, created_at: ago(18 * DAY),
     profile_id: 'prof_work', profile_label: '',
     webhook: { ...noHook(), state: 'failed', reason_code: 'permission', reason: 'Not Found' },
-    knowledge: knowledgeOf({ agents: true, claude: false, link: false, skills: 0, concept: true }) },
+    knowledge: knowledgeOf({ agents: true, claude: false, link: false, skills: 0, concept: true }), policy: defaultPolicy() },
   { id: 'repo_site', name: 'example-org/website', default_branch: 'trunk', paused: false, created_at: ago(5 * DAY),
     profile_id: 'prof_default', profile_label: '', webhook: noHook(),
-    knowledge: knowledgeOf({ agents: false, claude: false, link: false, skills: 0 }) },
+    knowledge: knowledgeOf({ agents: false, claude: false, link: false, skills: 0 }), policy: defaultPolicy() },
 ]
 const mockSkill = (repo: Repository, name: string, fields: Partial<KnowledgeItem>): KnowledgeItem => ({
   kind: 'skill', scope: 'repository', repository_id: repo.id, repository_name: repo.name, name, description: '', tags: [], paths: [],
@@ -1188,7 +1195,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       const repository: Repository = {
         id: nextId('repo'), name, default_branch: String(body.default_branch || 'main'), paused: false, created_at: new Date().toISOString(),
         profile_id: wanted, profile_label: '', webhook: noHook(),
-        knowledge: knowledgeOf({ agents: false, claude: false, link: false, skills: 0 }),
+        knowledge: knowledgeOf({ agents: false, claude: false, link: false, skills: 0 }), policy: defaultPolicy(),
       }
       repositories.push(repository)
       concepts[repository.id] = { text: '', ...conceptFile(name, false) }
@@ -1216,6 +1223,20 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       if (typeof body.profile_id === 'string') {
         if (body.profile_id !== '' && !identities.some((entry) => entry.id === body.profile_id)) return fail(400, 'profile_id names no profile')
         repository.profile_id = body.profile_id
+      }
+      if (body.policy && typeof body.policy === 'object') {
+        const change = body.policy as Partial<RepositoryPolicy>
+        const next = { ...repository.policy, ...change }
+        if (!['ready', 'draft', 'none'].includes(next.pull_request_mode) || !['owner', 'upstream'].includes(next.branch_done)) {
+          return { status: 400, body: { error: 'bad mode', msg: { key: 'err.policyInvalid' } } }
+        }
+        if (next.fork !== '' && !/^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+$/.test(next.fork)) {
+          return { status: 400, body: { error: 'bad fork', msg: { key: 'err.forkInvalid' } } }
+        }
+        if (next.fork !== '' && next.fork !== repository.policy.fork && !next.fork.startsWith(`${mockOwner}/`)) {
+          return { status: 400, body: { error: 'not found', msg: { key: 'err.forkNotFound' } } }
+        }
+        repository.policy = next
       }
       return ok(repoView(repository))
     }

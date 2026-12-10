@@ -141,7 +141,14 @@ async function generate(): Promise<void> {
     <SkeletonList v-else-if="concept === null" :rows="5" tall :label="t('concept.loading')" />
 
     <EmptyState v-else-if="!concept.exists" icon="book" :title="t('concept.missing')" :hint="t('concept.generateHelp')" data-test="concept-empty">
-      <button type="button" class="btn primary" :disabled="generating" data-test="concept-generate" @click="generate">
+      <button
+        v-if="repository?.policy?.write_concept !== false"
+        type="button"
+        class="btn primary"
+        :disabled="generating"
+        data-test="concept-generate"
+        @click="generate"
+      >
         {{ t('concept.generate') }}
       </button>
     </EmptyState>

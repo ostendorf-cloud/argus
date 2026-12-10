@@ -73,7 +73,7 @@ func (c *Client) Repo(ctx context.Context, repo string) (RepoInfo, error) {
 	if err := c.call(ctx, r, http.MethodGet, r.path(""), nil, &out); err != nil {
 		return RepoInfo{}, fmt.Errorf("read repository %s: %w", repo, err)
 	}
-	return RepoInfo(out), nil
+	return out.info(), nil
 }
 
 // TagList is the answer of Tags.

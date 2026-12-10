@@ -172,6 +172,28 @@ export interface Repository {
   webhook: Webhook
   /** What the index read from the agent files of the repository. Always set. */
   knowledge: RepoKnowledge
+  /** The advanced settings. Always set. */
+  policy: RepositoryPolicy
+}
+
+export type PullRequestMode = 'ready' | 'draft' | 'none'
+export type BranchDone = 'owner' | 'upstream'
+
+/** The advanced settings of a repository. The defaults are what Argus did before they existed. */
+export interface RepositoryPolicy {
+  write_agent_files: boolean
+  change_instruction_files: boolean
+  write_skills: boolean
+  write_decisions: boolean
+  write_concept: boolean
+  use_repository_knowledge: boolean
+  /** Effective only with the mode ready: a draft is never merged and without a pull request nothing is. */
+  argus_merges: boolean
+  pull_request_mode: PullRequestMode
+  /** Matters only with the mode none. */
+  branch_done: BranchDone
+  /** "owner/name" of the fork that receives the branches, or empty. */
+  fork: string
 }
 
 /**
@@ -303,6 +325,7 @@ export interface RepositoryPatch {
   paused?: boolean | null
   default_branch?: string | null
   profile_id?: string | null
+  policy?: Partial<RepositoryPolicy> | null
 }
 
 /** The file docs/concept.md of a repository as the index shows it. The text is data of the repository. */
@@ -564,6 +587,7 @@ export type CardReason =
   | 'plan_gate'
   | 'commit_signature'
   | 'commit_subject'
+  | 'branch_ready'
   | 'concept_stale'
 
 /** One answer a card offers. The key is set on options of the server, empty on options of a session. */
@@ -591,6 +615,8 @@ export interface Card {
   withdrawn_at: string | null
   /** Set on an open signature card whose key GitHub does not know and a profile owns. */
   register_key?: CardKey | null
+  /** Set on an open branch_ready card: the page at GitHub that compares the branch with the default branch. */
+  compare_url?: string
 }
 
 export interface Answer {

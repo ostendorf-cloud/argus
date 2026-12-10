@@ -34,6 +34,10 @@ type briefInput struct {
 	// lists them, RecordsMore says that further ones were left out by the reader of the store.
 	Records     []briefRecord
 	RecordsMore bool
+	// NoConceptChange and NoDecisionRecords say that the settings of the repository allow no
+	// concept change and no decision record. Only the plan step reads them.
+	NoConceptChange   bool
+	NoDecisionRecords bool
 	// PendingRecords are the titles of the records the owner accepted that no file holds yet,
 	// and RejectedRecords the titles of those the owner rejected. Only the plan step reads them.
 	PendingRecords  []string
@@ -263,21 +267,35 @@ func buildPlanBrief(in briefInput) string {
 - To ask the owner, run ` + "`argus ask \"<question>\"`" + ` only when the idea cannot be planned at all, and stop working right after it.
   Write the question and each option in ` + "`" + ownerLocale(in) + "`" + `.
 - When you ask and there are distinct ways forward, give each as ` + "`--option \"<label>\"`" + ` (2 to 6, one line each) and do not put them into the question text. Add ` + "`--recommend <n>`" + ` with the number of the option you recommend when you can.`)
-	rules += "\n" + strings.TrimSpace(`
+	if in.NoConceptChange {
+		rules += "\n- Propose no change of `docs/concept.md`. The settings of this repository do not allow one. Leave the key `concept_change` out."
+	} else {
+		rules += conceptRule
+	}
+	if in.NoDecisionRecords {
+		rules += "\n- Propose no decision record. The settings of this repository do not allow one. Leave the key `adrs` out."
+	} else {
+		rules += decisionRule
+	}
+	section(&b, "Rules", rules)
+	return b.String()
+}
+
+// conceptRule and decisionRule are the lines of the plan brief about a concept change and a
+// decision record. A repository whose settings forbid one gets a line that says so instead.
+var conceptRule = "\n" + strings.TrimSpace(`
 - Propose a change of `+"`docs/concept.md`"+` only when the idea adds something the concept does not cover or contradicts it.
   Add to the plan JSON the key `+"`concept_change`"+` with `+"`reason`"+` (why, at most 2,000 characters, in the language of the owner) and `+"`text`"+`
   (the full new concept document, at most 64 KiB). Keep everything else of the document unchanged.
 - Do not edit the file. The owner decides on the proposal.`)
-	rules += "\n" + strings.TrimSpace(`
+
+var decisionRule = "\n" + strings.TrimSpace(`
 - Propose a decision record only when the change settles a lasting choice of structure, technology or convention that later work must follow.
   Most plans propose none. Add to the plan JSON the key `+"`adrs`"+`: at most `+fmt.Sprint(api.MaxADRProposals)+` objects with `+"`title`"+` (one line, at most `+fmt.Sprint(api.MaxADRTitle)+` characters),
   `+"`context`"+`, `+"`decision`"+` and `+"`consequences`"+` (Markdown, required, each at most `+fmt.Sprint(api.MaxADRText)+` characters, no line that equals a heading of a record)
   and optionally `+"`slice`"+` (the key of the slice whose pull request adds the file, the first slice when you leave it out).
   Write a record in English. It becomes a file in the repository, and the owner reads it before it is accepted.
   The records above are decided already. Do not repeat one and do not propose a rejected one again. The owner decides on each proposal.`)
-	section(&b, "Rules", rules)
-	return b.String()
-}
 
 // skillDeliver is the line of the plan brief about the `skills` key. It is empty when the
 // index holds nothing to name.
