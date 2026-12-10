@@ -651,9 +651,17 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 		// The runner fetches the branch from the fork and pushes it there. The base stays upstream.
 		job.PushRepository = repo.Policy.Fork
 	}
-	// Only a step that pushes signs, so only its job names a key.
+	// Only a step that pushes signs, so only its job names a key. The same steps read the
+	// reference repositories of the slice. A repository removed since the plan is left out.
 	if run.Step.Pushes() {
 		job.SigningKey = profile.SigningKey
+		if len(item.References) > 0 {
+			repos, err := s.store.ListRepositories(ctx)
+			if err != nil {
+				return nil, err
+			}
+			job.References = jobReferences(item.References, repos, repo.Name)
+		}
 	}
 	return job, nil
 }

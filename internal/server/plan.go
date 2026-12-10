@@ -26,6 +26,13 @@ func (s *wsCtx) planBriefInput(ctx context.Context, in *briefInput, item store.W
 	if in.EarlierWork, err = s.earlierWork(ctx, item); err != nil {
 		return err
 	}
+	target, err := s.store.GetRepository(ctx, item.RepositoryID)
+	if err != nil {
+		return err
+	}
+	if in.ReferenceTargets, _, err = s.referenceTargets(ctx, target.Name); err != nil {
+		return err
+	}
 	prev, err := s.store.LatestPlan(ctx, item.ID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -119,6 +126,18 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 			e.Msg = core.NewMsg("note.decisionsDropped", "summary", e.Reason, "names", names)
 		}
 		e.Reason += " (Decision records that the index does not hold were dropped from the plan: " + names + ".)"
+	}
+	// A reference must be a repository of this workspace, and never the target itself.
+	if repos, err := s.store.ListRepositories(ctx); err != nil {
+		s.log.Error("read the repositories of the plan", "work_item", before.ID, "error", err)
+	} else if target, err := s.store.GetRepository(ctx, before.RepositoryID); err != nil {
+		s.log.Error("read the target of the plan", "work_item", before.ID, "error", err)
+	} else if dropped := dropUnknownReferences(&p, repos, target.Name); len(dropped) > 0 {
+		names := strings.Join(dropped, ", ")
+		if e.Msg.Key == "" {
+			e.Msg = core.NewMsg("note.referencesDropped", "summary", e.Reason, "names", names)
+		}
+		e.Reason += " (Reference repositories that are not registered in the workspace were dropped from the plan: " + names + ".)"
 	}
 	p.ADRs = s.freshRecords(ctx, before, p.ADRs)
 	// Global proposals that are invalid, taken or over the limit never reach the owner.
@@ -318,6 +337,18 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// An edit may name a repository the plan did not. Only registered ones stay.
+	target, err := s.store.GetRepository(ctx, item.RepositoryID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	repos, err := s.store.ListRepositories(ctx)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	dropUnknownReferences(&plan, repos, target.Name)
 	if row.ConceptState == api.ConceptProposed {
 		if req.Concept != api.ConceptAccept && req.Concept != api.ConceptReject {
 			writeErrorMsg(w, http.StatusBadRequest, "the plan proposes a concept change, set concept to accept or reject",
@@ -505,6 +536,9 @@ func normalisePlan(p api.Plan) api.Plan {
 		}
 		if s.Decisions == nil {
 			s.Decisions = []string{}
+		}
+		if s.References == nil {
+			s.References = []api.SliceReference{}
 		}
 		out.Slices = append(out.Slices, s)
 	}

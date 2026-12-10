@@ -487,6 +487,14 @@ export interface Slice {
   skills?: string[]
   /** Decision records the implementer must keep: `ADR-0003` or `global ADR-0002`. Absent means none. */
   decisions?: string[]
+  /** Repositories of the workspace the implementer may read, at most two. Absent means none. */
+  references?: SliceReference[]
+}
+
+/** A repository a slice may read: `owner/name` and one line why. */
+export interface SliceReference {
+  repository: string
+  why: string
 }
 
 /** A proposal for a new concept document of the repository. */
@@ -764,6 +772,8 @@ export interface WorkItemDetail extends WorkItem {
   generated_paths: string[] | null
   /** The skills the plan named for this slice, `global:<name>` or `repo:<name>`. */
   skills: string[] | null
+  /** The reference repositories the plan named for this slice. */
+  references?: SliceReference[] | null
   feedback: string
   limits: Limits
   runs: Run[] | null

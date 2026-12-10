@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
-import type { ADRChoice, ADRProposal, Plan, PlanApproval, SkillChoice, Slice, WorkItemDetail } from '../api/types'
+import type {
+  ADRChoice,
+  ADRProposal,
+  Plan,
+  PlanApproval,
+  SkillChoice,
+  Slice,
+  SliceReference,
+  WorkItemDetail,
+} from '../api/types'
 import { t, tn } from '../i18n'
 import { MAX_ADR_TITLE, proposalProblem, proposalStateText } from '../lib/adr'
 import { branchName, commitTypes } from '../lib/branch'
@@ -42,6 +51,8 @@ interface DraftSlice {
   skills: string[]
   // The names of decision records. The owner does not edit them here, an edit keeps them.
   decisions: string[]
+  // The reference repositories. The owner may remove one, the rest stays as the plan named it.
+  references: SliceReference[]
 }
 
 const editing = ref(false)
@@ -62,6 +73,7 @@ function toDraft(slice: Slice): DraftSlice {
     depends: [...slice.depends_on],
     skills: [...(slice.skills ?? [])],
     decisions: [...(slice.decisions ?? [])],
+    references: (slice.references ?? []).map((reference) => ({ ...reference })),
   }
 }
 
@@ -92,6 +104,7 @@ function toPlan(): Plan {
       // No names is left out, like an empty summary.
       ...(slice.skills.length === 0 ? {} : { skills: [...slice.skills] }),
       ...(slice.decisions.length === 0 ? {} : { decisions: [...slice.decisions] }),
+      ...(slice.references.length === 0 ? {} : { references: slice.references.map((reference) => ({ ...reference })) }),
     })),
   }
 }
@@ -113,6 +126,7 @@ function addSlice(): void {
     depends: [],
     skills: [],
     decisions: [],
+    references: [],
   })
 }
 
@@ -127,6 +141,10 @@ function toggleDependency(slice: DraftSlice, key: string, on: boolean): void {
 
 function removeSkill(slice: DraftSlice, name: string): void {
   slice.skills = slice.skills.filter((other) => other !== name)
+}
+
+function removeReference(slice: DraftSlice, repository: string): void {
+  slice.references = slice.references.filter((other) => other.repository !== repository)
 }
 
 // ---- concept change -----------------------------------------------------------------
@@ -472,6 +490,13 @@ function keyFor(index: number, name: string): string {
               <code v-for="name in slice.skills" :key="name" class="badge neutral">{{ name }}</code>
             </div>
           </div>
+          <div v-if="(slice.references ?? []).length > 0" class="stack tight" data-test="slice-references">
+            <h5>{{ t('plan.slice.references') }}</h5>
+            <p v-for="reference in slice.references" :key="reference.repository">
+              <code class="badge neutral">{{ reference.repository }}</code>
+              <span class="muted small"> {{ reference.why }}</span>
+            </p>
+          </div>
           <details>
             <summary>{{ t('plan.paths') }} ({{ slice.planned_paths.length }})</summary>
             <pre class="codeblock">{{ slice.planned_paths.join('\n') }}</pre>
@@ -553,6 +578,24 @@ function keyFor(index: number, name: string): string {
               </span>
             </div>
             <span class="hint">{{ t('plan.slice.skillsHint') }}</span>
+          </div>
+          <div v-if="slice.references.length > 0" class="field" data-test="plan-edit-references">
+            <span class="label">{{ t('plan.slice.references') }}</span>
+            <div class="row">
+              <span v-for="reference in slice.references" :key="reference.repository" class="badge neutral">
+                <code>{{ reference.repository }}</code>
+                <button
+                  type="button"
+                  class="btn small"
+                  data-test="plan-remove-reference"
+                  :aria-label="t('plan.slice.removeReference', { name: reference.repository })"
+                  @click="removeReference(slice, reference.repository)"
+                >
+                  ×
+                </button>
+              </span>
+            </div>
+            <span class="hint">{{ t('plan.slice.referencesHint') }}</span>
           </div>
           <div class="field">
             <label :for="keyFor(index, 'lines')">{{ t('plan.sliceLines') }}</label>

@@ -31,6 +31,12 @@ const (
 // cacheDir is the build cache of the repository, which the session may write. Empty means
 // none. A violation of the floor is an error and the session does not start.
 func (r *Runner) sessionSettings(l *loadedBundle, workDir, cacheDir string) (string, error) {
+	return r.sessionSettingsWith(l, workDir, cacheDir, nil)
+}
+
+// sessionSettingsWith is sessionSettings for a job with reference checkouts. refDirs are the
+// directories of the checkouts. The session may read exactly these and write none (F11).
+func (r *Runner) sessionSettingsWith(l *loadedBundle, workDir, cacheDir string, refDirs []string) (string, error) {
 	home, err := floorHome()
 	if err != nil {
 		return "", err
@@ -55,6 +61,15 @@ func (r *Runner) sessionSettings(l *loadedBundle, workDir, cacheDir string) (str
 	if cacheDir != "" {
 		base.AllowWrite = resolved(cacheDir)
 		base.AllowRead = resolved(cacheDir)
+	}
+	// The reference checkouts: the sandbox and the file tools may read exactly these
+	// directories. The reference root stays unreadable for the sandbox and unwritable for
+	// everything (baseSettings), and a Read rule of the file tools names each directory.
+	for _, dir := range refDirs {
+		for _, p := range resolved(dir) {
+			base.AllowRead = append(base.AllowRead, p)
+			base.Allow = append(base.Allow, "Read(/"+filepath.ToSlash(p)+"/**)")
+		}
 	}
 	return mergeSettings(base, repo, paths)
 }
@@ -95,6 +110,14 @@ func (r *Runner) baseSettings(home string) runnerSettings {
 	for _, p := range resolved(BuildCacheRoot(r.opts.Dir)) {
 		denyRead = append(denyRead, p)
 		deny = append(deny, rule(p+"/**"), edit(p+"/**"))
+	}
+	// The reference checkouts of all jobs are unreadable, and sessionSettingsWith allows the
+	// directories of this job again. Nothing below the root is writable, for the sandbox and
+	// for the file tools (F11).
+	for _, p := range resolved(ReferenceRoot(r.opts.Dir)) {
+		denyRead = append(denyRead, p)
+		denyWrite = append(denyWrite, p)
+		deny = append(deny, edit(p+"/**"), "Write(/"+filepath.ToSlash(p)+"/**)")
 	}
 	// The credential paths of the device are out of reach for the file tools and the sandbox.
 	for _, rel := range credentialPaths {

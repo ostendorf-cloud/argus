@@ -331,6 +331,7 @@ export default {
     'workItem.feedback': 'Rückmeldung für den nächsten Schritt',
     'workItem.pathsAndLimits': 'Pfade und Grenzen',
     'workItem.skills': 'Genannte Skills für diese Änderung',
+    'workItem.references': 'Referenz-Repositories für diese Änderung',
     'workItem.timeline': 'Verlauf',
     'workItem.timelineEmpty': 'Noch ist nichts passiert.',
     'workItem.runOf': 'Lauf: {step}',
@@ -400,6 +401,10 @@ export default {
         'Der Brief nennt diese Skills. Skills, die zu den geplanten Pfaden passen, kommen beim Start des Jobs dazu.',
     'plan.slice.noSkills': 'Keine genannt',
     'plan.slice.removeSkill': 'Skill {name} entfernen',
+    'plan.slice.references': 'Referenz-Repositories, die die Umsetzung lesen darf',
+    'plan.slice.referencesHint':
+        'Die Umsetzung bekommt von jedem einen schreibgeschützten Checkout des Default-Branches. Entferne eines, um es zu sperren.',
+    'plan.slice.removeReference': 'Referenz {name} entfernen',
     'plan.sliceKey': 'Schlüssel',
     'plan.branch': 'Branch',
     'plan.sliceType': 'Art der Änderung',
@@ -860,6 +865,8 @@ export default {
         '{summary} (Eine Konzeptänderung wurde verworfen: Das Konzept ist länger, als ein Brief zeigt.)',
     'srv.note.skillsDropped':
         '{summary} (Skills, die der Index nicht kennt, wurden aus dem Plan entfernt: {names}.)',
+    'srv.note.referencesDropped':
+        '{summary} (Referenz-Repositories, die im Workspace nicht registriert sind, wurden aus dem Plan entfernt: {names}.)',
     'srv.note.decisionsDropped':
         '{summary} (Entscheidungseinträge, die der Index nicht kennt, wurden aus dem Plan entfernt: {names}.)',
     'srv.note.globalDropped':

@@ -441,7 +441,7 @@ func (r *Runner) removeClone(job api.Job) {
 
 // cleanStart removes what a crash left behind: every clone and every ref of a run.
 func (r *Runner) cleanStart(ctx context.Context) error {
-	for _, dir := range []string{"work", "tmp"} {
+	for _, dir := range []string{"work", "tmp", referenceDirName} {
 		if err := os.RemoveAll(filepath.Join(r.opts.Dir, dir)); err != nil {
 			return err
 		}
