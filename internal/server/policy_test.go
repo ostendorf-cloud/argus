@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -105,6 +106,7 @@ func TestAForkMustExistBeAForkOfTheRepositoryAndAllowAPush(t *testing.T) {
 	}{
 		{"syntax", "no fork", "err.forkInvalid", nil},
 		{"the repository itself", "ACME/app", "err.forkInvalid", nil},
+		{"same owner", "Acme/fork", "err.forkSameOwner", func() { e.gh.editConfig("Acme/fork", func(r *fakeConfigRepo) { r.parent = "acme/app" }) }},
 		{"missing", "me/gone", "err.forkNotFound", nil},
 		{"not a fork", "me/plain", "err.forkNotAFork", func() { e.gh.config("me/plain") }},
 		{"another parent", "me/other", "err.forkWrongParent", func() { e.gh.editConfig("me/other", func(r *fakeConfigRepo) { r.parent = "someone/else" }) }},
@@ -174,6 +176,15 @@ func TestThePlannedPathsOfASliceMustFitTheSettings(t *testing.T) {
 	}{
 		// The creation of a file that does not exist is the setting Create.
 		{filesOff, []string{"CLAUDE.md"}, true, read},
+		// The pre-check ignores case, so the settings do.
+		{filesOff, []string{"Claude.MD"}, true, read},
+		{changeOff, []string{"agents.md"}, true, read},
+		{changeOff, []string{"./AGENTS.md"}, true, read},
+		{changeOff, []string{`.\\AGENTS.md`}, true, read},
+		{changeOff, []string{"x/../AGENTS.md"}, true, read},
+		{changeOff, []string{".CLAUDE/Skills"}, true, read},
+		{changeOff, []string{"*.md"}, true, read},
+		{changeOff, []string{"docs/"}, false, read},
 		{filesOff, []string{"AGENTS.md"}, false, read},
 		{filesOff, []string{".claude/skills"}, false, read},
 		// The change of a file that exists is the setting Change.
@@ -204,6 +215,10 @@ func TestThePlannedPathsOfASliceMustFitTheSettings(t *testing.T) {
 		{core.DefaultPolicy(), []string{".agents/skills/x/SKILL.md", "AGENTS.md", "CLAUDE.md", ".claude/skills"}, false},
 		{skillsOff, []string{"internal/foo", "docs/skills.md"}, false},
 		{skillsOff, []string{".agents/skills/x/SKILL.md"}, true},
+		{skillsOff, []string{".Agents/Skills/x"}, true},
+		{skillsOff, []string{`.agents\\skills\\x`}, true},
+		{skillsOff, []string{"./.CLAUDE/skills/"}, true},
+		{skillsOff, []string{"sub/.agents/skills"}, false},
 		{skillsOff, []string{".agents/skills"}, true},
 		{skillsOff, []string{".agents/skills/"}, true},
 		{skillsOff, []string{".claude/skills"}, true},
@@ -327,12 +342,36 @@ func TestAMergeByTheOwnerAfterTheApprovalEndsTheWorkWhenArgusDoesNotMerge(t *tes
 	e.state(item.ID, "done", "merge")
 }
 
+func TestAMergeOfMoreCommitsThanTheApprovedOneIsNotDone(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	e.setPolicy(api.RepositoryPolicyPatch{ArgusMerges: boolp(false)})
+	item, review := e.toReview(dev, "More", sha1)
+	e.finish(dev, review, api.FinishRequest{Outcome: api.OutcomeSucceeded, HeadSHA: sha1, Result: api.RunResult{Verdict: "approve"}})
+	e.ticks(3)
+	// Somebody pushes after the approval and merges that head: nobody reviewed it.
+	e.gh.pushed("feat/more", sha2)
+	e.gh.set(func(f *fakeGitHub) { f.prs[1].Merged, f.prs[1].State = true, "closed" })
+	e.tick()
+	d := e.state(item.ID, "cancelled", "merge")
+	if audited(d, "pull_request_closed", "merged outside Argus") != 1 {
+		t.Fatalf("audit = %+v", d.Audit)
+	}
+}
+
 func TestASettingThatChangedAfterTheApprovalStopsTheMerge(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("mac")
 	item, review := e.toReview(dev, "Late", sha1)
 	e.finish(dev, review, api.FinishRequest{Outcome: api.OutcomeSucceeded, HeadSHA: sha1, Result: api.RunResult{Verdict: "approve"}})
-	e.setPolicy(api.RepositoryPolicyPatch{ArgusMerges: boolp(false)})
+	// The API refuses the change while the item holds a pull request.
+	if status, _, fail := e.policyPatch(api.RepositoryPolicyPatch{ArgusMerges: boolp(false)}); status != http.StatusConflict || failKey(fail) != "err.policyBusy" {
+		t.Fatalf("patch = %d %v", status, fail)
+	}
+	// A setting that changed some other way, such as by a database edit, still stops the merge.
+	if _, err := e.pool.Exec(context.Background(), `UPDATE repository SET argus_merges = false`); err != nil {
+		t.Fatal(err)
+	}
 	e.ticks(5)
 	e.state(item.ID, "waiting_ci", "merge")
 	if e.gh.pr(1).Merged {
@@ -373,6 +412,45 @@ func TestWithoutAPullRequestTheBranchIsCheckedByCompareAndTheOwnerGetsACard(t *t
 	var answered api.Card
 	e.must(http.StatusOK, http.MethodPost, "/api/v1/cards/"+cards[0].ID+"/answer", api.Answer{Answer: "The work is done"}, &answered)
 	e.state(item.ID, "done", "merge")
+}
+
+func TestTheComparisonOfABranchFailsWhenTheBranchIsNotAtTheHeadOfTheItem(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	e.setPolicy(api.RepositoryPolicyPatch{PullRequestMode: strp("none")})
+	item := e.newItem("Guarded")
+	e.implemented(dev, e.job(dev), sha1)
+	ctx := context.Background()
+	ws, err := e.srv.wsOf(ctx, e.store.WorkspaceID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := ws.store.GetWorkItemInfo(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := ws.store.GetRepository(ctx, info.RepositoryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.changeDiff(ctx, info, repo); err != nil {
+		t.Fatalf("the branch is at the head: %v", err)
+	}
+	// The branch moved before the comparison: nothing is compared.
+	e.gh.pushed("feat/guarded", sha2)
+	n := len(e.gh.compareCalls)
+	if _, err := ws.changeDiff(ctx, info, repo); err == nil || len(e.gh.compareCalls) != n {
+		t.Fatalf("diff = %v, compare calls %d to %d", err, n, len(e.gh.compareCalls))
+	}
+	if _, err := ws.changeCommits(ctx, info, repo); err == nil {
+		t.Fatal("commits of a moved branch were read")
+	}
+	// The branch moves while the comparison runs: the result is not trusted.
+	e.gh.pushed("feat/guarded", sha1)
+	e.gh.set(func(f *fakeGitHub) { f.duringCompare = func() { f.heads["feat/guarded"] = sha2 } })
+	if _, err := ws.changeCommits(ctx, info, repo); err == nil {
+		t.Fatal("a comparison of a branch that moved meanwhile was accepted")
+	}
 }
 
 func TestABranchThatMovedBeforeTheApprovalIsCheckedAgain(t *testing.T) {
@@ -432,7 +510,7 @@ func TestABranchWithoutAPullRequestEndsWhenItLandedUpstream(t *testing.T) {
 	}
 }
 
-func TestAFailedUpstreamCheckIsTriedAgainWithTheNextPass(t *testing.T) {
+func TestAFailedUpstreamCheckWaitsAnHourBeforeItIsTriedAgain(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("mac")
 	e.setPolicy(api.RepositoryPolicyPatch{PullRequestMode: strp("none"), BranchDone: strp("upstream")})
@@ -440,11 +518,50 @@ func TestAFailedUpstreamCheckIsTriedAgainWithTheNextPass(t *testing.T) {
 	e.finish(dev, review, api.FinishRequest{Outcome: api.OutcomeSucceeded, HeadSHA: sha1, Result: api.RunResult{Verdict: "approve"}})
 	e.gh.set(func(f *fakeGitHub) { f.compareErr = errBoom })
 	e.tick()
-	e.srv.Wait()
+	c1, _ := upstreamCalls(e)
+	// A permanent error does not call GitHub on every pass.
+	e.ticks(5)
+	if c2, _ := upstreamCalls(e); c2 != c1 {
+		t.Fatalf("compare calls %d then %d inside the back-off", c1, c2)
+	}
+	e.clock.Add(30 * time.Minute)
+	e.tick()
+	if c2, _ := upstreamCalls(e); c2 != c1 {
+		t.Fatalf("compare calls %d then %d before the hour", c1, c2)
+	}
 	e.gh.set(func(f *fakeGitHub) { f.compareErr = nil; f.compareStatus = "identical" })
+	e.clock.Add(31 * time.Minute)
 	e.tick()
 	e.srv.Wait()
 	e.state(item.ID, "done", "merge")
+}
+
+func TestTheTimeOfAnUpstreamCheckIsForgottenWhenTheOwnerEndsTheWork(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	e.setPolicy(api.RepositoryPolicyPatch{PullRequestMode: strp("none"), BranchDone: strp("upstream")})
+	item, review := e.toReview(dev, "Owner ends", sha1)
+	e.finish(dev, review, api.FinishRequest{Outcome: api.OutcomeSucceeded, HeadSHA: sha1, Result: api.RunResult{Verdict: "approve"}})
+	e.gh.set(func(f *fakeGitHub) { f.compareStatus = "ahead" })
+	mem := e.srv.memoryOf(e.store.WorkspaceID())
+	size := func() int {
+		e.srv.Wait()
+		mem.upstreamMu.Lock()
+		defer mem.upstreamMu.Unlock()
+		return len(mem.upstreamAt)
+	}
+	e.tick()
+	if size() != 1 {
+		t.Fatalf("entries = %d, want 1", size())
+	}
+	var cards []api.Card
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/cards", nil, &cards)
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/cards/"+cards[0].ID+"/answer", api.Answer{Answer: "The work is done"}, nil)
+	e.state(item.ID, "done", "merge")
+	e.tick()
+	if size() != 0 {
+		t.Fatalf("entries = %d, want 0", size())
+	}
 }
 
 func TestTheOwnerEndsABranchWithoutAnUpstreamCheckWhenTheEndIsTheirs(t *testing.T) {
@@ -492,6 +609,48 @@ func TestABranchGoesToTheForkAndThePullRequestComesFromIt(t *testing.T) {
 	}
 }
 
+func TestAForkThatIsGoneOrNoLongerAForkGetsNoJobAndNoToken(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	e.repo()
+	e.gh.editConfig("me/app", func(r *fakeConfigRepo) { r.parent = "acme/app" })
+	e.setPolicy(api.RepositoryPolicyPatch{Fork: strp("me/app")})
+	e.newItem("Fork gone")
+	// The fork is deleted: no job goes out and no session starts.
+	e.gh.set(func(f *fakeGitHub) { f.configs["me/app"].hidden = true })
+	e.noJob(dev)
+	if runs := e.runs(); len(runs) != 1 || !strings.Contains(runs[0].Error, "does not exist") || !strings.Contains(runs[0].Error, "nothing is pushed") {
+		t.Fatalf("runs = %+v", runs)
+	}
+	// It comes back as a repository that is no fork of this one.
+	e.gh.set(func(f *fakeGitHub) { f.configs["me/app"].hidden = false; f.configs["me/app"].parent = "other/app" })
+	e.noJob(dev)
+	if runs := e.runs(); len(runs) != 2 || !strings.Contains(runs[1].Error, "not a fork of acme/app") {
+		t.Fatalf("runs = %+v", runs)
+	}
+	// A fork that changed during the session gets no push token.
+	e.gh.set(func(f *fakeGitHub) { f.configs["me/app"].parent = "acme/app" })
+	job := e.job(dev)
+	e.gh.set(func(f *fakeGitHub) { f.configs["me/app"].noPush = true })
+	var tok api.GitToken
+	if status := e.runner(dev, "/runner/v1/runs/"+job.RunID+"/token", nil, &tok); status != http.StatusConflict || tok.Token != "" {
+		t.Fatalf("token = %d %+v", status, tok)
+	}
+	e.gh.set(func(f *fakeGitHub) { f.configs["me/app"].noPush = false })
+	if status := e.runner(dev, "/runner/v1/runs/"+job.RunID+"/token", nil, &tok); status != http.StatusOK || tok.Token == "" {
+		t.Fatalf("token = %d %+v", status, tok)
+	}
+}
+
+func TestTheCompareLinkEscapesTheNamesOfTheBranches(t *testing.T) {
+	if got := compareURL("acme/app", "release/1 x", "", "feat/a b"); got != "https://github.com/acme/app/compare/release/1%20x...feat/a%20b" {
+		t.Fatalf("url = %q", got)
+	}
+	if got := compareURL("acme/app", "main", "me/app", "feat/x?y#z"); got != "https://github.com/acme/app/compare/main...me:feat/x%3Fy%23z" {
+		t.Fatalf("url = %q", got)
+	}
+}
+
 func TestAPlanJobNamesNoFork(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("mac")
@@ -502,6 +661,46 @@ func TestAPlanJobNamesNoFork(t *testing.T) {
 	job := e.job(dev)
 	if job.Step != "plan" || job.PushRepository != "" {
 		t.Fatalf("job = %+v", job)
+	}
+}
+
+func TestCancellingAnItemWithoutPullRequestsLeavesAPullRequestOfTheOwnerAlone(t *testing.T) {
+	for _, mode := range []string{"none", "draft"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newEnv(t)
+			dev := e.enrol("mac")
+			e.setPolicy(api.RepositoryPolicyPatch{PullRequestMode: strp(mode)})
+			item := e.newItem("Mine")
+			e.implemented(dev, e.job(dev), sha1)
+			// The owner opened a pull request from the branch by hand. Argus has stored none.
+			e.gh.set(func(f *fakeGitHub) {
+				f.prs[9] = &github.PR{Number: 9, Head: "feat/mine", HeadRepo: "acme/app", HeadSHA: sha1, State: "open"}
+			})
+			e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items/"+item.ID+"/cancel", nil, nil)
+			e.ticks(3)
+			e.gh.mu.Lock()
+			defer e.gh.mu.Unlock()
+			if e.gh.prs[9].State != "open" || len(e.gh.comments[9]) != 0 {
+				t.Fatalf("the pull request of the owner was touched: %+v, comments %v", e.gh.prs[9], e.gh.comments[9])
+			}
+			if !slices.Contains(e.gh.deleted, "feat/mine") {
+				t.Fatalf("the branch Argus pushed stays: %v", e.gh.deleted)
+			}
+		})
+	}
+}
+
+func TestADraftThatArgusOpenedIsClosedByItsStoredNumber(t *testing.T) {
+	e := newEnv(t)
+	dev := e.enrol("mac")
+	e.setPolicy(api.RepositoryPolicyPatch{PullRequestMode: strp("draft")})
+	item := e.newItem("Draft mine")
+	e.implemented(dev, e.job(dev), sha1)
+	e.tick()
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items/"+item.ID+"/cancel", nil, nil)
+	e.ticks(3)
+	if e.gh.pr(1).State != "closed" {
+		t.Fatalf("pull request = %+v", e.gh.pr(1))
 	}
 }
 

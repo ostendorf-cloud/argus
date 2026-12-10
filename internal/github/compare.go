@@ -122,22 +122,28 @@ func (c *Client) HasMergedPR(ctx context.Context, repo, headRepo, branch string)
 	if err != nil {
 		return false, err
 	}
-	query := url.Values{
-		"head":     {h.owner + ":" + branch},
-		"state":    {"closed"},
-		"per_page": {"100"},
-	}
-	var list []prJSON
-	if err := c.call(ctx, r, http.MethodGet, pathf(r, "/pulls", query), nil, &list); err != nil {
-		return false, fmt.Errorf("find merged pull request of %s from %s on %s: %w", branch, headRepo, repo, err)
-	}
-	for _, p := range list {
-		if p.pr().Merged && p.Head.Ref == branch && p.Head.Repo != nil && strings.EqualFold(p.Head.Repo.FullName, headRepo) {
-			return true, nil
+	// A head names one branch, so one page is the usual answer. A branch with more closed pull
+	// requests than a page is read page by page, up to maxMergedPRPages.
+	for page := 1; page <= maxMergedPRPages; page++ {
+		query := pageQuery(page, url.Values{"head": {h.owner + ":" + branch}, "state": {"closed"}})
+		var list []prJSON
+		if err := c.call(ctx, r, http.MethodGet, pathf(r, "/pulls", query), nil, &list); err != nil {
+			return false, fmt.Errorf("find merged pull request of %s from %s on %s: %w", branch, headRepo, repo, err)
+		}
+		for _, p := range list {
+			if p.pr().Merged && p.Head.Ref == branch && p.Head.Repo != nil && strings.EqualFold(p.Head.Repo.FullName, headRepo) {
+				return true, nil
+			}
+		}
+		if len(list) < perPage {
+			break
 		}
 	}
 	return false, nil
 }
+
+// maxMergedPRPages bounds the pages HasMergedPR reads.
+const maxMergedPRPages = 5
 
 // FindForkPR returns the open pull request of repo whose head is branch of the fork, if any.
 // A pull request from another repository with the same branch name never counts.

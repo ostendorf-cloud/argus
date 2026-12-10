@@ -265,6 +265,11 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		if w.Phase != core.PhaseWaitingCI || w.Next != core.StepMerge || !w.Handoff.NoMerge || w.ApprovedSHA == "" {
 			return invalid(w, e)
 		}
+		// The merged head must be the approved commit. Anything else was not reviewed.
+		if e.SHA != w.ApprovedSHA {
+			return Decision{Item: w}, fmt.Errorf("event %s is for commit %q, the approved commit of work item %s is %q, ignored",
+				e.Kind, e.SHA, w.ID, w.ApprovedSHA)
+		}
 		w.Phase = core.PhaseDone
 		return Decision{Item: w, Reason: "pull request merged outside Argus, the work is done",
 			Msg: msg("audit.mergedOutside")}, nil

@@ -507,6 +507,13 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 			return nil, err
 		}
 	}
+	// A fork that is gone, or no longer a fork of the repository, fails the step: nothing is
+	// fetched from it and nothing is pushed to it.
+	if run.Step != core.StepPlan {
+		if err := s.checkFork(ctx, repo); err != nil {
+			return nil, err
+		}
+	}
 	// The settings of the repository are read with the repository, so a plan that was approved
 	// before they changed is stopped here too.
 	if run.Step.Pushes() {
@@ -789,6 +796,18 @@ func (s *wsCtx) token(w http.ResponseWriter, r *http.Request, dev store.DeviceIn
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), tokenTimeout)
 	defer cancel()
+	// The fork may have changed during the session. The token for the push is not given to a
+	// place that is not the fork of the repository any more.
+	repo, err := s.store.GetRepository(ctx, item.RepositoryID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.checkFork(ctx, repo); err != nil {
+		s.log.Warn("no push token, the fork does not check out", "repository", repo.Name, "error", err)
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
 	token, err := s.gh.RepoToken(ctx, item.RepositoryName, true)
 	if err != nil {
 		s.log.Warn("no git token", "repository", item.RepositoryName, "error", err)

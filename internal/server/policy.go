@@ -1,13 +1,17 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"path"
-	"slices"
 	"strings"
 
 	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/knowledge"
+	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
 // skillDirs are the folders that hold skills. A skill lives below .agents/skills, and
@@ -24,8 +28,7 @@ var agentFileNames = []string{"AGENTS.md", "CLAUDE.md"}
 // existing says which of the root instruction files the last read of the repository found.
 func policyRefusal(p core.RepositoryPolicy, planned []string, existing existingFiles) string {
 	for _, raw := range planned {
-		q := strings.TrimSpace(raw)
-		q = strings.TrimPrefix(path.Clean("/"+strings.TrimSuffix(q, "/")), "/")
+		q := normalPath(raw)
 		if q == "" {
 			continue
 		}
@@ -41,6 +44,32 @@ func policyRefusal(p core.RepositoryPolicy, planned []string, existing existingF
 		}
 	}
 	return ""
+}
+
+// normalPath makes a path comparable the way the pre-check compares it: backslashes are
+// separators, a leading "./" and a trailing slash go, dot segments are resolved, and case does
+// not count, as on a file system that ignores it.
+func normalPath(raw string) string {
+	q := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+	q = strings.TrimPrefix(path.Clean("/"+q), "/")
+	return strings.ToLower(q)
+}
+
+// isInstructionName reports whether the last element of a planned path is the name of an
+// instruction file, or a wildcard that can name one.
+func isInstructionName(base string) bool {
+	for _, name := range agentFileNames {
+		lower := strings.ToLower(name)
+		if base == lower {
+			return true
+		}
+		if strings.ContainsAny(base, "*?[") {
+			if ok, _ := path.Match(base, lower); ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // existingFiles tells which root instruction files exist. Known is false before the first
@@ -62,7 +91,7 @@ func instructionRefusal(p core.RepositoryPolicy, raw, q string, ex existingFiles
 	switch {
 	case q == ".claude/skills":
 		name = "the skills link"
-	case slices.Contains(agentFileNames, path.Base(q)):
+	case isInstructionName(path.Base(q)):
 		name = "an instruction file"
 	default:
 		return ""
@@ -70,9 +99,9 @@ func instructionRefusal(p core.RepositoryPolicy, raw, q string, ex existingFiles
 	exists, known := false, false
 	if ex.known {
 		switch q {
-		case "AGENTS.md":
+		case "agents.md":
 			exists, known = ex.agents, true
-		case "CLAUDE.md":
+		case "claude.md":
 			exists, known = ex.claude, true
 		case ".claude/skills":
 			exists, known = ex.link, true
@@ -117,5 +146,36 @@ func compareURL(repoName, base, fork, branch string) string {
 		owner, _, _ := strings.Cut(fork, "/")
 		spec = owner + ":" + branch
 	}
-	return "https://github.com/" + repoName + "/compare/" + base + "..." + spec
+	return "https://github.com/" + repoName + "/compare/" + escapeRef(base) + "..." + escapeRef(spec)
+}
+
+// escapeRef escapes the parts of a branch name for a URL path. The slashes of the name stay.
+func escapeRef(ref string) string {
+	parts := strings.Split(ref, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
+}
+
+// checkFork reads the fork of the repository again and fails unless it still is a fork of the
+// repository that the token may push to. It runs before a job is built and before a push token
+// is handed out, so a fork that was deleted, or recreated as another repository, gets nothing.
+func (s *wsCtx) checkFork(ctx context.Context, repo store.Repository) error {
+	fork := repo.Policy.Fork
+	if fork == "" {
+		return nil
+	}
+	info, err := s.gh.Repo(ctx, fork)
+	switch {
+	case errors.Is(err, github.ErrNotFound):
+		return fmt.Errorf("the fork %s of the settings does not exist or the token cannot see it, nothing is pushed", fork)
+	case err != nil:
+		return fmt.Errorf("the fork %s could not be checked, nothing is pushed: %w", fork, err)
+	case !info.Fork || !strings.EqualFold(info.Parent, repo.Name):
+		return fmt.Errorf("the fork %s of the settings is not a fork of %s any more, nothing is pushed", fork, repo.Name)
+	case !info.CanPush:
+		return fmt.Errorf("the token cannot push to the fork %s, nothing is pushed", fork)
+	}
+	return nil
 }

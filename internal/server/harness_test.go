@@ -134,7 +134,9 @@ type fakeGitHub struct {
 	compareErr    error
 	// mergedFrom holds "headRepo:branch" of the pull requests that were merged, mergedCalls the
 	// calls of HasMergedPR.
-	mergedFrom    map[string]bool
+	mergedFrom map[string]bool
+	// duringCompare runs inside a compare call, under the lock of the fake.
+	duringCompare func()
 	mergedCalls   []string
 	headErr       error
 	headSpecs     map[int]string
@@ -327,6 +329,9 @@ func (f *fakeGitHub) compare(repo, base, head string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.compareCalls = append(f.compareCalls, repo+" "+base+"..."+head)
+	if f.duringCompare != nil {
+		f.duringCompare()
+	}
 	return f.compareErr
 }
 

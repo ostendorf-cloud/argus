@@ -133,6 +133,48 @@ func TestHasMergedPRNeedsAMergedPullRequestFromTheHeadRepository(t *testing.T) {
 	}
 }
 
+func TestHasMergedPRReadsFurtherPagesUpToACap(t *testing.T) {
+	pull := func(n int, merged bool) map[string]any {
+		pr := map[string]any{"number": n, "state": "closed", "head": map[string]any{"ref": "feat/x", "repo": map[string]any{"full_name": "me/widget"}}}
+		if merged {
+			pr["merged_at"] = "2026-12-01T10:00:00Z"
+		}
+		return pr
+	}
+	page := func(merged bool) []map[string]any {
+		out := make([]map[string]any, 0, 100)
+		for i := 0; i < 100; i++ {
+			out = append(out, pull(i, merged && i == 99))
+		}
+		return out
+	}
+	var pages []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/octo/widget/pulls", func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Query().Get("page")
+		pages = append(pages, p)
+		writeJSON(t, w, 200, page(p == "3"))
+	})
+	c := tokenClient(t, mux)
+	if ok, err := c.HasMergedPR(context.Background(), testRepo, "me/widget", "feat/x"); err != nil || !ok {
+		t.Fatalf("merged = %v, %v", ok, err)
+	}
+	if strings.Join(pages, ",") != "1,2,3" {
+		t.Fatalf("pages = %v", pages)
+	}
+	// Full pages without a merge stop at the cap.
+	pages = nil
+	mux2 := http.NewServeMux()
+	mux2.HandleFunc("GET /repos/octo/widget/pulls", func(w http.ResponseWriter, r *http.Request) {
+		pages = append(pages, r.URL.Query().Get("page"))
+		writeJSON(t, w, 200, page(false))
+	})
+	c2 := tokenClient(t, mux2)
+	if ok, err := c2.HasMergedPR(context.Background(), testRepo, "me/widget", "feat/x"); err != nil || ok || len(pages) != maxMergedPRPages {
+		t.Fatalf("merged = %v, %v, pages = %v", ok, err, pages)
+	}
+}
+
 func TestRepoReportsTheForkAndThePushPermission(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/me/widget", func(w http.ResponseWriter, _ *http.Request) {

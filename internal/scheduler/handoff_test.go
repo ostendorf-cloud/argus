@@ -52,6 +52,8 @@ func TestAMergeBySomebodyElseAfterTheApprovalIsDone(t *testing.T) {
 	h := core.Handoff{Mode: core.PullRequestDraft, NoMerge: true}
 	d := mustApply(t, atReview(h), Event{Kind: EventReview, Verdict: VerdictApprove, SHA: head})
 	d.Item.Handoff = h
+	mustReject(t, d.Item, Event{Kind: EventMergedOutside, SHA: "c2"})
+	mustReject(t, d.Item, Event{Kind: EventMergedOutside})
 	done := mustApply(t, d.Item, Event{Kind: EventMergedOutside, SHA: head})
 	if done.Item.Phase != core.PhaseDone {
 		t.Fatalf("phase = %s", done.Item.Phase)
@@ -59,10 +61,10 @@ func TestAMergeBySomebodyElseAfterTheApprovalIsDone(t *testing.T) {
 	// Before the approval, or when Argus merges, the event does not fit.
 	early := item(core.PhaseWaitingCI, core.StepPrecheck)
 	early.Handoff = h
-	mustReject(t, early, Event{Kind: EventMergedOutside})
+	mustReject(t, early, Event{Kind: EventMergedOutside, SHA: head})
 	merging := d.Item
 	merging.Handoff = core.Handoff{}
-	mustReject(t, merging, Event{Kind: EventMergedOutside})
+	mustReject(t, merging, Event{Kind: EventMergedOutside, SHA: head})
 }
 
 func TestWithoutAPullRequestAnApprovalCallsTheOwnerWithTheBranch(t *testing.T) {

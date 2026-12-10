@@ -70,25 +70,31 @@ func (s *Store) policyOf(ctx context.Context, q querier, repositoryID string) (c
 	return x.policy(), nil
 }
 
-// SetRepositoryPolicy replaces the advanced settings of a repository. A change of the fork
-// fails with ErrRepositoryBusy while a work item of the repository is not finished, because
+// SetRepositoryPolicy replaces the advanced settings of a repository. A change of the fork, the
+// pull request mode, the end of a branch or the merge switch
+// fails with ErrRepositoryBusy while a work item of the repository holds a branch or a pull request, because
 // its branch lives in the old place.
 func (s *Store) SetRepositoryPolicy(ctx context.Context, repositoryID string, p core.RepositoryPolicy) error {
 	if err := validPolicy(p); err != nil {
 		return err
 	}
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		var old string
-		if err := tx.QueryRow(ctx, `SELECT fork FROM repository
+		var old core.RepositoryPolicy
+		var mode, done string
+		if err := tx.QueryRow(ctx, `SELECT fork, pull_request_mode, branch_done, argus_merges FROM repository
 			WHERE id = $1 AND workspace_id = $2 AND removed_at IS NULL FOR UPDATE`,
-			repositoryID, s.workspaceID).Scan(&old); err != nil {
+			repositoryID, s.workspaceID).Scan(&old.Fork, &mode, &done, &old.ArgusMerges); err != nil {
 			return notFound(err)
 		}
-		if old != p.Fork {
+		// The place of the branches and the way the work ends are read again by every pass of the
+		// loop. An item that holds a branch or a pull request would wait for something that no
+		// longer exists, so none of them changes while such an item is open.
+		if old.Fork != p.Fork || mode != string(p.PullRequestMode) || done != string(p.BranchDone) || old.ArgusMerges != p.ArgusMerges {
 			var open bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM work_item
 				WHERE repository_id = $1 AND workspace_id = $2
-					AND ((phase NOT IN ('done', 'cancelled') AND branch <> '') OR cleanup_state IN ('pending', 'verify')))`,
+					AND ((phase NOT IN ('done', 'cancelled') AND (branch <> '' OR pr_number > 0))
+						OR cleanup_state IN ('pending', 'verify')))`,
 				repositoryID, s.workspaceID).Scan(&open); err != nil {
 				return err
 			}

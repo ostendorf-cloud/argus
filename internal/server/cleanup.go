@@ -255,8 +255,14 @@ func (s *wsCtx) cleanupGitHub(ctx context.Context, job store.CleanupJob) (done [
 		return nil, err
 	}
 	pushRepo := policy.PushRepository(job.RepositoryName)
+	// Without a pull request mode Argus opened none, so it closes none and comments on none: a
+	// pull request upstream from that branch is the work of the owner. A draft is closed only by
+	// the number Argus stored for it, never one found by its head.
 	number := job.PRNumber
-	if number == 0 {
+	if policy.PullRequestMode == core.PullRequestNone {
+		number = 0
+	}
+	if number == 0 && policy.PullRequestMode == core.PullRequestReady {
 		// The pull request may exist although the number was not stored.
 		var (
 			pr    github.PR

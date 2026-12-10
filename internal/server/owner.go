@@ -605,7 +605,7 @@ func (s *wsCtx) patchPolicy(w http.ResponseWriter, r *http.Request, id string, i
 	}
 	switch err := s.store.SetRepositoryPolicy(ctx, id, p); {
 	case errors.Is(err, store.ErrRepositoryBusy):
-		writeErrorMsg(w, http.StatusConflict, "the fork cannot change while a work item holds a branch", core.NewMsg("err.forkBusy"))
+		writeErrorMsg(w, http.StatusConflict, "the fork, the pull request mode, the end of a branch and the merge switch cannot change while a work item holds a branch or a pull request", core.NewMsg("err.policyBusy"))
 		return false
 	case err != nil:
 		s.fail(w, r, err)
@@ -619,6 +619,14 @@ func (s *wsCtx) patchPolicy(w http.ResponseWriter, r *http.Request, id string, i
 func (s *wsCtx) validFork(w http.ResponseWriter, r *http.Request, repo, fork string) bool {
 	if !core.ValidFork(fork) || strings.EqualFold(fork, repo) {
 		writeErrorMsg(w, http.StatusBadRequest, "fork must be owner/name and differ from the repository", core.NewMsg("err.forkInvalid"))
+		return false
+	}
+	// The compare endpoint and the head of a pull request name a branch of a fork as
+	// "owner:branch". That form cannot tell two repositories of one owner apart, so a fork that
+	// has the owner of the repository is refused. docs.github.com/en/rest/commits/commits shows
+	// no form that names the repository.
+	if forkOwner, _, _ := strings.Cut(fork, "/"); strings.EqualFold(forkOwner, strings.SplitN(repo, "/", 2)[0]) {
+		writeErrorMsg(w, http.StatusBadRequest, "a fork of the same owner cannot be named in a pull request head", core.NewMsg("err.forkSameOwner"))
 		return false
 	}
 	info, err := s.gh.Repo(r.Context(), fork)

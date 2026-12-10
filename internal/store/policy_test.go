@@ -79,17 +79,39 @@ func TestTheForkCannotChangeWhileAnItemHoldsABranch(t *testing.T) {
 	if err := s.SetRepositoryPolicy(ctx, repo, p); !errors.Is(err, ErrRepositoryBusy) {
 		t.Fatalf("want ErrRepositoryBusy, got %v", err)
 	}
-	// Another setting does not need the fork to stay.
+	// The way the work ends is read again by every pass, so it stays too.
+	for name, change := range map[string]func(p *core.RepositoryPolicy){
+		"mode":   func(p *core.RepositoryPolicy) { p.PullRequestMode = core.PullRequestDraft },
+		"done":   func(p *core.RepositoryPolicy) { p.BranchDone = core.BranchDoneUpstream },
+		"merges": func(p *core.RepositoryPolicy) { p.ArgusMerges = false },
+	} {
+		p = core.DefaultPolicy()
+		change(&p)
+		if err := s.SetRepositoryPolicy(ctx, repo, p); !errors.Is(err, ErrRepositoryBusy) {
+			t.Errorf("%s: want ErrRepositoryBusy, got %v", name, err)
+		}
+	}
+	// A setting that no pass of the loop reads again changes freely.
 	p = core.DefaultPolicy()
-	p.PullRequestMode = core.PullRequestDraft
+	p.WriteSkills = false
 	if err := s.SetRepositoryPolicy(ctx, repo, p); err != nil {
 		t.Fatal(err)
 	}
-	// Once the item is finished the fork may change.
+	// An item that holds only a pull request number is open work too.
+	if err := s.SetBranch(ctx, item.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPRNumber(ctx, item.ID, 7); err != nil {
+		t.Fatal(err)
+	}
+	p.PullRequestMode = core.PullRequestNone
+	if err := s.SetRepositoryPolicy(ctx, repo, p); !errors.Is(err, ErrRepositoryBusy) {
+		t.Fatalf("pull request only: want ErrRepositoryBusy, got %v", err)
+	}
+	// Once the item is finished and cleaned up the settings may change.
 	if _, err := s.Decide(ctx, item.ID, scheduler.Event{Kind: scheduler.EventCancelled}); err != nil {
 		t.Fatal(err)
 	}
-	p.Fork = "me/argus"
 	if err := s.SetRepositoryPolicy(ctx, repo, p); err != nil && !errors.Is(err, ErrRepositoryBusy) {
 		t.Fatal(err)
 	}

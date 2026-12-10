@@ -110,6 +110,7 @@ func (s *Server) purgeSessions(ctx context.Context) {
 // the end prunes it.
 func (s *wsCtx) tick(ctx context.Context) {
 	waiting := map[string]bool{}
+	branchCards := map[string]bool{}
 	// A dead device frees its slot also during a pause.
 	s.expireRuns(ctx)
 	s.cleanup(ctx)
@@ -151,6 +152,9 @@ func (s *wsCtx) tick(ctx context.Context) {
 			return
 		}
 		waiting[item.ID] = item.Phase == core.PhaseWaitingCI
+		if item.Phase == core.PhaseWaitingOwner && item.CardReason == core.CardBranchReady {
+			branchCards[item.ID] = true
+		}
 		if item.Paused || pauses.Repositories[item.RepositoryID] {
 			continue
 		}
@@ -186,6 +190,15 @@ func (s *wsCtx) tick(ctx context.Context) {
 		}
 	}
 	s.prunePokes(waiting)
+	// The time of the last upstream check lives as long as the card of the branch is open. The
+	// owner marking the work done or cancelling it ends it.
+	s.upstreamMu.Lock()
+	for id := range s.upstreamAt {
+		if !branchCards[id] {
+			delete(s.upstreamAt, id)
+		}
+	}
+	s.upstreamMu.Unlock()
 }
 
 // expireRuns marks every run with an expired lease as lost and returns its step to the
@@ -410,7 +423,9 @@ func (s *wsCtx) observe(ctx context.Context, item *store.WorkItemInfo, repo stor
 	if pr.Merged || pr.State == "closed" {
 		// Argus never merges here. A merge by somebody else after the approval is the end of
 		// the work, not a cancel. A close is a cancel as before.
-		if pr.Merged && !repo.Policy.Merges() && item.Next == core.StepMerge && item.ApprovedSHA != "" {
+		// Only the commit the review approved counts. A merge of more commits than that was not
+		// reviewed, so it cancels as before.
+		if pr.Merged && !repo.Policy.Merges() && item.Next == core.StepMerge && item.ApprovedSHA != "" && pr.HeadSHA == item.ApprovedSHA {
 			if err := s.store.AppendAudit(ctx, item.ID, "pull_request_merged", pr.HeadSHA, "pull request merged outside Argus",
 				core.NewMsg("reason.prMergedOutside")); err != nil {
 				return nil, err
@@ -627,6 +642,11 @@ func (s *wsCtx) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo 
 	report := precheck.CheckRaw(diff, precheck.Plan{Paths: item.PlannedPaths, Generated: item.GeneratedPaths, Limits: item.Limits})
 	if config := agentConfigFindings(diff, item.PlannedPaths); len(config) > 0 && report.Gate != core.GateUnavailable {
 		report.Findings = append(report.Findings, config...)
+		report.Gate = core.GateRed
+	}
+	// The settings of the repository bind the real diff, whatever the plan names.
+	if found := policyFindings(diff, repo.Policy); len(found) > 0 && report.Gate != core.GateUnavailable {
+		report.Findings = append(report.Findings, found...)
 		report.Gate = core.GateRed
 	}
 	// The attached files are compared byte for byte with the diff.

@@ -14,6 +14,8 @@ import (
 const (
 	// upstreamCheckEvery is how often the loop asks GitHub whether a branch landed upstream.
 	upstreamCheckEvery = 24 * time.Hour
+	// upstreamRetryAfter is the wait after a failed check.
+	upstreamRetryAfter = time.Hour
 	// upstreamCheckTimeout bounds the one call of a check.
 	upstreamCheckTimeout = 20 * time.Second
 )
@@ -48,8 +50,38 @@ func (s *wsCtx) changeDiff(ctx context.Context, item store.WorkItemInfo, repo st
 	if repo.Policy.PullRequestMode != core.PullRequestNone {
 		return s.gh.Diff(ctx, repo.Name, item.PRNumber)
 	}
-	base, head := compareHeads(repo.Name, repo.DefaultBranch, repo.Policy.Fork, item.Branch)
-	return s.gh.CompareDiff(ctx, repo.Name, base, head)
+	var out string
+	err := s.atHead(ctx, item, repo, func() (err error) {
+		base, head := compareHeads(repo.Name, repo.DefaultBranch, repo.Policy.Fork, item.Branch)
+		out, err = s.gh.CompareDiff(ctx, repo.Name, base, head)
+		return err
+	})
+	return out, err
+}
+
+// atHead runs a comparison of the branch and fails when the branch is not at the head commit of
+// the work item before the comparison or after it. The compare endpoint takes branch names
+// across a fork, so the head commit is checked around the call: what was compared is what the
+// item holds, or nothing counts.
+func (s *wsCtx) atHead(ctx context.Context, item store.WorkItemInfo, repo store.Repository, compare func() error) error {
+	push := repo.Policy.PushRepository(repo.Name)
+	check := func(when string) error {
+		head, err := s.gh.BranchHead(ctx, push, item.Branch)
+		if err != nil {
+			return fmt.Errorf("read the branch %s the comparison: %w", when, err)
+		}
+		if head != item.HeadSHA {
+			return fmt.Errorf("the branch %s is at %s %s the comparison, the work item holds %s", item.Branch, head, when, item.HeadSHA)
+		}
+		return nil
+	}
+	if err := check("before"); err != nil {
+		return err
+	}
+	if err := compare(); err != nil {
+		return err
+	}
+	return check("after")
 }
 
 // changeCommits lists the commits of the change, like changeDiff reads its diff.
@@ -57,8 +89,13 @@ func (s *wsCtx) changeCommits(ctx context.Context, item store.WorkItemInfo, repo
 	if repo.Policy.PullRequestMode != core.PullRequestNone {
 		return s.gh.Commits(ctx, repo.Name, item.PRNumber)
 	}
-	base, head := compareHeads(repo.Name, repo.DefaultBranch, repo.Policy.Fork, item.Branch)
-	return s.gh.CompareCommits(ctx, repo.Name, base, head)
+	var out []github.Commit
+	err := s.atHead(ctx, item, repo, func() (err error) {
+		base, head := compareHeads(repo.Name, repo.DefaultBranch, repo.Policy.Fork, item.Branch)
+		out, err = s.gh.CompareCommits(ctx, repo.Name, base, head)
+		return err
+	})
+	return out, err
 }
 
 // maybeCheckUpstream starts the daily check for a work item that waits on the card of its
@@ -88,9 +125,10 @@ func (s *wsCtx) maybeCheckUpstream(ctx context.Context, item store.WorkItemInfo,
 		defer s.background.Done()
 		if err := s.checkUpstream(bg, item, repo); err != nil {
 			s.log.Warn("check whether the branch landed upstream", "work_item", item.ID, "error", err)
-			// A failed call is tried again with the next pass, not tomorrow.
+			// A failed call is tried again after the back-off, not on every pass: an error that
+			// lasts, such as a fork that is gone, must not call GitHub all the time.
 			s.upstreamMu.Lock()
-			delete(s.upstreamAt, item.ID)
+			s.upstreamAt[item.ID] = s.now().Add(upstreamRetryAfter - upstreamCheckEvery)
 			s.upstreamMu.Unlock()
 		}
 	}()
