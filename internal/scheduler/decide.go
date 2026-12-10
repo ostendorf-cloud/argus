@@ -218,7 +218,10 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 	// can only cancel: continuing meets the same problem again.
 	if p := stageProblem(w); p != "" && e.Kind != EventCancelled && w.Phase != core.PhaseWaitingOwner &&
 		w.Phase != core.PhaseWaitingChildren && w.Phase != core.PhaseTriage {
-		return card(w, core.CardUnavailable, p, msg("card.pipelineInvalid", "reason", p)), nil
+		d := card(w, core.CardUnavailable, p, msg("card.pipelineInvalid", "reason", p))
+		// Continuing meets the same problem again, so the card offers the cancel only.
+		d.Actions[0].Options = []core.CardOption{{Key: core.OptionCancel, Label: core.CancelLabel}}
+		return d, nil
 	}
 
 	switch e.Kind {

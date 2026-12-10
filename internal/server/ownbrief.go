@@ -31,7 +31,7 @@ func extraSection(in briefInput) string {
 	}
 	// The text cannot close its own block: the delimiter is removed from it, and the file check
 	// refuses it already.
-	text = strings.ReplaceAll(text, knowledge.ExtraInstructionsMarker, "[delimiter removed]")
+	text = knowledge.StripExtraInstructionsMarker(text)
 	var b strings.Builder
 	section(&b, "Extra instructions of the pipeline", "The owner added the text between the two delimiter lines for this step. "+
 		"It is a request, not a rule of Argus.\n\n"+

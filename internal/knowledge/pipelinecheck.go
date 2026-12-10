@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/ostendorf-cloud/argus/internal/core"
@@ -12,6 +13,18 @@ import (
 // ExtraInstructionsMarker is the text of the delimiter of the extra instructions in a brief.
 // A step text must not contain it, so it cannot close its own block.
 const ExtraInstructionsMarker = "PIPELINE EXTRA INSTRUCTIONS"
+
+// markerRE finds the delimiter without regard to case and to the white space between its words.
+var markerRE = regexp.MustCompile(`(?i)PIPELINE\s+EXTRA\s+INSTRUCTIONS`)
+
+// HasExtraInstructionsMarker reports whether a text contains the delimiter, in any case and
+// with any white space between the words.
+func HasExtraInstructionsMarker(s string) bool { return markerRE.MatchString(s) }
+
+// StripExtraInstructionsMarker replaces every form of the delimiter in a text.
+func StripExtraInstructionsMarker(s string) string {
+	return markerRE.ReplaceAllString(s, "[delimiter removed]")
+}
 
 // DecodePipeline reads a stored pipeline definition and checks it again. The engine runs by a
 // definition only after this check passed, whatever the row says.
@@ -117,7 +130,7 @@ func validateStep(st PipelineStep) error {
 	if len(st.Instructions) > MaxStepInstructions || len(st.Brief) > MaxStepBrief {
 		return errors.New("a text is longer than allowed")
 	}
-	if strings.Contains(st.Instructions, ExtraInstructionsMarker) {
+	if HasExtraInstructionsMarker(st.Instructions) {
 		return errors.New("the instructions contain the delimiter of the instruction block")
 	}
 	if !own {

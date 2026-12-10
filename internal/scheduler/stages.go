@@ -21,7 +21,10 @@ import (
 // check, so a stage that breaks the invariant never runs: an own step writes only directly after
 // implement, so that the head it moves always goes through the pre-checks, the review and the
 // approval of that head before the merge.
-func stageProblem(w core.WorkItem) string {
+func stageProblem(w core.WorkItem) string { return StageProblem(w) }
+
+// StageProblem is stageProblem for the caller that hands out work: an item with a problem gets no run.
+func StageProblem(w core.WorkItem) string {
 	if w.PipelineProblem != "" {
 		return "the stored pipeline does not pass its check: " + w.PipelineProblem
 	}

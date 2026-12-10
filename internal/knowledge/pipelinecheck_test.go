@@ -31,6 +31,7 @@ func TestValidatePipelineRefusesWhatTheFileCheckRefuses(t *testing.T) {
 		"merge not last":             devSteps(vImpl, vPre, vRev, vMerge, vReader),
 		"order":                      devSteps(vImpl, vRev, vPre, vMerge),
 		"twice":                      devSteps(vImpl, vImpl, vPre, vRev, vMerge),
+		"marker in lower case":       devSteps(PipelineStep{ID: "i", Kind: KindImplement, Instructions: "x pipeline  extra\tinstructions"}, vPre, vRev, vMerge),
 		"bad model":                  devSteps(PipelineStep{ID: "i", Kind: KindImplement, Model: "a b"}, vPre, vRev, vMerge),
 		"marker":                     devSteps(PipelineStep{ID: "i", Kind: KindImplement, Instructions: "x " + ExtraInstructionsMarker}, vPre, vRev, vMerge),
 	} {

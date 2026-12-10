@@ -317,7 +317,7 @@ func parseStep(file string, it frontmatter.Item, seen map[string]bool) (Pipeline
 	st.Model = get("model", true, 0)
 	st.Effort = get("effort", true, 0)
 	st.Instructions = get("instructions", false, MaxStepInstructions)
-	if strings.Contains(st.Instructions, ExtraInstructionsMarker) {
+	if HasExtraInstructionsMarker(st.Instructions) {
 		fail("instructions", "the instructions contain %q, the delimiter of the instruction block in a brief", ExtraInstructionsMarker)
 	}
 	st.Brief = get("brief", false, MaxStepBrief)

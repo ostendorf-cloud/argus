@@ -269,6 +269,13 @@ func (s *wsCtx) assignOne(ctx context.Context, deviceID string) (*api.Job, error
 	if err != nil {
 		return nil, err
 	}
+	// An item whose pipeline breaks a rule gets the card and no run. The poll goes on.
+	if scheduler.StageProblem(item.WorkItem) != "" {
+		if _, err := s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventStepStarted, Time: s.now()}); err != nil {
+			return nil, err
+		}
+		return nil, errItemSkipped
+	}
 	if s.afterAssign != nil {
 		s.afterAssign()
 	}

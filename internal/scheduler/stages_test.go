@@ -134,6 +134,9 @@ func TestAWritingStageAfterTheChecksNeverRuns(t *testing.T) {
 		if d.Item.Phase != core.PhaseWaitingOwner || d.Item.CardReason != core.CardUnavailable || len(d.Actions) != 1 || d.Actions[0].Kind != ActionOpenCard {
 			t.Fatalf("after %s: item = %+v", after, d.Item)
 		}
+		if o := d.Actions[0].Options; len(o) != 1 || o[0].Key != core.OptionCancel {
+			t.Fatalf("options = %+v", o)
+		}
 		// The events that would move the item on stop it too.
 		for _, e := range []Event{
 			{Kind: EventPrecheck, Gate: core.GateGreen, SHA: head},
