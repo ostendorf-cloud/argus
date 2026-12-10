@@ -21,6 +21,7 @@ const links: { to: string; label: MessageKey; icon: IconName }[] = [
   { to: '/usage', label: 'nav.usage', icon: 'usage' },
   { to: '/decisions', label: 'nav.decisions', icon: 'decisions' },
   { to: '/knowledge', label: 'nav.knowledge', icon: 'book' },
+  { to: '/pipelines', label: 'nav.pipelines', icon: 'pipeline' },
 ]
 
 // A sub page such as /work/42 keeps its section marked.

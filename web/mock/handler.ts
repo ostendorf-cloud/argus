@@ -30,7 +30,8 @@ import type {
   WorkItemDetail,
   WorkItemRef,
 } from '../src/api/types'
-import { configActiveCommit, configHandle } from './config.ts'
+import { configActiveCommit, configHandle, configRepositoryName } from './config.ts'
+import { mockPipelineList } from './pipelines.ts'
 
 export interface MockResponse {
   status: number
@@ -1385,6 +1386,35 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       items.push(item)
       audit(item.id, 0, 'create', 'the owner added the work item')
       return ok(listView(item))
+    }
+    case 'GET pipelines':
+      return ok(mockPipelineList(stepSettings, configRepositoryName(), configActiveCommit()))
+    case 'GET pipelines/:id': {
+      const found = mockPipelineList(stepSettings, configRepositoryName(), configActiveCommit()).pipelines.find((p) => p.name === id)
+      return found ? ok(found) : fail(404, 'no pipeline of that name')
+    }
+    case 'POST pipelines/:id': {
+      if (id !== 'change') return fail(404, `no route ${method} ${path}`)
+      if (!setupComplete()) return { status: 409, body: { error: 'finish the setup first', msg: { key: 'err.setupIncomplete' } } }
+      const instruction = String(body.instruction ?? '').trim()
+      if (instruction === '') return fail(400, 'instruction must not be empty')
+      if ([...instruction].length > 4000) return fail(400, 'instruction is longer than 4000 characters')
+      const target = repositories.find((r) => r.name === configRepositoryName())
+      if (configRepositoryName() === '' || !target) {
+        return {
+          status: 409,
+          body: { error: 'no configuration repository is set', msg: { key: 'err.pipelineNoConfigRepo' } },
+        }
+      }
+      const item = makeItem({
+        id: nextId('wi'), repository_id: target.id, title: 'Change the pipelines',
+        body: `Change the pipeline definitions of this configuration repository as the owner describes below.\n\nInstruction of the owner:\n\n${instruction}\n`,
+        phase: 'ready', next_step: 'implement', commit_type: 'feat', branch_slug: 'change-pipelines', priority: 1, attempts: 0,
+        created_at: new Date().toISOString(), planned_paths: ['pipeline'], generated_paths: [], limits: { ...defaultLimits },
+      })
+      items.push(item)
+      audit(item.id, 0, 'create', 'the owner added the work item')
+      return { status: 201, body: { work_item_id: item.id } }
     }
     case 'GET work-items/:id': {
       const item = items.find((i) => i.id === id)

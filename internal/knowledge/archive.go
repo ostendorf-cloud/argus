@@ -119,17 +119,18 @@ type dirStat struct {
 }
 
 type tarReader struct {
-	tree     Tree
-	problems []Problem
-	folded   map[string]string
-	seen     map[string]bool
-	files    map[string]bool
-	dirs     map[string]bool
-	wrapper  string
-	skills   map[string]*dirStat
-	other    int
-	hooks    int
-	records  int
+	tree      Tree
+	problems  []Problem
+	folded    map[string]string
+	seen      map[string]bool
+	files     map[string]bool
+	dirs      map[string]bool
+	wrapper   string
+	skills    map[string]*dirStat
+	other     int
+	hooks     int
+	records   int
+	pipelines int
 	// skillTotal counts the skill directories of the whole state, global and per repository.
 	skillTotal int
 	// ruleDirs maps the lower case key of a directory below repositories/ to its skills.
@@ -315,7 +316,7 @@ func (t *tarReader) entry(tr *tar.Reader, hdr *tar.Header, n int) error {
 
 func relevantTop(top string) bool {
 	switch top {
-	case ManifestFile, "AGENTS.md", "skills", "tools", "decisions", RulesDir:
+	case ManifestFile, "AGENTS.md", "skills", "tools", "decisions", RulesDir, PipelineDir:
 		return true
 	}
 	return false
@@ -358,6 +359,17 @@ func (t *tarReader) limitFor(rel string, segs []string) (int64, bool) {
 		}
 		t.other++
 		return MaxOtherToolFile, true
+	case PipelineDir:
+		if len(segs) != 2 || !strings.HasSuffix(segs[1], ".yaml") {
+			t.add(rel, true, "the file is ignored, a pipeline is %s/<name>.yaml", PipelineDir)
+			return 0, false
+		}
+		if t.pipelines >= MaxPipelines {
+			t.add(rel, false, "there are more than %d pipelines", MaxPipelines)
+			return 0, false
+		}
+		t.pipelines++
+		return MaxPipelineFile, true
 	case "decisions":
 		if len(segs) != 2 || !recordFilePattern.MatchString(segs[1]) {
 			t.add(rel, true, "the file is ignored, a record is decisions/NNNN-slug.md")
