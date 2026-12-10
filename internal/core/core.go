@@ -31,7 +31,18 @@ const (
 	// scheduler: it never moves a work item, it only reads the merged code and proposes
 	// reusable knowledge.
 	StepLearnings StepType = "learnings"
+	// StepResign signs the commits of the branch again, on a device and without a session. The
+	// owner chooses it on the card of a commit signature. It is no step of a pipeline.
+	StepResign StepType = "resign"
 )
+
+// OnDevice reports whether the scheduler hands a step to a device: a step with a session and
+// the re-sign job, which has none.
+func (t StepType) OnDevice() bool { return t.NeedsSession() || t == StepResign }
+
+// Signs reports whether a step makes signed commits, so its job needs the signing key of the
+// profile and a device that offers it, and its token may write.
+func (t StepType) Signs() bool { return t.Pushes() || t == StepResign }
 
 // NeedsSession reports whether a step runs as an agent session on a device.
 // Precheck and merge are done by the scheduler itself.
@@ -226,7 +237,16 @@ const (
 	// OptionDropConcept answers a concept_stale card: the work item goes on without the
 	// concept change.
 	OptionDropConcept = "drop"
+	// OptionResign answers a commit_signature card: a device signs the commits of the branch
+	// again, without a session. Only a card that the server found eligible offers it.
+	OptionResign = "resign"
 )
+
+// ResignLabel is the text of the answer OptionResign.
+const ResignLabel = "Sign the commits again"
+
+// ResignOption is the option of a signature card that starts the re-sign job.
+func ResignOption() CardOption { return CardOption{Key: OptionResign, Label: ResignLabel} }
 
 // DropConceptLabel is the text of the answer OptionDropConcept. The server accepts no other
 // answer on a concept_stale card but CancelLabel.

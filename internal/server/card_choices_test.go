@@ -162,7 +162,9 @@ func TestUnverifiedCommitCallsTheOwnerAndStartsNoSession(t *testing.T) {
 			t.Errorf("card text lacks %q:\n%s", want, c.Question)
 		}
 	}
-	if len(c.Options) != 2 || c.Options[0].Key != "recheck" || c.Options[1].Key != "cancel" {
+	// The commit is by the identity of the profile and a device runs, so the card offers to sign
+	// the commits again too.
+	if len(c.Options) != 3 || c.Options[0].Key != "recheck" || c.Options[1].Key != "resign" || c.Options[2].Key != "cancel" {
 		t.Fatalf("options = %+v", c.Options)
 	}
 

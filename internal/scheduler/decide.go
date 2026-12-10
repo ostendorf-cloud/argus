@@ -44,6 +44,9 @@ const (
 	// Conventional Commit. Reason names the commits. The owner is called without a rework
 	// round, because a session cannot rewrite a pushed commit.
 	EventSubjectFailed EventKind = "subject_failed"
+	// EventResignFailed: the re-sign job ended without a new head. Nothing was pushed. The
+	// owner is called again with the signature card, without the option to sign again.
+	EventResignFailed EventKind = "resign_failed"
 	// EventConceptStale: docs/concept.md changed in the repository after the owner accepted a
 	// change of it, and the work item that carries the file is about to start a step. No run
 	// exists yet. The owner drops the concept change or cancels the work item.
@@ -133,6 +136,9 @@ type Event struct {
 	// Options and Recommend are the answers an EventAsked offers. The caller has checked them.
 	Options   []string
 	Recommend int
+	// Resign is true when an EventSignatureFailed card offers to sign the commits again. The
+	// caller has checked that the branch qualifies and a device has the key.
+	Resign bool
 }
 
 // ActionKind names what the scheduler does next.
@@ -243,6 +249,15 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		if w.Phase != core.PhaseWaitingOwner || w.CardReason == core.CardPlanGate {
 			return invalid(w, e)
 		}
+		if w.CardReason == core.CardSignature && strings.TrimSpace(e.Reason) == core.ResignLabel {
+			// The server checked that the card offered this and that a device can do it.
+			w.CardReason = ""
+			w.Attempts = 0
+			w.Next = core.StepResign
+			w.Phase = core.PhaseReady
+			return Decision{Item: w, Reason: "owner asked to sign the commits again",
+				Msg: msg("audit.resignChosen")}, nil
+		}
 		return answered(w), nil
 
 	case EventPlanApproved:
@@ -328,7 +343,7 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 			msg("card.planRound", "round", w.PlanRounds, "max", w.Limits.MaxPlanRounds, "slices", e.Slices, "summary", reasonOf(e))), nil
 
 	case EventStepStarted:
-		if w.Phase != core.PhaseReady || !w.Next.NeedsSession() {
+		if w.Phase != core.PhaseReady || !w.Next.OnDevice() {
 			return invalid(w, e)
 		}
 		if e.Time.IsZero() {
@@ -364,6 +379,21 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		if err := checkHead(w, e); err != nil {
 			return Decision{Item: w}, err
 		}
+		d := card(w, core.CardSignature, e.Reason, e.Msg)
+		if e.Resign {
+			opts := d.Actions[0].Options
+			d.Actions[0].Options = append(append([]core.CardOption{}, opts[:len(opts)-1]...), core.ResignOption(), opts[len(opts)-1])
+		}
+		return d, nil
+
+	case EventResignFailed:
+		if w.Phase != core.PhaseRunning || w.Next != core.StepResign {
+			return invalid(w, e)
+		}
+		// The check that found the signatures runs again when the owner asks, so the item
+		// goes back to the step the card interrupted.
+		w.Next = core.StepPrecheck
+		w.Attempts = 0
 		return card(w, core.CardSignature, e.Reason, e.Msg), nil
 
 	case EventSubjectFailed:
@@ -396,11 +426,19 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 			msg("why."+string(e.Kind), "step", stepMsg(w.Next), "reason", reasonOf(e))}), nil
 
 	case EventStepSucceeded:
-		if w.Phase != core.PhaseRunning || (w.Next != core.StepImplement && w.Next != core.StepRework) {
+		if w.Phase != core.PhaseRunning || (w.Next != core.StepImplement && w.Next != core.StepRework && w.Next != core.StepResign) {
 			return invalid(w, e)
 		}
 		if e.SHA == "" {
 			return Decision{Item: w}, errors.New("event step_succeeded needs the new head commit")
+		}
+		if w.Next == core.StepResign {
+			// The commits were signed again. The new head starts at the first gate, like any
+			// moved head, and the approval of the old one is void.
+			old := w.HeadSHA
+			w = newHead(w, e.SHA)
+			return Decision{Item: w, Reason: "commits signed again, head " + old + " is now " + e.SHA,
+				Msg: msg("audit.resigned", "old", short(old), "new", short(e.SHA))}, nil
 		}
 		w = newHead(w, e.SHA)
 		if w.Next.IsOwn() {
@@ -566,7 +604,7 @@ func answered(w core.WorkItem) Decision {
 		w.Next = core.StepRework
 		w.StageID = ""
 		w.Phase = core.PhaseReady
-	case w.Next.NeedsSession():
+	case w.Next.OnDevice():
 		w.Phase = core.PhaseReady
 	default:
 		// The card interrupted a step the scheduler does itself. It starts again with CI.
@@ -684,7 +722,7 @@ func newHead(w core.WorkItem, sha string) core.WorkItem {
 // the branch and reports its own head, so the event is an error then.
 func headMoved(w core.WorkItem, e Event) (Decision, error) {
 	if w.Phase == core.PhaseTriage || w.Phase == core.PhaseWaitingChildren || w.Next == core.StepPlan ||
-		(w.Phase == core.PhaseRunning && w.Next.NeedsSession()) {
+		(w.Phase == core.PhaseRunning && w.Next.OnDevice()) {
 		return invalid(w, e)
 	}
 	if e.SHA == "" || e.SHA == w.HeadSHA {
@@ -738,7 +776,7 @@ func retry(w core.WorkItem, kind core.CardReason, y why) Decision {
 			msg("card.attempts", "step", stepMsg(w.Next), "n", w.Attempts, "why", y.m))
 	}
 	w.Phase = core.PhaseWaitingCI
-	if w.Next.NeedsSession() {
+	if w.Next.OnDevice() {
 		w.Phase = core.PhaseReady
 	}
 	return Decision{Item: w, Reason: fmt.Sprintf("%s, attempt %d of %d follows", y.en, w.Attempts+1, w.Limits.MaxAttempts),

@@ -369,6 +369,7 @@ export type StepName =
   | 'session_read'
   | 'session_write'
   | 'learnings'
+  | 'resign'
 
 /**
  * Where a cost comes from. reported is the figure of the session, estimated is computed from
