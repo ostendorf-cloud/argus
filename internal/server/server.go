@@ -213,6 +213,41 @@ type wsMemory struct {
 	// loop reads it, so it has its own lock.
 	pokeMu sync.Mutex
 	pokes  map[string]bool
+	// conceptCursor is where the next pass over the pending concept reads starts in the list.
+	// A read that times out never stamps its repository, so the order of the store alone could
+	// keep one repository first for good. Device polls call the read at the same time, so
+	// conceptMu guards the cursor.
+	conceptMu     sync.Mutex
+	conceptCursor int
+}
+
+// nextConceptReads picks the repositories of this pass and moves the cursor on.
+func (m *wsMemory) nextConceptReads(ids []string, n int) []string {
+	m.conceptMu.Lock()
+	defer m.conceptMu.Unlock()
+	var pick []string
+	pick, m.conceptCursor = rotatePick(ids, m.conceptCursor, n)
+	return pick
+}
+
+// rotatePick returns up to n of ids, starting at the cursor and wrapping around, and the cursor
+// for the next pass. Every id comes up once in len(ids)/n passes whatever the reads did.
+func rotatePick(ids []string, cursor, n int) ([]string, int) {
+	if len(ids) == 0 || n <= 0 {
+		return nil, 0
+	}
+	start := cursor % len(ids)
+	if start < 0 {
+		start = 0
+	}
+	if n > len(ids) {
+		n = len(ids)
+	}
+	out := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, ids[(start+i)%len(ids)])
+	}
+	return out, (start + n) % len(ids)
 }
 
 // memoryOf returns the memory of a workspace and makes it on first use.

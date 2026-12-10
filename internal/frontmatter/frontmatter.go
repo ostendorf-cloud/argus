@@ -225,10 +225,15 @@ func HiddenRune(r rune) bool {
 
 // BlankRune reports whether r looks like a space or like nothing but is not the ASCII space:
 // every character of the category Zs (no-break space, the spaces of U+2000 to U+200A,
-// U+3000 and others) and the braille pattern blank U+2800. Text that a session reads has no
-// use for them, and they let a line look empty or different from what it is.
+// U+3000 and others), the braille pattern blank U+2800 and the Hangul fillers U+115F, U+1160
+// and U+3164. Text that a session reads has no use for them, and they let a line look empty or
+// different from what it is.
 func BlankRune(r rune) bool {
-	return r != ' ' && unicode.Is(unicode.Zs, r) || r == 0x2800
+	switch r {
+	case 0x2800, 0x115F, 0x1160, 0x3164:
+		return true
+	}
+	return r != ' ' && unicode.Is(unicode.Zs, r)
 }
 
 // ValidKey reports whether s is a key that Parse accepts.

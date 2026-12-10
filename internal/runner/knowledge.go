@@ -301,7 +301,10 @@ func repositoryRules(l *loadedBundle, repository string) string {
 	if l == nil {
 		return ""
 	}
-	key := strings.ToLower(repository)
+	key, ok := knowledge.RuleKey(repository)
+	if !ok {
+		return ""
+	}
 	for _, rp := range l.b.Repositories {
 		if rp.Name == key {
 			return rp.Instructions
