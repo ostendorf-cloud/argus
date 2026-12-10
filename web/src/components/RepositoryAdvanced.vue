@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { api } from '../api/client'
 import type { Repository, RepositoryPolicy } from '../api/types'
 import { t } from '../i18n'
+import { FOREIGN_PRESET } from '../lib/repositoryPolicy'
 import { reportError } from '../state'
 
 // The advanced settings of one repository. Every control sends its own PATCH, so each setting
 // stands alone. The preset sends one PATCH with several values and is only a shortcut.
 const props = defineProps<{ repository: Repository }>()
-const emit = defineEmits<{ changed: [policy: RepositoryPolicy] }>()
+const emit = defineEmits<{ changed: [policy: RepositoryPolicy]; dirty: [dirty: boolean] }>()
 
 const busy = ref(false)
 const saved = ref(false)
@@ -22,18 +23,11 @@ watch(
 
 const id = (name: string): string => `adv-${props.repository.id}-${name}`
 
-/** The values the preset "Foreign repository" sets. */
-const FOREIGN: Partial<RepositoryPolicy> = {
-  write_agent_files: false,
-  change_instruction_files: false,
-  write_skills: false,
-  write_decisions: false,
-  write_concept: false,
-  use_repository_knowledge: true,
-  argus_merges: false,
-  pull_request_mode: 'none',
-  branch_done: 'owner',
-}
+const FOREIGN = FOREIGN_PRESET
+
+/** The fork field holds text that is not saved yet. The parent asks before it closes the dialog. */
+const dirty = computed(() => fork.value.trim() !== props.repository.policy.fork)
+watch(dirty, (value) => emit('dirty', value), { immediate: true })
 
 async function save(change: Partial<RepositoryPolicy>): Promise<boolean> {
   busy.value = true
@@ -84,8 +78,7 @@ async function saveFork(): Promise<void> {
 </script>
 
 <template>
-  <details class="advanced" data-test="advanced">
-    <summary data-test="advanced-summary">{{ t('repo.advanced.summary') }}</summary>
+  <section class="advanced" data-test="advanced">
     <div class="stack advanced-body">
       <p class="muted small">{{ t('repo.advanced.intro') }}</p>
 
@@ -265,12 +258,12 @@ async function saveFork(): Promise<void> {
       </div>
       <p v-if="saved" class="muted small" role="status" data-test="advanced-saved">{{ t('repo.advanced.saved') }}</p>
     </div>
-  </details>
+  </section>
 </template>
 
 <style scoped>
 .advanced-body {
-  margin-top: var(--s3);
+  margin-top: 0;
 }
 
 /* One column on a narrow screen, more columns where the width allows. */
@@ -278,9 +271,5 @@ async function saveFork(): Promise<void> {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
   gap: var(--s4);
-}
-
-summary {
-  cursor: pointer;
 }
 </style>
