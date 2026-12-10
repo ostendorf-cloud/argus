@@ -160,6 +160,26 @@ describe('PlanGate', () => {
     expect(gate.find('[data-test="plan-concept"]').exists()).toBe(false)
   })
 
+  it('lists the earlier work the plan saw with links, and nothing without it', async () => {
+    server()
+    const work = {
+      id: 'wi-0',
+      title: 'Passkey login for the API',
+      summary: 'Passkeys sign users in.',
+      repository_name: 'acme/api',
+      pr_number: 12,
+      pr_url: 'https://github.com/acme/api/pull/12',
+    }
+    const gate = mountGate(item(planInfo(), { earlier_work: [work] }))
+    await flushPromises()
+    const list = gate.find('[data-test="earlier-work"]')
+    expect(list.text()).toContain('Earlier work the plan saw')
+    expect(list.text()).toContain('acme/api #12')
+    expect(list.text()).toContain('Passkeys sign users in.')
+    expect(list.find('a').attributes('href')).toBe('https://github.com/acme/api/pull/12')
+    expect(mountGate(item(planInfo())).find('[data-test="earlier-work"]').exists()).toBe(false)
+  })
+
   it('shows the summary of a slice first and marks the rest as going to GitHub', async () => {
     server()
     const gate = mountGate(

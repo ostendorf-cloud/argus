@@ -357,6 +357,18 @@ function keyFor(index: number, name: string): string {
       <p class="prewrap">{{ plan.summary }}</p>
     </div>
 
+    <div v-if="item.earlier_work?.length" class="stack tight" data-test="earlier-work">
+      <h3>{{ t('plan.earlierWork') }}</h3>
+      <p class="muted small">{{ t('plan.earlierWorkHint') }}</p>
+      <ul class="plain">
+        <li v-for="work in item.earlier_work" :key="work.id">
+          <a :href="work.pr_url" target="_blank" rel="noopener noreferrer">{{ work.title }}</a>
+          <span class="muted small"> · {{ work.repository_name }} #{{ work.pr_number }}</span>
+          <p v-if="work.summary" class="muted small">{{ work.summary }}</p>
+        </li>
+      </ul>
+    </div>
+
     <div v-if="!editing" class="stack tight">
       <h3>{{ t('plan.text') }}</h3>
       <MarkdownText :source="plan.plan" />

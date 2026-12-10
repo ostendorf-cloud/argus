@@ -525,6 +525,19 @@ type WorkItemDetail struct {
 	Parent *WorkItemRef `json:"parent"`
 	// DependsOn lists the slices this item waits for, merged or not.
 	DependsOn []WorkItemRef `json:"depends_on"`
+	// EarlierWork lists the similar finished work of the workspace that a plan of this item
+	// sees. It is empty for an item without a plan step.
+	EarlierWork []EarlierWork `json:"earlier_work"`
+}
+
+// EarlierWork is one finished work item that resembles another one. The texts are data.
+type EarlierWork struct {
+	ID             string `json:"id"`
+	Title          string `json:"title"`
+	Summary        string `json:"summary"`
+	RepositoryName string `json:"repository_name"`
+	PRNumber       int    `json:"pr_number"`
+	PRURL          string `json:"pr_url"`
 }
 
 // PauseRequest is the body of POST /work-items/{id}/pause.
