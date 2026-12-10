@@ -33,6 +33,7 @@ const optionKeys: Record<string, MessageKey> = {
   continue: 'inbox.option.continue',
   cancel: 'inbox.option.cancel',
   recheck: 'inbox.option.recheck',
+  done: 'inbox.option.done',
   rewrote: 'inbox.option.rewrote',
   drop: 'inbox.option.drop',
 }
@@ -129,6 +130,10 @@ async function send(answer: string): Promise<void> {
     </header>
 
     <p class="prewrap question">{{ serverText(card.msg, card.question) }}</p>
+
+    <p v-if="open && card.compare_url" class="small" data-test="compare-link">
+      <a :href="card.compare_url" target="_blank" rel="noopener noreferrer">{{ t('inbox.compareBranch') }}</a>
+    </p>
 
     <!-- A plan gate is decided on the page of the work item, with the plan in view. -->
     <div v-if="open && card.reason === 'plan_gate'" class="row">

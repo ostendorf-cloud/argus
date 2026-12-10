@@ -6,7 +6,7 @@ import type { Card, Concept, Profile, Repository } from './api/types'
 import { DEFAULT_LOCALE, LOCALE_KEY, setDefaultLocale, setLocale } from './i18n'
 import type { Recognition } from './lib/dictation'
 import { navigate } from './lib/navigate'
-import { noKnowledge } from './test/knowledge'
+import { defaultPolicy, noKnowledge } from './test/knowledge'
 import { INSTALL_SCRIPT_URL } from './lib/project'
 import { theme, THEME_KEY } from './lib/theme'
 import { createAppRouter } from './router'
@@ -41,8 +41,8 @@ const noHook: Repository['webhook'] = {
   last_delivery_at: null,
 }
 const repositories: Repository[] = [
-  { id: 'r1', name: 'acme/app', default_branch: 'main', paused: false, created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook, knowledge: { ...noKnowledge, has_concept: true } },
-  { id: 'r2', name: 'acme/empty', default_branch: 'main', paused: false, created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook, knowledge: noKnowledge },
+  { id: 'r1', name: 'acme/app', default_branch: 'main', paused: false, created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook, knowledge: { ...noKnowledge, has_concept: true }, policy: defaultPolicy },
+  { id: 'r2', name: 'acme/empty', default_branch: 'main', paused: false, created_at: '2026-12-01T00:00:00Z', profile_id: 'p1', profile_label: 'Personal', webhook: noHook, knowledge: noKnowledge, policy: defaultPolicy },
 ]
 
 const conceptText = '# App concept\n\nIntro.\n\n## Goal\n\nText.\n\n### Detail\n\nMore.\n\n## Pipeline\n\nEnd.\n'

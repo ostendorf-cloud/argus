@@ -6,6 +6,7 @@ import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
+import RepositoryAdvanced from '../components/RepositoryAdvanced.vue'
 import RepositoryPicker from '../components/RepositoryPicker.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import { lp, t, tn } from '../i18n'
@@ -195,8 +196,10 @@ function hasAllAgentFiles(knowledge: Repository['knowledge']): boolean {
 }
 
 /** "Prepare this repository" shows while a read found something missing and no item adds it. */
-function canPrepare(knowledge: Repository['knowledge']): boolean {
-  return knowledge.indexed && !hasAllAgentFiles(knowledge) && !knowledge.prepare_open
+function canPrepare(repository: Repository): boolean {
+  const { knowledge, policy } = repository
+  // The item adds agent files and the folder of the skills, so both settings must allow it.
+  return policy.write_agent_files && policy.write_skills && knowledge.indexed && !hasAllAgentFiles(knowledge) && !knowledge.prepare_open
 }
 
 /** Makes the work item that adds the agent files. A 409 says one is open already. */
@@ -285,7 +288,8 @@ async function remove(repository: Repository): Promise<void> {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="repository in repositories" :key="repository.id">
+          <template v-for="repository in repositories" :key="repository.id">
+          <tr>
             <th scope="row">
               <span class="primary">{{ repository.name }}</span>
               <span class="sub">{{ t('repo.addedOn', { time: formatDate(repository.created_at) }) }}</span>
@@ -344,7 +348,7 @@ async function remove(repository: Repository): Promise<void> {
               </span>
               <span class="btn-group">
                 <button
-                  v-if="canPrepare(repository.knowledge)"
+                  v-if="canPrepare(repository)"
                   type="button"
                   class="btn small"
                   data-test="prepare"
@@ -429,7 +433,12 @@ async function remove(repository: Repository): Promise<void> {
             </td>
             <td class="right nowrap">
               <span class="btn-group">
-                <RouterLink class="btn small" :to="lp(`/repositories/${repository.id}/concept`)">
+                <RouterLink
+                  v-if="repository.knowledge.has_concept || repository.policy.write_concept"
+                  class="btn small"
+                  data-test="concept-link"
+                  :to="lp(`/repositories/${repository.id}/concept`)"
+                >
                   <AppIcon name="book" :size="16" />
                   {{ repository.knowledge.has_concept ? t('repo.openConcept') : t('repo.writeConcept') }}
                 </RouterLink>
@@ -445,6 +454,12 @@ async function remove(repository: Repository): Promise<void> {
               </span>
             </td>
           </tr>
+          <tr class="advanced-row">
+            <td :colspan="serverFeatures.webhooks ? 8 : 7">
+              <RepositoryAdvanced :repository="repository" @changed="repository.policy = $event" />
+            </td>
+          </tr>
+          </template>
         </tbody>
       </table>
     </div>

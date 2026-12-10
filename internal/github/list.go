@@ -20,6 +20,12 @@ type RepoInfo struct {
 	DefaultBranch string
 	Private       bool
 	Archived      bool
+	// Fork is true when the repository is a fork. Parent is "owner/repo" of the repository it
+	// was forked from. Both are set by Repo only, a list does not carry them.
+	Fork   bool
+	Parent string
+	// CanPush is true when the token may push to the repository. Set by Repo only.
+	CanPush bool
 }
 
 // RepoList is the answer of ListRepositories.
@@ -35,6 +41,23 @@ type repoJSON struct {
 	DefaultBranch string `json:"default_branch"`
 	Private       bool   `json:"private"`
 	Archived      bool   `json:"archived"`
+	Fork          bool   `json:"fork"`
+	Parent        *struct {
+		FullName string `json:"full_name"`
+	} `json:"parent"`
+	Permissions *struct {
+		Push bool `json:"push"`
+	} `json:"permissions"`
+}
+
+// info converts the REST form.
+func (r repoJSON) info() RepoInfo {
+	out := RepoInfo{FullName: r.FullName, DefaultBranch: r.DefaultBranch, Private: r.Private, Archived: r.Archived, Fork: r.Fork}
+	if r.Parent != nil {
+		out.Parent = r.Parent.FullName
+	}
+	out.CanPush = r.Permissions != nil && r.Permissions.Push
+	return out
 }
 
 // ListRepositories lists the repositories the token can reach, sorted by name: GET /user/repos
@@ -101,7 +124,7 @@ func (c *Client) listUserRepos(ctx context.Context) ([]RepoInfo, error) {
 func mapInfo(list []repoJSON) []RepoInfo {
 	out := make([]RepoInfo, 0, len(list))
 	for _, r := range list {
-		out = append(out, RepoInfo(r))
+		out = append(out, r.info())
 	}
 	return out
 }

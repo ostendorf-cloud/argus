@@ -36,7 +36,16 @@ const maxBody = 1 << 20
 type GitHub interface {
 	RepoToken(ctx context.Context, repo string, write bool) (github.Token, error)
 	FindPR(ctx context.Context, repo, branch string) (github.PR, bool, error)
+	// FindForkPR finds the open pull request of repo whose head is branch of the fork.
+	FindForkPR(ctx context.Context, repo, fork, branch string) (github.PR, bool, error)
 	CreateDraftPR(ctx context.Context, repo, head, base, title, body string) (github.PR, error)
+	// CompareDiff, CompareCommits and CompareStatus read a branch against a base without a
+	// pull request. A comparison across a fork names both sides as "owner:branch".
+	CompareDiff(ctx context.Context, repo, base, head string) (string, error)
+	CompareCommits(ctx context.Context, repo, base, head string) ([]github.Commit, error)
+	CompareStatus(ctx context.Context, repo, base, head string) (string, error)
+	// HasMergedPR reports whether repo has a merged pull request from branch of headRepo.
+	HasMergedPR(ctx context.Context, repo, headRepo, branch string) (bool, error)
 	GetPR(ctx context.Context, repo string, number int) (github.PR, error)
 	Diff(ctx context.Context, repo string, number int) (string, error)
 	CI(ctx context.Context, repo, sha string) (github.CIResult, error)
@@ -189,6 +198,10 @@ type wsMemory struct {
 	repoSweeping atomic.Bool
 	repoMu       sync.Mutex
 	repoBusy     map[string]bool
+	// upstreamAt maps a work item that waits for its branch to land upstream to the time of its
+	// last check. A check runs in the background, so the map has its own lock.
+	upstreamMu sync.Mutex
+	upstreamAt map[string]time.Time
 	// The rest is the memory of the reconcile loop. Only the pass of the workspace touches it.
 	// greenSeen maps a work item to the head commit CI was green for in the pass before.
 	greenSeen map[string]string
@@ -232,7 +245,7 @@ func (s *Server) memoryOf(workspaceID string) *wsMemory {
 	defer s.memoriesMu.Unlock()
 	m, ok := s.memories[workspaceID]
 	if !ok {
-		m = &wsMemory{repoBusy: map[string]bool{}, greenSeen: map[string]string{}, failingSince: map[string]time.Time{},
+		m = &wsMemory{repoBusy: map[string]bool{}, upstreamAt: map[string]time.Time{}, greenSeen: map[string]string{}, failingSince: map[string]time.Time{},
 			lastObserved: map[string]time.Time{}, pokes: map[string]bool{}}
 		s.memories[workspaceID] = m
 	}

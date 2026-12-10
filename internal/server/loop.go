@@ -110,6 +110,7 @@ func (s *Server) purgeSessions(ctx context.Context) {
 // the end prunes it.
 func (s *wsCtx) tick(ctx context.Context) {
 	waiting := map[string]bool{}
+	branchCards := map[string]bool{}
 	// A dead device frees its slot also during a pause.
 	s.expireRuns(ctx)
 	s.cleanup(ctx)
@@ -151,6 +152,9 @@ func (s *wsCtx) tick(ctx context.Context) {
 			return
 		}
 		waiting[item.ID] = item.Phase == core.PhaseWaitingCI
+		if item.Phase == core.PhaseWaitingOwner && item.CardReason == core.CardBranchReady {
+			branchCards[item.ID] = true
+		}
 		if item.Paused || pauses.Repositories[item.RepositoryID] {
 			continue
 		}
@@ -186,6 +190,15 @@ func (s *wsCtx) tick(ctx context.Context) {
 		}
 	}
 	s.prunePokes(waiting)
+	// The time of the last upstream check lives as long as the card of the branch is open. The
+	// owner marking the work done or cancelling it ends it.
+	s.upstreamMu.Lock()
+	for id := range s.upstreamAt {
+		if !branchCards[id] {
+			delete(s.upstreamAt, id)
+		}
+	}
+	s.upstreamMu.Unlock()
 }
 
 // expireRuns marks every run with an expired lease as lost and returns its step to the
@@ -231,6 +244,11 @@ func (s *wsCtx) stepLost(ctx context.Context, itemID string, e scheduler.Event) 
 func (s *wsCtx) reconcile(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
 	if item.Phase == core.PhaseWaitingChildren {
 		return s.reconcileChildren(ctx, item)
+	}
+	if item.Phase == core.PhaseWaitingOwner {
+		// Only the card of a pushed branch has something to look at: whether it landed upstream.
+		s.maybeCheckUpstream(ctx, item, repo)
+		return nil
 	}
 	if item.Phase == core.PhaseWaitingCI {
 		if err := s.waitCI(ctx, item, repo); err != nil {
@@ -341,6 +359,10 @@ func (s *wsCtx) waitCI(ctx context.Context, item store.WorkItemInfo, repo store.
 	for _, a := range actions {
 		switch a.Kind {
 		case scheduler.ActionMarkReady:
+			// A draft stays a draft. The scheduler does not ask for it, and this is the second lock.
+			if repo.Policy.PullRequestMode != core.PullRequestReady {
+				continue
+			}
 			if err := s.gh.MarkReady(ctx, repo.Name, item.PRNumber); err != nil {
 				s.actionFailed(ctx, item.ID, a, err)
 				continue
@@ -365,13 +387,26 @@ func (s *wsCtx) waitCI(ctx context.Context, item store.WorkItemInfo, repo store.
 // commit. It returns the event that follows, or nil when there is nothing to decide yet.
 // It stores the number of a new pull request in item.
 func (s *wsCtx) observe(ctx context.Context, item *store.WorkItemInfo, repo store.Repository) (*scheduler.Event, error) {
+	fork := repo.Policy.Fork
+	if repo.Policy.PullRequestMode == core.PullRequestNone {
+		return s.observeBranch(ctx, item, repo)
+	}
 	if item.PRNumber == 0 {
-		pr, found, err := s.gh.FindPR(ctx, repo.Name, item.Branch)
+		var (
+			pr    github.PR
+			found bool
+			err   error
+		)
+		if fork == "" {
+			pr, found, err = s.gh.FindPR(ctx, repo.Name, item.Branch)
+		} else {
+			pr, found, err = s.gh.FindForkPR(ctx, repo.Name, fork, item.Branch)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("find pull request: %w", err)
 		}
 		if !found {
-			if pr, err = s.gh.CreateDraftPR(ctx, repo.Name, item.Branch, repo.DefaultBranch,
+			if pr, err = s.gh.CreateDraftPR(ctx, repo.Name, pullHead(fork, item.Branch), repo.DefaultBranch,
 				prTitle(item.CommitType, item.GitHubTitle()), prBody(item.Body, item.GitHubTitle())); err != nil {
 				return nil, fmt.Errorf("create pull request: %w", err)
 			}
@@ -386,6 +421,17 @@ func (s *wsCtx) observe(ctx context.Context, item *store.WorkItemInfo, repo stor
 		return nil, fmt.Errorf("get pull request: %w", err)
 	}
 	if pr.Merged || pr.State == "closed" {
+		// Argus never merges here. A merge by somebody else after the approval is the end of
+		// the work, not a cancel. A close is a cancel as before.
+		// Only the commit the review approved counts. A merge of more commits than that was not
+		// reviewed, so it cancels as before.
+		if pr.Merged && !repo.Policy.Merges() && item.Next == core.StepMerge && item.ApprovedSHA != "" && pr.HeadSHA == item.ApprovedSHA {
+			if err := s.store.AppendAudit(ctx, item.ID, "pull_request_merged", pr.HeadSHA, "pull request merged outside Argus",
+				core.NewMsg("reason.prMergedOutside")); err != nil {
+				return nil, err
+			}
+			return &scheduler.Event{Kind: scheduler.EventMergedOutside, SHA: pr.HeadSHA}, nil
+		}
 		reason, m := "pull request closed outside Argus", core.NewMsg("reason.prClosedOutside")
 		if pr.Merged {
 			reason, m = "pull request merged outside Argus", core.NewMsg("reason.prMergedOutside")
@@ -401,6 +447,12 @@ func (s *wsCtx) observe(ctx context.Context, item *store.WorkItemInfo, repo stor
 			Msg: core.NewMsg("reason.headMoved")}, nil
 	}
 
+	// An approved change that somebody else merges needs no more CI. The pull request is ready
+	// already, or it stays a draft. The wait ends with the merge or the close, which the
+	// reads above notice.
+	if awaitsOutside(item, repo.Policy) {
+		return nil, nil
+	}
 	ci, err := s.gh.CI(ctx, repo.Name, item.HeadSHA)
 	if err != nil {
 		return nil, fmt.Errorf("read CI: %w", err)
@@ -582,7 +634,7 @@ func linkProblem(f precheck.File) string {
 // notes for the reviewer.
 func (s *wsCtx) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
 	action := scheduler.Action{Kind: scheduler.ActionRunPrechecks, SHA: item.HeadSHA}
-	diff, err := s.gh.Diff(ctx, repo.Name, item.PRNumber)
+	diff, err := s.changeDiff(ctx, item, repo)
 	if err != nil {
 		s.actionFailed(ctx, item.ID, action, err)
 		return nil
@@ -590,6 +642,11 @@ func (s *wsCtx) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo 
 	report := precheck.CheckRaw(diff, precheck.Plan{Paths: item.PlannedPaths, Generated: item.GeneratedPaths, Limits: item.Limits})
 	if config := agentConfigFindings(diff, item.PlannedPaths); len(config) > 0 && report.Gate != core.GateUnavailable {
 		report.Findings = append(report.Findings, config...)
+		report.Gate = core.GateRed
+	}
+	// The settings of the repository bind the real diff, whatever the plan names.
+	if found := policyFindings(diff, repo.Policy); len(found) > 0 && report.Gate != core.GateUnavailable {
+		report.Findings = append(report.Findings, found...)
 		report.Gate = core.GateRed
 	}
 	// The attached files are compared byte for byte with the diff.
@@ -604,7 +661,7 @@ func (s *wsCtx) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo 
 		}
 	}
 	if report.Gate != core.GateUnavailable {
-		commits, err := s.gh.Commits(ctx, repo.Name, item.PRNumber)
+		commits, err := s.changeCommits(ctx, item, repo)
 		if err != nil && !errors.Is(err, github.ErrTooManyCommits) {
 			s.actionFailed(ctx, item.ID, action, err)
 			return nil
@@ -676,6 +733,13 @@ func (s *wsCtx) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo 
 
 // merge merges the pull request. The scheduler asked for it: approve and green CI on the head.
 func (s *wsCtx) merge(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
+	// The scheduler does not ask for a merge when the settings forbid it. This is the second
+	// lock: Argus never merges a pull request of a repository that says so.
+	if !repo.Policy.Merges() {
+		s.actionFailed(ctx, item.ID, scheduler.Action{Kind: scheduler.ActionMerge, SHA: item.HeadSHA},
+			errors.New("the settings of the repository do not allow Argus to merge"))
+		return nil
+	}
 	action := scheduler.Action{Kind: scheduler.ActionMerge, SHA: item.HeadSHA}
 	merged := scheduler.Event{Kind: scheduler.EventMerged, SHA: item.HeadSHA}
 	pr, err := s.gh.GetPR(ctx, repo.Name, item.PRNumber)

@@ -170,7 +170,13 @@ func (s *wsCtx) verifyCleanup(ctx context.Context, job store.CleanupJob) {
 		}
 		return
 	}
-	exists, err := s.gh.BranchExists(ctx, job.RepositoryName, job.Branch)
+	policy, err := s.store.RepositoryPolicy(ctx, job.RepositoryID)
+	if err != nil {
+		s.log.Warn("tick: verify cleanup failed", "work_item", job.ID, "error", err)
+		return
+	}
+	pushRepo := policy.PushRepository(job.RepositoryName)
+	exists, err := s.gh.BranchExists(ctx, pushRepo, job.Branch)
 	if err == nil && exists {
 		why, rerr := s.refusal(ctx, job)
 		switch {
@@ -179,7 +185,7 @@ func (s *wsCtx) verifyCleanup(ctx context.Context, job store.CleanupJob) {
 		case why != "":
 			err = fmt.Errorf("the stored branch %q is not deleted: %s", job.Branch, why)
 		default:
-			err = s.gh.DeleteBranch(ctx, job.RepositoryName, job.Branch)
+			err = s.gh.DeleteBranch(ctx, pushRepo, job.Branch)
 		}
 		if err == nil {
 			s.audit(ctx, job.ID, "cleanup_branch_returned", "branch "+job.Branch+" existed again after the cleanup, deleted once more",
@@ -243,10 +249,30 @@ func (s *wsCtx) cleanupGitHub(ctx context.Context, job store.CleanupJob) (done [
 	if why != "" {
 		return nil, fmt.Errorf("the stored branch %q is not deleted: %s, nothing is touched", branch, why)
 	}
+	// The branch lives in the fork when the repository has one, the pull request upstream.
+	policy, err := s.store.RepositoryPolicy(ctx, job.RepositoryID)
+	if err != nil {
+		return nil, err
+	}
+	pushRepo := policy.PushRepository(job.RepositoryName)
+	// Without a pull request mode Argus opened none, so it closes none and comments on none: a
+	// pull request upstream from that branch is the work of the owner. A draft is closed only by
+	// the number Argus stored for it, never one found by its head.
 	number := job.PRNumber
-	if number == 0 {
+	if policy.PullRequestMode == core.PullRequestNone {
+		number = 0
+	}
+	if number == 0 && policy.PullRequestMode == core.PullRequestReady {
 		// The pull request may exist although the number was not stored.
-		pr, found, err := s.gh.FindPR(ctx, job.RepositoryName, branch)
+		var (
+			pr    github.PR
+			found bool
+		)
+		if policy.Fork == "" {
+			pr, found, err = s.gh.FindPR(ctx, job.RepositoryName, branch)
+		} else {
+			pr, found, err = s.gh.FindForkPR(ctx, job.RepositoryName, policy.Fork, branch)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -264,9 +290,9 @@ func (s *wsCtx) cleanupGitHub(ctx context.Context, job store.CleanupJob) (done [
 		case pr.State == "open" && !pr.Merged:
 			// Only a pull request from the branch of the item is closed.
 			// The head must live in the repository itself: a fork may carry the same branch name.
-			if pr.Head != branch || !strings.EqualFold(pr.HeadRepo, job.RepositoryName) {
+			if pr.Head != branch || !strings.EqualFold(pr.HeadRepo, pushRepo) {
 				return nil, fmt.Errorf("pull request #%d has the head %q of %q, not %q of %q, it stays open",
-					number, pr.Head, pr.HeadRepo, branch, job.RepositoryName)
+					number, pr.Head, pr.HeadRepo, branch, pushRepo)
 			}
 			if err := s.gh.ClosePR(ctx, job.RepositoryName, number); err != nil {
 				return nil, err
@@ -279,7 +305,7 @@ func (s *wsCtx) cleanupGitHub(ctx context.Context, job store.CleanupJob) (done [
 			}
 		}
 	}
-	if err := s.gh.DeleteBranch(ctx, job.RepositoryName, branch); err != nil {
+	if err := s.gh.DeleteBranch(ctx, pushRepo, branch); err != nil {
 		return done, err
 	}
 	return append(done, doneStep{"branch " + branch + " deleted", core.NewMsg("cleanup.branchDeleted", "branch", branch)}), nil

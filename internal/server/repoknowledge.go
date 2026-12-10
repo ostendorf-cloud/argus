@@ -557,6 +557,13 @@ func (s *wsCtx) prepareRepository(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	// The item adds AGENTS.md, CLAUDE.md and the folder of the skills. A repository that does
+	// not allow one of them gets none.
+	if !repo.Policy.WriteAgentFiles || !repo.Policy.WriteSkills {
+		writeErrorMsg(w, http.StatusConflict, "the settings of the repository do not allow Argus to write agent files",
+			core.NewMsg("err.prepareOff"))
+		return
+	}
 	k, err := s.store.GetRepoKnowledge(ctx, repo.ID)
 	if err != nil {
 		s.fail(w, r, err)
@@ -625,6 +632,10 @@ func (s *wsCtx) generateConcept(w http.ResponseWriter, r *http.Request) {
 	repo, err := s.store.GetRepository(ctx, r.PathValue("id"))
 	if err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if !repo.Policy.WriteConcept {
+		writeErrorMsg(w, http.StatusConflict, "the settings of the repository do not allow a concept file", core.NewMsg("err.conceptOff"))
 		return
 	}
 	// The file is read again, so a concept that was added a minute ago is seen.

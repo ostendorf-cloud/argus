@@ -128,3 +128,39 @@ describe('InboxCard choices', () => {
     expect(w.find('textarea').isVisible()).toBe(true)
   })
 })
+
+describe('InboxCard of a pushed branch', () => {
+  const branch = card({
+    reason: 'branch_ready',
+    question: 'The branch is pushed.',
+    compare_url: 'https://github.com/acme/app/compare/main...feat/x',
+    options: [
+      { key: 'done', label: 'The work is done' },
+      { key: 'cancel', label: 'Cancel the work item' },
+    ],
+  })
+
+  it('links to the comparison and offers the end of the work', () => {
+    setLocale('en-US')
+    const w = mountCard(branch)
+    const link = w.get('[data-test="compare-link"] a')
+    expect(link.attributes('href')).toBe('https://github.com/acme/app/compare/main...feat/x')
+    expect(link.attributes('rel')).toContain('noopener')
+    expect(w.findAll('[data-test="option"]').map((o) => o.text())).toEqual(['The work is done', 'Cancel the work item'])
+    expect(w.text()).toContain('Branch ready')
+  })
+
+  it('answers with the label of the done option', async () => {
+    setLocale('en-US')
+    const { requests } = stubFetch(() => ({ body: { ...branch, answer: 'The work is done', answered_at: '2026-12-08T09:00:00Z' } }))
+    const w = mountCard(branch)
+    await w.findAll('[data-test="option"]')[0]!.trigger('click')
+    await flushPromises()
+    expect(requests[0]!.body).toEqual({ answer: 'The work is done' })
+  })
+
+  it('shows no link once the card is closed', () => {
+    const w = mountCard({ ...branch, answered_at: '2026-12-08T09:00:00Z', answer: 'The work is done' })
+    expect(w.find('[data-test="compare-link"]').exists()).toBe(false)
+  })
+})

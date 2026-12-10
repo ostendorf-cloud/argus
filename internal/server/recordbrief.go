@@ -182,6 +182,15 @@ func (s *wsCtx) recordIndex(ctx context.Context, repositoryID string) ([]briefRe
 	if err != nil {
 		return nil, false, err
 	}
+	// A repository that is not to be read for knowledge gets none of its own records. The
+	// records of the configuration repository stay.
+	policy, err := s.store.RepositoryPolicy(ctx, repositoryID)
+	if err != nil {
+		return nil, false, err
+	}
+	if !policy.UseRepositoryKnowledge {
+		own = nil
+	}
 	return briefRecordsOf(own, global), more, nil
 }
 

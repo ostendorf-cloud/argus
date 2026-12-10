@@ -407,12 +407,16 @@ func (s *wsCtx) createDecisionRecord(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		repositoryID, dir, scopeRepo = cfg.RepositoryID, knowledge.GlobalRecordDir, ""
-	} else if _, err := s.store.GetRepository(ctx, repositoryID); err != nil {
+	} else if repo, err := s.store.GetRepository(ctx, repositoryID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusBadRequest, "repository_id names no repository")
 			return
 		}
 		s.fail(w, r, err)
+		return
+	} else if !repo.Policy.WriteDecisions {
+		// A later change will route such records into the configuration repository.
+		writeErrorMsg(w, http.StatusConflict, "the settings of the repository do not allow decision records", core.NewMsg("err.recordsOff"))
 		return
 	}
 	if req.DecisionID != "" {

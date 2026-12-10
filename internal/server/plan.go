@@ -59,6 +59,28 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 	if before.Phase == core.PhaseDone || before.Phase == core.PhaseCancelled {
 		return
 	}
+	// The settings of the repository may forbid a concept change or a decision record. The brief
+	// says so, and a session that proposes one anyway is not heard: the proposal never reaches
+	// the owner, so nothing of it can be attached to a slice.
+	policy, err := s.store.RepositoryPolicy(ctx, before.RepositoryID)
+	if err != nil {
+		s.log.Error("read the policy of the plan", "work_item", before.ID, "error", err)
+		policy = core.DefaultPolicy()
+	}
+	if !policy.WriteConcept && p.ConceptChange != nil {
+		p.ConceptChange = nil
+		if e.Msg.Key == "" {
+			e.Msg = core.NewMsg("note.conceptNotAllowed", "summary", e.Reason)
+		}
+		e.Reason += " (A concept change was dropped: the settings of the repository do not allow one.)"
+	}
+	if !policy.WriteDecisions && len(p.ADRs) > 0 {
+		p.ADRs = nil
+		if e.Msg.Key == "" {
+			e.Msg = core.NewMsg("note.recordsNotAllowed", "summary", e.Reason)
+		}
+		e.Reason += " (Decision record proposals were dropped: the settings of the repository do not allow records.)"
+	}
 	// A concept change is read against the file as it is now. The blob is stored with the plan,
 	// and a proposal equal to the cached text never reaches the owner.
 	conceptBase := ""
@@ -224,6 +246,20 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	policy, err := s.store.RepositoryPolicy(ctx, item.RepositoryID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !policy.WriteDecisions {
+		for _, c := range req.ADRs {
+			if c.Decision == api.ADRAccept {
+				writeErrorMsg(w, http.StatusConflict, "the settings of the repository do not allow decision records", core.NewMsg("err.recordsOff"))
+				return
+			}
+		}
+	}
+
 	plan := row.Plan
 	edited, rewrote := false, false
 	if req.Plan != nil {
@@ -260,6 +296,11 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 			} else {
 				rewrote = true
 			}
+		}
+		if req.Concept == api.ConceptAccept && !policy.WriteConcept {
+			// A plan from before the setting changed. Rejecting the proposal stays possible.
+			writeErrorMsg(w, http.StatusConflict, "the settings of the repository do not allow a concept file", core.NewMsg("err.conceptOff"))
+			return
 		}
 		if req.Concept == api.ConceptAccept {
 			// The file is read again, so the answer does not rest on an index that is minutes old.
