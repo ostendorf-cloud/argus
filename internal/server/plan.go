@@ -140,6 +140,14 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 		e.Reason += " (Reference repositories that are not registered in the workspace were dropped from the plan: " + names + ".)"
 	}
 	p.ADRs = s.freshRecords(ctx, before, p.ADRs)
+	// Global proposals that are invalid, taken or over the limit never reach the owner.
+	if dropped := s.dropGlobalProposals(ctx, before, &p); len(dropped) > 0 {
+		names := strings.Join(dropped, ", ")
+		if e.Msg.Key == "" {
+			e.Msg = core.NewMsg("note.globalDropped", "summary", e.Reason, "names", names)
+		}
+		e.Reason += " (Global proposals that are invalid, taken or over the limit were dropped from the plan: " + names + ".)"
+	}
 	d, err := s.store.DecidePlanned(ctx, before.ID, run.ID, e.SHA, conceptBase, e, p)
 	if err != nil {
 		s.log.Warn("plan not stored, step counts as failed", "work_item", before.ID, "error", err)
@@ -271,8 +279,9 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 	// cannot be accepted without a place there, and it is never written into the repository.
 	var recTarget *recordTarget
 	if !policy.WriteDecisions {
-		for _, c := range req.ADRs {
-			if c.Decision != api.ADRAccept {
+		for i, c := range req.ADRs {
+			// A global record goes to decisions/ of the configuration repository, whatever the settings say.
+			if c.Decision != api.ADRAccept || (i < len(row.Plan.ADRs) && row.Plan.ADRs[i].Global) {
 				continue
 			}
 			repo, err := s.store.GetRepository(ctx, item.RepositoryID)
@@ -295,6 +304,23 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// A global proposal that is accepted needs the configuration repository, whatever the settings
+	// of the repository say. Without one nothing is accepted and nothing falls back.
+	globalRepo := ""
+	if acceptsGlobal(row.Plan, req) {
+		id, err := s.globalTarget(ctx)
+		var bad *recordChoiceError
+		switch {
+		case errors.As(err, &bad):
+			writeErrorMsg(w, http.StatusConflict, bad.text, *bad.msg)
+			return
+		case err != nil:
+			s.fail(w, r, err)
+			return
+		}
+		globalRepo = id
+	}
+
 	plan := row.Plan
 	edited, rewrote := false, false
 	if req.Plan != nil {
@@ -303,6 +329,7 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 		edit := *req.Plan
 		edit.ConceptChange = row.Plan.ConceptChange
 		edit.ADRs = row.Plan.ADRs
+		edit.GlobalSkills = row.Plan.GlobalSkills
 		edited = !reflect.DeepEqual(normalisePlan(edit), normalisePlan(plan))
 		plan = edit
 	}
@@ -367,7 +394,7 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 		writeErrorMsg(w, http.StatusBadRequest, "the plan proposes no concept change", core.NewMsg("err.noConceptChange"))
 		return
 	}
-	records, recordsRewrote, err := planRecords(plan, row.Plan.ADRs, req.ADRs, s.now().UTC().Format("2006-01-02"), recTarget)
+	records, recordsRewrote, err := planRecords(plan, row.Plan.ADRs, req.ADRs, s.now().UTC().Format("2006-01-02"), recTarget, globalRepo)
 	if err != nil {
 		var bad *recordChoiceError
 		if errors.As(err, &bad) && bad.msg != nil {
@@ -377,7 +404,31 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	rewrote = rewrote || recordsRewrote
+	skills, skillsRewrote, err := planSkills(row.Plan.GlobalSkills, req.Skills, globalRepo)
+	if err != nil {
+		var bad *recordChoiceError
+		if errors.As(err, &bad) && bad.msg != nil {
+			writeErrorMsg(w, http.StatusBadRequest, bad.text, *bad.msg)
+		} else {
+			writeError(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
+	for _, k := range skills {
+		if !k.Accept {
+			continue
+		}
+		taken, err := s.skillTaken(ctx, item.RepositoryID, k.Proposal.Name)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if taken {
+			writeErrorMsg(w, http.StatusConflict, "a skill named "+k.Proposal.Name+" exists already", core.NewMsg("err.skillTaken", "name", k.Proposal.Name))
+			return
+		}
+	}
+	rewrote = rewrote || recordsRewrote || skillsRewrote
 
 	full, err := s.store.GetWorkItemInfo(ctx, item.ID)
 	if err != nil {
@@ -386,9 +437,12 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	d, err := s.store.ApprovePlan(ctx, item.ID, store.PlanDecision{
 		Round: row.Round, Plan: plan, Edited: edited, Bodies: renderSliceBodies(plan, full.Title, full.Body),
-		Concept: req.Concept, ConceptText: req.ConceptText, Records: records, Rewrote: rewrote,
+		Concept: req.Concept, ConceptText: req.ConceptText, Records: records, Skills: skills, Rewrote: rewrote,
 	})
 	switch {
+	case errors.Is(err, store.ErrSkillDecision):
+		writeErrorMsg(w, http.StatusBadRequest, "the skill decisions do not fit the plan", core.NewMsg("err.skillNeedsDecision"))
+		return
 	case errors.Is(err, store.ErrRecordDecision):
 		writeErrorMsg(w, http.StatusBadRequest, "the record decisions do not fit the plan", core.NewMsg("err.adrNeedsDecision"))
 		return
@@ -445,10 +499,25 @@ func (s *wsCtx) rejectPlan(w http.ResponseWriter, r *http.Request) {
 	s.writeWorkItem(w, r, item.ID)
 }
 
+// acceptsGlobal reports whether an approval accepts a global record or a global skill.
+func acceptsGlobal(stored api.Plan, req api.PlanApproval) bool {
+	for i, c := range req.ADRs {
+		if c.Decision == api.ADRAccept && i < len(stored.ADRs) && stored.ADRs[i].Global {
+			return true
+		}
+	}
+	for _, c := range req.Skills {
+		if c.Decision == api.ADRAccept {
+			return true
+		}
+	}
+	return false
+}
+
 // normalisePlan gives every empty list of a plan the same form, so two plans that say the
 // same compare equal after a round trip through JSON.
 func normalisePlan(p api.Plan) api.Plan {
-	out := api.Plan{Text: p.Text, ConceptChange: p.ConceptChange, ADRs: p.ADRs}
+	out := api.Plan{Text: p.Text, ConceptChange: p.ConceptChange, ADRs: p.ADRs, GlobalSkills: p.GlobalSkills}
 	for _, s := range p.Slices {
 		if s.Acceptance == nil {
 			s.Acceptance = []string{}

@@ -617,6 +617,13 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 	}
 	if run.Step == core.StepPlan {
 		in.NoConceptChange, in.RecordsInConfig = !repo.Policy.WriteConcept, !repo.Policy.WriteDecisions
+		// The rule about global proposals is only worth its tokens when they can be accepted.
+		_, gerr := s.globalTarget(ctx)
+		var noTarget *recordChoiceError
+		if gerr != nil && !errors.As(gerr, &noTarget) {
+			return nil, gerr
+		}
+		in.GlobalProposals = gerr == nil
 		if err := s.planBriefInput(ctx, &in, item); err != nil {
 			return nil, err
 		}

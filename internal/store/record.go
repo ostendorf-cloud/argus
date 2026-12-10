@@ -314,7 +314,7 @@ func (s *Store) replaceRecordsTx(ctx context.Context, tx pgx.Tx, repositoryID, c
 type WorkItemFile struct {
 	ID         string
 	WorkItemID string
-	// Kind is decision or concept.
+	// Kind is decision, concept or skill.
 	Kind string
 	// Target is the directory of a decision record, or the path of the concept.
 	Target  string
@@ -339,6 +339,9 @@ type WorkItemFile struct {
 const (
 	FileKindDecision = "decision"
 	FileKindConcept  = "concept"
+	// FileKindSkill is the SKILL.md of a global skill. Its target is the full path
+	// skills/<name>/SKILL.md and its slug is the name.
+	FileKindSkill = "skill"
 )
 
 // NewWorkItemFile is a file to attach.
@@ -379,7 +382,7 @@ func (s *Store) AddWorkItemFile(ctx context.Context, workItemID string, n NewWor
 }
 
 func (s *Store) addWorkItemFile(ctx context.Context, tx pgx.Tx, workItemID string, n NewWorkItemFile) (WorkItemFile, error) {
-	if n.Kind != FileKindDecision && n.Kind != FileKindConcept {
+	if n.Kind != FileKindDecision && n.Kind != FileKindConcept && n.Kind != FileKindSkill {
 		return WorkItemFile{}, fmt.Errorf("attach a file: unknown kind %q", n.Kind)
 	}
 	var locked string

@@ -461,6 +461,16 @@ export default {
     'plan.record.sliceHint': 'Die Datei kommt in den Pull Request dieser Teilaufgabe.',
     'plan.adr.inConfigHint':
       'Die Einstellungen dieses Repositorys halten Entscheidungseinträge aus ihm heraus. Ein angenommener Eintrag wird zur Datei in deinem Konfigurations-Repository, mit einem eigenen Pull Request. In diesem Repository erscheint nichts davon.',
+    'plan.global.badge': 'Global',
+    'plan.global.recordsHeading': 'Vorgeschlagene globale Entscheidungseinträge',
+    'plan.global.hint':
+      'Ein globaler Eintrag gilt für jedes Repository. Ein angenommener Eintrag wird zur Datei in decisions/ deines Konfigurations-Repositorys, mit einem eigenen Arbeitspunkt und Pull Request. Nichts davon erreicht dieses Repository. Er wirkt erst, wenn du den neuen Stand des Konfigurations-Repositorys aktivierst. Dafür braucht es ein Konfigurations-Repository.',
+    'plan.skill.heading': 'Vorgeschlagene globale Skills',
+    'plan.skill.hint':
+      'Ein globaler Skill gilt für jedes Repository. Ein angenommener Skill wird zur Datei SKILL.md in einem eigenen Ordner unter skills/ deines Konfigurations-Repositorys, mit genau dem Text, den du siehst, in einem eigenen Arbeitspunkt und Pull Request. Er wirkt erst, wenn du den neuen Stand des Konfigurations-Repositorys aktivierst. Dafür braucht es ein Konfigurations-Repository.',
+    'plan.skill.needDecision': 'Entscheide zuerst über jeden vorgeschlagenen Skill.',
+    'plan.skill.decisionFor': 'Deine Entscheidung zum Skill {name}',
+    'plan.skill.textLabel': 'SKILL.md, mit Front Matter',
     'plan.adr.state.accepted': 'Angenommen',
     'plan.adr.state.rejected': 'Abgelehnt',
     'plan.adr.state.discarded': 'Mit dem Plan verworfen',
@@ -801,6 +811,8 @@ export default {
     'srv.audit.conceptAcceptedEdited': 'Du hast die Konzeptänderung mit Änderungen angenommen: {reason}',
     'srv.audit.adrAccepted': 'Du hast den vorgeschlagenen Eintrag angenommen: {title}',
     'srv.audit.adrRejected': 'Du hast den vorgeschlagenen Eintrag abgelehnt: {title}',
+    'srv.audit.skillAccepted': 'Du hast den vorgeschlagenen Skill angenommen: {name}',
+    'srv.audit.skillRejected': 'Du hast den vorgeschlagenen Skill abgelehnt: {name}',
     'srv.audit.sliced': 'Teil {n} von {total} von „{title}“',
     'srv.audit.cleanup': '{done}',
     'srv.audit.cleanupFailed': 'Versuch {try} von {max}: {error}',
@@ -857,6 +869,8 @@ export default {
         '{summary} (Referenz-Repositories, die im Workspace nicht registriert sind, wurden aus dem Plan entfernt: {names}.)',
     'srv.note.decisionsDropped':
         '{summary} (Entscheidungseinträge, die der Index nicht kennt, wurden aus dem Plan entfernt: {names}.)',
+    'srv.note.globalDropped':
+        '{summary} (Globale Vorschläge, die ungültig, vergeben oder über dem Limit waren, wurden aus dem Plan entfernt: {names}.)',
 
     // Karten
     'srv.card.planRound':
@@ -915,6 +929,11 @@ export default {
     'srv.err.noConfigRepo': 'Es ist kein Konfigurations-Repository gesetzt, ein globaler Eintrag hat also keinen Ort.',
     'srv.err.adrNeedsDecision': 'Entscheide über jeden vorgeschlagenen Eintrag des Plans.',
     'srv.err.noADRProposals': 'Der Plan schlägt keine Einträge vor.',
+    'srv.err.globalNoConfigRepo':
+      'Es ist kein nutzbares Konfigurations-Repository gesetzt, ein globaler Vorschlag kann also nicht angenommen werden. Setze zuerst ein Konfigurations-Repository und registriere es als Repository.',
+    'srv.err.skillNeedsDecision': 'Entscheide über jeden vorgeschlagenen Skill des Plans.',
+    'srv.err.noSkillProposals': 'Der Plan schlägt keine Skills vor.',
+    'srv.err.skillTaken': 'Ein Skill mit dem Namen {name} existiert schon.',
     'srv.err.roundLimit': 'Die Grenze von {max} Planrunden ist erreicht. Gib den Plan frei, ändere ihn oder brich ab.',
     'srv.err.planDecided': 'Über den Plan wurde inzwischen entschieden. Lade die Seite neu.',
     'srv.err.already.done': 'Die Aufgabe ist schon erledigt.',
@@ -961,6 +980,8 @@ export default {
     'srv.event.concept_updated': 'Konzept aktualisiert',
     'srv.event.adr_accepted': 'Eintrag angenommen',
     'srv.event.adr_rejected': 'Eintrag abgelehnt',
+    'srv.event.skill_accepted': 'Skill angenommen',
+    'srv.event.skill_rejected': 'Skill abgelehnt',
     'srv.event.sliced': 'Teil angelegt',
     'srv.event.deleted': 'Gelöscht',
     'srv.event.cleanup': 'Aufräumen',
