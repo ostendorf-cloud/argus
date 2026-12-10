@@ -534,6 +534,9 @@ type WorkItem struct {
 	Pipeline string `json:"pipeline"`
 	// Stage is the id of the own step of the pipeline the item stands at, empty at a fixed step.
 	Stage string `json:"stage"`
+	// OpenProposals is the number of learning proposals that wait for the owner at this done
+	// work item, 0 for none. The phase stays done.
+	OpenProposals int `json:"open_proposals"`
 }
 
 // NewWorkItem is the body of POST /work-items. Body is the idea, or with ReadySlice the
@@ -725,7 +728,9 @@ type Card struct {
 	WorkItemTitle  string `json:"work_item_title"`
 	RepositoryName string `json:"repository_name"`
 	// Reason is question, budget, attempts, rework_cap, unavailable, plan_gate,
-	// commit_signature, commit_subject or branch_ready.
+	// commit_signature, commit_subject, branch_ready, concept_stale or learning_proposals.
+	// The last one is no row of the card table: the listing adds it for a done work item whose
+	// learning proposals wait for the owner. It has no answer route and no effect on the phase.
 	Reason   string `json:"reason"`
 	Question string `json:"question"`
 	// Msg is Question as a message key with parameters, absent for a card without one.
@@ -749,6 +754,13 @@ type Card struct {
 	// branch with the default branch of the repository.
 	CompareURL string `json:"compare_url,omitempty"`
 }
+
+// CardLearningProposals is the Reason of the inbox entry for open learning proposals. Its ID is
+// CardLearningPrefix plus the id of the work item.
+const (
+	CardLearningProposals = "learning_proposals"
+	CardLearningPrefix    = "learning-"
+)
 
 // CardKey names the key a card offers to register.
 type CardKey struct {
@@ -823,8 +835,11 @@ type UsageReport struct {
 	Days         []UsageBucket `json:"days"`          // Key is the day, YYYY-MM-DD, every day of the range, oldest first
 	ByRepository []UsageBucket `json:"by_repository"` // Key is the repository name
 	ByStep       []UsageBucket `json:"by_step"`       // Key is the step type
-	ByModel      []UsageBucket `json:"by_model"`      // Key is the model, "" when unknown
-	ByWorkItem   []UsageBucket `json:"by_work_item"`  // Key is the work item id, Label its title, top 20 by cost
+	// ByPipelineStep groups by the pipeline and the id of its step. A run without a step id is
+	// in the bucket of its step type: Key "type:<step>", Label the step type.
+	ByPipelineStep []UsageBucket `json:"by_pipeline_step"`
+	ByModel        []UsageBucket `json:"by_model"`     // Key is the model, "" when unknown
+	ByWorkItem     []UsageBucket `json:"by_work_item"` // Key is the work item id, Label its title, top 20 by cost
 	// RecentRuns are the last 50 finished runs, newest first, for the context size chart.
 	RecentRuns []Run `json:"recent_runs"`
 }
@@ -837,6 +852,10 @@ type UsageBucket struct {
 	Usage Usage  `json:"usage"`
 	// Deleted is true in ByWorkItem for a work item the owner deleted. Its usage still counts.
 	Deleted bool `json:"deleted,omitempty"`
+	// Pipeline and StepID are set in ByPipelineStep for a bucket of a step id. Pipeline is empty
+	// for the plan step, which runs before the work item has a pipeline.
+	Pipeline string `json:"pipeline,omitempty"`
+	StepID   string `json:"step_id,omitempty"`
 }
 
 // PushKey is the VAPID public key, base64url without padding, as PushManager.subscribe takes it.

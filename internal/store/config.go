@@ -615,7 +615,19 @@ func (s *Store) ActivateConfigState(ctx context.Context, p ConfigActivateParams)
 			return err
 		}
 		// The files always win: the global records are the records of the active state.
-		return s.replaceRecordsTx(ctx, tx, "", commit, p.Records)
+		if err := s.replaceRecordsTx(ctx, tx, "", commit, p.Records); err != nil {
+			return err
+		}
+		// A skill file of an accepted skill turns written when the active state holds the file
+		// unchanged, like a global record.
+		_, err = tx.Exec(ctx, `UPDATE work_item_file f SET state = 'written'
+			FROM work_item w, config_file c
+			WHERE f.workspace_id = $1 AND f.state = 'pending' AND f.kind = 'skill'
+				AND c.workspace_id = $1 AND c.state_id = $2 AND c.path = f.target AND c.sha256 = f.sha256
+				AND w.id = f.work_item_id AND w.workspace_id = f.workspace_id
+				AND w.repository_id = (SELECT repository_id FROM config_repo WHERE workspace_id = $1)`,
+			s.workspaceID, target)
+		return err
 	})
 	if err != nil {
 		return ConfigRepo{}, fmt.Errorf("activate a configuration state: %w", err)

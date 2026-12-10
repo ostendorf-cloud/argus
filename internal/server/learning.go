@@ -351,6 +351,17 @@ func (s *wsCtx) learningInput(ctx context.Context, item store.WorkItemInfo, repo
 	if in.RejectedSkills, err = s.store.RejectedSkillNames(ctx, learningRejectedSkills); err != nil {
 		return in, err
 	}
+	// The skills rejected at the plan gate of this work item come first, they are the likeliest to return.
+	own, err := s.store.RejectedSkillNamesOf(ctx, item.RepositoryID, item.ID, learningRejectedSkills)
+	if err != nil {
+		return in, err
+	}
+	for _, n := range in.RejectedSkills {
+		if !slices.Contains(own, n) {
+			own = append(own, n)
+		}
+	}
+	in.RejectedSkills = own[:min(len(own), learningRejectedSkills)]
 	return in, nil
 }
 
@@ -547,6 +558,29 @@ func (s *wsCtx) learningDetail(ctx context.Context, item store.WorkItemInfo, d *
 		ADRs: row.ADRs, ADRStates: row.ADRStates, GlobalSkills: row.Skills, SkillStates: row.SkillStates,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, DecidedAt: row.DecidedAt}
 	return nil
+}
+
+// learningCards returns the inbox entries of the open learning proposals. They are no rows of the
+// card table: a card belongs to the scheduler and moves the work item into the phase waiting for
+// the owner, while a finished work item stays done. The entry is read from the learning table, so
+// it is there exactly as long as the proposals are open.
+func (s *wsCtx) learningCards(ctx context.Context) ([]api.Card, error) {
+	rows, err := s.store.ListLearningProposals(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]api.Card, 0, len(rows))
+	for _, l := range rows {
+		m := core.NewMsg("card.learningProposals", "count", l.Proposals)
+		question := fmt.Sprintf("%d learning proposals wait for your decision at this finished work item.", l.Proposals)
+		if l.Proposals == 1 {
+			question = "1 learning proposal waits for your decision at this finished work item."
+		}
+		out = append(out, api.Card{ID: api.CardLearningPrefix + l.WorkItemID, WorkItemID: l.WorkItemID,
+			WorkItemTitle: l.WorkItemTitle, RepositoryName: l.RepositoryName, Reason: api.CardLearningProposals,
+			Question: question, Msg: &m, Options: []api.CardOption{}, OpenedAt: l.Since})
+	}
+	return out, nil
 }
 
 // decideLearning is the route where the owner accepts, edits or rejects each proposal of a

@@ -70,6 +70,9 @@ type WorkItemInfo struct {
 	CleanupPending bool
 	// CleanupFailed is set when the cleanup gave up. A pull request or a branch may be left.
 	CleanupFailed bool
+	// OpenProposals is the number of learning proposals that wait for the owner at this
+	// finished work item, 0 for none.
+	OpenProposals int
 }
 
 // GitHubTitle is the title for texts that go to GitHub: the English title of the slice, else
@@ -87,7 +90,9 @@ const workItemInfoSelect = `SELECT ` + workItemColumns + `,
 		commit_type, branch_slug, branch_created, summary, change_title, knowledge_skills, knowledge_decisions, knowledge_references,
 		pipeline_name, rn.repository_name, u.in_tokens, u.out_tokens, u.read_tokens, u.creation_tokens, u.cost, u.wall,
 		u.cost_kind, ch.children_total, ch.children_done, delete_requested,
-			(cleanup_state IN ('pending', 'verify')), (cleanup_state = 'failed')
+			(cleanup_state IN ('pending', 'verify')), (cleanup_state = 'failed'),
+		COALESCE((SELECT jsonb_array_length(lp.records) + jsonb_array_length(lp.skills) FROM learning lp
+			WHERE lp.work_item_id = work_item.id AND lp.state = 'proposed'), 0)::int
 	FROM work_item
 	JOIN LATERAL (SELECT count(*)::int AS children_total,
 			(count(*) FILTER (WHERE c.phase = 'done'))::int AS children_done
@@ -113,7 +118,7 @@ func scanWorkItemInfo(row pgx.Row) (WorkItemInfo, error) {
 		&i.Body, &i.GeneratedPaths, &i.Branch, &i.PRNumber, &i.Feedback, &i.ReviewNotes, &i.CIWaitSince,
 		&i.CommitType, &i.BranchSlug, &i.BranchCreated, &i.Summary, &i.ChangeTitle, &i.Skills, &i.Decisions, &i.References, &i.PipelineName, &i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
 		&i.Usage.CacheCreationTokens, &i.Usage.EstimatedCostUSD, &i.Usage.WallSeconds, &i.Usage.CostKind,
-		&i.ChildrenTotal, &i.ChildrenDone, &i.DeleteRequested, &i.CleanupPending, &i.CleanupFailed)...)
+		&i.ChildrenTotal, &i.ChildrenDone, &i.DeleteRequested, &i.CleanupPending, &i.CleanupFailed, &i.OpenProposals)...)
 	i.WorkItem = x.item()
 	i.CIWaitSince = utcPtr(i.CIWaitSince)
 	return i, err
@@ -162,7 +167,21 @@ func (s *Store) GetWorkItemInfo(ctx context.Context, id string) (WorkItemInfo, e
 // ListWorkItemInfos returns the open work items, or with all the newest 200 of every phase.
 // The newest comes first.
 func (s *Store) ListWorkItemInfos(ctx context.Context, all bool) ([]WorkItemInfo, error) {
-	where := ` WHERE workspace_id = $1 AND deleted_at IS NULL AND phase NOT IN ('done', 'cancelled') ORDER BY created_at DESC, id`
+	return s.listWorkItemInfos(ctx, all, false)
+}
+
+// ListWorkItemInfosForOwner is ListWorkItemInfos for the list of the owner: the open list also
+// holds the done work items whose learning proposals wait for a decision.
+func (s *Store) ListWorkItemInfosForOwner(ctx context.Context, all bool) ([]WorkItemInfo, error) {
+	return s.listWorkItemInfos(ctx, all, true)
+}
+
+func (s *Store) listWorkItemInfos(ctx context.Context, all, withProposals bool) ([]WorkItemInfo, error) {
+	open := `phase NOT IN ('done', 'cancelled')`
+	if withProposals {
+		open = `(` + open + ` OR EXISTS (SELECT 1 FROM learning lo WHERE lo.work_item_id = work_item.id AND lo.state = 'proposed'))`
+	}
+	where := ` WHERE workspace_id = $1 AND deleted_at IS NULL AND ` + open + ` ORDER BY created_at DESC, id`
 	if all {
 		where = ` WHERE workspace_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC, id LIMIT 200`
 	}
@@ -470,13 +489,19 @@ type UsageRow struct {
 	// WorkItemDeleted is true when the owner deleted the work item.
 	WorkItemDeleted bool
 	Step            string
-	Model           string
-	Usage           Usage
+	// StepID is the id of the pipeline step of the run, empty for a run from before the id was
+	// stored and for a run outside a pipeline.
+	StepID string
+	// Pipeline is the name of the pipeline of the work item, empty for a plan run: the plan
+	// runs before the work item has a pipeline.
+	Pipeline string
+	Model    string
+	Usage    Usage
 }
 
 // UsageSince returns one row per run started at or after since, oldest first.
 func (s *Store) UsageSince(ctx context.Context, since time.Time) ([]UsageRow, error) {
-	rows, err := s.pool.Query(ctx, `SELECT r.started_at, p.name, w.id, w.title, w.deleted_at IS NOT NULL, r.step_type,
+	rows, err := s.pool.Query(ctx, `SELECT r.started_at, p.name, w.id, w.title, w.deleted_at IS NOT NULL, r.step_type, r.step_id, w.pipeline_name,
 			CASE WHEN r.model_used <> '' THEN r.model_used ELSE r.model END,
 			r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_creation_tokens,
 			r.estimated_cost_usd::float8, r.wall_seconds, r.cost_kind
@@ -484,7 +509,7 @@ func (s *Store) UsageSince(ctx context.Context, since time.Time) ([]UsageRow, er
 		WHERE r.workspace_id = $1 AND r.started_at >= $2 ORDER BY r.started_at, r.id`, s.workspaceID, since)
 	out, err := collect(rows, err, func(row pgx.Row) (UsageRow, error) {
 		var u UsageRow
-		err := row.Scan(&u.StartedAt, &u.RepositoryName, &u.WorkItemID, &u.WorkItemTitle, &u.WorkItemDeleted, &u.Step, &u.Model,
+		err := row.Scan(&u.StartedAt, &u.RepositoryName, &u.WorkItemID, &u.WorkItemTitle, &u.WorkItemDeleted, &u.Step, &u.StepID, &u.Pipeline, &u.Model,
 			&u.Usage.InputTokens, &u.Usage.OutputTokens, &u.Usage.CacheReadTokens, &u.Usage.CacheCreationTokens,
 			&u.Usage.EstimatedCostUSD, &u.Usage.WallSeconds, &u.Usage.CostKind)
 		u.StartedAt = u.StartedAt.UTC()

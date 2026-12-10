@@ -463,6 +463,8 @@ export interface WorkItem {
   pipeline?: string
   /** The id of the own step of the pipeline the item stands at. Empty at a fixed step. */
   stage?: string
+  /** The learning proposals that wait for the owner at this done item. 0 for none. */
+  open_proposals?: number
 }
 
 export interface NewWorkItem {
@@ -628,6 +630,7 @@ export type CardReason =
   | 'commit_subject'
   | 'branch_ready'
   | 'concept_stale'
+  | 'learning_proposals'
 
 /** One answer a card offers. The key is set on options of the server, empty on options of a session. */
 export interface CardOption {
@@ -941,12 +944,18 @@ export interface UsageBucket {
   usage: Usage
   /** Set in the work item list for an item the owner deleted. Its usage still counts. */
   deleted?: boolean
+  /** Set in the list by pipeline and step for a step id. Empty for the plan step. */
+  pipeline?: string
+  /** Set in the list by pipeline and step. Absent for a run without a step id. */
+  step_id?: string
 }
 
 export interface UsageReport {
   days: UsageBucket[] | null
   by_repository: UsageBucket[] | null
   by_step: UsageBucket[] | null
+  /** Key "type:<step>" with the step type as label for a run without a step id. */
+  by_pipeline_step?: UsageBucket[] | null
   by_model: UsageBucket[] | null
   by_work_item: UsageBucket[] | null
   recent_runs: Run[] | null

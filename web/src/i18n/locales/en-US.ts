@@ -156,6 +156,7 @@ export default {
   'reason.commit_signature': 'Commit signature',
   'reason.commit_subject': 'Commit subject',
   'reason.concept_stale': 'Concept changed',
+  'reason.learning_proposals': 'Learnings',
   'phase.triage': 'In triage',
   'phase.ready': 'Queued',
   'phase.readyFor': 'Queued for {step}',
@@ -205,6 +206,7 @@ export default {
   'inbox.withdrawnAt': 'Withdrawn {time}. No answer is needed any more.',
   'inbox.reviewPlan': 'Review the plan',
   'inbox.planGateHere': 'Decide in the plan section of this page.',
+  'inbox.reviewLearnings': 'Review the proposals',
 
   // Work
   'work.description': 'Every work item and where it stands in the pipeline.',
@@ -692,6 +694,7 @@ export default {
   'usage.metricLabel': 'Measure for the rankings',
   'usage.byRepository': 'By repository',
   'usage.byStep': 'By step',
+  'usage.byPipelineStep': 'By pipeline and step',
   'usage.byModel': 'By model',
   'usage.byWorkItem': 'By work item, top {count}',
   'chart.noData': 'No data in this range.',
@@ -778,6 +781,7 @@ export default {
   'count.errorTimes': '{count} time | {count} times',
   'count.openCards': '{count} open card | {count} open cards',
   'count.workItems': '{count} work item | {count} work items',
+  'count.openProposals': '{count} proposal open | {count} proposals open',
   'count.tokens': '{count} token | {count} tokens',
   'count.runs': '{count} run | {count} runs',
   'count.days': '{count} day | {count} days',
@@ -921,6 +925,8 @@ export default {
   'srv.card.planRound':
     'Plan round {round} of {max}, one slice: {summary} | Plan round {round} of {max}, {slices} slices: {summary}',
   'srv.card.question': 'Question from the session: {text}',
+  'srv.card.learningProposals':
+    '{count} learning proposal waits for your decision at this finished work item. | {count} learning proposals wait for your decision at this finished work item.',
   'srv.card.ciUnavailable': 'CI result unavailable {n} times: {reason}',
   'srv.card.attempts': 'Step {step} failed {n} times: {why}',
   'srv.card.reworkCap': 'Rework cap of {max} rounds reached, last reason: {why}',

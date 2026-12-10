@@ -65,6 +65,14 @@ describe('applyFilters', () => {
     expect(ids(applyFilters(list, { ...emptyFilters(), state: 'done' }))).toEqual(['c'])
   })
 
+  it('counts a done item with open proposals as needing the owner', () => {
+    const withProposals = [...list, item('e', { phase: 'done', open_proposals: 2, created_at: '2026-12-01T00:00:00Z' })]
+    expect(ids(applyFilters(withProposals, { ...emptyFilters(), state: 'needs_me' }))).toEqual(['b', 'e'])
+    // It is still done.
+    expect(ids(applyFilters(withProposals, { ...emptyFilters(), state: 'done' }))).toEqual(['c', 'e'])
+    expect(ids(applyFilters(withProposals, { ...emptyFilters(), sort: 'needs_me' }))).toEqual(['b', 'e', 'a', 'c', 'd'])
+  })
+
   it('filters by type', () => {
     expect(ids(applyFilters(list, { ...emptyFilters(), type: 'fix' }))).toEqual(['b'])
   })

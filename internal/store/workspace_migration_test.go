@@ -144,6 +144,8 @@ func TestWorkspaceMigrationOnADatabaseFilledAtTheLastMigration(t *testing.T) {
 		`ALTER TABLE work_item ADD COLUMN stage_id text NOT NULL DEFAULT ''`,
 		`ALTER TABLE work_item ADD COLUMN pipeline jsonb`,
 		`ALTER TABLE work_item ADD COLUMN pipeline_name text NOT NULL DEFAULT ''`,
+		// The query also counts the open proposals of the learnings step, a table of a later migration.
+		`CREATE TABLE learning (work_item_id text, state text, records jsonb, skills jsonb)`,
 	} {
 		if _, err := d.pool.Exec(ctx, stmt); err != nil {
 			t.Fatal(err)

@@ -164,3 +164,28 @@ describe('InboxCard of a pushed branch', () => {
     expect(w.find('[data-test="compare-link"]').exists()).toBe(false)
   })
 })
+
+describe('InboxCard learning proposals', () => {
+  const learning = card({
+    id: 'learning-wi-1',
+    reason: 'learning_proposals',
+    question: '2 learning proposals wait for your decision at this finished work item.',
+    msg: { key: 'card.learningProposals', params: { count: 2 } },
+  })
+
+  it('names the count and links to the finished work item without an answer form', () => {
+    setLocale('en-US')
+    const w = mountCard(learning)
+    expect(w.text()).toContain('2 learning proposals wait for your decision')
+    expect(w.text()).toContain('Learnings')
+    expect(w.find('textarea').exists()).toBe(false)
+    const link = w.findAllComponents(RouterLinkStub).find((l) => l.text() === 'Review the proposals')
+    expect(link?.props('to')).toBe('/en-US/work/wi-1')
+  })
+
+  it('renders the singular form', () => {
+    setLocale('en-US')
+    const w = mountCard({ ...learning, msg: { key: 'card.learningProposals', params: { count: 1 } } })
+    expect(w.text()).toContain('1 learning proposal waits for your decision')
+  })
+})

@@ -1035,7 +1035,15 @@ function listView(item: Stored): WorkItem {
     usage: total,
     children_total: slices.length || item.children_total,
     children_done: slices.length ? slices.filter((other) => other.phase === 'done').length : item.children_done,
+    open_proposals: openProposals(item),
   }
+}
+
+/** The learning proposals that wait for the owner at a finished item. */
+function openProposals(item: Stored): number {
+  const learning = item.learning
+  if (!learning || learning.state !== 'proposed') return 0
+  return (learning.adrs?.length ?? 0) + (learning.global_skills?.length ?? 0)
 }
 
 const ref = (item: Stored): WorkItemRef => ({ id: item.id, title: item.title, phase: item.phase })
@@ -1082,6 +1090,19 @@ for (let day = 1; day < 90; day++) {
   }
 }
 
+/** Groups the runs by the pipeline and the step id. A run without a step id stands under its step type. */
+function pipelineSteps(list: Run[]): UsageBucket[] {
+  const pipelineOf = (run: Run): string =>
+    run.step === 'plan' ? '' : (items.find((item) => item.id === run.work_item_id)?.pipeline ?? '')
+  const key = (run: Run): string => (run.step_id ? `id:${pipelineOf(run)}/${run.step_id}` : `type:${run.step}`)
+  return groupBy(list, key, (k) => k).map((group) => {
+    const first = list.find((run) => key(run) === group.key) as Run
+    return first.step_id
+      ? { ...group, label: first.step_id, pipeline: pipelineOf(first), step_id: first.step_id }
+      : { ...group, label: first.step }
+  })
+}
+
 function usageReport(days: number): UsageReport {
   const all = [...runs, ...history].filter((run) => run.finished_at !== null)
   const start = new Date(now - (days - 1) * DAY).toISOString().slice(0, 10)
@@ -1093,6 +1114,7 @@ function usageReport(days: number): UsageReport {
     days: dayKeys.map((key) => bucket(key, key, inRange.filter((run) => run.started_at.slice(0, 10) === key))),
     by_repository: groupBy(inRange, (run) => repo(run.work_item_id), (k) => k),
     by_step: groupBy(inRange, (run) => run.step, (k) => k),
+    by_pipeline_step: pipelineSteps(inRange),
     by_model: groupBy(inRange, (run) => run.model, (k) => k),
     by_work_item: groupBy(inRange, (run) => run.work_item_id, title)
       .sort((a, b) => b.usage.estimated_cost_usd - a.usage.estimated_cost_usd)
@@ -1417,7 +1439,9 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
 
     case 'GET work-items': {
       const all = query.get('state') === 'all'
-      const list = items.filter((item) => all || (item.phase !== 'done' && item.phase !== 'cancelled'))
+      const list = items.filter(
+        (item) => all || (item.phase !== 'done' && item.phase !== 'cancelled') || openProposals(item) > 0,
+      )
       return ok([...list].sort((a, b) => b.created_at.localeCompare(a.created_at)).map(listView))
     }
     case 'POST work-items': {
@@ -1652,6 +1676,26 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
     case 'GET cards': {
       const all = query.get('state') === 'all'
       const list = cards.filter((c) => all || (c.answered_at === null && c.withdrawn_at === null))
+      // The open learning proposals of a finished item stand in the inbox, as the server lists them.
+      for (const item of items) {
+        const count = openProposals(item)
+        if (count === 0) continue
+        list.push({
+          id: `learning-${item.id}`,
+          work_item_id: item.id,
+          work_item_title: item.title,
+          repository_name: item.repository_name,
+          reason: 'learning_proposals',
+          question: `${count} learning proposals wait for your decision at this finished work item.`,
+          msg: { key: 'card.learningProposals', params: { count } },
+          options: [],
+          recommend: 0,
+          answer: null,
+          opened_at: item.learning?.updated_at ?? new Date().toISOString(),
+          answered_at: null,
+          withdrawn_at: null,
+        })
+      }
       return ok([...list].sort((a, b) => a.opened_at.localeCompare(b.opened_at)))
     }
     case 'POST cards/:id/answer': {

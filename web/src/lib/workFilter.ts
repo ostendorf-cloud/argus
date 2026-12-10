@@ -88,7 +88,7 @@ export function applyFilters(items: readonly WorkItem[], filters: WorkFilters): 
   const needle = filters.q.trim().toLowerCase()
   const shown = items.filter((item) => {
     if (filters.repo && item.repository_id !== filters.repo) return false
-    if (filters.state && stateGroup(item.phase) !== filters.state) return false
+    if (filters.state && !inGroup(item, filters.state)) return false
     if (filters.type && item.commit_type !== filters.type) return false
     if (needle && !item.title.toLowerCase().includes(needle)) return false
     if (filters.top && item.parent_id) return false
@@ -105,6 +105,16 @@ export function applyFilters(items: readonly WorkItem[], filters: WorkFilters): 
   }
 }
 
+/** True for a done item whose learning proposals wait for the owner. It is still done. */
+export function hasOpenProposals(item: Pick<WorkItem, 'open_proposals'>): boolean {
+  return (item.open_proposals ?? 0) > 0
+}
+
+/** An item is in the group of its phase. An item with open proposals is in "needs me" as well. */
+function inGroup(item: WorkItem, group: StateGroup): boolean {
+  return stateGroup(item.phase) === group || (group === 'needs_me' && hasOpenProposals(item))
+}
+
 function rank(item: WorkItem): number {
-  return stateGroup(item.phase) === 'needs_me' ? 0 : 1
+  return inGroup(item, 'needs_me') ? 0 : 1
 }

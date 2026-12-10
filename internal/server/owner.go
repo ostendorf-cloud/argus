@@ -200,7 +200,7 @@ func toWorkItem(i store.WorkItemInfo) api.WorkItem {
 		ParentID: i.ParentID, PlanRounds: i.PlanRounds, WaitsFor: append([]string{}, i.WaitsFor...),
 		ChildrenTotal: i.ChildrenTotal, ChildrenDone: i.ChildrenDone,
 		CleanupPending: i.CleanupPending, CleanupFailed: i.CleanupFailed, DeleteRequested: i.DeleteRequested,
-		Pipeline: i.PipelineName, Stage: i.StageID,
+		Pipeline: i.PipelineName, Stage: i.StageID, OpenProposals: i.OpenProposals,
 	}
 	if i.PRNumber > 0 {
 		out.PRURL = fmt.Sprintf("https://github.com/%s/pull/%d", i.RepositoryName, i.PRNumber)
@@ -699,7 +699,7 @@ func (s *wsCtx) listWorkItems(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items, err := s.store.ListWorkItemInfos(r.Context(), all)
+	items, err := s.store.ListWorkItemInfosForOwner(r.Context(), all)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -1131,6 +1131,16 @@ func (s *wsCtx) listCards(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	// The open learning proposals of finished work items stand in the inbox too, oldest first.
+	proposals, err := s.learningCards(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if len(proposals) > 0 {
+		out = append(out, proposals...)
+		sort.SliceStable(out, func(i, j int) bool { return out[i].OpenedAt.Before(out[j].OpenedAt) })
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -1471,8 +1481,9 @@ func (b *buckets) byCost() []api.UsageBucket {
 // usageReport groups the runs. Days holds every day from since on, also the empty ones.
 func usageReport(rows []store.UsageRow, since time.Time, days int) api.UsageReport {
 	const day = "2006-01-02"
-	var perDay, perRepo, perStep, perModel, perItem buckets
+	var perDay, perRepo, perStep, perModel, perItem, perPipelineStep buckets
 	deleted := map[string]bool{}
+	pipelineOf := map[string][2]string{}
 	for i := range days {
 		perDay.add(since.AddDate(0, 0, i).Format(day), "", 0, store.Usage{})
 	}
@@ -1480,6 +1491,14 @@ func usageReport(rows []store.UsageRow, since time.Time, days int) api.UsageRepo
 		perDay.add(r.StartedAt.Format(day), "", 1, r.Usage)
 		perRepo.add(r.RepositoryName, r.RepositoryName, 1, r.Usage)
 		perStep.add(r.Step, r.Step, 1, r.Usage)
+		// A run without a step id counts under its step type.
+		if r.StepID == "" {
+			perPipelineStep.add("type:"+r.Step, r.Step, 1, r.Usage)
+		} else {
+			key := "id:" + r.Pipeline + "/" + r.StepID
+			perPipelineStep.add(key, r.StepID, 1, r.Usage)
+			pipelineOf[key] = [2]string{r.Pipeline, r.StepID}
+		}
 		perModel.add(r.Model, r.Model, 1, r.Usage)
 		perItem.add(r.WorkItemID, r.WorkItemTitle, 1, r.Usage)
 		deleted[r.WorkItemID] = r.WorkItemDeleted
@@ -1491,8 +1510,14 @@ func usageReport(rows []store.UsageRow, since time.Time, days int) api.UsageRepo
 	if len(items) > 20 {
 		items = items[:20]
 	}
+	pipelineSteps := perPipelineStep.byCost()
+	for i := range pipelineSteps {
+		if p, ok := pipelineOf[pipelineSteps[i].Key]; ok {
+			pipelineSteps[i].Pipeline, pipelineSteps[i].StepID = p[0], p[1]
+		}
+	}
 	return api.UsageReport{Days: perDay.settled(), ByRepository: perRepo.byCost(), ByStep: perStep.byCost(),
-		ByModel: perModel.byCost(), ByWorkItem: items, RecentRuns: []api.Run{}}
+		ByPipelineStep: pipelineSteps, ByModel: perModel.byCost(), ByWorkItem: items, RecentRuns: []api.Run{}}
 }
 
 // ---- web push -----------------------------------------------------------------------
