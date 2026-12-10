@@ -62,6 +62,8 @@ type isoWS struct {
 	// cancelled has a pending cleanup, done a finished run.
 	cancelled, done core.WorkItem
 	doneRun         Run
+	// earlier is a done item with a merged pull request.
+	earlier core.WorkItem
 	// branch is held by item. expiredRun has an expired lease. strandedItem runs a step without
 	// a run. done has a delete request.
 	branch string
@@ -260,6 +262,9 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 
 	w.cancelled = newItem("cancelled item", core.PhaseCancelled, core.StepImplement)
 	must(s.RequestCleanup(ctx, w.cancelled.ID))
+	// Finished work with a merged pull request, which the search of earlier work finds.
+	w.earlier = newItem("passkey login", core.PhaseDone, core.StepImplement)
+	must(s.SetPRNumber(ctx, w.earlier.ID, 7))
 	w.done = newItem("done item", core.PhaseDone, core.StepImplement)
 	w.doneRun = startRun(w.done, core.StepImplement)
 	must(s.FinishRunWith(ctx, w.doneRun.ID, RunSucceeded, RunOutcome{Usage: Usage{InputTokens: 10}}))
@@ -294,7 +299,7 @@ func (w *isoWS) markers() []string {
 	out := []string{w.repoHead, w.repoSkill, w.repoTag, w.prepare.ID, w.cfgRepo, w.cfgState, w.cfgCommit, w.cfgHash, w.email, w.login, w.pat, w.profile, w.profileKey, "alt-" + w.tag + "@example.com",
 		w.repo, w.device, w.endpoint, w.plan.ID, w.branch,
 		w.item.ID, w.run.ID, w.planItem.ID, w.planRun.ID, w.card.ID, w.parent.ID, w.child1.ID, w.child2.ID,
-		w.decision.ID, w.repoRecord.ID, w.globalRecord.ID, w.recItem.ID, w.recFile.ID, "record-" + w.tag, "global-" + w.tag, "use-sqlite-" + w.tag, w.cancelled.ID, w.done.ID, w.doneRun.ID,
+		w.decision.ID, w.repoRecord.ID, w.globalRecord.ID, w.recItem.ID, w.recFile.ID, "record-" + w.tag, "global-" + w.tag, "use-sqlite-" + w.tag, w.cancelled.ID, w.done.ID, w.doneRun.ID, w.earlier.ID,
 		w.expiredItem.ID, w.expiredRun.ID, w.strandedItem.ID, w.hookKey, w.delivery, "rule-" + w.tag}
 	if w.locale != "" {
 		out = append(out, w.locale)
@@ -590,6 +595,11 @@ func isolationCases() map[string][]isoCase {
 		"RecordFiles": {{val(func(ctx context.Context, b *Store, a *isoWS) (map[string]RecordRow, error) {
 			return b.RecordFiles(ctx, a.repo)
 		}), wantEmpty}},
+		"SimilarWork": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]EarlierWork, error) {
+			// B has finished work of its own that matches, so the answer is not empty. The title
+			// carries the tag of the workspace, so a row of A would show in the text.
+			return b.SimilarWork(ctx, a.item.ID, "passkey:*", 0, EarlierWorkLimit)
+		}), wantOwn}},
 		"RecordNumbers": {{val(func(ctx context.Context, b *Store, a *isoWS) (map[int]bool, error) {
 			return b.RecordNumbers(ctx, a.repo)
 		}), wantEmpty}},

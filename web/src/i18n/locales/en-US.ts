@@ -380,6 +380,8 @@ export default {
   'plan.summary': 'Summary of the session',
   'plan.text': 'What changes and why',
   'plan.planText': 'Plan text, Markdown',
+  'plan.earlierWork': 'Earlier work the plan saw',
+  'plan.earlierWorkHint': 'Finished work of this workspace that is similar to the idea. The session checks it before new research.',
   'plan.slices': 'Slices',
   'plan.oneSlice': 'One slice: this work item implements it itself.',
   'plan.manySlices': 'Several slices: each becomes its own work item.',

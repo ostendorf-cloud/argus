@@ -22,6 +22,10 @@ func (s *wsCtx) planBriefInput(ctx context.Context, in *briefInput, item store.W
 	in.PlanRound = item.PlanRounds + 1
 	in.MaxPlanRounds = item.Limits.MaxPlanRounds
 	in.MaxContextTokens = item.Limits.MaxContextTokens
+	var err error
+	if in.EarlierWork, err = s.earlierWork(ctx, item); err != nil {
+		return err
+	}
 	prev, err := s.store.LatestPlan(ctx, item.ID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
