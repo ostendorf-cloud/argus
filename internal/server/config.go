@@ -796,7 +796,7 @@ func (s *wsCtx) moveConfigPointer(w http.ResponseWriter, r *http.Request, kind s
 	}
 	user, _ := auth.UserFrom(ctx)
 	_, err = s.store.ActivateConfigState(ctx, store.ConfigActivateParams{StateID: st.ID, Kind: kind, ExpectActive: repo.ActiveStateID,
-		Loosening: mustJSON(toLooseItems(items)), UserID: user.ID, At: s.now(), Records: globalRecordsOf(files)})
+		Loosening: mustJSON(toLooseItems(items)), UserID: user.ID, At: s.now(), Records: configRecordsOf(files)})
 	switch {
 	case errors.Is(err, store.ErrConfigActiveMoved):
 		writeErrorMsg(w, http.StatusConflict, "the active state changed meanwhile, reload the page", core.NewMsg("err.configMoved"))

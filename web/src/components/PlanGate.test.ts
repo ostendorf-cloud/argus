@@ -656,6 +656,17 @@ describe('PlanGate, ADR proposals', () => {
     expect(posts(requests)[0]?.body).toEqual({ round: 1, adrs: [{ decision: 'accept' }] })
   })
 
+  it('offers no slice and says where the file goes when the settings keep records out of the repository', async () => {
+    server()
+    const gate = mountGate(item(withAdrs({ adrs: [ADR_ONE], adr_states: [{ state: 'proposed' }], records_in_config: true })))
+    await flushPromises()
+    expect(gate.find('[data-test="plan-adrs-in-config"]').exists()).toBe(true)
+    expect(gate.find('[data-test="adr-slice"]').exists()).toBe(false)
+    const plain = mountGate(item(withAdrs({ adrs: [ADR_ONE], adr_states: [{ state: 'proposed' }] })))
+    await flushPromises()
+    expect(plain.find('[data-test="plan-adrs-in-config"]').exists()).toBe(false)
+  })
+
   it('offers no slice for a plan with one slice and none for a rejected proposal', async () => {
     server()
     const one = mountGate(item(planInfo({ slices: [slice('a')], adrs: [ADR_ONE], adr_states: [{ state: 'proposed' }] })))

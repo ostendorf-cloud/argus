@@ -84,6 +84,7 @@ function onSaved(result: DecisionRecordCreated): void {
           adrStatusText(record.status)
         }}</span>
         <span>{{ scope }}</span>
+        <span v-if="record.from_config" class="badge" data-test="record-from-config">{{ t('records.fromConfigBadge') }}</span>
         <span v-if="record.date !== ''" class="muted">{{ record.date }}</span>
       </div>
 

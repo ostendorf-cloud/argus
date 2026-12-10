@@ -82,13 +82,17 @@ type RepositoryRules struct {
 	Instructions string
 	// Skills are sorted by name. Their Repository is Key.
 	Skills []Skill
+	// Records are the decision records of the owner for the repository, from the directory
+	// decisions, sorted by number. A file that does not parse is a warning and is not listed.
+	Records []Record
 }
 
 type ruleDir struct {
-	dir    string
-	instr  []byte
-	hasMD  bool
-	skills map[string]map[string][]byte
+	dir     string
+	instr   []byte
+	hasMD   bool
+	skills  map[string]map[string][]byte
+	records map[string][]byte
 }
 
 // validateRules checks everything below repositories/. global are the valid global skills,
@@ -109,7 +113,7 @@ func validateRules(tree Tree, global []Skill, ps []Problem) ([]RepositoryRules, 
 		}
 		d := dirs[rp.Key]
 		if d == nil {
-			d = &ruleDir{dir: rp.Dir, skills: map[string]map[string][]byte{}}
+			d = &ruleDir{dir: rp.Dir, skills: map[string]map[string][]byte{}, records: map[string][]byte{}}
 			dirs[rp.Key] = d
 		} else if d.dir != rp.Dir {
 			fail(p, "the directory differs from another repository directory only in case")
@@ -122,6 +126,10 @@ func validateRules(tree Tree, global []Skill, ps []Problem) ([]RepositoryRules, 
 			fail(p, "tool settings and hooks per repository are not supported, remove the directory")
 		case len(rp.Rest) == 1 && rp.Rest[0] == "AGENTS.md":
 			d.instr, d.hasMD = tree.Files[p], true
+		case rp.Rest[0] == RuleRecordSub && len(rp.Rest) == 2 && recordFilePattern.MatchString(rp.Rest[1]):
+			d.records[p] = tree.Files[p]
+		case rp.Rest[0] == RuleRecordSub:
+			warn(p, "the file is ignored, a record is "+RuleRecordSub+"/NNNN-slug.md")
 		case rp.Rest[0] == "skills" && len(rp.Rest) >= 3:
 			sk := d.skills[rp.Rest[1]]
 			if sk == nil {
@@ -132,7 +140,7 @@ func validateRules(tree Tree, global []Skill, ps []Problem) ([]RepositoryRules, 
 		case rp.Rest[0] == "skills":
 			warn(p, "the file is ignored, the skills directory holds only skill directories")
 		default:
-			warn(p, "the file is ignored, a repository directory holds AGENTS.md and skills only")
+			warn(p, "the file is ignored, a repository directory holds AGENTS.md, skills and decisions only")
 		}
 	}
 	if len(dirs) > MaxRuleDirs {
@@ -198,7 +206,30 @@ func validateRules(tree Tree, global []Skill, ps []Problem) ([]RepositoryRules, 
 			rules.Skills = append(rules.Skills, sk)
 			total++
 		}
-		if rules.Instructions != "" || len(rules.Skills) > 0 {
+		seen := map[int]string{}
+		recPaths := make([]string, 0, len(d.records))
+		for p := range d.records {
+			recPaths = append(recPaths, p)
+		}
+		sort.Strings(recPaths)
+		for _, p := range recPaths {
+			if line, msg := checkTextFile(d.records[p]); msg != "" {
+				ps = append(ps, Problem{Path: p, Line: line, Message: msg})
+				continue
+			}
+			rec, err := ParseRecord(p, d.records[p])
+			if err != nil {
+				warn("", err.Error())
+				continue
+			}
+			if prev, dup := seen[rec.Number]; dup {
+				warn(p, fmt.Sprintf("the number %04d is also used by %s", rec.Number, prev))
+				continue
+			}
+			seen[rec.Number] = p
+			rules.Records = append(rules.Records, rec)
+		}
+		if rules.Instructions != "" || len(rules.Skills) > 0 || len(rules.Records) > 0 {
 			out = append(out, rules)
 		}
 	}

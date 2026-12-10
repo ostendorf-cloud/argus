@@ -308,7 +308,7 @@ func TestFetchAppliesThePathRulesAgain(t *testing.T) {
 		"big instructions": func(b *api.KnowledgeBundle) { b.Instructions = strings.Repeat("x", knowledge.MaxInstructions+1) },
 		"version":          func(b *api.KnowledgeBundle) { b.Version = 9 },
 		"too many skills": func(b *api.KnowledgeBundle) {
-			for i := 0; i <= knowledge.MaxSkillsPerState; i++ {
+			for i := 0; i <= knowledge.MaxBundleSkills; i++ {
 				b.Skills = append(b.Skills, api.BundleSkill{Name: fmt.Sprintf("s%d", i), Files: []api.BundleFile{fileOf("x", 0o644, "SKILL.md")}})
 			}
 		},

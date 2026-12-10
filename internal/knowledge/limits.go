@@ -25,8 +25,9 @@ const (
 	MaxRuleOwner = 39
 	MaxRuleName  = 100
 	// MaxBundleSkills is the largest number of skills in a bundle: the skills of the state and
-	// the skill that Argus generates from the global decision records.
-	MaxBundleSkills = MaxSkillsPerState + 1
+	// the skills that Argus generates from the decision records: one for the global records and
+	// one for each directory below repositories/.
+	MaxBundleSkills = MaxSkillsPerState + 1 + MaxRuleDirs
 	// MaxSkillsPerRepository is the largest number of skills that Argus indexes in a target repository.
 	MaxSkillsPerRepository = 100
 	// MaxSkillFile is the largest SKILL.md in bytes.

@@ -83,7 +83,8 @@ type Slice struct {
 	// At most MaxSliceSkills. The server drops names that its index does not hold.
 	Skills []string `json:"skills,omitempty"`
 	// Decisions names the decision records the implementer must keep: "ADR-0003" for a record
-	// of the repository and "global ADR-0002" for one of the workspace. At most
+	// of the repository, "global ADR-0002" for one of the workspace and "owner ADR-0002" for one
+	// that the configuration repository keeps for this repository. At most
 	// MaxSliceDecisions. The server drops names that its index does not hold.
 	Decisions []string `json:"decisions,omitempty"`
 }
@@ -130,6 +131,10 @@ type PlanInfo struct {
 	ConceptStale bool `json:"concept_stale"`
 	// ADRStates holds one state per proposal of Plan.ADRs, in the same order.
 	ADRStates []ADRState `json:"adr_states"`
+	// RecordsInConfig is true while the settings of the repository keep decision records out of
+	// it. An accepted record then goes to the configuration repository with a pull request of
+	// its own, and no slice carries it.
+	RecordsInConfig bool `json:"records_in_config"`
 }
 
 // PlanApproval is the body of POST /work-items/{id}/plan/approve.
@@ -308,7 +313,7 @@ func (s Slice) validate(n, maxChangedLines int, keys map[string]bool) error {
 	seenRecord := map[string]bool{}
 	for _, d := range s.Decisions {
 		if !DecisionRefRE.MatchString(d) {
-			return fmt.Errorf("%s names the decision record %q, which is not ADR-NNNN or global ADR-NNNN", where, d)
+			return fmt.Errorf("%s names the decision record %q, which is not ADR-NNNN, global ADR-NNNN or owner ADR-NNNN", where, d)
 		}
 		if seenRecord[d] {
 			return fmt.Errorf("%s names the decision record %q twice", where, d)
@@ -322,7 +327,7 @@ func (s Slice) validate(n, maxChangedLines int, keys map[string]bool) error {
 var SkillRefRE = regexp.MustCompile(`^(global|repo):[a-z0-9-]{1,64}$`)
 
 // DecisionRefRE is the form of the name of a decision record in a plan.
-var DecisionRefRE = regexp.MustCompile(`^(global )?ADR-\d{4}$`)
+var DecisionRefRE = regexp.MustCompile(`^((global|owner) )?ADR-\d{4}$`)
 
 // MaxSliceDecisions is the largest number of decision records the plan names for one slice.
 const MaxSliceDecisions = 8

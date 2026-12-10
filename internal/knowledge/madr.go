@@ -21,6 +21,26 @@ const (
 	GlobalRecordDir = "decisions"
 )
 
+// RuleRecordDir is the directory in the configuration repository that holds the decision
+// records of one repository of other people. key is the lower case owner/name of RuleKey.
+func RuleRecordDir(key string) string {
+	return RulesDir + "/" + key + "/" + RuleRecordSub
+}
+
+// RuleRecordSub is the name of the record directory below repositories/<owner>/<name>/.
+const RuleRecordSub = "decisions"
+
+// RuleRecordKey returns the key of a record directory of the configuration repository, for
+// example "owner/name" for "repositories/Owner/Name/decisions". It returns false for any other
+// directory.
+func RuleRecordKey(dir string) (string, bool) {
+	segs := strings.Split(dir, "/")
+	if len(segs) != 4 || segs[0] != RulesDir || segs[3] != RuleRecordSub {
+		return "", false
+	}
+	return RuleKey(segs[1] + "/" + segs[2])
+}
+
 // Statuses of a record. A superseded record reads "superseded by ADR-NNNN" in its file.
 const (
 	StatusProposed   = "proposed"
@@ -42,7 +62,7 @@ const (
 )
 
 var (
-	recordPathPattern = regexp.MustCompile(`^(?:docs/decisions|decisions)/(\d{4})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$`)
+	recordPathPattern = regexp.MustCompile(`^(?:docs/decisions|decisions|repositories/[^/]+/[^/]+/decisions)/(\d{4})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$`)
 	supersededPattern = regexp.MustCompile(`^superseded by ADR-(\d{4})$`)
 )
 

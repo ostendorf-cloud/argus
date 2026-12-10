@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -22,7 +23,7 @@ import (
 )
 
 // recordFilePath matches a file that is a decision record by its name.
-var recordFilePath = regexp.MustCompile(`^(?:docs/decisions|decisions)/(\d{4})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$`)
+var recordFilePath = regexp.MustCompile(`^(?:docs/decisions|decisions|repositories/[^/]+/[^/]+/decisions)/(\d{4})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$`)
 
 // recordWriteOf indexes one record file. A file that does not parse is kept with its problem.
 // The text of the file is data from a repository that other people write to: it is trimmed
@@ -104,19 +105,54 @@ func (s *wsCtx) indexRecords(ctx context.Context, repo store.Repository, finds m
 	return out, nil
 }
 
-// globalRecordsOf reads the records of a state of the configuration repository from the
-// files that were stored with the state.
-func globalRecordsOf(files []store.ConfigFileRow) []store.RecordWrite {
+// recordScope names the records a record number is counted in: the records of a repository, the
+// global records of the configuration repository (both fields empty) or the records that the
+// configuration repository keeps for one repository of other people.
+type recordScope struct {
+	repositoryID string
+	ruleKey      string
+}
+
+// fileScope is the scope of an attached record file, from its target directory.
+func fileScope(item store.WorkItemInfo, f store.WorkItemFile) recordScope {
+	if f.Target == store.GlobalDecisionsPath {
+		return recordScope{}
+	}
+	if key, ok := knowledge.RuleRecordKey(f.Target); ok {
+		return recordScope{ruleKey: key}
+	}
+	return recordScope{repositoryID: item.RepositoryID}
+}
+
+// configRecordsOf reads the records of a state of the configuration repository from the files
+// that were stored with the state: the global records in decisions, and the records of each
+// repository of other people in repositories/<owner>/<name>/decisions.
+func configRecordsOf(files []store.ConfigFileRow) []store.RecordWrite {
 	var out []store.RecordWrite
 	for _, f := range files {
-		if !recordFilePath.MatchString(f.Path) || !strings.HasPrefix(f.Path, knowledge.GlobalRecordDir+"/") {
+		if !recordFilePath.MatchString(f.Path) {
 			continue
 		}
+		key := ""
+		switch {
+		case strings.HasPrefix(f.Path, knowledge.GlobalRecordDir+"/"):
+		case strings.HasPrefix(f.Path, knowledge.RulesDir+"/"):
+			k, ok := knowledge.RuleRecordKey(path.Dir(f.Path))
+			if !ok {
+				continue
+			}
+			key = k
+		default:
+			continue
+		}
+		var w store.RecordWrite
 		if f.Binary || f.Content == nil {
-			out = append(out, recordProblem(f.Path, "", "the file is not text or is too large to read"))
-			continue
+			w = recordProblem(f.Path, "", "the file is not text or is too large to read")
+		} else {
+			w = recordWriteOf(f.Path, "", f.Content)
 		}
-		out = append(out, recordWriteOf(f.Path, "", f.Content))
+		w.RuleKey = key
+		out = append(out, w)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out
@@ -129,7 +165,7 @@ func toDecisionRecord(r store.RecordRow, withBody bool) api.DecisionRecord {
 	out := api.DecisionRecord{ID: r.ID, Scope: api.RecordScopeRepository, RepositoryID: r.RepositoryID, RepositoryName: r.RepositoryName,
 		Number: r.Number, Title: r.Title, Status: r.Status, SupersededBy: r.SupersededBy, SupersededByID: r.SupersededByID,
 		Date: r.Date, Summary: r.Summary, Path: r.Path, SourceURL: sourceURL(r.SourceRepository, r.CommitSHA, r.Path),
-		Version: r.CommitSHA, Problem: r.Problem, Duplicate: r.Duplicate}
+		Version: r.CommitSHA, Problem: r.Problem, Duplicate: r.Duplicate, FromConfig: r.RuleKey != ""}
 	if r.RepositoryID == "" {
 		out.Scope = api.RecordScopeGlobal
 		out.RepositoryName = r.SourceRepository
@@ -196,7 +232,7 @@ func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, r
 		return nil, err
 	}
 	for _, f := range files {
-		if f.Kind == store.FileKindDecision && f.Target != store.GlobalDecisionsPath {
+		if f.Kind == store.FileKindDecision && fileScope(item, f).repositoryID != "" {
 			if err := s.refreshRecords(ctx, repo); err != nil {
 				return nil, err
 			}
@@ -209,34 +245,33 @@ func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, r
 		return nil, nil
 	}
 	var out []precheck.Finding
-	for _, global := range []bool{false, true} {
-		var attached []precheck.Attached
-		scope := item.RepositoryID
-		if global {
-			scope = ""
-		}
-		for _, f := range files {
-			if f.Kind != store.FileKindDecision || (f.Target == store.GlobalDecisionsPath) != global {
-				continue
-			}
-			a := precheck.Attached{Target: f.Target, Slug: f.Slug, Content: f.Content, Supersedes: f.Supersedes}
-			if f.Supersedes > 0 {
-				if old, err := s.store.RecordByNumber(ctx, scope, f.Supersedes); err == nil {
-					a.OldPath, a.OldStatus = old.Path, old.Status
-				} else if !errors.Is(err, store.ErrNotFound) {
-					return nil, err
-				}
-			}
-			attached = append(attached, a)
-		}
-		if len(attached) == 0 {
+	// The numbers count per directory, so the files of one scope are checked together.
+	var scopes []recordScope
+	byScope := map[recordScope][]precheck.Attached{}
+	for _, f := range files {
+		if f.Kind != store.FileKindDecision {
 			continue
 		}
-		taken, err := s.store.RecordNumbers(ctx, scope)
+		scope := fileScope(item, f)
+		a := precheck.Attached{Target: f.Target, Slug: f.Slug, Content: f.Content, Supersedes: f.Supersedes}
+		if f.Supersedes > 0 {
+			if old, err := s.store.RecordByNumberIn(ctx, scope.repositoryID, scope.ruleKey, f.Supersedes); err == nil {
+				a.OldPath, a.OldStatus = old.Path, old.Status
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
+		}
+		if _, ok := byScope[scope]; !ok {
+			scopes = append(scopes, scope)
+		}
+		byScope[scope] = append(byScope[scope], a)
+	}
+	for _, scope := range scopes {
+		taken, err := s.store.RecordNumbersIn(ctx, scope.repositoryID, scope.ruleKey)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, precheck.CheckAttached(d, attached, taken)...)
+		out = append(out, precheck.CheckAttached(d, byScope[scope], taken)...)
 	}
 	concept, err := s.conceptFindings(ctx, item, repo, d, files)
 	if err != nil {
@@ -286,6 +321,50 @@ func (s *wsCtx) conceptFindings(ctx context.Context, item store.WorkItemInfo, re
 	return out, nil
 }
 
+// recordTarget is where the records of a repository with its decision records switched off go:
+// a directory of the configuration repository.
+type recordTarget struct {
+	// repositoryID is the configuration repository as a registered repository.
+	repositoryID string
+	// key is the lower case owner/name of the repository the records are for.
+	key string
+	// dir is repositories/<key>/decisions.
+	dir string
+}
+
+// foreignRecordTarget finds the place for the records of a repository whose settings keep
+// records out of it. A *recordChoiceError with a message says why there is none. Nothing falls
+// back to the repository itself.
+func (s *wsCtx) foreignRecordTarget(ctx context.Context, repo store.Repository) (recordTarget, error) {
+	noTarget := func() error {
+		m := core.NewMsg("err.recordsNoConfigRepo")
+		return &recordChoiceError{text: "the settings of the repository keep decision records out of it, and the configuration repository cannot take them: " +
+			"set a configuration repository and register it as a repository first", msg: &m}
+	}
+	key, ok := knowledge.RuleKey(repo.Name)
+	if !ok {
+		m := core.NewMsg("err.recordsNoKey")
+		return recordTarget{}, &recordChoiceError{text: "the name of the repository is no owner/name pair that names a directory of the configuration repository", msg: &m}
+	}
+	cfg, err := s.store.GetConfigRepo(ctx)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && cfg.RepositoryID == "") {
+		return recordTarget{}, noTarget()
+	}
+	if err != nil {
+		return recordTarget{}, err
+	}
+	// The configuration repository takes the work item, so it must be a repository that is not removed.
+	if _, err := s.store.GetRepository(ctx, cfg.RepositoryID); errors.Is(err, store.ErrNotFound) {
+		return recordTarget{}, noTarget()
+	} else if err != nil {
+		return recordTarget{}, err
+	}
+	if cfg.RepositoryID == repo.ID {
+		return recordTarget{}, noTarget()
+	}
+	return recordTarget{repositoryID: cfg.RepositoryID, key: key, dir: knowledge.RuleRecordDir(key)}, nil
+}
+
 // recordChoiceError is a request that does not fit the record proposals of a plan.
 type recordChoiceError struct {
 	text string
@@ -308,7 +387,10 @@ func sameText(a, b api.ADRProposal) bool {
 // planRecords checks the choices of the owner on the record proposals of a plan and renders
 // the file of every accepted one. The file holds the text the owner saw, so an edit of the
 // owner is in it. rewrote says that the owner changed a text. date is the day of the approval.
-func planRecords(plan api.Plan, stored []api.ADRProposal, choices []api.ADRChoice, date string) (out []store.PlanRecord, rewrote bool, err error) {
+//
+// target is set for a repository whose settings keep records out of it. An accepted record then
+// gets a work item of its own in the configuration repository, and no slice carries it.
+func planRecords(plan api.Plan, stored []api.ADRProposal, choices []api.ADRChoice, date string, target *recordTarget) (out []store.PlanRecord, rewrote bool, err error) {
 	switch {
 	case len(stored) == 0 && len(choices) > 0:
 		m := core.NewMsg("err.noADRProposals")
@@ -339,7 +421,7 @@ func planRecords(plan api.Plan, stored []api.ADRProposal, choices []api.ADRChoic
 			if key == "" {
 				key = plan.Slices[0].Key
 			}
-			if !keys[key] {
+			if target == nil && !keys[key] {
 				return nil, false, &recordChoiceError{text: fmt.Sprintf("the slice %q of a record is no slice of the plan", key)}
 			}
 			slug := knowledge.Slug(p.Title)
@@ -347,7 +429,17 @@ func planRecords(plan api.Plan, stored []api.ADRProposal, choices []api.ADRChoic
 			if err != nil {
 				return nil, false, &recordChoiceError{text: err.Error()}
 			}
-			out = append(out, store.PlanRecord{Accept: true, Proposal: p, Slice: key, Slug: slug, Content: content})
+			rec := store.PlanRecord{Accept: true, Proposal: p, Slice: key, Slug: slug, Content: content}
+			if target != nil {
+				title := strings.TrimSpace(p.Title)
+				rec.Item = &store.RecordWorkItem{
+					RepositoryID: target.repositoryID, Title: "Record decision: " + title,
+					ChangeTitle: "record decision: " + cutWords(oneLine(title), 48),
+					Body:        recordWorkItemBody(target.dir, 0), Target: target.dir, BranchSlug: recordBranchSlug(slug),
+					File: store.NewWorkItemFile{Kind: store.FileKindDecision, Target: target.dir, Slug: slug, Content: content},
+				}
+			}
+			out = append(out, rec)
 		case api.ADRReject:
 			if c.Proposal != nil {
 				return nil, false, &recordChoiceError{text: "a record proposal that is rejected takes no text"}
@@ -395,7 +487,9 @@ func (s *wsCtx) createDecisionRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	repositoryID, dir, scopeRepo := req.RepositoryID, knowledge.RecordDir, req.RepositoryID
+	repositoryID, dir, scopeRepo, scopeKey := req.RepositoryID, knowledge.RecordDir, req.RepositoryID, ""
+	// decisionRepo is the repository an owner decision must belong to.
+	decisionRepo := req.RepositoryID
 	if req.Scope == api.RecordScopeGlobal {
 		cfg, err := s.store.GetConfigRepo(ctx)
 		if errors.Is(err, store.ErrNotFound) || (err == nil && cfg.RepositoryID == "") {
@@ -415,9 +509,19 @@ func (s *wsCtx) createDecisionRecord(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	} else if !repo.Policy.WriteDecisions {
-		// A later change will route such records into the configuration repository.
-		writeErrorMsg(w, http.StatusConflict, "the settings of the repository do not allow decision records", core.NewMsg("err.recordsOff"))
-		return
+		// The settings keep the record out of the repository. It goes to the configuration
+		// repository, into the directory of this repository.
+		target, err := s.foreignRecordTarget(ctx, repo)
+		var bad *recordChoiceError
+		switch {
+		case errors.As(err, &bad):
+			writeErrorMsg(w, http.StatusConflict, bad.text, *bad.msg)
+			return
+		case err != nil:
+			s.fail(w, r, err)
+			return
+		}
+		repositoryID, dir, scopeRepo, scopeKey = target.repositoryID, target.dir, "", target.key
 	}
 	if req.DecisionID != "" {
 		d, err := s.store.GetDecision(ctx, req.DecisionID)
@@ -429,13 +533,13 @@ func (s *wsCtx) createDecisionRecord(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err)
 			return
 		}
-		if req.Scope != api.RecordScopeGlobal && d.RepositoryID != repositoryID {
+		if req.Scope != api.RecordScopeGlobal && d.RepositoryID != decisionRepo {
 			writeError(w, http.StatusBadRequest, "the decision belongs to another repository than the record")
 			return
 		}
 	}
 	if req.Supersedes > 0 {
-		old, err := s.store.RecordByNumber(ctx, scopeRepo, req.Supersedes)
+		old, err := s.store.RecordByNumberIn(ctx, scopeRepo, scopeKey, req.Supersedes)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			s.fail(w, r, err)
 			return

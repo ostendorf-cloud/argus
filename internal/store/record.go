@@ -56,6 +56,10 @@ type RecordRow struct {
 	Body      string
 	Problem   string
 	Duplicate bool
+	// RuleKey is the lower case owner/name of the repository of other people that the record
+	// belongs to, for a record that lives in repositories/<owner>/<name>/decisions of the
+	// configuration repository. RepositoryID is then the registered repository of that name.
+	RuleKey string
 }
 
 // RecordWrite is a record file to store.
@@ -74,6 +78,9 @@ type RecordWrite struct {
 	// Problem is set for a file that does not parse. The other fields then hold what the file
 	// name gives.
 	Problem string
+	// RuleKey is set for a record of a repository of other people in the configuration
+	// repository, see RecordRow.
+	RuleKey string
 }
 
 // RecordFilter narrows ListRecords.
@@ -95,21 +102,30 @@ type RecordFilter struct {
 // RecordListLimit is the most rows ListRecords returns.
 const RecordListLimit = 200
 
-const recordSelect = `SELECT d.id, COALESCE(d.repository_id, ''), COALESCE(r.name, ''), COALESCE(r.name, cr.repository, ''),
+// A record of the configuration repository for a repository of other people has no
+// repository_id and a rule_key. Its repository is the one with that name, so the join reads the
+// repository by name for such a row. r.id is then the repository the record belongs to.
+const recordSelect = `SELECT d.id, COALESCE(d.repository_id, r.id, ''), COALESCE(r.name, ''),
+		CASE WHEN d.rule_key <> '' THEN COALESCE(cr.repository, '') ELSE COALESCE(r.name, cr.repository, '') END,
 		d.commit_sha, d.path, d.blob_sha, d.content_sha256, d.number, d.slug, d.title, d.status, d.superseded_by,
 		COALESCE((SELECT n.id FROM decision_record n
-			WHERE n.workspace_id = d.workspace_id AND n.repository_id IS NOT DISTINCT FROM d.repository_id
+			WHERE n.workspace_id = d.workspace_id AND n.repository_id IS NOT DISTINCT FROM d.repository_id AND n.rule_key = d.rule_key
 				AND d.superseded_by > 0 AND n.number = d.superseded_by AND n.problem = '' ORDER BY n.path LIMIT 1), ''),
-		d.date, d.summary, %s, d.problem, d.duplicate
+		d.date, d.summary, %s, d.problem, d.duplicate, d.rule_key
 	FROM decision_record d
-	LEFT JOIN repository r ON r.id = d.repository_id AND r.workspace_id = d.workspace_id
+	LEFT JOIN repository r ON r.workspace_id = d.workspace_id
+		AND ((d.rule_key = '' AND r.id = d.repository_id) OR (d.rule_key <> '' AND r.removed_at IS NULL AND lower(r.name) = d.rule_key))
 	LEFT JOIN config_repo cr ON cr.workspace_id = d.workspace_id AND d.repository_id IS NULL`
+
+// recordVisible keeps the global records and the records of a repository that is not removed.
+// A record for a repository of other people stays out while no such repository is registered.
+const recordVisible = `((d.repository_id IS NULL AND d.rule_key = '') OR (r.id IS NOT NULL AND r.removed_at IS NULL))`
 
 func scanRecord(row pgx.Row) (RecordRow, error) {
 	var r RecordRow
 	err := row.Scan(&r.ID, &r.RepositoryID, &r.RepositoryName, &r.SourceRepository, &r.CommitSHA, &r.Path, &r.BlobSHA,
 		&r.ContentSHA256, &r.Number, &r.Slug, &r.Title, &r.Status, &r.SupersededBy, &r.SupersededByID, &r.Date, &r.Summary,
-		&r.Body, &r.Problem, &r.Duplicate)
+		&r.Body, &r.Problem, &r.Duplicate, &r.RuleKey)
 	return r, err
 }
 
@@ -118,13 +134,14 @@ func scanRecord(row pgx.Row) (RecordRow, error) {
 // the highest number first.
 func (s *Store) ListRecords(ctx context.Context, f RecordFilter) ([]RecordRow, error) {
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(recordSelect, "''")+`
-		WHERE d.workspace_id = $1 AND (d.repository_id IS NULL OR r.removed_at IS NULL)
-			AND ($2 = '' OR ($2 = 'global' AND d.repository_id IS NULL) OR ($2 = 'repository' AND d.repository_id IS NOT NULL))
-			AND ($3 = '' OR d.repository_id = $3 OR ($4 AND d.repository_id IS NULL))
+		WHERE d.workspace_id = $1 AND `+recordVisible+`
+			AND ($2 = '' OR ($2 = 'global' AND d.repository_id IS NULL AND d.rule_key = '')
+				OR ($2 = 'repository' AND (d.repository_id IS NOT NULL OR d.rule_key <> '')))
+			AND ($3 = '' OR r.id = $3 OR ($4 AND d.repository_id IS NULL AND d.rule_key = ''))
 			AND ($5 = '' OR d.status = $5)
 			AND ($6 = '' OR d.search @@ to_tsquery('simple', $6))
 			AND (NOT $7 OR (d.problem = '' AND NOT d.duplicate))
-		ORDER BY (d.repository_id IS NULL) DESC, COALESCE(r.name, ''), d.number DESC, d.path
+		ORDER BY (d.repository_id IS NULL AND d.rule_key = '') DESC, COALESCE(r.name, ''), (d.rule_key <> ''), d.number DESC, d.path
 		LIMIT $8`,
 		s.workspaceID, f.Scope, f.RepositoryID, f.WithGlobal, f.Status, f.Query, f.OnlyUsable, RecordListLimit)
 	out, err := collect(rows, err, scanRecord)
@@ -137,7 +154,7 @@ func (s *Store) ListRecords(ctx context.Context, f RecordFilter) ([]RecordRow, e
 // GetRecord returns one record with its text, or ErrNotFound.
 func (s *Store) GetRecord(ctx context.Context, id string) (RecordRow, error) {
 	r, err := scanRecord(s.pool.QueryRow(ctx, fmt.Sprintf(recordSelect, "d.body")+`
-		WHERE d.id = $1 AND d.workspace_id = $2 AND (d.repository_id IS NULL OR r.removed_at IS NULL)`, id, s.workspaceID))
+		WHERE d.id = $1 AND d.workspace_id = $2 AND `+recordVisible, id, s.workspaceID))
 	if err != nil {
 		return RecordRow{}, fmt.Errorf("get decision record %s: %w", id, notFound(err))
 	}
@@ -147,9 +164,16 @@ func (s *Store) GetRecord(ctx context.Context, id string) (RecordRow, error) {
 // RecordByNumber returns the usable record of the scope with the number, or ErrNotFound. An
 // empty repositoryID means the records of the configuration repository.
 func (s *Store) RecordByNumber(ctx context.Context, repositoryID string, number int) (RecordRow, error) {
+	return s.RecordByNumberIn(ctx, repositoryID, "", number)
+}
+
+// RecordByNumberIn is RecordByNumber for a scope that may be the records that the
+// configuration repository keeps for a repository of other people. Then repositoryID is empty
+// and ruleKey is the lower case owner/name.
+func (s *Store) RecordByNumberIn(ctx context.Context, repositoryID, ruleKey string, number int) (RecordRow, error) {
 	r, err := scanRecord(s.pool.QueryRow(ctx, fmt.Sprintf(recordSelect, "''")+`
-		WHERE d.workspace_id = $1 AND d.repository_id IS NOT DISTINCT FROM $2 AND d.number = $3
-			AND d.problem = '' AND NOT d.duplicate`, s.workspaceID, nilIfEmpty(repositoryID), number))
+		WHERE d.workspace_id = $1 AND d.repository_id IS NOT DISTINCT FROM $2 AND d.rule_key = $4 AND d.number = $3
+			AND d.problem = '' AND NOT d.duplicate`, s.workspaceID, nilIfEmpty(repositoryID), number, ruleKey))
 	if err != nil {
 		return RecordRow{}, fmt.Errorf("get decision record %d: %w", number, notFound(err))
 	}
@@ -160,7 +184,7 @@ func (s *Store) RecordByNumber(ctx context.Context, repositoryID string, number 
 // can keep a row whose blob did not change.
 func (s *Store) RecordFiles(ctx context.Context, repositoryID string) (map[string]RecordRow, error) {
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(recordSelect, "d.body")+`
-		WHERE d.workspace_id = $1 AND d.repository_id = $2`, s.workspaceID, repositoryID)
+		WHERE d.workspace_id = $1 AND d.repository_id = $2 AND d.rule_key = ''`, s.workspaceID, repositoryID)
 	list, err := collect(rows, err, scanRecord)
 	if err != nil {
 		return nil, fmt.Errorf("list the record files of %s: %w", repositoryID, err)
@@ -175,8 +199,15 @@ func (s *Store) RecordFiles(ctx context.Context, repositoryID string) (map[strin
 // RecordNumbers returns every number that a file of the scope holds, usable or not. An empty
 // repositoryID means the records of the configuration repository.
 func (s *Store) RecordNumbers(ctx context.Context, repositoryID string) (map[int]bool, error) {
+	return s.RecordNumbersIn(ctx, repositoryID, "")
+}
+
+// RecordNumbersIn is RecordNumbers for a scope that may be the records that the configuration
+// repository keeps for a repository of other people, see RecordByNumberIn.
+func (s *Store) RecordNumbersIn(ctx context.Context, repositoryID, ruleKey string) (map[int]bool, error) {
 	rows, err := s.pool.Query(ctx, `SELECT number FROM decision_record
-		WHERE workspace_id = $1 AND repository_id IS NOT DISTINCT FROM $2 AND number > 0`, s.workspaceID, nilIfEmpty(repositoryID))
+		WHERE workspace_id = $1 AND repository_id IS NOT DISTINCT FROM $2 AND rule_key = $3 AND number > 0`,
+		s.workspaceID, nilIfEmpty(repositoryID), ruleKey)
 	list, err := collect(rows, err, func(row pgx.Row) (int, error) {
 		var n int
 		err := row.Scan(&n)
@@ -220,22 +251,37 @@ func (s *Store) replaceRecordsTx(ctx context.Context, tx pgx.Tx, repositoryID, c
 		s.workspaceID, repo); err != nil {
 		return err
 	}
-	count := map[int]int{}
+	// Numbers count per directory: the global records and the records of each repository of
+	// other people number apart.
+	type numbered struct {
+		key    string
+		number int
+	}
+	count := map[numbered]int{}
 	for _, r := range recs {
 		if r.Problem == "" {
-			count[r.Number]++
+			count[numbered{r.RuleKey, r.Number}]++
 		}
 	}
 	var b pgx.Batch
-	var shas []string
+	// shas groups the content hashes by the directory a work item file must have as its target.
+	shas := map[string][]string{}
 	for _, r := range recs {
 		b.Queue(`INSERT INTO decision_record (workspace_id, repository_id, commit_sha, path, blob_sha, content_sha256, number,
-				slug, title, status, superseded_by, date, summary, body, problem, duplicate)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+				slug, title, status, superseded_by, date, summary, body, problem, duplicate, rule_key)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
 			s.workspaceID, repo, commit, r.Path, r.BlobSHA, r.ContentSHA256, r.Number, r.Slug, r.Title, r.Status, r.SupersededBy,
-			r.Date, r.Summary, r.Body, r.Problem, r.Problem == "" && count[r.Number] > 1)
+			r.Date, r.Summary, r.Body, r.Problem, r.Problem == "" && count[numbered{r.RuleKey, r.Number}] > 1, r.RuleKey)
 		if r.Problem == "" && r.ContentSHA256 != "" {
-			shas = append(shas, r.ContentSHA256)
+			// Only the work items of this scope can have written the file.
+			target := DecisionsPath
+			switch {
+			case r.RuleKey != "":
+				target = RuleDecisionsPath(r.RuleKey)
+			case repositoryID == "":
+				target = GlobalDecisionsPath
+			}
+			shas[target] = append(shas[target], r.ContentSHA256)
 		}
 	}
 	if b.Len() > 0 {
@@ -250,22 +296,18 @@ func (s *Store) replaceRecordsTx(ctx context.Context, tx pgx.Tx, repositoryID, c
 			return err
 		}
 	}
-	if len(shas) == 0 {
-		return nil
+	for target, list := range shas {
+		if _, err := tx.Exec(ctx, `UPDATE work_item_file f SET state = 'written'
+			FROM work_item w
+			WHERE f.workspace_id = $1 AND f.state = 'pending' AND f.kind = 'decision' AND f.sha256 = ANY($3) AND f.target = $4
+				AND w.id = f.work_item_id AND w.workspace_id = f.workspace_id
+				AND ((w.repository_id = $2 AND $2 IS NOT NULL)
+					OR ($2 IS NULL AND w.repository_id = (SELECT repository_id FROM config_repo WHERE workspace_id = $1)))`,
+			s.workspaceID, repo, list, target); err != nil {
+			return err
+		}
 	}
-	// Only the work items of this scope can have written the file.
-	target := DecisionsPath
-	if repositoryID == "" {
-		target = GlobalDecisionsPath
-	}
-	_, err := tx.Exec(ctx, `UPDATE work_item_file f SET state = 'written'
-		FROM work_item w
-		WHERE f.workspace_id = $1 AND f.state = 'pending' AND f.kind = 'decision' AND f.sha256 = ANY($3) AND f.target = $4
-			AND w.id = f.work_item_id AND w.workspace_id = f.workspace_id
-			AND ((w.repository_id = $2 AND $2 IS NOT NULL)
-				OR ($2 IS NULL AND w.repository_id = (SELECT repository_id FROM config_repo WHERE workspace_id = $1)))`,
-		s.workspaceID, repo, shas, target)
-	return err
+	return nil
 }
 
 // WorkItemFile is a file that the session of a work item must add to its branch unchanged.
@@ -461,8 +503,9 @@ func (s *Store) RejectedTitles(ctx context.Context, repositoryID string) ([]stri
 func (s *Store) BriefRecords(ctx context.Context, repositoryID string) (own, global []RecordRow, more bool, err error) {
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(recordSelect, "''")+`
 		WHERE d.workspace_id = $1 AND d.status = 'accepted' AND d.problem = '' AND NOT d.duplicate
-			AND (d.repository_id = $2 OR d.repository_id IS NULL)
-		ORDER BY (d.repository_id IS NULL), d.number DESC, d.path LIMIT $3`, s.workspaceID, repositoryID, BriefRecordLimit+1)
+			AND (r.id = $2 OR (d.repository_id IS NULL AND d.rule_key = ''))
+		ORDER BY (d.repository_id IS NULL AND d.rule_key = ''), (d.rule_key <> ''), d.number DESC, d.path LIMIT $3`,
+		s.workspaceID, repositoryID, BriefRecordLimit+1)
 	list, err := collect(rows, err, scanRecord)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("list the records of a brief: %w", err)
@@ -500,42 +543,49 @@ type RecordWorkItem struct {
 func (s *Store) CreateRecordWorkItem(ctx context.Context, w RecordWorkItem) (WorkItemInfo, error) {
 	var id string
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		if w.File.DecisionID != "" {
-			var repo string
-			if err := tx.QueryRow(ctx, `SELECT repository_id FROM decision WHERE id = $1 AND workspace_id = $2 FOR UPDATE`,
-				w.File.DecisionID, s.workspaceID).Scan(&repo); err != nil {
-				return notFound(err)
-			}
-			var taken bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM work_item_file f JOIN work_item i ON i.id = f.work_item_id
-					AND i.workspace_id = f.workspace_id
-				WHERE f.decision_id = $1 AND f.workspace_id = $2 AND f.state <> 'dropped' AND i.deleted_at IS NULL)`,
-				w.File.DecisionID, s.workspaceID).Scan(&taken); err != nil {
-				return err
-			}
-			if taken {
-				return ErrRecordPromoted
-			}
-		}
-		created, err := s.createWorkItem(ctx, tx, core.WorkItem{
-			RepositoryID: w.RepositoryID, Title: w.Title, Priority: core.PriorityNormal, Phase: core.PhaseReady,
-			Next: core.StepImplement, PlannedPaths: []string{w.Target}, Limits: core.DefaultLimits(),
-		})
-		if err != nil {
-			return err
-		}
-		id = created.ID
-		if _, err := tx.Exec(ctx, `UPDATE work_item SET body = $2, commit_type = 'docs', branch_slug = $3, change_title = $4
-			WHERE id = $1 AND workspace_id = $5`, id, w.Body, w.BranchSlug, w.ChangeTitle, s.workspaceID); err != nil {
-			return err
-		}
-		_, err = s.addWorkItemFile(ctx, tx, id, w.File)
+		created, _, err := s.createRecordWorkItemTx(ctx, tx, w)
+		id = created
 		return err
 	})
 	if err != nil {
 		return WorkItemInfo{}, fmt.Errorf("create the work item of a record: %w", err)
 	}
 	return s.GetWorkItemInfo(ctx, id)
+}
+
+// createRecordWorkItemTx is CreateRecordWorkItem inside a transaction. It returns the id of the
+// work item and its file.
+func (s *Store) createRecordWorkItemTx(ctx context.Context, tx pgx.Tx, w RecordWorkItem) (string, WorkItemFile, error) {
+	if w.File.DecisionID != "" {
+		var repo string
+		if err := tx.QueryRow(ctx, `SELECT repository_id FROM decision WHERE id = $1 AND workspace_id = $2 FOR UPDATE`,
+			w.File.DecisionID, s.workspaceID).Scan(&repo); err != nil {
+			return "", WorkItemFile{}, notFound(err)
+		}
+		var taken bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM work_item_file f JOIN work_item i ON i.id = f.work_item_id
+				AND i.workspace_id = f.workspace_id
+			WHERE f.decision_id = $1 AND f.workspace_id = $2 AND f.state <> 'dropped' AND i.deleted_at IS NULL)`,
+			w.File.DecisionID, s.workspaceID).Scan(&taken); err != nil {
+			return "", WorkItemFile{}, err
+		}
+		if taken {
+			return "", WorkItemFile{}, ErrRecordPromoted
+		}
+	}
+	created, err := s.createWorkItem(ctx, tx, core.WorkItem{
+		RepositoryID: w.RepositoryID, Title: w.Title, Priority: core.PriorityNormal, Phase: core.PhaseReady,
+		Next: core.StepImplement, PlannedPaths: []string{w.Target}, Limits: core.DefaultLimits(),
+	})
+	if err != nil {
+		return "", WorkItemFile{}, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE work_item SET body = $2, commit_type = 'docs', branch_slug = $3, change_title = $4
+		WHERE id = $1 AND workspace_id = $5`, created.ID, w.Body, w.BranchSlug, w.ChangeTitle, s.workspaceID); err != nil {
+		return "", WorkItemFile{}, err
+	}
+	file, err := s.addWorkItemFile(ctx, tx, created.ID, w.File)
+	return created.ID, file, err
 }
 
 // recordSlot is one proposal of a plan as the plan row stores it.
@@ -563,6 +613,9 @@ type PlanRecord struct {
 	Slug  string
 	// Content is the exact file. Only for an accepted proposal.
 	Content string
+	// Item is set for a record of a repository whose settings keep records out of it. The record
+	// gets a work item of its own in the configuration repository, and no slice carries it.
+	Item *RecordWorkItem
 }
 
 // attachment is a file to add to the work item of a slice once the slices exist.
@@ -596,7 +649,7 @@ func (s *Store) decideRecords(ctx context.Context, tx pgx.Tx, item core.WorkItem
 			if c.Content == "" || c.Slug == "" {
 				return nil, nil, ErrRecordDecision
 			}
-			if !a.addRecordPath(c.Slice) {
+			if c.Item == nil && !a.addRecordPath(c.Slice) {
 				return nil, nil, ErrRecordDecision
 			}
 			files = append(files, attachment{slot: i, rec: c})
@@ -621,6 +674,10 @@ const (
 	DecisionsPath       = "docs/decisions"
 	GlobalDecisionsPath = "decisions"
 )
+
+// RuleDecisionsPath is the directory in the configuration repository for the records of one
+// repository of other people. key is the lower case owner/name.
+func RuleDecisionsPath(key string) string { return "repositories/" + key + "/decisions" }
 
 // addRecordPath appends docs/decisions to the planned paths of the slice with the key. It
 // reports false when the plan has no such slice.
@@ -653,6 +710,16 @@ func (a *PlanDecision) addRecordPath(key string) bool {
 func (s *Store) attachRecords(ctx context.Context, tx pgx.Tx, item core.WorkItem, slots []recordSlot, files []attachment, ids map[string]string) error {
 	fileOf := map[int]string{}
 	for _, f := range files {
+		if f.rec.Item != nil {
+			// The record leaves the repository: a work item of its own in the configuration repository.
+			_, file, err := s.createRecordWorkItemTx(ctx, tx, *f.rec.Item)
+			if err != nil {
+				return err
+			}
+			fileOf[f.slot] = file.ID
+			slots[f.slot].FileID = file.ID
+			continue
+		}
 		id, ok := ids[f.rec.Slice]
 		if !ok {
 			return ErrRecordDecision

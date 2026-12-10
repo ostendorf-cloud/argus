@@ -155,15 +155,15 @@ func TestAPlanBriefForbidsAConceptChangeAndARecordWhenTheSettingsDo(t *testing.T
 	e.newIdea("Plan it", "Do something.")
 	open := e.job(dev)
 	requireAll(t, open.Prompt, []string{"Propose a change of `docs/concept.md`", "Propose a decision record only when"},
-		[]string{"Propose no change of", "Propose no decision record"})
+		[]string{"Propose no change of", "keep records out of it"})
 	e.finish(dev, open, api.FinishRequest{Outcome: api.OutcomeFailed, Error: "again"})
 	e.setPolicy(api.RepositoryPolicyPatch{WriteConcept: boolp(false), WriteDecisions: boolp(false)})
 	closed := e.job(dev)
-	requireAll(t, closed.Prompt, []string{"Propose no change of `docs/concept.md`", "Propose no decision record"},
-		[]string{"Propose a change of `docs/concept.md` only", "Propose a decision record only when"})
+	requireAll(t, closed.Prompt, []string{"Propose no change of `docs/concept.md`", "Propose a decision record only when", "keep records out of it"},
+		[]string{"Propose a change of `docs/concept.md` only", "Propose no decision record"})
 }
 
-func TestAConceptChangeAndRecordsThatArriveAnywayAreDroppedWithANote(t *testing.T) {
+func TestAConceptChangeThatArrivesAnywayIsDroppedWithANoteAndRecordsAreKept(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("mac")
 	e.agentRepo(map[string]string{"docs/concept.md": oldConcept})
@@ -174,17 +174,18 @@ func TestAConceptChangeAndRecordsThatArriveAnywayAreDroppedWithANote(t *testing.
 	p.ADRs = []api.ADRProposal{{Title: "Use a queue", Context: "Bursty.", Decision: "Queue in front.", Consequences: "One more part."}}
 	e.planned(dev, e.job(dev), p)
 	d := e.state(item.ID, "waiting_owner", "plan")
-	if d.Plan.ConceptChange != nil || d.Plan.ConceptState != "none" || len(d.Plan.ADRs) != 0 {
+	// The record proposal stays: with the records off it goes to the configuration repository.
+	if d.Plan.ConceptChange != nil || d.Plan.ConceptState != "none" || len(d.Plan.ADRs) != 1 || !d.Plan.RecordsInConfig {
 		t.Fatalf("plan = %+v", d.Plan)
 	}
-	if !strings.Contains(d.Plan.Summary, "concept change was dropped") || !strings.Contains(d.Plan.Summary, "Decision record proposals were dropped") {
+	if !strings.Contains(d.Plan.Summary, "concept change was dropped") || strings.Contains(d.Plan.Summary, "Decision record") {
 		t.Fatalf("summary = %q", d.Plan.Summary)
 	}
 	// Nothing of the concept can be approved or attached.
 	if status := e.approve(item.ID, api.PlanApproval{Round: 1, Concept: api.ConceptAccept}); status != http.StatusBadRequest {
 		t.Fatalf("approve with a concept decision = %d, want 400", status)
 	}
-	if status := e.approve(item.ID, api.PlanApproval{Round: 1}); status != http.StatusOK {
+	if status := e.approve(item.ID, api.PlanApproval{Round: 1, ADRs: []api.ADRChoice{{Decision: api.ADRReject}}}); status != http.StatusOK {
 		t.Fatalf("approve = %d", status)
 	}
 	d = e.state(item.ID, "waiting_children", "plan")
@@ -244,14 +245,14 @@ func TestGeneratingAConceptIsRefusedWhenTheSettingsDoNotAllowAConcept(t *testing
 	}
 }
 
-func TestADecisionRecordIsRefusedForARepositoryThatAllowsNone(t *testing.T) {
+func TestADecisionRecordForARepositoryThatAllowsNoneNeedsAConfigurationRepository(t *testing.T) {
 	e := newEnv(t)
 	e.enrol("mac")
 	e.agentRepo(agentFiles())
 	proposal := api.ADRProposal{Title: "Use a queue", Context: "Bursty.", Decision: "Queue in front.", Consequences: "One more part."}
 	e.setPolicy(api.RepositoryPolicyPatch{WriteDecisions: boolp(false)})
 	status, body := e.post("/api/v1/decision-records", api.NewDecisionRecord{ADRProposal: proposal, RepositoryID: e.repo().ID})
-	if status != http.StatusConflict || failKey(body) != "err.recordsOff" {
+	if status != http.StatusConflict || failKey(body) != "err.recordsNoConfigRepo" {
 		t.Fatalf("create = %d %v", status, body)
 	}
 	var items []api.WorkItem

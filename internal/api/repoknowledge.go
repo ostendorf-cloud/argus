@@ -109,6 +109,9 @@ type KnowledgeItem struct {
 	Status string `json:"status,omitempty"`
 	// Duplicate is true when another file has the number of the record.
 	Duplicate bool `json:"duplicate,omitempty"`
+	// FromConfig is true for a decision record that the configuration repository keeps for a
+	// repository of other people. Name is then "owner ADR-0003".
+	FromConfig bool `json:"from_config,omitempty"`
 }
 
 // KnowledgeList is the answer of the search over all knowledge.
