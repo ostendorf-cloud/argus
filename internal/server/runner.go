@@ -357,7 +357,7 @@ func (s *wsCtx) readPendingConcepts(ctx context.Context) {
 	}
 	// One pass reads a few repositories for a short time at most. The start moves on in memory,
 	// so a repository whose read times out does not keep the others waiting.
-	ids, s.conceptCursor = rotatePick(ids, s.conceptCursor, maxConceptReads)
+	ids = s.nextConceptReads(ids, maxConceptReads)
 	ctx, stop := context.WithTimeout(ctx, conceptPassTimeout)
 	defer stop()
 	for _, id := range ids {

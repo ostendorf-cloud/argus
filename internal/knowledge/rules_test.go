@@ -305,12 +305,12 @@ func TestReadTarballRuleSkillCaps(t *testing.T) {
 }
 
 func TestRuleKey(t *testing.T) {
-	for in, want := range map[string]string{"Acme/Widget": "acme/widget", "a/b.c_d-e": "a/b.c_d-e", "A/B_c": "a/b_c"} {
+	for in, want := range map[string]string{"Acme/Widget": "acme/widget", "a/b.c_d-e": "a/b.c_d-e", "A/B_c": "a/b_c", "A/.github": "a/.github", "a/_x": "a/_x"} {
 		if got, ok := RuleKey(in); !ok || got != want {
 			t.Errorf("RuleKey(%q) = %q, %v", in, got, ok)
 		}
 	}
-	for _, in := range []string{"", "a", "a/", "/b", "a/b/c", "a/..", "../b", "a/b c", "-a/b", "a/b\x00", "a/.github", "a/_b", ".a/b", "_a/b", "a/é"} {
+	for _, in := range []string{"", "a", "a/", "/b", "a/b/c", "a/..", "../b", "a/b c", "-a/b", "a/b\x00", "a/.", "a/..", ".a/b", "_a/b", "a/é"} {
 		if _, ok := RuleKey(in); ok {
 			t.Errorf("RuleKey(%q) accepted", in)
 		}

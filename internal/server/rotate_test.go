@@ -3,8 +3,32 @@ package server
 import (
 	"reflect"
 	"strconv"
+	"sync"
 	"testing"
 )
+
+func TestConcurrentPollsShareTheConceptCursorWithoutARace(t *testing.T) {
+	m := &wsMemory{}
+	ids := []string{"a", "b", "c", "d", "e", "f", "g"}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				if pick := m.nextConceptReads(ids, 3); len(pick) != 3 {
+					t.Errorf("picked %d", len(pick))
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	// 800 passes of 3 over 7 ids: the cursor ends where the total says, whatever the order.
+	if want := 2400 % len(ids); m.conceptCursor != want {
+		t.Errorf("cursor = %d, want %d", m.conceptCursor, want)
+	}
+}
 
 func TestTheConceptReadsRotateSoNoRepositoryStarvesTheOthers(t *testing.T) {
 	var ids []string

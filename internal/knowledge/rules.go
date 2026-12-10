@@ -17,12 +17,20 @@ import (
 const RulesDir = "repositories"
 
 // namePartPattern is one half of "owner/name" as the rest of Argus accepts it: letters,
-// digits, "-", "_" and ".", starting with a letter or a digit.
-var namePartPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+// digits, "-", "_" and ".". An owner starts with a letter or a digit. A repository name may
+// also start with "." or "_", as ".github" does, but is never "." or "..".
+var (
+	ownerPartPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+	namePartPattern  = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]*$`)
+)
 
-// ValidRulePart reports whether s may be the owner or the name of a directory below
-// repositories/.
-func ValidRulePart(s string, max int) bool {
+// ValidRuleOwner reports whether s may be the owner directory below repositories/.
+func ValidRuleOwner(s string, max int) bool {
+	return len(s) <= max && ownerPartPattern.MatchString(s)
+}
+
+// ValidRuleName reports whether s may be the name directory below repositories/<owner>/.
+func ValidRuleName(s string, max int) bool {
 	return len(s) <= max && s != "." && s != ".." && namePartPattern.MatchString(s)
 }
 
@@ -30,7 +38,7 @@ func ValidRulePart(s string, max int) bool {
 // false when the name is not a valid owner/name pair.
 func RuleKey(repository string) (string, bool) {
 	owner, name, ok := strings.Cut(repository, "/")
-	if !ok || !ValidRulePart(owner, MaxRuleOwner) || !ValidRulePart(name, MaxRuleName) {
+	if !ok || !ValidRuleOwner(owner, MaxRuleOwner) || !ValidRuleName(name, MaxRuleName) {
 		return "", false
 	}
 	return strings.ToLower(owner + "/" + name), true
@@ -54,10 +62,10 @@ func splitRulePath(p string) (rulePath, string) {
 	if len(segs) < 3 || segs[0] != RulesDir {
 		return rulePath{}, "a path below " + RulesDir + " must be " + RulesDir + "/<owner>/<name>/..."
 	}
-	if !ValidRulePart(segs[1], MaxRuleOwner) {
+	if !ValidRuleOwner(segs[1], MaxRuleOwner) {
 		return rulePath{}, "the owner directory name is not a GitHub owner name"
 	}
-	if !ValidRulePart(segs[2], MaxRuleName) {
+	if !ValidRuleName(segs[2], MaxRuleName) {
 		return rulePath{}, "the repository directory name is not a GitHub repository name"
 	}
 	dir := segs[1] + "/" + segs[2]
