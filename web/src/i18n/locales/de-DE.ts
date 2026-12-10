@@ -992,6 +992,8 @@ export default {
     'srv.err.noLearnings': 'Es warten keine Vorschläge aus den Erkenntnissen auf eine Entscheidung.',
     'srv.err.learningNeedsDecision': 'Entscheide über jeden Vorschlag der Erkenntnisse.',
     'srv.err.skillTaken': 'Ein Skill mit dem Namen {name} existiert schon.',
+    'srv.err.skillPending': 'Ein anderer Plan schlägt schon einen Skill mit dem Namen {name} vor, und seine Aufgabe ist noch offen. Warte, bis sie gemergt oder abgebrochen ist.',
+    'srv.err.recordPending': 'Eine Entscheidung mit dem Titel {title} ist schon in einer offenen Aufgabe des Konfigurations-Repositorys vorgeschlagen. Warte, bis sie gemergt oder abgebrochen ist, oder ändere den Titel.',
     'srv.err.roundLimit': 'Die Grenze von {max} Planrunden ist erreicht. Gib den Plan frei, ändere ihn oder brich ab.',
     'srv.err.planDecided': 'Über den Plan wurde inzwischen entschieden. Lade die Seite neu.',
     'srv.err.already.done': 'Die Aufgabe ist schon erledigt.',

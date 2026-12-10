@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -53,6 +54,9 @@ type briefFile struct {
 	// OldPath is the file of that record.
 	Supersedes int
 	OldPath    string
+	// Plus is how far above the highest number of the directory the record is numbered, so
+	// the records of one approval that go to one directory take consecutive numbers. 0 means one.
+	Plus int
 }
 
 func recordRef(number int, global bool) string { return recordRefOf(number, global, false) }
@@ -182,8 +186,12 @@ func filesSection(step core.StepType, files []briefFile) string {
 				path.Dir(f.Target), f.Name, f.Target)
 			continue
 		}
-		fmt.Fprintf(&b, "- Copy `$ARGUS_OUT/files/%s` to `%s/<NNNN>-%s` with `cp`. NNNN is the highest number in `%s/` plus one, four digits. Do not edit the file.\n",
-			f.Name, f.Target, f.Name, f.Target)
+		plus := "one"
+		if f.Plus > 1 {
+			plus = strconv.Itoa(f.Plus)
+		}
+		fmt.Fprintf(&b, "- Copy `$ARGUS_OUT/files/%s` to `%s/<NNNN>-%s` with `cp`. NNNN is the highest number in `%s/` plus %s, four digits. Do not edit the file.\n",
+			f.Name, f.Target, f.Name, f.Target, plus)
 		if f.Supersedes > 0 && f.OldPath != "" {
 			fmt.Fprintf(&b, "- In `%s` change only the `status` line to `superseded by ADR-<NNNN>`, with the number you gave the new file.\n", f.OldPath)
 		}
@@ -299,6 +307,20 @@ func (s *wsCtx) jobFilesOf(ctx context.Context, item store.WorkItemInfo, files [
 		}
 		entry := briefFile{Name: name, Target: f.Target, Concept: f.Kind == store.FileKindConcept,
 			Skill: f.Kind == store.FileKindSkill, Supersedes: f.Supersedes}
+		if f.Kind == store.FileKindDecision {
+			// Files of other work items are numbered first, then the earlier files of this one.
+			others, err := s.store.EarlierPendingRecordFiles(ctx, f)
+			if err != nil {
+				return nil, nil, err
+			}
+			own := 0
+			for _, g := range bf {
+				if g.Target == f.Target && !g.Concept && !g.Skill {
+					own++
+				}
+			}
+			entry.Plus = 1 + others + own
+		}
 		if f.Supersedes > 0 {
 			scope := fileScope(item, f)
 			if old, err := s.store.RecordByNumberIn(ctx, scope.repositoryID, scope.ruleKey, f.Supersedes); err == nil {

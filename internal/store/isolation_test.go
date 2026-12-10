@@ -595,6 +595,12 @@ func isolationCases() map[string][]isoCase {
 		"PendingWorkItemFiles": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]WorkItemFile, error) {
 			return b.PendingWorkItemFiles(ctx, a.recItem.ID)
 		}), wantEmpty}},
+		"EarlierPendingRecordFiles": {{val(func(ctx context.Context, b *Store, a *isoWS) (int, error) {
+			return b.EarlierPendingRecordFiles(ctx, a.recFile)
+		}), wantEmpty}},
+		"OpenFileClash": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			return b.OpenFileClash(ctx, a.repo, FileKindDecision, a.recFile.Target, a.recFile.Slug)
+		}), wantEmpty}},
 		"ProposalTitles": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
 			return b.ProposalTitles(ctx, a.repo, "accepted", 10)
 		}), wantEmpty}},

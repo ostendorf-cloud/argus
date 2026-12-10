@@ -235,6 +235,10 @@ func ParsePipeline(file string, src []byte) (Pipeline, []Problem) {
 		p.Kind = kind
 	}
 
+	if !found && head.Has("steps") {
+		fail(headLine("steps"), "steps must be a list of steps, write steps: on its own line and the steps below it")
+		return p, ps
+	}
 	if !found || len(items) == 0 {
 		fail(0, "the pipeline needs a list steps with at least one step")
 		return p, ps
