@@ -22,16 +22,20 @@ const (
 	StepReview    StepType = "review"
 	StepRework    StepType = "rework"
 	StepMerge     StepType = "merge"
+	// StepLearnings runs once per finished work item, after the merge. It is not a step of the
+	// scheduler: it never moves a work item, it only reads the merged code and proposes
+	// reusable knowledge.
+	StepLearnings StepType = "learnings"
 )
 
 // NeedsSession reports whether a step runs as an agent session on a device.
 // Precheck and merge are done by the scheduler itself.
 func (t StepType) NeedsSession() bool {
-	return t == StepPlan || t == StepImplement || t == StepReview || t == StepRework
+	return t == StepPlan || t == StepImplement || t == StepReview || t == StepRework || t == StepLearnings
 }
 
 // Pushes reports whether a step pushes commits. Only such a step gets a git token that can
-// write. Plan and review only read.
+// write. Plan, review and learnings only read.
 func (t StepType) Pushes() bool {
 	return t == StepImplement || t == StepRework
 }

@@ -87,6 +87,7 @@ func TestASquashMergedBranchEndsTheWorkThroughItsMergedPullRequest(t *testing.T)
 	e.gh.set(func(f *fakeGitHub) { f.mergedFrom = map[string]bool{"acme/app:feat/squashed": true} })
 	e.clock.Add(25 * time.Hour)
 	e.tick()
+	e.srv.Wait()
 	d := e.state(item.ID, "done", "merge")
 	if audited(d, "landed", "landed") != 1 {
 		t.Fatalf("audit = %+v", d.Audit)

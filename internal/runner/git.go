@@ -274,7 +274,7 @@ func (r *Runner) prepare(ctx context.Context, job api.Job) (string, error) {
 		return "", fmt.Errorf("base branch %q does not exist on the remote", job.BaseBranch)
 	}
 	// The branches of the fork come in the same cache. The base always comes from the repository.
-	if job.Step != stepPlan && job.PushRepository != "" {
+	if !readsDefaultBranch(job.Step) && job.PushRepository != "" {
 		forkRemote, err := r.pushRemote(job)
 		if err != nil {
 			return "", err
@@ -283,12 +283,12 @@ func (r *Runner) prepare(ctx context.Context, job api.Job) (string, error) {
 			return "", err
 		}
 	}
-	// A review looks at the commit of the job. A plan reads the default branch. Both stay
-	// detached, so nothing can be committed to a branch.
-	detached := job.Step == stepReview || job.Step == stepPlan
+	// A review looks at the commit of the job. A plan and a learnings step read the default
+	// branch. All stay detached, so nothing can be committed to a branch.
+	detached := job.Step == stepReview || readsDefaultBranch(job.Step)
 	start := job.HeadSHA
 	switch {
-	case job.Step == stepPlan:
+	case readsDefaultBranch(job.Step):
 		start = "refs/remotes/origin/" + job.BaseBranch
 	case job.Step != stepReview:
 		start = branchRef(job)
@@ -315,7 +315,7 @@ func (r *Runner) prepare(ctx context.Context, job api.Job) (string, error) {
 	}
 	clone := gitCall{dir: filepath.Join(wt, ".git"), workTree: wt, local: true}
 	specs := []string{cloneSpec}
-	if job.Step != stepPlan && job.PushRepository != "" {
+	if !readsDefaultBranch(job.Step) && job.PushRepository != "" {
 		specs = append(specs, cloneForkSpec)
 	}
 	if _, err := r.git(ctx, clone, append([]string{"fetch", "--quiet", "--no-tags", "--", cache}, specs...)...); err != nil {

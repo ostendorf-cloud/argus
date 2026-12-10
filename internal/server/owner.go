@@ -93,6 +93,7 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	route(mux, "GET /api/v1/settings", (*wsCtx).getSettings)
 	route(mux, "PUT /api/v1/settings", (*wsCtx).putSettings)
 	route(mux, "PUT /api/v1/settings/owner-locale", (*wsCtx).putOwnerLocale)
+	route(mux, "PUT /api/v1/settings/learnings", (*wsCtx).putLearningSettings)
 	route(mux, "GET /api/v1/settings/steps", (*wsCtx).getStepSettings)
 	route(mux, "PUT /api/v1/settings/steps", (*wsCtx).putStepSettings)
 	route(mux, "GET /api/v1/repositories", (*wsCtx).listRepositories)
@@ -130,6 +131,7 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	route(mux, "POST /api/v1/work-items/{id}/cleanup/retry", (*wsCtx).retryCleanup)
 	route(mux, "POST /api/v1/work-items/{id}/plan/approve", (*wsCtx).approvePlan)
 	route(mux, "POST /api/v1/work-items/{id}/plan/reject", (*wsCtx).rejectPlan)
+	route(mux, "POST /api/v1/work-items/{id}/learnings/decide", (*wsCtx).decideLearning)
 	route(mux, "GET /api/v1/cards", (*wsCtx).listCards)
 	route(mux, "POST /api/v1/cards/{id}/answer", (*wsCtx).answerCard)
 	route(mux, "GET /api/v1/decisions", (*wsCtx).listDecisions)
@@ -290,7 +292,12 @@ func (s *wsCtx) writeSettings(w http.ResponseWriter, r *http.Request, pause bool
 		s.fail(w, r, err)
 		return
 	}
-	out := api.Settings{GlobalPause: pause, OwnerLocale: tag, OwnerLocaleSet: tag != ""}
+	learnings, err := s.store.ProposeLearnings(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := api.Settings{GlobalPause: pause, OwnerLocale: tag, OwnerLocaleSet: tag != "", ProposeLearnings: learnings}
 	if tag == "" {
 		out.OwnerLocale = s.cfg.DefaultLocale
 	}
@@ -381,7 +388,7 @@ func (s *wsCtx) putStepSettings(w http.ResponseWriter, r *http.Request) {
 	for _, e := range req.Steps {
 		step := core.StepType(e.Step)
 		if !slices.Contains(core.SessionSteps, step) {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("step %q runs no session, use plan, implement, rework or review", e.Step))
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("step %q runs no session, use plan, implement, rework, review or learnings", e.Step))
 			return
 		}
 		if _, dup := in[step]; dup {
@@ -853,6 +860,10 @@ func (s *wsCtx) getWorkItem(w http.ResponseWriter, r *http.Request) {
 		Children: []api.WorkItem{}, DependsOn: []api.WorkItemRef{}, EarlierWork: []api.EarlierWork{},
 	}
 	if err := s.planDetail(ctx, item, &detail); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.learningDetail(ctx, item, &detail); err != nil {
 		s.fail(w, r, err)
 		return
 	}

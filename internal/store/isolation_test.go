@@ -267,6 +267,9 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 	// Finished work with a merged pull request, which the search of earlier work finds.
 	w.earlier = newItem("passkey login", core.PhaseDone, core.StepImplement)
 	must(s.SetPRNumber(ctx, w.earlier.ID, 7))
+	// Its learnings step waits for a runner.
+	_, err = s.CreateLearning(ctx, w.earlier.ID, api.LearningPending, "", "learnings_queued", core.NewMsg("audit.learningsQueued"))
+	must(err)
 	w.done = newItem("done item", core.PhaseDone, core.StepImplement)
 	w.doneRun = startRun(w.done, core.StepImplement)
 	must(s.FinishRunWith(ctx, w.doneRun.ID, RunSucceeded, RunOutcome{Usage: Usage{InputTokens: 10}}))
@@ -420,6 +423,9 @@ func (w *isoWS) snapshot(t *testing.T) string {
 	add(s.WorkItemFiles(ctx, w.recItem.ID))
 	add(s.PendingWorkItemFiles(ctx, w.recItem.ID))
 	add(s.ProposalTitles(ctx, w.repo, "accepted", 10))
+	add(s.GetLearning(ctx, w.earlier.ID))
+	add(s.RejectedSkillNames(ctx, 10))
+	add(s.ProposeLearnings(ctx))
 	own, global, more, err := s.BriefRecords(ctx, w.repo)
 	add(multi{own, global, more}, err)
 	// The state and the hash of the attached files, which no read method returns.
@@ -590,6 +596,49 @@ func isolationCases() map[string][]isoCase {
 		"ProposalTitles": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
 			return b.ProposalTitles(ctx, a.repo, "accepted", 10)
 		}), wantEmpty}},
+		"CreateLearning": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			return b.CreateLearning(ctx, a.done.ID, api.LearningPending, "", "learnings_queued", core.NewMsg("audit.learningsQueued"))
+		}), wantEmpty}},
+		"DecideLearning": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.DecideLearning(ctx, a.earlier.ID, nil, nil)
+		}),
+		"FailLearningOfRun": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.FailLearningOfRun(ctx, a.doneRun.ID, "lost")
+		}), wantEmpty}},
+		"FinishLearning": {{val(func(ctx context.Context, b *Store, a *isoWS) (string, error) {
+			return b.FinishLearning(ctx, a.earlier.ID, a.doneRun.ID, LearningOutcome{Summary: "nothing"})
+		}), wantRefused}},
+		"OrphanLearnings": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]LearningRow, error) {
+			return b.OrphanLearnings(ctx, 0)
+		}), wantEmpty}},
+		"OverdueLearningRuns": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]Run, error) {
+			return b.OverdueLearningRuns(ctx, 0)
+		}), wantEmpty}},
+		"LearningCandidates": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
+			return b.LearningCandidates(ctx, time.Time{}, 10)
+		}), wantOwn}},
+		"FailPendingLearning": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.FailPendingLearning(ctx, a.earlier.ID, "x")
+		}), wantEmpty}},
+		"GetLearning": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.GetLearning(ctx, a.earlier.ID)
+		}),
+		// The repository of the fixture is paused, so no step is due.
+		"NextPendingLearning": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.NextPendingLearning(ctx)
+		}),
+		"ProposeLearnings": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			return b.ProposeLearnings(ctx)
+		}), wantOwn}},
+		"RejectedSkillNames": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
+			return b.RejectedSkillNames(ctx, 10)
+		}), wantEmpty}},
+		"SetProposeLearnings": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetProposeLearnings(ctx, false)
+		}), wantOwn}},
+		"StartLearning": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.StartLearning(ctx, a.earlier.ID, a.doneRun.ID)
+		}), wantRefused}},
 		"RejectedTitles": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
 			return b.RejectedTitles(ctx, a.repo)
 		}), wantEmpty}},

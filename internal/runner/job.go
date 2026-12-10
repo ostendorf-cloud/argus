@@ -31,6 +31,9 @@ const (
 	stepImplement = "implement"
 	stepRework    = "rework"
 	stepReview    = "review"
+	// stepLearnings is the short read only session after a merge. Like a plan it reads the
+	// default branch and has no branch of its own.
+	stepLearnings = "learnings"
 
 	maxErrorChars    = 2000
 	defaultHeartbeat = 20 * time.Second
@@ -90,8 +93,9 @@ func validateJob(job api.Job) error {
 		if !shaRE.MatchString(job.HeadSHA) {
 			return fmt.Errorf("review job has an invalid head commit %q", job.HeadSHA)
 		}
-	case stepPlan:
-		// A plan reads the default branch. It has no branch and no commit of its own.
+	case stepPlan, stepLearnings:
+		// A plan and a learnings step read the default branch. They have no branch and no
+		// commit of their own.
 	default:
 		return fmt.Errorf("job has an unknown step %q", job.Step)
 	}
@@ -111,11 +115,15 @@ func validPushRepository(job api.Job) error {
 		return fmt.Errorf("job has an invalid push repository %q", job.PushRepository)
 	case strings.EqualFold(job.PushRepository, job.Repository):
 		return fmt.Errorf("job names the repository %q as its own fork", job.PushRepository)
-	case job.Step == stepPlan:
-		return errors.New("a plan job has no push repository")
+	case readsDefaultBranch(job.Step):
+		return fmt.Errorf("a %s job has no push repository", job.Step)
 	}
 	return nil
 }
+
+// readsDefaultBranch reports whether a step starts from the default branch of the repository,
+// detached, and never touches the fork.
+func readsDefaultBranch(step string) bool { return step == stepPlan || step == stepLearnings }
 
 // jobFilesDir is the directory below the out directory that holds the files of a job.
 const jobFilesDir = "files"
@@ -529,7 +537,7 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	if err != nil {
 		return fail("read the commit of the session: %v", err)
 	}
-	if job.Step == stepReview || job.Step == stepPlan {
+	if job.Step == stepReview || readsDefaultBranch(job.Step) {
 		return r.finishReadOnly(ctx, job, start, head, report, fin, fail)
 	}
 
@@ -587,9 +595,10 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 // maxPlanSummary is the longest summary of a plan step the runner reports, in characters.
 const maxPlanSummary = 2000
 
-// finishReadOnly checks that a review or a plan step only read the repository. A review
-// must give a verdict. A plan step must give a valid plan, which is checked again here: the
-// file came from a session, so the agent CLI may have been bypassed.
+// finishReadOnly checks that a review, a plan or a learnings step only read the repository. A
+// review must give a verdict. A plan step must give a valid plan, which is checked again here:
+// the file came from a session, so the agent CLI may have been bypassed. A learnings step must
+// give a summary and may give proposals.
 func (r *Runner) finishReadOnly(ctx context.Context, job api.Job, start, head string, report api.RunResult,
 	fin api.FinishRequest, fail func(string, ...any) api.FinishRequest) api.FinishRequest {
 	if head != start {
@@ -613,6 +622,22 @@ func (r *Runner) finishReadOnly(ctx context.Context, job api.Job, start, head st
 			return fail("plan report is invalid: %v", err)
 		}
 		fin.Result = api.RunResult{Summary: shorten(report.Summary, maxPlanSummary), Plan: report.Plan}
+		return fin
+	}
+	if job.Step == stepLearnings {
+		// A report without learnings is the normal answer. One with learnings is checked again.
+		if strings.TrimSpace(report.Summary) == "" {
+			return fail("learnings gave no report")
+		}
+		if report.Learnings != nil {
+			if err := report.Learnings.Validate(); err != nil {
+				return fail("learnings report is invalid: %v", err)
+			}
+			if report.Learnings.Empty() {
+				report.Learnings = nil
+			}
+		}
+		fin.Result = api.RunResult{Summary: shorten(report.Summary, maxPlanSummary), Learnings: report.Learnings}
 		return fin
 	}
 	if !validVerdict(report.Verdict) {

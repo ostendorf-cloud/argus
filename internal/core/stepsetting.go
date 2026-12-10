@@ -7,7 +7,7 @@ import (
 
 // SessionSteps are the steps that run as an agent session, in pipeline order. Each has a
 // model and an effort.
-var SessionSteps = []StepType{StepPlan, StepImplement, StepRework, StepReview}
+var SessionSteps = []StepType{StepPlan, StepImplement, StepRework, StepReview, StepLearnings}
 
 // Efforts are the values of `claude --effort`, verified against `claude --help` (2.1.332).
 // The CLI has a default per model, but the settings of Argus always state one explicitly.
@@ -28,13 +28,15 @@ const (
 
 // DefaultStepSettings returns what a step uses when nobody has set it: the stronger model
 // with high effort for the steps that decide (plan and review), the cheaper one with medium
-// effort for the steps that write code.
+// effort for the steps that write code. The learnings step is a short check after the merge,
+// so it gets the cheaper model with low effort.
 func DefaultStepSettings() map[StepType]StepSetting {
 	return map[StepType]StepSetting{
 		StepPlan:      {Model: DefaultModelStrong, Effort: "high"},
 		StepImplement: {Model: DefaultModelFast, Effort: "medium"},
 		StepRework:    {Model: DefaultModelFast, Effort: "medium"},
 		StepReview:    {Model: DefaultModelStrong, Effort: "high"},
+		StepLearnings: {Model: DefaultModelFast, Effort: "low"},
 	}
 }
 

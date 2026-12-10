@@ -42,7 +42,7 @@ func TestSeedStepSettingsFillsOnlyMissingRows(t *testing.T) {
 		t.Fatalf("plan = %+v", got[core.StepPlan])
 	}
 	var rows int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM step_setting`).Scan(&rows); err != nil || rows != 4 {
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM step_setting`).Scan(&rows); err != nil || rows != len(core.SessionSteps) {
 		t.Fatalf("rows = %d, err = %v, want one per session step", rows, err)
 	}
 }

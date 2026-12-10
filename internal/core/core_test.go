@@ -78,9 +78,16 @@ func TestDefaultStepSettingsAreValidAndCoverEverySessionStep(t *testing.T) {
 	}
 }
 
+func TestTheLearningsStepIsCheapByDefault(t *testing.T) {
+	set := DefaultStepSettings()[StepLearnings]
+	if set.Model != DefaultModelFast || set.Effort != "low" {
+		t.Fatalf("learnings default = %+v", set)
+	}
+}
+
 func TestNeedsSession(t *testing.T) {
 	for step, want := range map[StepType]bool{
-		StepPlan: true, StepImplement: true, StepRework: true, StepReview: true, StepPrecheck: false, StepMerge: false,
+		StepPlan: true, StepImplement: true, StepRework: true, StepReview: true, StepLearnings: true, StepPrecheck: false, StepMerge: false,
 	} {
 		if got := step.NeedsSession(); got != want {
 			t.Fatalf("%s: got %v, want %v", step, got, want)
@@ -90,7 +97,7 @@ func TestNeedsSession(t *testing.T) {
 
 func TestPushes(t *testing.T) {
 	for step, want := range map[StepType]bool{
-		StepImplement: true, StepRework: true, StepPlan: false, StepReview: false, StepPrecheck: false, StepMerge: false,
+		StepImplement: true, StepRework: true, StepPlan: false, StepReview: false, StepLearnings: false, StepPrecheck: false, StepMerge: false,
 	} {
 		if got := step.Pushes(); got != want {
 			t.Fatalf("%s: got %v, want %v", step, got, want)

@@ -24,6 +24,7 @@
 //	GET    /api/v1/settings                   -> Settings
 //	PUT    /api/v1/settings                    Settings -> Settings
 //	PUT    /api/v1/settings/owner-locale       OwnerLocale -> OwnerLocale (400 for a tag that is no language and region)
+//	PUT    /api/v1/settings/learnings          LearningSettings -> LearningSettings (the switch "Propose learnings after a merge")
 //	GET    /api/v1/settings/steps              -> StepSettings
 //	PUT    /api/v1/settings/steps              StepSettings -> StepSettings (400 for an unknown step, a bad model or a bad effort, nothing is stored then)
 //	GET    /api/v1/repositories                -> []Repository
@@ -42,6 +43,7 @@
 //	POST   /api/v1/work-items/{id}/cancel      -> WorkItem   (also cancels the open slices)
 //	POST   /api/v1/work-items/{id}/plan/approve  PlanApproval -> WorkItem
 //	POST   /api/v1/work-items/{id}/plan/reject   PlanRejection -> WorkItem
+//	POST   /api/v1/work-items/{id}/learnings/decide  LearningDecision -> WorkItem (409 while no proposals wait or without a configuration repository)
 //	GET    /api/v1/cards?state=open|all        -> []Card       (default open, oldest first)
 //	POST   /api/v1/cards/{id}/answer           Answer -> Card
 //	GET    /api/v1/decisions?kind=&q=&repo=    -> []Decision   (newest first, capped at 100; kind is decision (default), routine or all)
@@ -288,6 +290,9 @@ type Settings struct {
 	// OwnerLocaleSet is false while the owner never chose a language. OwnerLocale then holds
 	// the default. The web app sets it once from its active locale after login.
 	OwnerLocaleSet bool `json:"owner_locale_set"`
+	// ProposeLearnings is the switch "Propose learnings after a merge". It has its own route.
+	// What a PUT of the settings says about it is ignored.
+	ProposeLearnings bool `json:"propose_learnings"`
 }
 
 // OwnerLocale is the body of PUT /settings/owner-locale and its answer.
@@ -300,7 +305,7 @@ type OwnerLocale struct {
 
 // StepSetting is the model and the reasoning effort of one step that runs a session.
 type StepSetting struct {
-	// Step is plan, implement, rework or review.
+	// Step is plan, implement, rework, review or learnings.
 	Step string `json:"step"`
 	// Model is an alias or a model id: 1 to 64 letters, digits, '-', '.', '_', '[' and ']', starting with a letter or digit.
 	Model string `json:"model"`
@@ -577,6 +582,9 @@ type WorkItemDetail struct {
 	// EarlierWork lists the similar finished work of the workspace that a plan of this item
 	// sees. It is empty for an item without a plan step.
 	EarlierWork []EarlierWork `json:"earlier_work"`
+	// Learning is the learnings step of a finished work item. Nil for a work item that never
+	// reached done, and for a slice.
+	Learning *LearningInfo `json:"learning"`
 }
 
 // EarlierWork is one finished work item that resembles another one. The texts are data.
@@ -693,6 +701,8 @@ type RunResult struct {
 	Recommend int `json:"recommend,omitempty"`
 	// Plan is the plan of a plan step.
 	Plan *Plan `json:"plan,omitempty"`
+	// Learnings is the answer of a learnings step. Nil means nothing was proposed.
+	Learnings *Learnings `json:"learnings,omitempty"`
 }
 
 // Card is a question or notice for the owner.
@@ -876,11 +886,13 @@ type PushMessage struct {
 //	7  the job names reference repositories (Job.References) that the runner checks out read
 //	   only. A runner of protocol 6 would start the session without the references that the
 //	   per-run instructions promise.
-const ProtocolVersion = 7
+//	8  a new step "learnings" (Job.Step) and the result RunResult.Learnings. A runner of
+//	   protocol 7 refuses the job as an unknown step.
+const ProtocolVersion = 8
 
 // MinRunnerProtocol is the oldest runner protocol this server still serves. It was raised
-// to 7 with the reference repositories, because an older runner would ignore them.
-const MinRunnerProtocol = 7
+// to 8 with the learnings step, because an older runner fails its job.
+const MinRunnerProtocol = 8
 
 // Reasons of a protocol mismatch, as ProtocolRefusal.Reason and Device.Protocol.State say them.
 const (
@@ -1027,7 +1039,7 @@ type Job struct {
 	RunID      string `json:"run_id"`
 	WorkItemID string `json:"work_item_id"`
 	Title      string `json:"title"`
-	// Step is plan, implement, rework or review.
+	// Step is plan, implement, rework, review or learnings.
 	Step string `json:"step"`
 	// Repository is "owner/repo". CloneURL is its https URL without a credential.
 	Repository string `json:"repository"`
