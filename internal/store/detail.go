@@ -48,6 +48,9 @@ type WorkItemInfo struct {
 	Decisions []string
 	// References are the repositories the plan named for the slice, read by the implementer.
 	References []api.SliceReference
+	// PipelineName is the name of the development pipeline the item runs by, empty until the
+	// item has one. The definition is read with Pipeline.
+	PipelineName string
 	// BranchCreated is true when the push of a run created Branch at GitHub. Only then does
 	// the cleanup of a cancel delete it.
 	BranchCreated bool
@@ -82,7 +85,7 @@ func (i WorkItemInfo) GitHubTitle() string {
 const workItemInfoSelect = `SELECT ` + workItemColumns + `,
 		body, generated_paths, branch, pr_number, feedback, review_notes, ci_wait_since,
 		commit_type, branch_slug, branch_created, summary, change_title, knowledge_skills, knowledge_decisions, knowledge_references,
-		rn.repository_name, u.in_tokens, u.out_tokens, u.read_tokens, u.creation_tokens, u.cost, u.wall,
+		pipeline_name, rn.repository_name, u.in_tokens, u.out_tokens, u.read_tokens, u.creation_tokens, u.cost, u.wall,
 		u.cost_kind, ch.children_total, ch.children_done, delete_requested,
 			(cleanup_state IN ('pending', 'verify')), (cleanup_state = 'failed')
 	FROM work_item
@@ -108,7 +111,7 @@ func scanWorkItemInfo(row pgx.Row) (WorkItemInfo, error) {
 	var i WorkItemInfo
 	err := row.Scan(append(x.dest(),
 		&i.Body, &i.GeneratedPaths, &i.Branch, &i.PRNumber, &i.Feedback, &i.ReviewNotes, &i.CIWaitSince,
-		&i.CommitType, &i.BranchSlug, &i.BranchCreated, &i.Summary, &i.ChangeTitle, &i.Skills, &i.Decisions, &i.References, &i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
+		&i.CommitType, &i.BranchSlug, &i.BranchCreated, &i.Summary, &i.ChangeTitle, &i.Skills, &i.Decisions, &i.References, &i.PipelineName, &i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
 		&i.Usage.CacheCreationTokens, &i.Usage.EstimatedCostUSD, &i.Usage.WallSeconds, &i.Usage.CostKind,
 		&i.ChildrenTotal, &i.ChildrenDone, &i.DeleteRequested, &i.CleanupPending, &i.CleanupFailed)...)
 	i.WorkItem = x.item()
@@ -261,7 +264,7 @@ func (s *Store) SetCIWaitSince(ctx context.Context, id string, since time.Time) 
 // the way.
 func (s *Store) StrandedWorkItems(ctx context.Context, grace time.Duration) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `SELECT w.id FROM work_item w
-		WHERE w.workspace_id = $1 AND w.phase = 'running' AND w.next_step IN ('plan', 'implement', 'rework', 'review')
+		WHERE w.workspace_id = $1 AND w.phase = 'running' AND w.next_step IN ('plan', 'implement', 'rework', 'review', 'session_read', 'session_write')
 			AND NOT EXISTS (SELECT 1 FROM run r WHERE r.work_item_id = w.id AND (r.status = 'running'
 				OR r.finished_at > clock_timestamp() - make_interval(secs => $2::float8)))
 		ORDER BY w.created_at, w.id`, s.workspaceID, grace.Seconds())
@@ -282,6 +285,9 @@ func (s *Store) StrandedWorkItems(ctx context.Context, grace time.Duration) ([]s
 type RunInfo struct {
 	Run
 	DeviceName string
+	// StepID is the id of the pipeline step of the run, empty for a run from before the
+	// pipelines and for a step the pipeline does not name.
+	StepID string
 	// Model and Effort are what the server asked the session for. ModelUsed is the id the
 	// session stream reported, empty until the first message.
 	Model     string
@@ -297,7 +303,7 @@ type RunInfo struct {
 }
 
 const runInfoSelect = `SELECT ` + runColumns + `, model, effort, model_used, config_commit, context_tokens, result, error, cancel_requested,
-		dn.device_name
+		dn.device_name, step_id
 	FROM run
 	JOIN LATERAL (SELECT d.name AS device_name FROM device d WHERE d.id = run.device_id) dn ON true`
 
@@ -305,7 +311,7 @@ func scanRunInfo(row pgx.Row) (RunInfo, error) {
 	var i RunInfo
 	var step, status string
 	err := row.Scan(append(runDest(&i.Run, &step, &status),
-		&i.Model, &i.Effort, &i.ModelUsed, &i.ConfigCommit, &i.ContextTokens, &i.Result, &i.Error, &i.CancelRequested, &i.DeviceName)...)
+		&i.Model, &i.Effort, &i.ModelUsed, &i.ConfigCommit, &i.ContextTokens, &i.Result, &i.Error, &i.CancelRequested, &i.DeviceName, &i.StepID)...)
 	runFix(&i.Run, step, status)
 	return i, err
 }
@@ -347,6 +353,16 @@ func (s *Store) SetRunModel(ctx context.Context, runID, model, effort string) er
 		runID, s.workspaceID, model, effort)
 	if err != nil {
 		return fmt.Errorf("set model of run %s: %w", runID, err)
+	}
+	return nil
+}
+
+// SetRunStepID stores the id of the pipeline step a run belongs to.
+func (s *Store) SetRunStepID(ctx context.Context, runID, stepID string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE run SET step_id = $3 WHERE id = $1 AND workspace_id = $2`,
+		runID, s.workspaceID, stepID)
+	if err != nil {
+		return fmt.Errorf("set step id of run %s: %w", runID, err)
 	}
 	return nil
 }

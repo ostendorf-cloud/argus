@@ -29,7 +29,7 @@ func TestPipelinesShowTheBuiltInOnesWithoutAConfigurationRepository(t *testing.T
 	e := newEnv(t)
 	var out api.PipelineList
 	e.must(http.StatusOK, http.MethodGet, "/api/v1/pipelines", nil, &out)
-	if !out.BuiltIn || out.Engine != "builtin" || len(out.Pipelines) != 2 || out.ConfigRepository != "" {
+	if !out.BuiltIn || len(out.Pipelines) != 2 || out.ConfigRepository != "" {
 		t.Fatalf("list = %+v", out)
 	}
 	if p := out.Pipelines[0]; p.Name != "default" || !p.BuiltIn || p.Kind != "development" || len(p.Steps) != 5 {
@@ -79,8 +79,11 @@ func TestPipelinesOfTheActiveStateAreServedAndTheDiffNamesTheFiles(t *testing.T)
 	if status, _ := e.activate(second.ID, ""); status != http.StatusOK {
 		t.Fatalf("activate = %d", status)
 	}
+	out = api.PipelineList{}
 	e.must(http.StatusOK, http.MethodGet, "/api/v1/pipelines", nil, &out)
-	if out.BuiltIn || len(out.Pipelines) != 1 || out.Pipelines[0].Name != "docs" || out.Pipelines[0].BuiltIn || out.Pipelines[0].Path != "pipeline/docs.yaml" {
+	// A kind that the state does not define runs by the built-in pipeline, and the list shows it.
+	if out.BuiltIn || len(out.Pipelines) != 2 || out.Pipelines[0].Name != "docs" || out.Pipelines[0].BuiltIn || out.Pipelines[0].Path != "pipeline/docs.yaml" ||
+		out.Pipelines[1].Name != "refinement" || !out.Pipelines[1].BuiltIn {
 		t.Fatalf("list = %+v", out)
 	}
 	var one api.Pipeline

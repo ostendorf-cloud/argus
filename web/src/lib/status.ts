@@ -15,11 +15,19 @@ const stepKeys: Record<string, MessageKey> = {
   review: 'step.review',
   rework: 'step.rework',
   merge: 'step.merge',
+  session_read: 'step.sessionRead',
+  session_write: 'step.sessionWrite',
   learnings: 'step.learnings',
 }
 
 export function stepLabel(step: string): string {
   return lookup(stepKeys, step)
+}
+
+/** The label of a run: the id of the step for an own step of a pipeline, else the name of its kind. */
+export function runStepLabel(run: { step: string; step_id?: string }): string {
+  if ((run.step === 'session_read' || run.step === 'session_write') && run.step_id) return run.step_id
+  return stepLabel(run.step)
 }
 
 const reasonKeys: Record<string, MessageKey> = {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Run } from '../api/types'
+import type { PipelineStep, Run } from '../api/types'
 import { t, tn, type MessageKey } from '../i18n'
 import { formatCost, formatTokens, totalTokens } from '../lib/format'
 import { pipeline, type PipelineInput, type Station, type StationKey, type StationState } from '../lib/pipeline'
@@ -8,9 +8,9 @@ import AppIcon, { type IconName } from './AppIcon.vue'
 
 // The steps of a work item as a line. The full line has a text for every state. The compact
 // line is for a list row: small marks with the same information as a label.
-const props = defineProps<{ item: PipelineInput; runs?: Run[] | null; compact?: boolean }>()
+const props = defineProps<{ item: PipelineInput; runs?: Run[] | null; steps?: PipelineStep[] | null; compact?: boolean }>()
 
-const names: Record<StationKey, MessageKey> = {
+const names: Record<Exclude<StationKey, `own:${string}`>, MessageKey> = {
   plan: 'pipeline.plan',
   approval: 'pipeline.approval',
   implement: 'pipeline.implement',
@@ -43,6 +43,20 @@ interface Row {
   state: string
   /** The small text under the name: runs, tokens and cost, rework or merged slices. */
   notes: string[]
+  /** What an own step reported, as plain text lines: the notes or the findings. */
+  report: string[]
+}
+
+function nameOf(station: Station): string {
+  if (station.key.startsWith('own:')) return station.label
+  return t(names[station.key as Exclude<StationKey, `own:${string}`>])
+}
+
+function report(station: Station): string[] {
+  const result = station.result
+  if (!result) return []
+  const lines = result.summary.trim() === '' ? [] : [result.summary.trim()]
+  return [...lines, ...result.findings.map((finding) => `- ${finding}`)]
 }
 
 function notes(station: Station): string[] {
@@ -63,11 +77,12 @@ function notes(station: Station): string[] {
 }
 
 const rows = computed<Row[]>(() =>
-  pipeline(props.item, props.runs).map((station) => ({
+  pipeline(props.item, props.runs, props.steps).map((station) => ({
     station,
-    name: t(names[station.key]),
+    name: nameOf(station),
     state: t(states[station.state]),
     notes: notes(station),
+    report: report(station),
   })),
 )
 
@@ -96,6 +111,8 @@ const summary = computed(() =>
         <span class="name">{{ row.name }}</span>
         <span class="state">{{ row.state }}</span>
         <span v-for="note in row.notes" :key="note" class="note num">{{ note }}</span>
+        <span v-if="row.station.label" class="note" data-test="own-step">{{ t('pipeline.own') }}</span>
+        <span v-for="(line, at) in row.report" :key="at" class="note report" data-test="own-report">{{ line }}</span>
       </span>
     </li>
   </ol>
@@ -150,6 +167,11 @@ const summary = computed(() =>
 .note {
   font-size: 0.82rem;
   color: var(--muted);
+}
+
+.report {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .station.done .mark {

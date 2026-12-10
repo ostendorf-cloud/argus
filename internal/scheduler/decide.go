@@ -50,6 +50,10 @@ const (
 	EventConceptStale EventKind = "concept_stale"
 	// EventReview: the review session returned a verdict for the commit in SHA.
 	EventReview EventKind = "review"
+	// EventStageDone: the session of an own step of the pipeline ended. StageID names the step.
+	// SHA is the head commit the step saw, or the new head when a writing step pushed. Verdict
+	// and Reason are read for a blocking step only.
+	EventStageDone EventKind = "stage_done"
 	// EventActionFailed: a pre-check, merge, mark-ready or CI rerun action failed.
 	// Action says which.
 	EventActionFailed EventKind = "action_failed"
@@ -108,6 +112,8 @@ type Event struct {
 	Verdict   Verdict
 	// SHA is the commit the event is about.
 	SHA string
+	// StageID names the own step of an EventStageDone.
+	StageID string
 	// Action names the failed action of an EventActionFailed.
 	Action ActionKind
 	// Time is when the event happened. Apply never reads the clock, the caller sets it.
@@ -206,6 +212,16 @@ type why struct {
 func Apply(w core.WorkItem, e Event) (Decision, error) {
 	if w.Phase == core.PhaseDone || w.Phase == core.PhaseCancelled {
 		return Decision{Item: w}, fmt.Errorf("work item %s is %s, event %s ignored", w.ID, w.Phase, e.Kind)
+	}
+
+	// A pipeline that breaks its invariants stops the item before anything runs by it. The owner
+	// can only cancel: continuing meets the same problem again.
+	if p := stageProblem(w); p != "" && e.Kind != EventCancelled && w.Phase != core.PhaseWaitingOwner &&
+		w.Phase != core.PhaseWaitingChildren && w.Phase != core.PhaseTriage {
+		d := card(w, core.CardUnavailable, p, msg("card.pipelineInvalid", "reason", p))
+		// Continuing meets the same problem again, so the card offers the cancel only.
+		d.Actions[0].Options = []core.CardOption{{Key: core.OptionCancel, Label: core.CancelLabel}}
+		return d, nil
 	}
 
 	switch e.Kind {
@@ -387,7 +403,14 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 			return Decision{Item: w}, errors.New("event step_succeeded needs the new head commit")
 		}
 		w = newHead(w, e.SHA)
+		if w.Next.IsOwn() {
+			return Decision{Item: w, Reason: "change pushed, own step " + w.StageID + " follows",
+				Msg: msg("audit.pushedStage", "step", w.StageID)}, nil
+		}
 		return Decision{Item: w, Reason: "change pushed, waiting for CI", Msg: msg("audit.pushed")}, nil
+
+	case EventStageDone:
+		return applyStage(w, e)
 
 	case EventCI:
 		return applyCI(w, e)
@@ -401,9 +424,14 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		}
 		switch e.Gate {
 		case core.GateGreen:
+			w.Attempts = 0
+			if first := stagesAfter(w, core.StepPrecheck); len(first) > 0 {
+				w = enterStage(w, first[0])
+				return Decision{Item: w, Reason: "pre-checks green, own step " + first[0].ID + " follows",
+					Msg: msg("audit.prechecksGreenStage", "step", first[0].ID)}, nil
+			}
 			w.Next = core.StepReview
 			w.Phase = core.PhaseReady
-			w.Attempts = 0
 			return Decision{Item: w, Reason: "pre-checks green, review follows", Msg: msg("audit.prechecksGreen")}, nil
 		case core.GateRed:
 			return rework(w, why{"pre-check failed: " + e.Reason, msg("why.precheckFailed", "reason", reasonOf(e))}), nil
@@ -422,25 +450,14 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		switch e.Verdict {
 		case VerdictApprove:
 			w.ApprovedSHA = e.SHA
-			w.Next = core.StepMerge
 			w.Attempts = 0
-			if w.Handoff.NoPullRequest() {
-				// There is no pull request to merge. The owner hears of the branch.
-				return card(w, core.CardBranchReady, "the branch is pushed, checked and reviewed",
-					msg("card.branchReady")), nil
+			// Own steps after the review hold the approval back until they ended.
+			if first := stagesAfter(w, core.StepReview); len(first) > 0 {
+				w = enterStage(w, first[0])
+				return Decision{Item: w, Reason: "review approved, own step " + first[0].ID + " follows",
+					Msg: msg("audit.reviewApprovedStage", "step", first[0].ID)}, nil
 			}
-			w.Phase = core.PhaseWaitingCI
-			if w.Handoff.KeepsDraft() {
-				return Decision{Item: w, Reason: "review approved, the pull request stays a draft",
-					Msg: msg("audit.reviewApprovedDraft")}, nil
-			}
-			return Decision{
-				Item: w,
-				Actions: []Action{{Kind: ActionMarkReady, SHA: w.HeadSHA, Reason: "review approved",
-					Msg: msg("action.reviewApproved")}},
-				Reason: "review approved, merge follows when CI is green on the head commit",
-				Msg:    msg("audit.reviewApproved"),
-			}, nil
+			return approved(w), nil
 		case VerdictRework:
 			return rework(w, why{"review asks for rework: " + e.Reason, msg("why.reviewRework", "reason", reasonOf(e))}), nil
 		default:
@@ -485,6 +502,31 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 	return invalid(w, e)
 }
 
+// approved is the state after the review and every own step after it approved the head
+// commit: the merge follows, or the owner hears of the branch, or the pull request waits for
+// somebody else, as the settings of the repository say. ApprovedSHA is set already.
+func approved(w core.WorkItem) Decision {
+	w.Next = core.StepMerge
+	w.Attempts = 0
+	if w.Handoff.NoPullRequest() {
+		// There is no pull request to merge. The owner hears of the branch.
+		return card(w, core.CardBranchReady, "the branch is pushed, checked and reviewed",
+			msg("card.branchReady"))
+	}
+	w.Phase = core.PhaseWaitingCI
+	if w.Handoff.KeepsDraft() {
+		return Decision{Item: w, Reason: "review approved, the pull request stays a draft",
+			Msg: msg("audit.reviewApprovedDraft")}
+	}
+	return Decision{
+		Item: w,
+		Actions: []Action{{Kind: ActionMarkReady, SHA: w.HeadSHA, Reason: "review approved",
+			Msg: msg("action.reviewApproved")}},
+		Reason: "review approved, merge follows when CI is green on the head commit",
+		Msg:    msg("audit.reviewApproved"),
+	}
+}
+
 // atPlanGate reports whether the work item waits for the owner's decision on a plan.
 func atPlanGate(w core.WorkItem) bool {
 	return w.Phase == core.PhaseWaitingOwner && w.CardReason == core.CardPlanGate
@@ -522,6 +564,7 @@ func answered(w core.WorkItem) Decision {
 		w.ReworkRounds = 0
 		w.CIReruns = 0
 		w.Next = core.StepRework
+		w.StageID = ""
 		w.Phase = core.PhaseReady
 	case w.Next.NeedsSession():
 		w.Phase = core.PhaseReady
@@ -624,11 +667,16 @@ func newHead(w core.WorkItem, sha string) core.WorkItem {
 	w.HeadSHA = sha
 	w.ApprovedSHA = ""
 	w.Ready = false
-	w.Next = core.StepPrecheck
-	w.Phase = core.PhaseWaitingCI
 	w.Attempts = 0
 	w.CIReruns = 0
 	w.CIUnavailable = 0
+	w.StageID = ""
+	// The own steps after implement run before CI and the pre-checks.
+	if first := stagesAfter(w, core.StepImplement); len(first) > 0 {
+		return enterStage(w, first[0])
+	}
+	w.Next = core.StepPrecheck
+	w.Phase = core.PhaseWaitingCI
 	return w
 }
 
@@ -706,6 +754,7 @@ func rework(w core.WorkItem, y why) Decision {
 	}
 	w.ReworkRounds++
 	w.Next = core.StepRework
+	w.StageID = ""
 	w.Phase = core.PhaseReady
 	w.Attempts = 0
 	w.CIReruns = 0

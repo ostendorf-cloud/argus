@@ -200,6 +200,7 @@ func toWorkItem(i store.WorkItemInfo) api.WorkItem {
 		ParentID: i.ParentID, PlanRounds: i.PlanRounds, WaitsFor: append([]string{}, i.WaitsFor...),
 		ChildrenTotal: i.ChildrenTotal, ChildrenDone: i.ChildrenDone,
 		CleanupPending: i.CleanupPending, CleanupFailed: i.CleanupFailed, DeleteRequested: i.DeleteRequested,
+		Pipeline: i.PipelineName, Stage: i.StageID,
 	}
 	if i.PRNumber > 0 {
 		out.PRURL = fmt.Sprintf("https://github.com/%s/pull/%d", i.RepositoryName, i.PRNumber)
@@ -215,7 +216,7 @@ func toLimits(l core.Limits) api.Limits {
 
 func toRun(r store.RunInfo) api.Run {
 	out := api.Run{
-		ID: r.ID, WorkItemID: r.WorkItemID, Step: string(r.Step), DeviceID: r.DeviceID, DeviceName: r.DeviceName,
+		ID: r.ID, WorkItemID: r.WorkItemID, Step: string(r.Step), StepID: r.StepID, DeviceID: r.DeviceID, DeviceName: r.DeviceName,
 		SessionID: r.SessionID, Model: r.Model, Effort: r.Effort, ModelUsed: r.ModelUsed, ConfigCommit: r.ConfigCommit, Status: string(r.Status), StartedAt: r.StartedAt,
 		FinishedAt: r.FinishedAt, Usage: api.Usage(r.Usage), ContextTokens: r.ContextTokens, Error: r.Error,
 	}
@@ -863,6 +864,10 @@ func (s *wsCtx) getWorkItem(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if err := s.pipelineDetail(ctx, item.ID, &detail); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	if err := s.learningDetail(ctx, item, &detail); err != nil {
 		s.fail(w, r, err)
 		return
@@ -893,6 +898,9 @@ func (s *wsCtx) planDetail(ctx context.Context, item store.WorkItemInfo, d *api.
 			return err
 		}
 		info.RecordsInConfig = !policy.WriteDecisions
+		if err := s.planPipelines(ctx, info, row.State == "proposed"); err != nil {
+			return err
+		}
 		if row.ConceptState == api.ConceptProposed {
 			blob, err := s.store.ConceptBlob(ctx, item.RepositoryID)
 			if err != nil {

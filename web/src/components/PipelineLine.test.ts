@@ -102,6 +102,57 @@ describe('PipelineLine', () => {
     expect(line.findAll('li').map((li) => li.classes()[0])).toEqual(['done', 'done', 'current', 'pending'])
   })
 
+  it('shows the own steps of the pipeline in order with their state, notes and findings as plain text', () => {
+    const steps = [
+      { id: 'write', kind: 'implement' },
+      { id: 'style', kind: 'session', brief: 'b', access: 'write', result: 'notes' },
+      { id: 'checks', kind: 'precheck' },
+      { id: 'review', kind: 'review' },
+      { id: 'secrets', kind: 'session', brief: 'b', access: 'read', result: 'blocking' },
+      { id: 'ship', kind: 'merge' },
+    ]
+    const own = (id: string, step: string, result: Run['result']): Run => ({
+      ...run(step),
+      id: `r-${id}`,
+      step_id: id,
+      result,
+    })
+    const view = mount(PipelineLine, {
+      props: {
+        item: { ...base, next_step: 'session_read', stage: 'secrets' },
+        steps,
+        runs: [
+          own('style', 'session_write', { summary: 'Fixed <b>two</b> sentences.' }),
+          own('secrets', 'session_read', { summary: 'One token.', verdict: 'rework', findings: ['a token in the docs'] }),
+        ],
+      },
+    })
+    expect(view.findAll('li').map((li) => li.attributes('data-station'))).toEqual([
+      'implement',
+      'own:style',
+      'checks',
+      'review',
+      'own:secrets',
+      'merge',
+    ])
+    expect(view.findAll('li').map((li) => li.attributes('data-state'))).toEqual([
+      'done',
+      'done',
+      'done',
+      'done',
+      'current',
+      'pending',
+    ])
+    const style = view.get('[data-station="own:style"]')
+    expect(style.text()).toContain('style')
+    expect(style.text()).toContain('Own step')
+    // The text of a step is plain text, never markup.
+    expect(style.get('[data-test="own-report"]').text()).toBe('Fixed <b>two</b> sentences.')
+    expect(style.find('b').exists()).toBe(false)
+    const secrets = view.get('[data-station="own:secrets"]')
+    expect(secrets.findAll('[data-test="own-report"]').map((n) => n.text())).toEqual(['One token.', '- a token in the docs'])
+  })
+
   it('follows the language', () => {
     setLocale('de')
     const view = mount(PipelineLine, { props: { item: base } })

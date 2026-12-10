@@ -67,6 +67,16 @@ type briefInput struct {
 	// OwnerLocale is the language of the texts addressed to the owner, a tag like "de-DE".
 	// Empty means DefaultLocale.
 	OwnerLocale string
+	// Extra are the extra instructions the pipeline adds to the step. They come last, in a
+	// marked section, so they cannot replace a fixed rule.
+	Extra string
+	// Own is set for an own step of a pipeline, which has a brief of its own.
+	Own *ownBrief
+	// Pipelines are the development pipelines a plan may choose for a slice, and
+	// DefaultPipeline the name of the one a slice runs by without a choice. Only the plan step
+	// reads them, and only when there is more than one pipeline.
+	Pipelines       []api.PipelineChoice
+	DefaultPipeline string
 
 	// The rest is read by the plan step only.
 	// PlanRound is the round this session works on, MaxPlanRounds the limit of rounds.
@@ -103,8 +113,11 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 // buildBrief returns the complete prompt of one step. A brief is small on purpose: the
 // session starts fresh and reads the repository itself.
 func buildBrief(in briefInput) string {
+	if in.Own != nil {
+		return buildOwnBrief(in)
+	}
 	if in.Step == core.StepPlan {
-		return buildPlanBrief(in)
+		return buildPlanBrief(in) + extraSection(in)
 	}
 	var b strings.Builder
 	if in.Step == core.StepReview {
@@ -188,7 +201,7 @@ func buildBrief(in briefInput) string {
 - When everything is committed, finish with `+"`argus report --summary \"<text>\"`"+`.
 `), in.MaxChangedLines, commitrules.TypeList(), commitType(in.CommitType), ownerLocale(in)))
 	}
-	return b.String()
+	return b.String() + extraSection(in)
 }
 
 // githubTextRules is the rule for every text that reaches GitHub. The server bounds the
@@ -259,7 +272,7 @@ func buildPlanBrief(in briefInput) string {
   The server cuts the rest. Leave out a tour of the repository, a file list, the idea restated and notes on the process or the tool.
 - Give at most 5 acceptance criteria, one short line each.
 - Use short active sentences of at most 20 words, no filler.
-`)+skillDeliver(in)+recordDeliver(in)+referenceDeliver(in))
+`)+skillDeliver(in)+recordDeliver(in)+referenceDeliver(in)+pipelineDeliver(in))
 	section(&b, "Limits", fmt.Sprintf(strings.TrimSpace(`
 - At most %d changed lines per slice, generated files not counted.
 - One session of at most %d tokens of context per slice.
