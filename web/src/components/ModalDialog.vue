@@ -14,8 +14,10 @@ const props = withDefaults(
     placement?: 'center' | 'left'
     /** Shows a header with the label and a close button. */
     titled?: boolean
+    /** A wider dialog, for a form with tabs. */
+    wide?: boolean
   }>(),
-  { placement: 'center', titled: true },
+  { placement: 'center', titled: true, wide: false },
 )
 const emit = defineEmits<{ close: [] }>()
 
@@ -26,10 +28,13 @@ function show(element: HTMLDialogElement): void {
   if (element.hasAttribute('open')) return
   if (typeof element.showModal === 'function') element.showModal()
   else element.setAttribute('open', '')
+  // The page behind the dialog does not scroll.
+  document.body.style.overflow = 'hidden'
 }
 
 function hide(element: HTMLDialogElement): void {
   if (!element.hasAttribute('open')) return
+  document.body.style.overflow = ''
   if (typeof element.close === 'function') {
     element.close()
     return
@@ -70,7 +75,9 @@ function onNativeClose(): void {
   <dialog
     ref="dialog"
     class="modal"
-    :class="placement"
+    :class="[placement, { wide }]"
+    role="dialog"
+    aria-modal="true"
     :aria-label="label"
     @click="onClick"
     @cancel="onCancel"
@@ -116,6 +123,10 @@ function onNativeClose(): void {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   overflow: hidden;
+}
+
+.modal.center.wide {
+  width: min(calc(100vw - 2 * var(--s6)), 780px);
 }
 
 .modal.center .modal-box {

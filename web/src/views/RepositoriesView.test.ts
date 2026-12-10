@@ -1,5 +1,6 @@
-import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import type { IdentityProfile, Profile, Repository, Webhook } from '../api/types'
 import { setLocale } from '../i18n'
 import { serverFeatures } from '../lib/config'
@@ -54,13 +55,28 @@ const profile: Profile = {
 }
 
 let wrapper: VueWrapper | null = null
+let router: Router
+
+function makeRouter(): Router {
+  router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/', component: { template: '<div />' } },
+      { path: '/:locale/:rest(.*)*', component: { template: '<div />' } },
+    ],
+  })
+  return router
+}
 
 function mountView(): VueWrapper {
-  wrapper = mount(RepositoriesView, {
-    attachTo: document.body,
-    global: { components: { RouterLink: RouterLinkStub } },
-  })
+  wrapper = mount(RepositoriesView, { attachTo: document.body, global: { plugins: [makeRouter()] } })
   return wrapper
+}
+
+/** Clicks Settings of the repository at the index. */
+async function openSettings(view: VueWrapper, index = 0): Promise<void> {
+  await view.findAll('[data-test="open-settings"]')[index]?.trigger('click')
+  await flushPromises()
 }
 
 /** A fake server with a list of repositories. The delete answer can be overridden. */
@@ -158,6 +174,8 @@ describe('RepositoriesView add', () => {
     })
     const view = mountView()
     await flushPromises()
+    expect(view.get('[data-test="repository-profile-label"]').text()).toBe('Personal')
+    await openSettings(view)
     const select = view.get('[data-test="repository-profile"]')
     expect((select.element as HTMLSelectElement).value).toBe('p1')
     await select.setValue('p2')
@@ -165,6 +183,7 @@ describe('RepositoriesView add', () => {
     const patches = requests.filter((r) => r.method === 'PATCH')
     expect(patches).toHaveLength(1)
     expect(patches[0]?.body).toEqual({ profile_id: 'p2' })
+    expect(view.get('[data-test="repository-profile-label"]').text()).toBe('Work')
     expect(errors).toHaveLength(0)
   })
 
@@ -454,12 +473,22 @@ describe('RepositoriesView webhook', () => {
     await flushPromises()
     const cells = view.findAll('[data-test="webhook-cell"]')
     expect(cells).toHaveLength(3)
-    expect(cells[0]?.find('[data-test="webhook-create"]').exists()).toBe(true)
     expect(cells[1]?.get('[data-test="webhook-state"]').text()).toBe('Verified')
-    expect(cells[1]?.find('[data-test="webhook-remove"]').exists()).toBe(true)
-    expect(cells[1]?.find('[data-test="webhook-recreate"]').exists()).toBe(false)
     expect(cells[2]?.get('[data-test="webhook-state"]').text()).toBe('No deliveries')
-    expect(cells[2]?.find('[data-test="webhook-recreate"]').exists()).toBe(true)
+    // The list only shows the state. The actions live in the dialog.
+    expect(view.find('[data-test="webhook-create"]').exists()).toBe(false)
+
+    await openSettings(view, 0)
+    expect(view.find('[data-test="webhook-create"]').exists()).toBe(true)
+    await router.push({ query: {} })
+    await openSettings(view, 1)
+    expect(view.get('[data-test="settings-webhook-state"]').text()).toBe('Verified')
+    expect(view.find('[data-test="webhook-remove"]').exists()).toBe(true)
+    expect(view.find('[data-test="webhook-recreate"]').exists()).toBe(false)
+    await router.push({ query: {} })
+    await openSettings(view, 2)
+    expect(view.get('[data-test="settings-webhook-state"]').text()).toBe('No deliveries')
+    expect(view.find('[data-test="webhook-recreate"]').exists()).toBe(true)
   })
 
   it('names the permission a token of each kind needs', async () => {
@@ -473,10 +502,14 @@ describe('RepositoriesView webhook', () => {
     )
     const view = mountView()
     await flushPromises()
-    const help = view.findAll('[data-test="webhook-help"]').map((h) => h.text())
-    expect(help[0]).toContain('admin:repo_hook')
-    expect(help[1]).toContain('"Webhooks" with read and write')
-    expect(help[0]).toContain('Polling goes on')
+    await openSettings(view, 0)
+    const first = view.get('[data-test="webhook-help"]').text()
+    await router.push({ query: {} })
+    await openSettings(view, 1)
+    const second = view.get('[data-test="webhook-help"]').text()
+    expect(first).toContain('admin:repo_hook')
+    expect(second).toContain('"Webhooks" with read and write')
+    expect(first).toContain('Polling goes on')
   })
 
   it('creates a hook with a click and shows the answer', async () => {
@@ -486,6 +519,7 @@ describe('RepositoriesView webhook', () => {
     }))
     const view = mountView()
     await flushPromises()
+    await openSettings(view)
     await view.get('[data-test="webhook-create"]').trigger('click')
     await flushPromises()
     const post = requests.find((r) => r.method === 'POST')
@@ -499,6 +533,7 @@ describe('RepositoriesView webhook', () => {
     const { requests } = hookServer([repository('r1', 'acme/app', { state: 'verified' })], () => ({ status: 500 }))
     const view = mountView()
     await flushPromises()
+    await openSettings(view)
     await view.get('[data-test="webhook-remove"]').trigger('click')
     await flushPromises()
     expect(requests.some((r) => r.method === 'DELETE' && r.url === '/api/v1/repositories/r1/webhook')).toBe(true)
@@ -515,6 +550,7 @@ describe('RepositoriesView webhook', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     const view = mountView()
     await flushPromises()
+    await openSettings(view)
     await view.get('[data-test="webhook-create"]').trigger('click')
     await flushPromises()
     expect(assign).toHaveBeenCalledTimes(1)

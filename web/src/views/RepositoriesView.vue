@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import type { GitHubRepository, IdentityProfile, Repository, Webhook } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
@@ -9,10 +10,12 @@ import PageHeader from '../components/PageHeader.vue'
 import RepositoryAdvanced from '../components/RepositoryAdvanced.vue'
 import RepositoryPicker from '../components/RepositoryPicker.vue'
 import SkeletonList from '../components/SkeletonList.vue'
+import TabBar from '../components/TabBar.vue'
 import { lp, t, tn } from '../i18n'
 import { serverFeatures } from '../lib/config'
 import { formatDate } from '../lib/format'
 import { usePolling } from '../lib/poll'
+import { isForeignPreset } from '../lib/repositoryPolicy'
 import { reportError } from '../state'
 
 /** The scope the second authorization adds to the GitHub login. */
@@ -55,6 +58,60 @@ async function setProfile(repository: Repository, event: Event): Promise<void> {
 }
 
 const refresh = usePolling(load)
+
+// The settings dialog of one repository. The address carries it: ?settings=<id> opens it again
+// after a reload or from a shared link. Opening adds a history entry, so Back closes it.
+const route = useRoute()
+const router = useRouter()
+const settingsId = computed(() => {
+  const value = route.query.settings
+  return typeof value === 'string' ? value : ''
+})
+const settingsRepository = computed(() => repositories.value?.find((r) => r.id === settingsId.value) ?? null)
+const settingsTab = ref('general')
+const forkDirty = ref(false)
+const pushedSettings = ref(false)
+const settingsTabs = computed(() => [
+  { id: 'general', label: t('repo.settings.general') },
+  { id: 'advanced', label: t('repo.advanced.summary') },
+])
+
+function openSettings(repository: Repository): void {
+  pushedSettings.value = true
+  void router.push({ query: { ...route.query, settings: repository.id } })
+}
+
+/** Closing asks first while the fork field holds text that is not saved. */
+function closeSettings(): void {
+  if (forkDirty.value && !window.confirm(t('repo.settings.discard'))) return
+  forkDirty.value = false
+  if (pushedSettings.value) {
+    pushedSettings.value = false
+    router.back()
+    return
+  }
+  const { settings: _settings, ...rest } = route.query
+  void router.replace({ query: rest })
+}
+
+// A new dialog starts on the first tab. An address that names no repository of the list is dropped.
+watch(settingsId, (id) => {
+  settingsTab.value = 'general'
+  forkDirty.value = false
+  if (id === '') pushedSettings.value = false
+})
+watch(
+  () => repositories.value !== null && settingsId.value !== '' && settingsRepository.value === null,
+  (unknown) => {
+    if (!unknown) return
+    const { settings: _settings, ...rest } = route.query
+    void router.replace({ query: rest })
+  },
+)
+
+function hasFork(repository: Repository): boolean {
+  return repository.policy.fork !== ''
+}
 
 /** A repository picked from the list fills the two fields. The owner can still change them. */
 function pick(repository: GitHubRepository): void {
@@ -289,25 +346,23 @@ async function remove(repository: Repository): Promise<void> {
         </thead>
         <tbody>
           <template v-for="repository in repositories" :key="repository.id">
-          <tr>
-            <th scope="row">
+          <tr>            <th scope="row">
               <span class="primary">{{ repository.name }}</span>
               <span class="sub">{{ t('repo.addedOn', { time: formatDate(repository.created_at) }) }}</span>
+              <span v-if="isForeignPreset(repository.policy) || hasFork(repository)" class="row marks">
+                <span v-if="isForeignPreset(repository.policy)" class="badge warn" data-test="badge-careful">{{
+                  t('repo.settings.careful')
+                }}</span>
+                <span v-if="hasFork(repository)" class="badge" data-test="badge-fork">{{
+                  t('repo.settings.fork', { name: repository.policy.fork })
+                }}</span>
+              </span>
             </th>
             <td :data-label="t('repo.defaultBranch')">
               <span class="mono">{{ repository.default_branch }}</span>
             </td>
-            <td :data-label="t('repo.colProfile')">
-              <select
-                :value="repository.profile_id"
-                :aria-label="t('repo.profileLabel', { name: repository.name })"
-                data-test="repository-profile"
-                @change="setProfile(repository, $event)"
-              >
-                <option v-for="entry in profiles" :key="entry.id" :value="entry.id">
-                  {{ entry.default ? t('profiles.defaultOption', { label: entry.label }) : entry.label }}
-                </option>
-              </select>
+            <td :data-label="t('repo.colProfile')" data-test="repository-profile-label">
+              {{ repository.profile_label }}
             </td>
             <td :data-label="t('repo.colConcept')" class="nowrap">
               <span v-if="repository.knowledge.has_concept">{{ t('repo.conceptFile') }}</span>
@@ -379,60 +434,23 @@ async function remove(repository: Repository): Promise<void> {
               <span v-else class="badge" :class="hookBadge[repository.webhook.state]" data-test="webhook-state">{{
                 t(`repo.hook.${repository.webhook.state}`)
               }}</span>
-              <span v-if="hookHelp(repository.webhook) !== ''" class="sub" data-test="webhook-help">{{
-                hookHelp(repository.webhook)
-              }}</span>
-              <span class="btn-group">
-                <button
-                  v-if="repository.webhook.state === 'off' || repository.webhook.state === 'needs_scope'"
-                  type="button"
-                  class="btn small"
-                  data-test="webhook-create"
-                  :disabled="hookBusy === repository.id"
-                  :aria-label="t('repo.hookCreateLabel', { name: repository.name })"
-                  @click="createHook(repository)"
-                >
-                  {{ t('repo.hookCreate') }}
-                </button>
-                <template v-else>
-                  <button
-                    v-if="repository.webhook.state !== 'verified'"
-                    type="button"
-                    class="btn small"
-                    data-test="webhook-recreate"
-                    :disabled="hookBusy === repository.id"
-                    :aria-label="t('repo.hookRecreateLabel', { name: repository.name })"
-                    @click="createHook(repository)"
-                  >
-                    {{ t('repo.hookRecreate') }}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn small"
-                    data-test="webhook-remove"
-                    :disabled="hookBusy === repository.id"
-                    :aria-label="t('repo.hookRemoveLabel', { name: repository.name })"
-                    @click="removeHook(repository)"
-                  >
-                    {{ t('repo.hookRemove') }}
-                  </button>
-                </template>
-              </span>
             </td>
             <td :data-label="t('repo.colState')">
-              <label class="switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  :checked="repository.paused"
-                  :aria-label="t('repo.pauseLabel', { name: repository.name })"
-                  @change="setPaused(repository, $event)"
-                />
-                <span aria-hidden="true">{{ repository.paused ? t('state.paused') : t('state.active') }}</span>
-              </label>
+              <span class="badge" :class="repository.paused ? 'warn' : 'good'" data-test="state-badge">{{
+                repository.paused ? t('state.paused') : t('state.active')
+              }}</span>
             </td>
             <td class="right nowrap">
               <span class="btn-group">
+                <button
+                  type="button"
+                  class="btn small"
+                  data-test="open-settings"
+                  :aria-label="t('repo.settings.openLabel', { name: repository.name })"
+                  @click="openSettings(repository)"
+                >
+                  {{ t('repo.settings.open') }}
+                </button>
                 <RouterLink
                   v-if="repository.knowledge.has_concept || repository.policy.write_concept"
                   class="btn small"
@@ -452,11 +470,6 @@ async function remove(repository: Repository): Promise<void> {
                   {{ t('repo.remove') }}
                 </button>
               </span>
-            </td>
-          </tr>
-          <tr class="advanced-row">
-            <td :colspan="serverFeatures.webhooks ? 8 : 7">
-              <RepositoryAdvanced :repository="repository" @changed="repository.policy = $event" />
             </td>
           </tr>
           </template>
@@ -521,6 +534,122 @@ async function remove(repository: Repository): Promise<void> {
         </button>
       </div>
     </form>
+  </ModalDialog>
+
+  <ModalDialog
+    :open="settingsRepository !== null"
+    :label="t('repo.settings.title', { name: settingsRepository?.name ?? '' })"
+    wide
+    @close="closeSettings"
+  >
+    <div v-if="settingsRepository" class="stack settings" data-test="settings-dialog">
+      <TabBar v-model="settingsTab" :tabs="settingsTabs" :label="t('repo.settings.tabs')" id-prefix="repo-settings" />
+
+      <div
+        v-if="settingsTab === 'general'"
+        id="repo-settings-panel-general"
+        class="stack"
+        role="tabpanel"
+        aria-labelledby="repo-settings-tab-general"
+      >
+        <div class="field">
+          <label for="settings-profile">{{ t('repo.profile') }}</label>
+          <select
+            id="settings-profile"
+            :value="settingsRepository.profile_id"
+            data-test="repository-profile"
+            @change="setProfile(settingsRepository, $event)"
+          >
+            <option v-for="entry in profiles" :key="entry.id" :value="entry.id">
+              {{ entry.default ? t('profiles.defaultOption', { label: entry.label }) : entry.label }}
+            </option>
+          </select>
+          <span class="hint">{{ t('repo.profileHint') }}</span>
+        </div>
+
+        <div class="field">
+          <label class="switch">
+            <input
+              type="checkbox"
+              role="switch"
+              data-test="pause-switch"
+              :checked="settingsRepository.paused"
+              :aria-label="t('repo.pauseLabel', { name: settingsRepository.name })"
+              @change="setPaused(settingsRepository, $event)"
+            />
+            <span aria-hidden="true">{{ settingsRepository.paused ? t('state.paused') : t('state.active') }}</span>
+          </label>
+        </div>
+
+        <div v-if="serverFeatures.webhooks" class="field" data-test="settings-webhook">
+          <span class="label">{{ t('repo.colWebhook') }}</span>
+          <span v-if="settingsRepository.webhook.state === 'off'" class="muted">{{ t('repo.hookOff') }}</span>
+          <span v-else-if="settingsRepository.webhook.state === 'needs_scope'" class="badge warn">{{
+            t('repo.hookNeedsScope')
+          }}</span>
+          <span
+            v-else
+            class="badge"
+            :class="hookBadge[settingsRepository.webhook.state]"
+            data-test="settings-webhook-state"
+            >{{ t(`repo.hook.${settingsRepository.webhook.state}`) }}</span
+          >
+          <span v-if="hookHelp(settingsRepository.webhook) !== ''" class="hint" data-test="webhook-help">{{
+            hookHelp(settingsRepository.webhook)
+          }}</span>
+          <span class="btn-group">
+            <button
+              v-if="settingsRepository.webhook.state === 'off' || settingsRepository.webhook.state === 'needs_scope'"
+              type="button"
+              class="btn small"
+              data-test="webhook-create"
+              :disabled="hookBusy === settingsRepository.id"
+              :aria-label="t('repo.hookCreateLabel', { name: settingsRepository.name })"
+              @click="createHook(settingsRepository)"
+            >
+              {{ t('repo.hookCreate') }}
+            </button>
+            <template v-else>
+              <button
+                v-if="settingsRepository.webhook.state !== 'verified'"
+                type="button"
+                class="btn small"
+                data-test="webhook-recreate"
+                :disabled="hookBusy === settingsRepository.id"
+                :aria-label="t('repo.hookRecreateLabel', { name: settingsRepository.name })"
+                @click="createHook(settingsRepository)"
+              >
+                {{ t('repo.hookRecreate') }}
+              </button>
+              <button
+                type="button"
+                class="btn small"
+                data-test="webhook-remove"
+                :disabled="hookBusy === settingsRepository.id"
+                :aria-label="t('repo.hookRemoveLabel', { name: settingsRepository.name })"
+                @click="removeHook(settingsRepository)"
+              >
+                {{ t('repo.hookRemove') }}
+              </button>
+            </template>
+          </span>
+        </div>
+      </div>
+
+      <!-- Hidden, not removed: an unsaved fork stays in the field when the tab changes. -->
+      <div
+        v-show="settingsTab === 'advanced'"
+        id="repo-settings-panel-advanced"
+        role="tabpanel"
+        aria-labelledby="repo-settings-tab-advanced"
+      >
+        <RepositoryAdvanced
+          :repository="settingsRepository"
+          @changed="settingsRepository.policy = $event"
+          @dirty="forkDirty = $event"
+        />
+      </div>
+    </div>
   </ModalDialog>
 </template>
 

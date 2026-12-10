@@ -1366,4 +1366,12 @@ export default {
     'Optional, as owner/name. Argus pushes branches to this fork and opens pull requests from it. It never creates a fork. Your token must reach the fork and may push to it.',
   'repo.advanced.forkSave': 'Save the fork',
   'repo.advanced.saved': 'Saved.',
+  'repo.settings.open': 'Settings',
+  'repo.settings.openLabel': 'Settings of {name}',
+  'repo.settings.title': 'Settings of {name}',
+  'repo.settings.tabs': 'Groups of settings',
+  'repo.settings.general': 'General',
+  'repo.settings.careful': 'Careful',
+  'repo.settings.fork': 'Fork {name}',
+  'repo.settings.discard': 'The fork is not saved. Close the settings and discard it?',
 }
