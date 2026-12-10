@@ -54,3 +54,29 @@ func TestParseListErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestParseListHiddenInComment(t *testing.T) {
+	for _, r := range []rune{0x200b, 0x202e, 0x00a0, 0x1b} {
+		src := "steps:\n  # c" + string(r) + "\n  - id: a\n"
+		if _, _, _, err := ParseList([]byte(src), "steps", 5); err == nil {
+			t.Fatalf("a comment with U+%04X must be refused", r)
+		}
+	}
+}
+
+func FuzzParseList(f *testing.F) {
+	for _, s := range []string{
+		"", "steps:\n", "steps:\n  - id: a\n", "v: 1\nsteps:\n  # c\n  - id: a\n    t: |\n      x\n  - id: b\n",
+		"steps:\n  - a\n", "steps:\n- id: a\n", "steps:\n  - id: a\n    - b\n", "steps:\n  # " + string(rune(0x200b)) + "\n",
+		"steps:\r\n  - id: a\r\n", "steps:\n  -\n", "steps:\n\t- id: a\n", "a: \xff\n",
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, src []byte) {
+		// The call returns, so the parser ends. A failure is an error, never a panic.
+		_, items, _, err := ParseList(src, "steps", 5)
+		if err == nil && len(items) > 5 {
+			t.Fatal("more entries than the cap")
+		}
+	})
+}

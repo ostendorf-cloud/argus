@@ -133,6 +133,9 @@ func pipelineChangeBody(instruction string) string {
 	return b.String()
 }
 
+// pipelineChangeOrigin marks the work item that changes the pipelines. At most one is open.
+const pipelineChangeOrigin = "pipeline-change"
+
 // postPipelineChange is the route "Change the pipelines". It makes a work item in the
 // configuration repository. A session edits the files and the result is a pull request there.
 func (s *wsCtx) postPipelineChange(w http.ResponseWriter, r *http.Request) {
@@ -181,10 +184,15 @@ func (s *wsCtx) postPipelineChange(w http.ResponseWriter, r *http.Request) {
 			core.NewMsg("err.pipelineConfigPaused"))
 		return
 	}
-	item, err := s.store.CreatePlannedWorkItem(ctx, core.WorkItem{
+	item, err := s.store.CreateOriginWorkItem(ctx, core.WorkItem{
 		RepositoryID: cfg.RepositoryID, Title: "Change the pipelines", Priority: core.PriorityNormal,
 		Phase: core.PhaseReady, Next: core.StepImplement, PlannedPaths: []string{knowledge.PipelineDir}, Limits: core.DefaultLimits(),
-	}, pipelineChangeBody(instruction), nil, store.Naming{CommitType: "feat", BranchSlug: "change-pipelines"})
+	}, pipelineChangeBody(instruction), store.Naming{CommitType: "feat", BranchSlug: "change-pipelines"}, pipelineChangeOrigin)
+	if errors.Is(err, store.ErrOriginOpen) {
+		writeErrorMsg(w, http.StatusConflict, "a work item that changes the pipelines is open already",
+			core.NewMsg("err.pipelineChangeOpen"))
+		return
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
