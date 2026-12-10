@@ -95,6 +95,21 @@ func TestTheRulesAreMatchedWithoutRegardToCase(t *testing.T) {
 	}
 }
 
+func TestTheRulesOfANameThatIsNotAsciiAreEmpty(t *testing.T) {
+	_, ref := buildKnowledge(t, commitN(1), rulesFiles)
+	l := loadFor(t, ref, rulesFiles)
+	// U+212A (Kelvin sign) lower-cases to "k", U+0130 to "i" plus a dot: both must not match.
+	l.b.Repositories = []api.BundleRepository{{Name: "ak/widget", Instructions: "x"}, {Name: "acme/widget", Instructions: "x"}}
+	for _, name := range []string{"aK/widget", "acme/widget\x00", "acme/Widgeté", "acme/.widget"} {
+		if got := repositoryRules(l, name); got != "" {
+			t.Errorf("%q: rules for an invalid name: %q", name, got)
+		}
+	}
+	if got := repositoryRules(l, "ACME/Widget"); got != "x" {
+		t.Errorf("rules for a valid name = %q", got)
+	}
+}
+
 func loadFor(t *testing.T, ref api.KnowledgeRef, files map[string]string) *loadedBundle {
 	t.Helper()
 	raw, ref := buildKnowledge(t, ref.Commit, files)

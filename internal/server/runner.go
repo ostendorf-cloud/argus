@@ -355,10 +355,9 @@ func (s *wsCtx) readPendingConcepts(ctx context.Context) {
 		s.log.Error("list the repositories with a pending concept file", "error", err)
 		return
 	}
-	// One pass reads a few repositories for a short time at most. The rest waits for the next pass.
-	if len(ids) > maxConceptReads {
-		ids = ids[:maxConceptReads]
-	}
+	// One pass reads a few repositories for a short time at most. The start moves on in memory,
+	// so a repository whose read times out does not keep the others waiting.
+	ids, s.conceptCursor = rotatePick(ids, s.conceptCursor, maxConceptReads)
 	ctx, stop := context.WithTimeout(ctx, conceptPassTimeout)
 	defer stop()
 	for _, id := range ids {

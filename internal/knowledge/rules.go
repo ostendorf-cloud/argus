@@ -17,8 +17,8 @@ import (
 const RulesDir = "repositories"
 
 // namePartPattern is one half of "owner/name" as the rest of Argus accepts it: letters,
-// digits, "-", "_" and ".", no leading dash.
-var namePartPattern = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]*$`)
+// digits, "-", "_" and ".", starting with a letter or a digit.
+var namePartPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 // ValidRulePart reports whether s may be the owner or the name of a directory below
 // repositories/.

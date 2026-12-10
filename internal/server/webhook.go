@@ -466,7 +466,12 @@ func (s *wsCtx) createWebhook(w http.ResponseWriter, r *http.Request, id string)
 	// The hook is made again: the old one at GitHub would deliver to a key that is gone. It goes
 	// first. When GitHub does not remove it, nothing changes in Argus and the old id stays, so
 	// the hook is not lost track of.
-	if old, err := s.store.GetWebhook(ctx, id); err == nil && old.GitHubHookID != nil {
+	old, err := s.store.GetWebhook(ctx, id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.fail(w, r, err)
+		return
+	}
+	if err == nil && old.GitHubHookID != nil {
 		if err := s.gh.DeleteHook(callCtx, repo.Name, *old.GitHubHookID); err != nil {
 			s.log.Warn("remove the old webhook failed", "workspace", s.id, "repository", repo.Name, "error", scrubHookKey(err.Error()))
 			status := http.StatusBadGateway
