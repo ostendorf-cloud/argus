@@ -457,6 +457,16 @@ export default {
   'plan.record.sliceHint': 'The file goes into the pull request of this slice.',
   'plan.adr.inConfigHint':
     'The settings of this repository keep decision records out of it. An accepted record becomes a file in your configuration repository, with a pull request of its own. Nothing of it appears in this repository.',
+  'plan.global.badge': 'Global',
+  'plan.global.recordsHeading': 'Proposed global decision records',
+  'plan.global.hint':
+    'A global record holds for every repository. An accepted one becomes a file in decisions/ of your configuration repository, with a work item and a pull request of its own. Nothing of it reaches this repository. It takes effect when you activate the new state of the configuration repository. This needs a configuration repository.',
+  'plan.skill.heading': 'Proposed global skills',
+  'plan.skill.hint':
+    'A global skill holds for every repository. An accepted skill becomes a SKILL.md file in its own folder below skills/ of your configuration repository, with exactly the text you see, in a work item and a pull request of its own. It takes effect when you activate the new state of the configuration repository. This needs a configuration repository.',
+  'plan.skill.needDecision': 'Decide on every proposed skill first.',
+  'plan.skill.decisionFor': 'Your decision on the skill {name}',
+  'plan.skill.textLabel': 'SKILL.md, with front matter',
   'plan.adr.state.accepted': 'Accepted',
   'plan.adr.state.rejected': 'Rejected',
   'plan.adr.state.discarded': 'Dropped with the plan',
@@ -796,6 +806,8 @@ export default {
   'srv.audit.conceptAcceptedEdited': 'The owner accepted the concept change with edits: {reason}',
   'srv.audit.adrAccepted': 'The owner accepted the proposed record: {title}',
   'srv.audit.adrRejected': 'The owner rejected the proposed record: {title}',
+  'srv.audit.skillAccepted': 'The owner accepted the proposed skill: {name}',
+  'srv.audit.skillRejected': 'The owner rejected the proposed skill: {name}',
   'srv.audit.sliced': 'Slice {n} of {total} of "{title}"',
   'srv.audit.cleanup': '{done}',
   'srv.audit.cleanupFailed': 'Try {try} of {max}: {error}',
@@ -852,6 +864,8 @@ export default {
     '{summary} (Reference repositories that are not registered in the workspace were dropped from the plan: {names}.)',
   'srv.note.decisionsDropped':
     '{summary} (Decision records that the index does not hold were dropped from the plan: {names}.)',
+  'srv.note.globalDropped':
+    '{summary} (Global proposals that are invalid, taken or over the limit were dropped from the plan: {names}.)',
 
   // Cards
   'srv.card.planRound':
@@ -910,6 +924,11 @@ export default {
   'srv.err.noConfigRepo': 'No configuration repository is set, so a global record has no place to go.',
   'srv.err.adrNeedsDecision': 'Decide on every proposed record of the plan.',
   'srv.err.noADRProposals': 'The plan proposes no records.',
+  'srv.err.globalNoConfigRepo':
+    'No usable configuration repository is set, so a global proposal cannot be accepted. Set a configuration repository and register it as a repository first.',
+  'srv.err.skillNeedsDecision': 'Decide on every proposed skill of the plan.',
+  'srv.err.noSkillProposals': 'The plan proposes no skills.',
+  'srv.err.skillTaken': 'A skill named {name} exists already.',
   'srv.err.roundLimit': 'The plan round limit of {max} is reached. Approve, edit or cancel instead.',
   'srv.err.planDecided': 'The plan was decided in the meantime. Reload the page.',
   'srv.err.already.done': 'The work item is already done.',
@@ -956,6 +975,8 @@ export default {
   'srv.event.concept_updated': 'Concept updated',
   'srv.event.adr_accepted': 'Record accepted',
   'srv.event.adr_rejected': 'Record rejected',
+  'srv.event.skill_accepted': 'Skill accepted',
+  'srv.event.skill_rejected': 'Skill rejected',
   'srv.event.sliced': 'Slice created',
   'srv.event.deleted': 'Deleted',
   'srv.event.cleanup': 'Cleanup',
@@ -1438,4 +1459,12 @@ export default {
     'Optional, as owner/name. Argus pushes branches to this fork and opens pull requests from it. It never creates a fork. Your token must reach the fork and may push to it.',
   'repo.advanced.forkSave': 'Save the fork',
   'repo.advanced.saved': 'Saved.',
+  'repo.settings.open': 'Settings',
+  'repo.settings.openLabel': 'Settings of {name}',
+  'repo.settings.title': 'Settings of {name}',
+  'repo.settings.tabs': 'Groups of settings',
+  'repo.settings.general': 'General',
+  'repo.settings.careful': 'Careful',
+  'repo.settings.fork': 'Fork {name}',
+  'repo.settings.discard': 'The fork is not saved. Close the settings and discard it?',
 }

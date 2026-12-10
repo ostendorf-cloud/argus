@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
-import type { ADRChoice, ADRProposal, Plan, PlanApproval, Slice, SliceReference, WorkItemDetail } from '../api/types'
+import type {
+  ADRChoice,
+  ADRProposal,
+  Plan,
+  PlanApproval,
+  SkillChoice,
+  Slice,
+  SliceReference,
+  WorkItemDetail,
+} from '../api/types'
 import { t, tn } from '../i18n'
 import { MAX_ADR_TITLE, proposalProblem, proposalStateText } from '../lib/adr'
 import { branchName, commitTypes } from '../lib/branch'
@@ -201,6 +210,15 @@ const adrStates = computed(() => plan.value?.adr_states ?? [])
 const adrsOpen = computed(
   () => atGate.value && adrProposals.value.length > 0 && adrStates.value.every((entry) => entry.state === 'proposed'),
 )
+// The proposals of the repository and the global ones are shown apart. An entry keeps the
+// index into the proposals, which the decisions use.
+const adrGroups = computed(() => {
+  const entries = adrProposals.value.map((proposal, index) => ({ index, proposal }))
+  return [
+    { global: false, entries: entries.filter((entry) => entry.proposal.global !== true) },
+    { global: true, entries: entries.filter((entry) => entry.proposal.global === true) },
+  ].filter((group) => group.entries.length > 0)
+})
 const adrPicks = ref<Choice[]>([])
 const adrDrafts = ref<ADRProposal[]>([])
 // The slice whose pull request adds the file of each proposal.
@@ -253,6 +271,7 @@ function adrChoices(): ADRChoice[] {
     if (pick === 'reject') return { decision: 'reject' }
     const slice = adrSlices.value[index] ?? ''
     const original = adrProposals.value[index]
+    const isGlobal = original?.global === true
     if (pick === 'edit' && draft) {
       return {
         decision: 'accept',
@@ -261,13 +280,50 @@ function adrChoices(): ADRChoice[] {
           context: draft.context.trim(),
           decision: draft.decision.trim(),
           consequences: draft.consequences.trim(),
-          slice,
+          // A global record names no slice.
+          ...(isGlobal ? { global: true } : { slice }),
         },
       }
     }
     // Another slice is no edit of the text, but it has to travel with the text.
-    if (original && slice !== defaultSlice(original)) {
+    if (original && !isGlobal && slice !== defaultSlice(original)) {
       return { decision: 'accept', proposal: { title: original.title, context: original.context, decision: original.decision, consequences: original.consequences, slice } }
+    }
+    return { decision: 'accept' }
+  })
+}
+
+// ---- global skill proposals ---------------------------------------------------------
+
+// A global skill becomes a file in the configuration repository. Only its text can be edited.
+const skillProposals = computed(() => plan.value?.global_skills ?? [])
+const skillStates = computed(() => plan.value?.skill_states ?? [])
+const skillsOpen = computed(
+  () => atGate.value && skillProposals.value.length > 0 && skillStates.value.every((entry) => entry.state === 'proposed'),
+)
+const skillPicks = ref<Choice[]>([])
+const skillDrafts = ref<string[]>([])
+
+watch(
+  () => [plan.value?.round, skillProposals.value.length] as const,
+  () => {
+    skillPicks.value = skillProposals.value.map(() => '')
+    skillDrafts.value = skillProposals.value.map((proposal) => proposal.text)
+  },
+  { immediate: true },
+)
+
+const needsSkillDecision = computed(() => skillsOpen.value && skillPicks.value.some((entry) => entry === ''))
+const skillProblem = computed(() =>
+  skillPicks.value.some((entry, index) => entry === 'edit' && (skillDrafts.value[index] ?? '').trim() === ''),
+)
+
+function skillChoices(): SkillChoice[] {
+  return skillProposals.value.map((original, index) => {
+    if (skillPicks.value[index] === 'reject') return { decision: 'reject' }
+    if (skillPicks.value[index] === 'edit') {
+      // The description is read from the front matter of the edited text.
+      return { decision: 'accept', proposal: { name: original.name, description: '', text: skillDrafts.value[index] ?? '' } }
     }
     return { decision: 'accept' }
   })
@@ -279,7 +335,14 @@ const stale = computed(() => plan.value?.concept_stale === true)
 const needsDecision = computed(() => conceptProposed.value && choice.value === '')
 const staleAccept = computed(() => stale.value && (choice.value === 'accept' || choice.value === 'edit'))
 const canApprove = computed(
-  () => !busy.value && !needsDecision.value && !staleAccept.value && !needsAdrDecision.value && !adrProblem.value,
+  () =>
+    !busy.value &&
+    !needsDecision.value &&
+    !staleAccept.value &&
+    !needsAdrDecision.value &&
+    !adrProblem.value &&
+    !needsSkillDecision.value &&
+    !skillProblem.value,
 )
 
 async function approve(): Promise<void> {
@@ -292,6 +355,7 @@ async function approve(): Promise<void> {
     if (choice.value === 'edit') body.concept_text = conceptDraft.value
   }
   if (adrsOpen.value) body.adrs = adrChoices()
+  if (skillsOpen.value) body.skills = skillChoices()
   busy.value = true
   try {
     await api.approvePlan(props.item.id, body)
@@ -637,14 +701,24 @@ function keyFor(index: number, name: string): string {
     </div>
 
     <!-- Proposed records stand apart from the slices and from the concept change. -->
-    <div v-if="adrProposals.length > 0" class="stack concept" data-test="plan-adrs">
-      <h3>{{ t('plan.adr.heading') }}</h3>
-      <p class="muted small">{{ t('plan.adr.hint') }}</p>
-      <p v-if="plan?.records_in_config" class="muted small" data-test="plan-adrs-in-config">{{ t('plan.adr.inConfigHint') }}</p>
+    <!-- Global records are shown apart from the records of the repository. -->
+    <div
+      v-for="group in adrGroups"
+      :key="group.global ? 'global' : 'repository'"
+      class="stack concept"
+      :data-test="group.global ? 'plan-adrs-global' : 'plan-adrs'"
+    >
+      <h3>{{ group.global ? t('plan.global.recordsHeading') : t('plan.adr.heading') }}</h3>
+      <p v-if="group.global" class="muted small" data-test="plan-global-hint">{{ t('plan.global.hint') }}</p>
+      <p v-else class="muted small">{{ t('plan.adr.hint') }}</p>
+      <p v-if="!group.global && plan?.records_in_config" class="muted small" data-test="plan-adrs-in-config">{{ t('plan.adr.inConfigHint') }}</p>
       <p v-if="adrsOpen && needsAdrDecision" class="muted small">{{ t('plan.adr.needDecision') }}</p>
-      <article v-for="(proposal, index) in adrProposals" :key="index" class="slice stack tight" data-test="plan-adr">
+      <article v-for="{ index, proposal } in group.entries" :key="index" class="slice stack tight" data-test="plan-adr">
         <header class="row spread">
-          <h4>{{ proposal.title }}</h4>
+          <h4>
+            {{ proposal.title }}
+            <span v-if="group.global" class="badge active" data-test="global-badge">{{ t('plan.global.badge') }}</span>
+          </h4>
           <span
             v-if="adrStates[index] && adrStates[index].state !== 'proposed'"
             class="badge"
@@ -680,7 +754,7 @@ function keyFor(index: number, name: string): string {
               {{ t('plan.adr.reject') }}
             </button>
           </div>
-          <div v-if="adrPicks[index] !== 'reject' && sliceKeys.length > 1 && !plan?.records_in_config" class="field">
+          <div v-if="adrPicks[index] !== 'reject' && sliceKeys.length > 1 && !plan?.records_in_config && !group.global" class="field">
             <label :for="`adr-${index}-slice`">{{ t('plan.record.slice') }}</label>
             <select :id="`adr-${index}-slice`" v-model="adrSlices[index]" data-test="adr-slice" :disabled="busy">
               <option v-for="key in sliceKeys" :key="key" :value="key">{{ key }}</option>
@@ -704,6 +778,47 @@ function keyFor(index: number, name: string): string {
               <label :for="`adr-${index}-consequences`">{{ t('adr.consequences') }}</label>
               <textarea :id="`adr-${index}-consequences`" v-model="adrDrafts[index].consequences" rows="3" :disabled="busy"></textarea>
             </div>
+          </div>
+        </template>
+      </article>
+    </div>
+
+    <!-- Global skills become files in the configuration repository. Only the text can be edited. -->
+    <div v-if="skillProposals.length > 0" class="stack concept" data-test="plan-skills">
+      <h3>{{ t('plan.skill.heading') }}</h3>
+      <p class="muted small" data-test="plan-skills-hint">{{ t('plan.skill.hint') }}</p>
+      <p v-if="skillsOpen && needsSkillDecision" class="muted small">{{ t('plan.skill.needDecision') }}</p>
+      <article v-for="(proposal, index) in skillProposals" :key="index" class="slice stack tight" data-test="plan-skill">
+        <header class="row spread">
+          <h4>
+            {{ proposal.name }}
+            <span class="badge active">{{ t('plan.global.badge') }}</span>
+          </h4>
+          <span
+            v-if="skillStates[index] && skillStates[index].state !== 'proposed'"
+            class="badge"
+            :class="skillStates[index].state === 'accepted' ? 'good' : 'neutral'"
+          >
+            {{ proposalStateText(skillStates[index].state) }}
+          </span>
+        </header>
+        <p>{{ proposal.description }}</p>
+        <pre v-if="skillPicks[index] !== 'edit' || !skillsOpen" class="codeblock" data-test="skill-text">{{ proposal.text }}</pre>
+        <template v-if="skillsOpen">
+          <div class="segmented" role="group" :aria-label="t('plan.skill.decisionFor', { name: proposal.name })">
+            <button type="button" data-test="skill-accept" :aria-pressed="skillPicks[index] === 'accept'" :disabled="busy" @click="skillPicks[index] = 'accept'">
+              {{ t('plan.adr.accept') }}
+            </button>
+            <button type="button" data-test="skill-edit" :aria-pressed="skillPicks[index] === 'edit'" :disabled="busy" @click="skillPicks[index] = 'edit'">
+              {{ t('plan.adr.edit') }}
+            </button>
+            <button type="button" data-test="skill-reject" :aria-pressed="skillPicks[index] === 'reject'" :disabled="busy" @click="skillPicks[index] = 'reject'">
+              {{ t('plan.adr.reject') }}
+            </button>
+          </div>
+          <div v-if="skillPicks[index] === 'edit'" class="field">
+            <label :for="`skill-${index}-text`">{{ t('plan.skill.textLabel') }}</label>
+            <textarea :id="`skill-${index}-text`" v-model="skillDrafts[index]" class="code" rows="14" :disabled="busy"></textarea>
           </div>
         </template>
       </article>

@@ -876,7 +876,7 @@ func (s *wsCtx) planDetail(ctx context.Context, item store.WorkItemInfo, d *api.
 	case err == nil:
 		info := &api.PlanInfo{Round: row.Round, State: row.State, Summary: row.Summary, BaseSHA: row.BaseSHA,
 			Edited: row.Edited, Comment: row.Comment, CreatedAt: row.CreatedAt, DecidedAt: row.DecidedAt,
-			Plan: normalisePlan(row.Plan), ConceptState: row.ConceptState, ADRStates: row.ADRStates}
+			Plan: normalisePlan(row.Plan), ConceptState: row.ConceptState, ADRStates: row.ADRStates, SkillStates: row.SkillStates}
 		policy, err := s.store.RepositoryPolicy(ctx, item.RepositoryID)
 		if err != nil {
 			return err

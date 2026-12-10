@@ -54,17 +54,19 @@ type PlanRow struct {
 	// ADRStates holds one state per proposal of Plan.ADRs: proposed, accepted, rejected or
 	// discarded.
 	ADRStates []api.ADRState
+	// SkillStates holds one state per proposal of Plan.GlobalSkills.
+	SkillStates []api.ADRState
 }
 
 const planColumns = `id, work_item_id, round, run_id, base_sha, summary, text, slices, state, edited, comment,
-	created_at, decided_at, concept_reason, concept_text, concept_base_blob, concept_state, records`
+	created_at, decided_at, concept_reason, concept_text, concept_base_blob, concept_state, records, skills`
 
 func scanPlan(row pgx.Row) (PlanRow, error) {
 	var p PlanRow
-	var slices, records []byte
+	var slices, records, skills []byte
 	var reason, text string
 	err := row.Scan(&p.ID, &p.WorkItemID, &p.Round, &p.RunID, &p.BaseSHA, &p.Summary, &p.Plan.Text, &slices,
-		&p.State, &p.Edited, &p.Comment, &p.CreatedAt, &p.DecidedAt, &reason, &text, &p.ConceptBaseBlob, &p.ConceptState, &records)
+		&p.State, &p.Edited, &p.Comment, &p.CreatedAt, &p.DecidedAt, &reason, &text, &p.ConceptBaseBlob, &p.ConceptState, &records, &skills)
 	if err != nil {
 		return p, err
 	}
@@ -81,6 +83,15 @@ func scanPlan(row pgx.Row) (PlanRow, error) {
 	for _, sl := range slots {
 		p.Plan.ADRs = append(p.Plan.ADRs, sl.ADRProposal)
 		p.ADRStates = append(p.ADRStates, api.ADRState{State: sl.State})
+	}
+	var skillSlots []skillSlot
+	if err := json.Unmarshal(skills, &skillSlots); err != nil {
+		return p, fmt.Errorf("decode the skill proposals of plan %s: %w", p.ID, err)
+	}
+	p.SkillStates = []api.ADRState{}
+	for _, sl := range skillSlots {
+		p.Plan.GlobalSkills = append(p.Plan.GlobalSkills, sl.SkillProposal)
+		p.SkillStates = append(p.SkillStates, api.ADRState{State: sl.State})
 	}
 	if p.ConceptState != api.ConceptNone {
 		p.Plan.ConceptChange = &api.ConceptChange{Reason: reason, Text: text}
@@ -123,11 +134,19 @@ func (s *Store) DecidePlanned(ctx context.Context, itemID, runID, baseSHA, conce
 		if err != nil {
 			return err
 		}
+		skillSlots := make([]skillSlot, 0, len(p.GlobalSkills))
+		for _, k := range p.GlobalSkills {
+			skillSlots = append(skillSlots, skillSlot{SkillProposal: k, State: recordSlotProposed})
+		}
+		skills, err := json.Marshal(skillSlots)
+		if err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `INSERT INTO plan (workspace_id, work_item_id, round, run_id, base_sha, summary, text, slices,
-				concept_reason, concept_text, concept_base_blob, concept_state, records)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)`,
+				concept_reason, concept_text, concept_base_blob, concept_state, records, skills)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb)`,
 			s.workspaceID, itemID, d.Item.PlanRounds, runID, baseSHA, e.Reason, p.Text, slices,
-			reason, text, conceptBaseBlob, state, string(records))
+			reason, text, conceptBaseBlob, state, string(records), string(skills))
 		return err
 	})
 	return s.decideResult(d, err, e, itemID)
@@ -148,6 +167,8 @@ type PlanDecision struct {
 	ConceptText string
 	// Records holds one decision per record proposal of the plan, in order.
 	Records []PlanRecord
+	// Skills holds one decision per global skill proposal of the plan, in order.
+	Skills []PlanSkill
 	// Rewrote is true when the owner edited the concept change or a record proposal. It makes
 	// the decision a decision and not a routine approval. The slices have Edited.
 	Rewrote bool
@@ -187,6 +208,10 @@ func (s *Store) ApprovePlan(ctx context.Context, itemID string, a PlanDecision) 
 		if err != nil {
 			return err
 		}
+		skillSlots, err := s.decideSkills(ctx, tx, d.Item, stored, a)
+		if err != nil {
+			return err
+		}
 		ids, err := s.createSlices(ctx, tx, d.Item, a)
 		if err != nil {
 			return err
@@ -210,10 +235,14 @@ func (s *Store) ApprovePlan(ctx context.Context, itemID string, a PlanDecision) 
 		if err != nil {
 			return err
 		}
+		skills, err := json.Marshal(append([]skillSlot{}, skillSlots...))
+		if err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `UPDATE plan SET state = 'approved', text = $2, slices = $3, edited = $4,
-				concept_state = $5, concept_text = $6, records = $7::jsonb, decided_at = now()
+				concept_state = $5, concept_text = $6, records = $7::jsonb, skills = $9::jsonb, decided_at = now()
 			WHERE id = $1 AND workspace_id = $8`, stored.ID, a.Plan.Text, slices, a.Edited, conceptState,
-			conceptTextOf(stored, a, conceptState), string(records), s.workspaceID)
+			conceptTextOf(stored, a, conceptState), string(records), s.workspaceID, string(skills))
 		return err
 	})
 	return s.decideResult(d, err, e, itemID)
@@ -250,9 +279,17 @@ func (s *Store) RejectPlan(ctx context.Context, itemID string, round int, commen
 		if err != nil {
 			return err
 		}
+		skillSlots := make([]skillSlot, 0, len(stored.Plan.GlobalSkills))
+		for _, k := range stored.Plan.GlobalSkills {
+			skillSlots = append(skillSlots, skillSlot{SkillProposal: k, State: recordSlotDiscarded})
+		}
+		skills, err := json.Marshal(skillSlots)
+		if err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `UPDATE plan SET state = 'rejected', comment = $2, concept_state = $3, records = $4::jsonb,
-				decided_at = now()
-			WHERE id = $1 AND workspace_id = $5`, stored.ID, comment, state, string(records), s.workspaceID)
+				skills = $6::jsonb, decided_at = now()
+			WHERE id = $1 AND workspace_id = $5`, stored.ID, comment, state, string(records), s.workspaceID, string(skills))
 		return err
 	})
 	return s.decideResult(d, err, e, itemID)

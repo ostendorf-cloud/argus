@@ -19,6 +19,9 @@ const regularMode = "100644"
 type Attached struct {
 	// Target is the directory the file goes to, for example "docs/decisions".
 	Target string
+	// File is set for a file with a fixed name, such as SKILL.md. The diff must then add
+	// exactly Target/File and the file takes no record number. Slug is not used.
+	File string
 	// Slug is the slug in the file name <NNNN>-<slug>.md.
 	Slug string
 	// Content is the exact text of the file.
@@ -47,6 +50,10 @@ func CheckAttached(d Diff, files []Attached, taken map[int]bool) []Finding {
 		targets[a.Target] = true
 		name := a.Target + "/<NNNN>-" + a.Slug + ".md"
 		re := regexp.MustCompile(`^` + regexp.QuoteMeta(a.Target) + `/(\d{4})-` + regexp.QuoteMeta(a.Slug) + `\.md$`)
+		if a.File != "" {
+			name = a.Target + "/" + a.File
+			re = regexp.MustCompile(`^` + regexp.QuoteMeta(name) + `$`)
+		}
 		var hits []File
 		for _, f := range d.Files {
 			if re.MatchString(f.Path()) {
@@ -63,14 +70,17 @@ func CheckAttached(d Diff, files []Attached, taken map[int]bool) []Finding {
 		}
 		f := hits[0]
 		claimed[f.Path()] = true
-		number, _ := strconv.Atoi(re.FindStringSubmatch(f.Path())[1])
-		switch {
-		case taken[number] || used[number]:
-			red(f.Path(), "the number %04d is taken already", number)
-		case number < 1:
-			red(f.Path(), "the number must be at least 0001")
+		number := 0
+		if a.File == "" {
+			number, _ = strconv.Atoi(re.FindStringSubmatch(f.Path())[1])
+			switch {
+			case taken[number] || used[number]:
+				red(f.Path(), "the number %04d is taken already", number)
+			case number < 1:
+				red(f.Path(), "the number must be at least 0001")
+			}
+			used[number] = true
 		}
-		used[number] = true
 		if msg := attachedProblem(f, a.Content); msg != "" {
 			red(f.Path(), "%s", msg)
 		}

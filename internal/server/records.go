@@ -248,7 +248,13 @@ func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, r
 	// The numbers count per directory, so the files of one scope are checked together.
 	var scopes []recordScope
 	byScope := map[recordScope][]precheck.Attached{}
+	var skills []precheck.Attached
 	for _, f := range files {
+		if f.Kind == store.FileKindSkill {
+			// The path is skills/<name>/SKILL.md. The diff must add exactly this file.
+			skills = append(skills, precheck.Attached{Target: path.Dir(f.Target), File: path.Base(f.Target), Content: f.Content})
+			continue
+		}
 		if f.Kind != store.FileKindDecision {
 			continue
 		}
@@ -272,6 +278,9 @@ func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, r
 			return nil, err
 		}
 		out = append(out, precheck.CheckAttached(d, byScope[scope], taken)...)
+	}
+	if len(skills) > 0 {
+		out = append(out, precheck.CheckAttached(d, skills, nil)...)
 	}
 	concept, err := s.conceptFindings(ctx, item, repo, d, files)
 	if err != nil {
@@ -365,6 +374,30 @@ func (s *wsCtx) foreignRecordTarget(ctx context.Context, repo store.Repository) 
 	return recordTarget{repositoryID: cfg.RepositoryID, key: key, dir: knowledge.RuleRecordDir(key)}, nil
 }
 
+// globalTarget finds the configuration repository that takes the global proposals of a plan: a
+// set configuration repository that is registered and not removed. A *recordChoiceError with a
+// message says why there is none. Nothing falls back to another repository.
+func (s *wsCtx) globalTarget(ctx context.Context) (string, error) {
+	noTarget := func() error {
+		m := core.NewMsg("err.globalNoConfigRepo")
+		return &recordChoiceError{text: "no usable configuration repository is set, so a global proposal cannot be accepted: " +
+			"set a configuration repository and register it as a repository first", msg: &m}
+	}
+	cfg, err := s.store.GetConfigRepo(ctx)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && cfg.RepositoryID == "") {
+		return "", noTarget()
+	}
+	if err != nil {
+		return "", err
+	}
+	if _, err := s.store.GetRepository(ctx, cfg.RepositoryID); errors.Is(err, store.ErrNotFound) {
+		return "", noTarget()
+	} else if err != nil {
+		return "", err
+	}
+	return cfg.RepositoryID, nil
+}
+
 // recordChoiceError is a request that does not fit the record proposals of a plan.
 type recordChoiceError struct {
 	text string
@@ -390,7 +423,10 @@ func sameText(a, b api.ADRProposal) bool {
 //
 // target is set for a repository whose settings keep records out of it. An accepted record then
 // gets a work item of its own in the configuration repository, and no slice carries it.
-func planRecords(plan api.Plan, stored []api.ADRProposal, choices []api.ADRChoice, date string, target *recordTarget) (out []store.PlanRecord, rewrote bool, err error) {
+//
+// A global proposal always gets such a work item, in the configuration repository globalRepo, with
+// the file in decisions/. The owner cannot turn a proposal global or local by an edit.
+func planRecords(plan api.Plan, stored []api.ADRProposal, choices []api.ADRChoice, date string, target *recordTarget, globalRepo string) (out []store.PlanRecord, rewrote bool, err error) {
 	switch {
 	case len(stored) == 0 && len(choices) > 0:
 		m := core.NewMsg("err.noADRProposals")
@@ -409,19 +445,25 @@ func planRecords(plan api.Plan, stored []api.ADRProposal, choices []api.ADRChoic
 		switch c.Decision {
 		case api.ADRAccept:
 			if c.Proposal != nil {
-				if err := c.Proposal.Validate(); err != nil {
+				edit := *c.Proposal
+				edit.Global = p.Global
+				if p.Global {
+					edit.Slice = ""
+				}
+				if err := edit.Validate(); err != nil {
 					return nil, false, &recordChoiceError{text: err.Error()}
 				}
-				if !sameText(*c.Proposal, p) {
+				if !sameText(edit, p) {
 					rewrote = true
 				}
-				p = *c.Proposal
+				p = edit
 			}
 			key := p.Slice
 			if key == "" {
 				key = plan.Slices[0].Key
 			}
-			if target == nil && !keys[key] {
+			leaves := p.Global || target != nil
+			if !leaves && !keys[key] {
 				return nil, false, &recordChoiceError{text: fmt.Sprintf("the slice %q of a record is no slice of the plan", key)}
 			}
 			slug := knowledge.Slug(p.Title)
@@ -430,13 +472,17 @@ func planRecords(plan api.Plan, stored []api.ADRProposal, choices []api.ADRChoic
 				return nil, false, &recordChoiceError{text: err.Error()}
 			}
 			rec := store.PlanRecord{Accept: true, Proposal: p, Slice: key, Slug: slug, Content: content}
-			if target != nil {
+			if leaves {
+				repoID, dir := globalRepo, knowledge.GlobalRecordDir
+				if !p.Global {
+					repoID, dir = target.repositoryID, target.dir
+				}
 				title := strings.TrimSpace(p.Title)
 				rec.Item = &store.RecordWorkItem{
-					RepositoryID: target.repositoryID, Title: "Record decision: " + title,
+					RepositoryID: repoID, Title: "Record decision: " + title,
 					ChangeTitle: "record decision: " + cutWords(oneLine(title), 48),
-					Body:        recordWorkItemBody(target.dir, 0), Target: target.dir, BranchSlug: recordBranchSlug(slug),
-					File: store.NewWorkItemFile{Kind: store.FileKindDecision, Target: target.dir, Slug: slug, Content: content},
+					Body:        recordWorkItemBody(dir, 0), Target: dir, BranchSlug: recordBranchSlug(slug),
+					File: store.NewWorkItemFile{Kind: store.FileKindDecision, Target: dir, Slug: slug, Content: content},
 				}
 			}
 			out = append(out, rec)
