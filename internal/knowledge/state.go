@@ -23,6 +23,9 @@ type State struct {
 	// Rules are the rules of the owner for target repositories, sorted by key. A directory
 	// without instructions and without a valid skill is not listed.
 	Rules []RepositoryRules
+	// Pipelines are the valid pipeline definitions, sorted by name. A file with an error is
+	// a problem and is not in this list.
+	Pipelines []Pipeline
 }
 
 // Validate checks every part of a tree. The problems carry the file and the line where they
@@ -59,6 +62,7 @@ func Validate(tree Tree) (State, []Problem) {
 
 	st.Skills, ps = validateSkills(tree, ps)
 	st.Rules, ps = validateRules(tree, st.Skills, ps)
+	st.Pipelines, ps = validatePipelines(tree, ps)
 
 	for p, b := range tree.Files {
 		if dir, name, ok := cutLast(p); ok && dir == HooksDir {

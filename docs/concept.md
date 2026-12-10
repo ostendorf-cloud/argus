@@ -392,7 +392,7 @@ The database indexes it and the app shows it.
 | Topic | Decision |
 |---|---|
 | Source | One configuration repository per user. The user names it in the profile. It starts empty and new. The old skills are not taken over as they are. |
-| Layout | `argus.yaml`, `AGENTS.md`, `skills/<name>/SKILL.md`, `tools/claude/settings.json` with its `hooks/`, `tools/codex/config.toml`, `decisions/` and `docs/decisions/`. `pipeline/` comes later. |
+| Layout | `argus.yaml`, `AGENTS.md`, `skills/<name>/SKILL.md`, `tools/claude/settings.json` with its `hooks/`, `tools/codex/config.toml`, `decisions/`, `docs/decisions/` and `pipeline/<name>.yaml`. The engine does not run the pipeline files yet. |
 | Skills | The Agent Skills format. Argus metadata sits under `metadata` with the prefix `argus-`: paths, tags and the CI job. No MCP server. |
 | Reading | Through the GitHub API with the token of the user. One archive per commit. No git on the server. |
 | Candidates | The tags and the head of the default branch. The head is marked untagged. |
