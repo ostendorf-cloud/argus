@@ -54,6 +54,10 @@ type Plan struct {
 	// plan gate, apart from the slices. An accepted record becomes a file in the pull
 	// request of the slice that the proposal names.
 	ADRs []ADRProposal `json:"adrs,omitempty"`
+	// GlobalSkills proposes skills for skills/ of the configuration repository. The owner
+	// decides on each one at the plan gate. An accepted skill gets a work item of its own in
+	// the configuration repository, and no slice carries it.
+	GlobalSkills []SkillProposal `json:"global_skills,omitempty"`
 }
 
 // Slice is one planned pull request.
@@ -131,6 +135,8 @@ type PlanInfo struct {
 	ConceptStale bool `json:"concept_stale"`
 	// ADRStates holds one state per proposal of Plan.ADRs, in the same order.
 	ADRStates []ADRState `json:"adr_states"`
+	// SkillStates holds one state per proposal of Plan.GlobalSkills, in the same order.
+	SkillStates []ADRState `json:"skill_states"`
 	// RecordsInConfig is true while the settings of the repository keep decision records out of
 	// it. An accepted record then goes to the configuration repository with a pull request of
 	// its own, and no slice carries it.
@@ -152,6 +158,9 @@ type PlanApproval struct {
 	// ADRs holds one choice per proposed ADR of the plan, in the same order. It is required
 	// when the plan proposes ADRs and refused otherwise.
 	ADRs []ADRChoice `json:"adrs"`
+	// Skills holds one choice per skill proposal of the plan, in the same order. It is
+	// required when the plan proposes skills and refused otherwise.
+	Skills []SkillChoice `json:"skills"`
 }
 
 // PlanRejection is the body of POST /work-items/{id}/plan/reject. The plan goes back to the
@@ -219,7 +228,10 @@ func (p Plan) Validate(maxChangedLines int) error {
 			return err
 		}
 	}
-	return validateADRs(p.ADRs, keys)
+	if err := validateADRs(p.ADRs, keys); err != nil {
+		return err
+	}
+	return validateGlobalSkills(p.GlobalSkills)
 }
 
 // Validate checks the reason and the text of a concept change.

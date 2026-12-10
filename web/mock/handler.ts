@@ -673,8 +673,23 @@ function proposePlan(item: Stored): void {
         decision: 'Every idea goes through a plan step. The owner approves, edits or sends back the plan.',
         consequences: 'One more gate per idea. Slices that are ready skip it.',
       },
+      {
+        title: 'Passkeys are the first login method of every web app',
+        context: 'Two apps researched passkey login on their own and reached the same result.',
+        decision: 'A web app offers passkeys first and keeps a password as the fallback.',
+        consequences: 'Every app needs a recovery path for a lost device.',
+        global: true,
+      },
     ],
-    adr_states: [{ state: 'proposed' }],
+    adr_states: [{ state: 'proposed' }, { state: 'proposed' }],
+    global_skills: [
+      {
+        name: 'passkey-login',
+        description: 'Add passkey login to a web app with WebAuthn.',
+        text: '---\nname: passkey-login\ndescription: Add passkey login to a web app with WebAuthn.\n---\n\n# Passkey login\n\n1. Register the credential with the server challenge.\n2. Verify the assertion on the server.\n3. Keep a recovery path for a lost device.\n',
+      },
+    ],
+    skill_states: [{ state: 'proposed' }],
   }
 }
 
@@ -764,6 +779,8 @@ function proposePlan(item: Stored): void {
     parent.plan.concept_state = 'none'
     parent.plan.adrs = []
     parent.plan.adr_states = []
+    parent.plan.global_skills = []
+    parent.plan.skill_states = []
     parent.plan.decided_at = ago(2 * DAY - 2 * HOUR)
   }
   const slice1 = items[11] as Stored
@@ -1438,6 +1455,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
         info.decided_at = new Date().toISOString()
         if (info.concept_state === 'proposed') info.concept_state = 'rejected'
         info.adr_states = (info.adrs ?? []).map(() => ({ state: 'discarded' }))
+        info.skill_states = (info.global_skills ?? []).map(() => ({ state: 'discarded' }))
         item.phase = 'ready'
         item.card_reason = ''
         closeCards(comment, 'decision')
@@ -1475,6 +1493,19 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
         audit(item.id, 0, accepted ? 'adr_accepted' : 'adr_rejected', `the owner ${accepted ? 'accepted' : 'rejected'} the record proposal: ${proposal.title}`)
       }
       info.adr_states = states
+      const skills = info.global_skills ?? []
+      const skillChoices = Array.isArray(body.skills) ? (body.skills as Array<{ decision?: string; proposal?: Record<string, string> }>) : []
+      if (skillChoices.length !== skills.length) return fail(400, 'decide on every skill proposal of the plan')
+      const skillStates: ADRState[] = []
+      for (const [index, proposal] of skills.entries()) {
+        const choice = skillChoices[index]
+        if (choice?.decision !== 'accept' && choice?.decision !== 'reject') return fail(400, 'decide on every skill proposal of the plan')
+        const accepted = choice.decision === 'accept'
+        rewrote = rewrote || (accepted && choice.proposal !== undefined && choice.proposal.text !== proposal.text)
+        skillStates.push({ state: accepted ? 'accepted' : 'rejected' })
+        audit(item.id, 0, accepted ? 'skill_accepted' : 'skill_rejected', `the owner ${accepted ? 'accepted' : 'rejected'} the skill proposal: ${proposal.name}`)
+      }
+      info.skill_states = skillStates
       const edited = body.plan as { plan?: string; slices?: Slice[] } | undefined
       if (edited?.slices) {
         info.slices = edited.slices

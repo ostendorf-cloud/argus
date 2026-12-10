@@ -713,3 +713,72 @@ describe('PlanGate, ADR proposals', () => {
     expect(plan.plan.slices[0]?.decisions).toEqual(['ADR-0003', 'global ADR-0001'])
   })
 })
+
+const SKILL = {
+  name: 'passkey-login',
+  description: 'Add passkey login.',
+  text: '---\nname: passkey-login\ndescription: Add passkey login.\n---\n\nSteps.\n',
+}
+
+describe('PlanGate, global proposals', () => {
+  it('shows a global record apart from the records of the repository and marks it', async () => {
+    server()
+    const gate = mountGate(item(withAdrs({ adrs: [ADR_ONE, { ...ADR_TWO, global: true }] })))
+    await flushPromises()
+    expect(gate.find('[data-test="plan-adrs"]').findAll('[data-test="plan-adr"]')).toHaveLength(1)
+    const global = gate.find('[data-test="plan-adrs-global"]')
+    expect(global.findAll('[data-test="plan-adr"]')).toHaveLength(1)
+    expect(global.find('[data-test="global-badge"]').exists()).toBe(true)
+    expect(global.find('[data-test="plan-global-hint"]').text()).toContain('activate the new state')
+    // A global record names no slice.
+    expect(global.find('[data-test="adr-slice"]').exists()).toBe(false)
+  })
+
+  it('keeps the order of the decisions when a global record comes first', async () => {
+    const { requests } = server()
+    const gate = mountGate(item(withAdrs({ adrs: [{ ...ADR_TWO, global: true }, ADR_ONE] })))
+    await flushPromises()
+    await gate.find('[data-test="plan-adrs-global"] [data-test="adr-accept"]').trigger('click')
+    await gate.find('[data-test="plan-adrs"] [data-test="adr-reject"]').trigger('click')
+    await gate.find('[data-test="plan-approve"]').trigger('click')
+    await flushPromises()
+    expect(posts(requests)[0]?.body).toEqual({ round: 1, adrs: [{ decision: 'accept' }, { decision: 'reject' }] })
+  })
+
+  it('shows a skill with its text and needs a decision on it', async () => {
+    const { requests } = server()
+    const gate = mountGate(item(planInfo({ global_skills: [SKILL], skill_states: [{ state: 'proposed' }] })))
+    await flushPromises()
+    expect(gate.find('[data-test="skill-text"]').text()).toContain('Steps.')
+    expect(gate.find('[data-test="plan-skills-hint"]').text()).toContain('activate the new state')
+    expect(gate.find('[data-test="plan-approve"]').attributes('disabled')).toBeDefined()
+    await gate.find('[data-test="skill-accept"]').trigger('click')
+    await gate.find('[data-test="plan-approve"]').trigger('click')
+    await flushPromises()
+    expect(posts(requests)[0]?.body).toEqual({ round: 1, skills: [{ decision: 'accept' }] })
+  })
+
+  it('sends the edited text of a skill and no description', async () => {
+    const { requests } = server()
+    const gate = mountGate(item(planInfo({ global_skills: [SKILL], skill_states: [{ state: 'proposed' }] })))
+    await flushPromises()
+    await gate.find('[data-test="skill-edit"]').trigger('click')
+    await gate.find('#skill-0-text').setValue('---\nname: passkey-login\ndescription: Other.\n---\n\nMore.\n')
+    await gate.find('[data-test="plan-approve"]').trigger('click')
+    await flushPromises()
+    expect(posts(requests)[0]?.body).toEqual({
+      round: 1,
+      skills: [{ decision: 'accept', proposal: { name: 'passkey-login', description: '', text: '---\nname: passkey-login\ndescription: Other.\n---\n\nMore.\n' } }],
+    })
+  })
+
+  it('sends a reject for a skill', async () => {
+    const { requests } = server()
+    const gate = mountGate(item(planInfo({ global_skills: [SKILL], skill_states: [{ state: 'proposed' }] })))
+    await flushPromises()
+    await gate.find('[data-test="skill-reject"]').trigger('click')
+    await gate.find('[data-test="plan-approve"]').trigger('click')
+    await flushPromises()
+    expect(posts(requests)[0]?.body).toEqual({ round: 1, skills: [{ decision: 'reject' }] })
+  })
+})

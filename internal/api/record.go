@@ -52,6 +52,74 @@ type ADRProposal struct {
 	// Slice is the key of the slice whose pull request carries the file. Empty means the
 	// first slice of the plan.
 	Slice string `json:"slice,omitempty"`
+	// Global marks a record that holds for every repository. It is only set on a proposal of a
+	// plan. An accepted one becomes a file in decisions/ of the configuration repository, with a
+	// work item of its own, and no slice carries it.
+	Global bool `json:"global,omitempty"`
+}
+
+// Limits of the global proposals of a plan: records for decisions/ and skills for skills/ of the
+// configuration repository. A proposal over a limit is dropped by the server with a note.
+const (
+	// MaxGlobalProposals is the largest number of global records and global skills together.
+	MaxGlobalProposals = 3
+	// MaxSkillText is the largest SKILL.md of a proposal in bytes.
+	MaxSkillText = 64 << 10
+	// MaxSkillDescription is the longest description of a skill in characters.
+	MaxSkillDescription = 1024
+	// MaxSkillName is the longest name of a skill.
+	MaxSkillName = 64
+	// maxGlobalSkillsPerPlan bounds the list the runner and the server check at all. The server
+	// keeps MaxGlobalProposals of them.
+	maxGlobalSkillsPerPlan = 20
+	// ReservedSkillName is the name of the skill that Argus generates.
+	ReservedSkillName = "argus-decisions"
+)
+
+var (
+	skillNameRE     = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	reservedSkillRE = regexp.MustCompile(`^` + ReservedSkillName + `(-[0-9a-f]{10})?$`)
+)
+
+// SkillProposal is a global skill that a plan proposes for the configuration repository. Text is
+// the full SKILL.md. The server checks the text as a skill before the owner sees it.
+type SkillProposal struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Text        string `json:"text"`
+}
+
+// Validate checks a proposal as the owner may send it back: the size limit applies.
+func (s SkillProposal) Validate() error { return s.validate(true) }
+
+// validate checks the name, the description and the characters of the text. A text over
+// MaxSkillText is a problem only when sized is set, because the server drops such a proposal
+// with a note instead of refusing the plan.
+func (s SkillProposal) validate(sized bool) error {
+	switch {
+	case len(s.Name) > MaxSkillName || !skillNameRE.MatchString(s.Name):
+		return fmt.Errorf("the skill name must be lower case letters, digits and single hyphens, at most %d characters", MaxSkillName)
+	case reservedSkillRE.MatchString(s.Name):
+		return fmt.Errorf("the skill name %s is reserved for the skills that Argus generates", s.Name)
+	}
+	if err := text("the skill description", s.Description, 1, MaxSkillDescription, false); err != nil {
+		return err
+	}
+	if sized && len(s.Text) > MaxSkillText {
+		return fmt.Errorf("the skill text has %d bytes, the limit is %d", len(s.Text), MaxSkillText)
+	}
+	return text("the skill text", s.Text, 1, MaxPlanBytes, true)
+}
+
+// Decisions of the owner on a proposed skill use ADRAccept and ADRReject.
+
+// SkillChoice is the decision of the owner on one skill proposal of a plan.
+type SkillChoice struct {
+	// Decision is accept or reject.
+	Decision string `json:"decision"`
+	// Proposal is the skill as the owner edited it, only read on accept. Nil means the
+	// proposal as it is. The name stays as proposed.
+	Proposal *SkillProposal `json:"proposal,omitempty"`
 }
 
 // Validate checks the text of a record against what its file can hold: single lines for the
@@ -85,17 +153,50 @@ func (a ADRProposal) Validate() error {
 }
 
 // validateADRs checks the records a plan proposes. keys are the slice keys of the plan.
+// A global record is not counted against MaxADRProposals: the server keeps at most
+// MaxGlobalProposals global proposals and drops the rest with a note.
 func validateADRs(list []ADRProposal, keys map[string]bool) error {
-	if len(list) > MaxADRProposals {
-		return fmt.Errorf("the plan proposes %d records, the limit is %d", len(list), MaxADRProposals)
+	local := 0
+	for _, a := range list {
+		if !a.Global {
+			local++
+		}
+	}
+	if local > MaxADRProposals {
+		return fmt.Errorf("the plan proposes %d records, the limit is %d", local, MaxADRProposals)
+	}
+	if len(list)-local > maxGlobalSkillsPerPlan {
+		return fmt.Errorf("the plan proposes %d global records, the limit is %d", len(list)-local, maxGlobalSkillsPerPlan)
 	}
 	for i, a := range list {
 		if err := a.Validate(); err != nil {
 			return fmt.Errorf("record proposal %d: %w", i+1, err)
 		}
+		if a.Global && a.Slice != "" {
+			return fmt.Errorf("record proposal %d: a global record names no slice", i+1)
+		}
 		if a.Slice != "" && !keys[a.Slice] {
 			return fmt.Errorf("record proposal %d: the slice %q is no slice of the plan", i+1, a.Slice)
 		}
+	}
+	return nil
+}
+
+// validateGlobalSkills checks the skills a plan proposes. A text over MaxSkillText is left to
+// the server, which drops the proposal with a note.
+func validateGlobalSkills(list []SkillProposal) error {
+	if len(list) > maxGlobalSkillsPerPlan {
+		return fmt.Errorf("the plan proposes %d skills, the limit is %d", len(list), maxGlobalSkillsPerPlan)
+	}
+	seen := map[string]bool{}
+	for i, s := range list {
+		if err := s.validate(false); err != nil {
+			return fmt.Errorf("skill proposal %d: %w", i+1, err)
+		}
+		if seen[s.Name] {
+			return fmt.Errorf("skill proposal %d: the name %q is used twice", i+1, s.Name)
+		}
+		seen[s.Name] = true
 	}
 	return nil
 }
@@ -204,6 +305,9 @@ func (n NewDecisionRecord) Validate() error {
 	}
 	if n.Slice != "" {
 		return errors.New("slice is not part of this request")
+	}
+	if n.Global {
+		return errors.New("global is not part of this request, set the scope")
 	}
 	switch {
 	case n.Scope != "" && n.Scope != RecordScopeGlobal:

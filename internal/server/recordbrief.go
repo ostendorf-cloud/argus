@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 	"unicode/utf8"
 
@@ -46,6 +47,8 @@ type briefFile struct {
 	// Concept is true for the concept file. Target is then its path. For a record, Target is
 	// the directory.
 	Concept bool
+	// Skill is true for the SKILL.md of a global skill. Target is then its path.
+	Skill bool
 	// Supersedes is the number of the record that the new one replaces, 0 for none, and
 	// OldPath is the file of that record.
 	Supersedes int
@@ -166,6 +169,11 @@ func filesSection(step core.StepType, files []briefFile) string {
 			fmt.Fprintf(&b, "- Copy `$ARGUS_OUT/files/%s` to `%s` with `cp`. Do not edit the file.\n", f.Name, f.Target)
 			continue
 		}
+		if f.Skill {
+			fmt.Fprintf(&b, "- Create the directory `%s` with `mkdir -p`, then copy `$ARGUS_OUT/files/%s` to `%s` with `cp`. Do not edit the file.\n",
+				path.Dir(f.Target), f.Name, f.Target)
+			continue
+		}
 		fmt.Fprintf(&b, "- Copy `$ARGUS_OUT/files/%s` to `%s/<NNNN>-%s` with `cp`. NNNN is the highest number in `%s/` plus one, four digits. Do not edit the file.\n",
 			f.Name, f.Target, f.Name, f.Target)
 		if f.Supersedes > 0 && f.OldPath != "" {
@@ -176,7 +184,7 @@ func filesSection(step core.StepType, files []briefFile) string {
 		b.WriteString("\nWhen the branch holds a file already, leave it as it is.\n")
 	}
 	for _, f := range files {
-		if !f.Concept {
+		if !f.Concept && !f.Skill {
 			b.WriteString("\nWhen several files go to one directory, add them in the order above, each with the next free number.\n")
 			break
 		}
@@ -281,7 +289,8 @@ func (s *wsCtx) jobFilesOf(ctx context.Context, item store.WorkItemInfo, files [
 		if !api.JobFileNameRE.MatchString(name) || len(f.Content) > api.MaxJobFile {
 			return nil, nil, fmt.Errorf("the attached file %q cannot be handed to a session", name)
 		}
-		entry := briefFile{Name: name, Target: f.Target, Concept: f.Kind == store.FileKindConcept, Supersedes: f.Supersedes}
+		entry := briefFile{Name: name, Target: f.Target, Concept: f.Kind == store.FileKindConcept,
+			Skill: f.Kind == store.FileKindSkill, Supersedes: f.Supersedes}
 		if f.Supersedes > 0 {
 			scope := fileScope(item, f)
 			if old, err := s.store.RecordByNumberIn(ctx, scope.repositoryID, scope.ruleKey, f.Supersedes); err == nil {

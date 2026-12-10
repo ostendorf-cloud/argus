@@ -503,6 +503,8 @@ export interface Plan {
   concept_change?: ConceptChange
   /** Records the plan session proposes. The owner decides on each one at the gate. */
   adrs?: ADRProposal[]
+  /** Global skills the plan session proposes. The owner decides on each one at the gate. */
+  global_skills?: SkillProposal[]
 }
 
 export type ConceptState = 'none' | 'proposed' | 'accepted' | 'rejected'
@@ -523,6 +525,8 @@ export interface PlanInfo extends Plan {
   concept_stale: boolean
   /** One state per proposal of adrs, in the same order. */
   adr_states?: ADRState[] | null
+  /** One state per proposal of global_skills, in the same order. */
+  skill_states?: ADRState[] | null
   /** True while the settings of the repository keep records out of it: an accepted record goes to the configuration repository. */
   records_in_config?: boolean
 }
@@ -537,6 +541,8 @@ export interface PlanApproval {
   concept_text?: string
   /** One choice per proposal of the plan, in order. Required when the plan proposes records. */
   adrs?: ADRChoice[]
+  /** One choice per global skill proposal of the plan, in order. Required when the plan proposes skills. */
+  skills?: SkillChoice[]
 }
 
 export interface PlanRejection {
@@ -660,6 +666,22 @@ export interface ADRProposal {
   consequences: string
   /** The key of the slice whose pull request adds the file. Empty means the first slice. */
   slice?: string
+  /** True for a record that holds for every repository. It goes to decisions/ of the configuration repository. */
+  global?: boolean
+}
+
+/** A global skill that a plan proposes for skills/ of the configuration repository. */
+export interface SkillProposal {
+  name: string
+  description: string
+  /** The full SKILL.md. */
+  text: string
+}
+
+export interface SkillChoice {
+  decision: 'accept' | 'reject'
+  /** The skill as the owner edited it. Only read on accept. Only the text can change. */
+  proposal?: SkillProposal
 }
 
 /** A decision record file as the index read it. The file is the truth, this is a cache of it. */

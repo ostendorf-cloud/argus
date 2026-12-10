@@ -39,6 +39,9 @@ type briefInput struct {
 	// record becomes a file of the configuration repository. Only the plan step reads them.
 	NoConceptChange bool
 	RecordsInConfig bool
+	// GlobalProposals says that the workspace has a usable configuration repository, so the
+	// plan may propose a global skill or a global record. Only the plan step reads it.
+	GlobalProposals bool
 	// PendingRecords are the titles of the records the owner accepted that no file holds yet,
 	// and RejectedRecords the titles of those the owner rejected. Only the plan step reads them.
 	PendingRecords  []string
@@ -285,6 +288,9 @@ func buildPlanBrief(in briefInput) string {
 	} else {
 		rules += decisionRule
 	}
+	if in.GlobalProposals {
+		rules += globalRule
+	}
 	section(&b, "Rules", rules)
 	return b.String()
 }
@@ -315,6 +321,12 @@ var foreignDecisionRule = "\n" + strings.TrimSpace(`
   Leave the key `+"`slice`"+` out. The settings of this repository keep records out of it, so an accepted record becomes a file in the configuration repository of the owner.
   Write a record in English, and write it so that it does not depend on a file of this repository. The owner reads it before it is accepted.
   The records above are decided already. Do not repeat one and do not propose a rejected one again. The owner decides on each proposal.`)
+
+// globalRule is the line of the plan brief about knowledge that holds for every repository.
+var globalRule = "\n" + strings.TrimSpace(`
+- Propose knowledge for all repositories only when it is reusable beyond this one, and only after you checked the skills, records and earlier work above.
+  Add `+"`global_skills`"+` to the plan JSON: objects with `+"`name`"+`, a one line `+"`description`"+` and `+"`text`"+` (the full SKILL.md with front matter, at most `+fmt.Sprint(api.MaxSkillText>>10)+` KiB).
+  Or add to `+"`adrs`"+` a record with `+"`\"global\": true`"+` and no `+"`slice`"+`. Together at most `+fmt.Sprint(api.MaxGlobalProposals)+`. Write them in English, free of details of this repository.`)
 
 // skillDeliver is the line of the plan brief about the `skills` key. It is empty when the
 // index holds nothing to name.
