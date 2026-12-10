@@ -202,16 +202,50 @@ func (r *Runner) exportReference(ctx context.Context, job api.Job, checkout stri
 	if _, err := r.git(ctx, export, "read-tree", referenceRef); err != nil {
 		return err
 	}
+	// The sizes of all files are known before one is written, so a checkout over the limit
+	// never reaches the disk.
+	limit := r.referenceLimit
+	if limit <= 0 {
+		limit = maxReferenceBytes
+	}
+	listing, err := r.git(ctx, export, "ls-tree", "-r", "-l", referenceRef)
+	if err != nil {
+		return err
+	}
+	if size := treeSize(listing); size > limit {
+		return fmt.Errorf("the checkout is %s, the limit is %s", FormatSize(size), FormatSize(limit))
+	}
 	if _, err := r.git(ctx, export, "checkout-index", "--all"); err != nil {
 		return err
 	}
 	if err := neutraliseReference(checkout); err != nil {
 		return err
 	}
-	if size := dirSize(checkout); size > maxReferenceBytes {
-		return fmt.Errorf("the checkout is %s, the limit is %s", FormatSize(size), FormatSize(maxReferenceBytes))
+	// A last check of what lies on the disk.
+	if size := dirSize(checkout); size > limit {
+		return fmt.Errorf("the checkout is %s, the limit is %s", FormatSize(size), FormatSize(limit))
 	}
 	return nil
+}
+
+// treeSize adds the sizes in the output of `git ls-tree -r -l`. Entries without a size, such
+// as submodules, count as zero.
+func treeSize(listing string) int64 {
+	var total int64
+	for line := range strings.SplitSeq(listing, "\n") {
+		meta, _, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		f := strings.Fields(meta)
+		if len(f) != 4 {
+			continue
+		}
+		if n, err := strconv.ParseInt(f[3], 10, 64); err == nil && n > 0 {
+			total += n
+		}
+	}
+	return total
 }
 
 // neutraliseReference makes a checkout safe to read. It works through an os.Root, so a link

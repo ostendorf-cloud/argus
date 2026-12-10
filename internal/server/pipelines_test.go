@@ -133,6 +133,19 @@ func TestChangingThePipelinesCreatesAWorkItemInTheConfigurationRepository(t *tes
 	}
 }
 
+func TestChangingThePipelinesRefusesASecondOpenItem(t *testing.T) {
+	e := newEnv(t)
+	e.agentRepo(agentFiles())
+	e.configRepo(1, nil, map[int]map[string]string{1: validConfigFiles(nil)})
+	e.nameConfigRepo()
+	var created api.PipelineChangeCreated
+	e.must(http.StatusCreated, http.MethodPost, "/api/v1/pipelines/change", api.PipelineChange{Instruction: "Add one."}, &created)
+	status, out := e.post("/api/v1/pipelines/change", api.PipelineChange{Instruction: "Add another."})
+	if status != http.StatusConflict || errKey(out) != "err.pipelineChangeOpen" {
+		t.Fatalf("status = %d, out = %v", status, out)
+	}
+}
+
 func TestChangingThePipelinesNeedsAConfigurationRepository(t *testing.T) {
 	e := newEnv(t)
 	status, out := e.post("/api/v1/pipelines/change", api.PipelineChange{Instruction: "Add one."})

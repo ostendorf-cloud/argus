@@ -1330,6 +1330,7 @@ export default {
   'srv.err.pipelineNoConfigRepo':
     'No configuration repository is set, so there is no place to change the pipelines. Name one in your profile.',
   'srv.err.pipelineConfigPaused': 'The configuration repository is paused. Resume it first.',
+  'srv.err.pipelineChangeOpen': 'A work item that changes the pipelines is open already.',
   'nav.pipelines': 'Pipelines',
   'nav.pipeline': 'Pipeline',
   'pipelines.description':

@@ -1346,6 +1346,7 @@ export default {
     'srv.err.pipelineNoConfigRepo':
       'Es ist kein Konfigurations-Repository gesetzt, also gibt es keinen Ort für die Änderung der Pipelines. Lege eines in deinem Profil fest.',
     'srv.err.pipelineConfigPaused': 'Das Konfigurations-Repository ist pausiert. Setze es zuerst fort.',
+    'srv.err.pipelineChangeOpen': 'Eine Aufgabe, die die Pipelines ändert, ist schon offen.',
     'nav.pipelines': 'Pipelines',
     'nav.pipeline': 'Pipeline',
     'pipelines.description':
