@@ -243,6 +243,28 @@ describe('PlanGate', () => {
     expect('skills' in (body.plan.slices[0] ?? {})).toBe(false)
   })
 
+  it('shows the references of a slice and lets the owner remove one before approval', async () => {
+    const { requests } = server()
+    const references = [
+      { repository: 'acme/auth', why: 'built passkey login first' },
+      { repository: 'acme/admin', why: 'same table' },
+    ]
+    const gate = mountGate(item(planInfo({ slices: [slice('a', { references }), slice('b')] })))
+    await flushPromises()
+    const articles = gate.findAll('article.slice')
+    expect(articles[0]?.find('[data-test="slice-references"]').text()).toContain('acme/auth')
+    expect(articles[0]?.find('[data-test="slice-references"]').text()).toContain('built passkey login first')
+    expect(articles[1]?.find('[data-test="slice-references"]').exists()).toBe(false)
+
+    await gate.find('[data-test="plan-edit"]').trigger('click')
+    await gate.findAll('[data-test="plan-remove-reference"]')[0]?.trigger('click')
+    await gate.find('[data-test="plan-approve"]').trigger('click')
+    await flushPromises()
+    const body = posts(requests)[0]?.body as { plan: { slices: Slice[] } }
+    expect(body.plan.slices[0]?.references).toEqual([{ repository: 'acme/admin', why: 'same table' }])
+    expect('references' in (body.plan.slices[1] ?? {})).toBe(false)
+  })
+
   it('says when one slice is implemented by the work item itself', async () => {
     server()
     const gate = mountGate(item(planInfo({ slices: [slice('only')] })))

@@ -95,6 +95,9 @@ func validateJob(job api.Job) error {
 	default:
 		return fmt.Errorf("job has an unknown step %q", job.Step)
 	}
+	if err := validateReferences(job); err != nil {
+		return err
+	}
 	return validateJobFiles(job.Files)
 }
 
@@ -400,11 +403,17 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		return fail("write the files of the job: %v", err)
 	}
 
+	// The reference repositories of the slice are read only checkouts below the state
+	// directory. One that cannot be fetched is named as missing and never fails the job.
+	defer r.removeReferences(job.RunID)
+	references := r.prepareReferences(ctx, job)
+
 	// The session loads no file of the clone itself, so the repository instructions come
 	// from the start commit in the cache and reach it as system prompt text.
 	// The rules of the owner for this repository come first. They lie in the bundle, which the
-	// runner has verified, and the repository name only picks an entry of it.
-	instructions, err := r.writeInstructions(ctx, job.RunID, cache, start, ownerRules(bundle, job.Repository))
+	// runner has verified, and the repository name only picks an entry of it. The references
+	// come last.
+	instructions, err := r.writeInstructions(ctx, job.RunID, cache, start, ownerRules(bundle, job.Repository), referenceInstructions(references))
 	if err != nil {
 		return fail("read the instructions of the repository: %v", err)
 	}
@@ -430,7 +439,7 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	} else {
 		log.Warn("this system has no file locks, so the session runs without a build cache of its own")
 	}
-	settings, err := r.sessionSettings(bundle, wt, cacheDir)
+	settings, err := r.sessionSettingsWith(bundle, wt, cacheDir, referenceDirs(references))
 	if err != nil {
 		return fail("%v", err)
 	}
