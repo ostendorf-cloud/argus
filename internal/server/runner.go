@@ -241,9 +241,14 @@ func (s *wsCtx) nextJob(ctx context.Context, deviceID string) (*api.Job, error) 
 	// next ready item and loses no job for it.
 	for range maxSkippedItems {
 		job, err := s.assignOne(ctx, deviceID)
-		if !errors.Is(err, errItemSkipped) {
+		if errors.Is(err, errItemSkipped) {
+			continue
+		}
+		if job != nil || err != nil {
 			return job, err
 		}
+		// Nothing is due for a work item. A learnings step of a finished one may use the slot.
+		return s.assignLearning(ctx, deviceID)
 	}
 	return nil, nil
 }
@@ -946,6 +951,10 @@ func (s *wsCtx) finish(w http.ResponseWriter, r *http.Request, dev store.DeviceI
 	defer cancel()
 	run, ok := s.ownRun(w, r.WithContext(ctx), dev)
 	if !ok {
+		return
+	}
+	if run.Step == core.StepLearnings {
+		s.finishLearning(ctx, w, r, dev, run, req)
 		return
 	}
 	maxLines := core.DefaultLimits().MaxChangedLines

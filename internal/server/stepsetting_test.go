@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/core"
 )
 
 func TestStepSettingsAreReadAndChangedByTheOwner(t *testing.T) {
@@ -18,8 +19,10 @@ func TestStepSettingsAreReadAndChangedByTheOwner(t *testing.T) {
 		{Step: "implement", Model: "model-implement", Effort: "low"},
 		{Step: "rework", Model: "model-rework", Effort: "xhigh"},
 		{Step: "review", Model: "model-review", Effort: "high"},
+		// The learnings step has a cheap default of its own.
+		{Step: "learnings", Model: core.DefaultModelFast, Effort: "low"},
 	}
-	if len(got.Steps) != 4 {
+	if len(got.Steps) != 5 {
 		t.Fatalf("steps = %+v", got.Steps)
 	}
 	for i, w := range want {

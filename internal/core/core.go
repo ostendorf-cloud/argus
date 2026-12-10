@@ -27,16 +27,20 @@ const (
 	// branch like an implement. WorkItem.StageID says which own step it is.
 	StepSessionRead  StepType = "session_read"
 	StepSessionWrite StepType = "session_write"
+	// StepLearnings runs once per finished work item, after the merge. It is not a step of the
+	// scheduler: it never moves a work item, it only reads the merged code and proposes
+	// reusable knowledge.
+	StepLearnings StepType = "learnings"
 )
 
 // NeedsSession reports whether a step runs as an agent session on a device.
 // Precheck and merge are done by the scheduler itself.
 func (t StepType) NeedsSession() bool {
-	return t == StepPlan || t == StepImplement || t == StepReview || t == StepRework || t.IsOwn()
+	return t == StepPlan || t == StepImplement || t == StepReview || t == StepRework || t == StepLearnings || t.IsOwn()
 }
 
 // Pushes reports whether a step pushes commits. Only such a step gets a git token that can
-// write. Plan, review and a read only own step only read.
+// write. Plan, review, learnings and a read only own step only read.
 func (t StepType) Pushes() bool {
 	return t == StepImplement || t == StepRework || t == StepSessionWrite
 }

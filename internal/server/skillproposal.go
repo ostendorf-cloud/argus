@@ -38,9 +38,10 @@ func checkSkillProposal(p api.SkillProposal) (api.SkillProposal, error) {
 
 // dropGlobalProposals removes the global proposals of a plan that cannot go to the owner: a
 // skill that is no valid skill, whose name is taken or repeated, or a text over the limit, and
-// every global proposal over the limit of the plan. It returns the names of the dropped ones.
-// A failed read of the skill index keeps the names check out and logs it.
-func (s *wsCtx) dropGlobalProposals(ctx context.Context, item core.WorkItem, p *api.Plan) []string {
+// every global proposal over limit together. It returns the names of the dropped ones. A failed
+// read of the skill index keeps the names check out and logs it. The learnings step uses it
+// with a limit of its own, on a plan that holds only its proposals.
+func (s *wsCtx) dropGlobalProposals(ctx context.Context, item core.WorkItem, p *api.Plan, limit int) []string {
 	var dropped []string
 	taken := map[string]bool{}
 	if index, err := s.skillIndex(ctx, item.RepositoryID); err != nil {
@@ -61,7 +62,7 @@ func (s *wsCtx) dropGlobalProposals(ctx context.Context, item core.WorkItem, p *
 		skills = append(skills, checked)
 	}
 	// The limit counts the global records and skills together. Records come first.
-	left := api.MaxGlobalProposals
+	left := limit
 	var adrs []api.ADRProposal
 	for _, a := range p.ADRs {
 		if a.Global {

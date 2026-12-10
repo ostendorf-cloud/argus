@@ -145,11 +145,13 @@ export interface Settings {
   owner_locale?: string
   /** False while the owner never chose a language. owner_locale then holds the server default. */
   owner_locale_set?: boolean
+  /** The switch "Propose learnings after a merge". It has its own route. */
+  propose_learnings?: boolean
 }
 
 /** The model and the reasoning effort of one step that runs a session. */
 export interface StepSetting {
-  /** plan, implement, rework or review. */
+  /** plan, implement, rework, review or learnings. */
   step: string
   model: string
   /** low, medium, high, xhigh or max. */
@@ -366,6 +368,7 @@ export type StepName =
   | 'merge'
   | 'session_read'
   | 'session_write'
+  | 'learnings'
 
 /**
  * Where a cost comes from. reported is the figure of the session, estimated is computed from
@@ -810,6 +813,34 @@ export interface WorkItemDetail extends WorkItem {
   depends_on: WorkItemRef[] | null
   /** Similar finished work of the workspace that a plan of this item sees. Texts are data. */
   earlier_work?: EarlierWork[] | null
+  /** The learnings step of a finished work item. Null for an item that never reached done and for a slice. */
+  learning?: LearningInfo | null
+}
+
+export type LearningState = 'skipped' | 'pending' | 'running' | 'nothing' | 'proposed' | 'done' | 'failed'
+
+/**
+ * The learnings step of a finished work item. The proposals have the form of the global
+ * proposals of a plan, so the same parts show them.
+ */
+export interface LearningInfo {
+  state: LearningState
+  /** The cause of a skip (switch_off, no_config_repo, config_repo or no_pull_request) or the error of a failure. */
+  reason: string
+  summary: string
+  adrs: ADRProposal[] | null
+  adr_states: ADRState[] | null
+  global_skills: SkillProposal[] | null
+  skill_states: ADRState[] | null
+  created_at: string
+  updated_at: string
+  decided_at: string | null
+}
+
+/** The body of POST /work-items/{id}/learnings/decide: one choice per proposal, in order. */
+export interface LearningDecision {
+  adrs?: ADRChoice[]
+  skills?: SkillChoice[]
 }
 
 /** One finished work item that resembles another one. */

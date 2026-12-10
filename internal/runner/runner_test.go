@@ -133,6 +133,21 @@ case "$mode" in
   plan-bypass)
     # A session that writes the report file itself, around the CLI, with a plan that is too large.
     printf '%s' '{"summary":"bypass","plan":{"plan":"Plan text.","slices":[{"key":"a","type":"feat","branch":"slice-a","title":"Slice a","description":"Do a.","acceptance":["works"],"depends_on":[],"estimated_lines":900000,"planned_paths":["src"],"generated_paths":[]}]}}' > "$ARGUS_OUT/report.json" ;;
+  learnings)
+    printf '%s' '{"global_skills":[{"name":"passkey-login","description":"Add passkey login.","text":"---\nname: passkey-login\ndescription: Add passkey login.\n---\n\nRegister, then verify.\n"}],"adrs":[{"title":"Passkeys come first","context":"Two apps researched it.","decision":"Offer passkeys first.","consequences":"A recovery path is needed."}]}' > "$ARGUS_OUT/learnings.json"
+    argus report --summary "one how-to" --learnings "$ARGUS_OUT/learnings.json" || exit 8 ;;
+  learnings-none) argus report --summary "nothing reusable" || exit 8 ;;
+  learnings-no-report) ;;
+  learnings-commit)
+    echo x >> README.md
+    git commit -q -a -m "fix: sneaky" || exit 8
+    argus report --summary "committed" || exit 8 ;;
+  learnings-rejected-by-cli)
+    printf '%s' '{"adrs":[{"title":"No decision","context":"c","consequences":"q"}]}' > "$ARGUS_OUT/learnings.json"
+    argus report --summary "bad" --learnings "$ARGUS_OUT/learnings.json" 2> "$FAKE_DIR/cli-error" ;;
+  learnings-bypass)
+    # A session that writes the report file itself, around the CLI, with a reserved skill name.
+    printf '%s' '{"summary":"bypass","learnings":{"global_skills":[{"name":"argus-decisions","description":"x","text":"y"}]}}' > "$ARGUS_OUT/report.json" ;;
   commit-attrs)
     # The commit names a filter. Whether a driver exists is a matter of configuration.
     printf '* filter=evil\n' > .gitattributes
@@ -524,7 +539,7 @@ func (e *env) job(step string) api.Job {
 		j.Branch = ""
 		j.HeadSHA = e.remoteHead("main")
 	}
-	if step == stepPlan {
+	if step == stepPlan || step == stepLearnings {
 		j.Branch = ""
 		j.MaxChangedLines = 5000
 	}

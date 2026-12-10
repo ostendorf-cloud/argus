@@ -17,6 +17,7 @@ const stepKeys: Record<string, MessageKey> = {
   merge: 'step.merge',
   session_read: 'step.sessionRead',
   session_write: 'step.sessionWrite',
+  learnings: 'step.learnings',
 }
 
 export function stepLabel(step: string): string {

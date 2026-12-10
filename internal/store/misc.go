@@ -242,6 +242,28 @@ func (s *Store) SetOwnerLocaleIfUnset(ctx context.Context, tag string) (bool, er
 	return res.RowsAffected() > 0, nil
 }
 
+// ProposeLearnings returns the switch "Propose learnings after a merge". It is on while the
+// workspace never set it.
+func (s *Store) ProposeLearnings(ctx context.Context) (bool, error) {
+	on := true
+	err := s.pool.QueryRow(ctx, `SELECT propose_learnings FROM settings WHERE workspace_id = $1`, s.workspaceID).Scan(&on)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("read the learnings switch: %w", err)
+	}
+	return on, nil
+}
+
+// SetProposeLearnings stores the switch "Propose learnings after a merge".
+func (s *Store) SetProposeLearnings(ctx context.Context, on bool) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO settings (workspace_id, propose_learnings) VALUES ($1, $2)
+		ON CONFLICT (workspace_id) DO UPDATE SET propose_learnings = EXCLUDED.propose_learnings, updated_at = now()`,
+		s.workspaceID, on)
+	if err != nil {
+		return fmt.Errorf("set the learnings switch: %w", err)
+	}
+	return nil
+}
+
 // SetRepositoryPause switches the pause of one repository.
 func (s *Store) SetRepositoryPause(ctx context.Context, repositoryID string, paused bool) error {
 	tag, err := s.pool.Exec(ctx, `UPDATE repository SET paused = $3

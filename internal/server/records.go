@@ -433,8 +433,6 @@ func planRecords(plan api.Plan, stored []api.ADRProposal, choices []api.ADRChoic
 		return nil, false, &recordChoiceError{text: "the plan proposes no record", msg: &m}
 	case len(stored) > 0 && len(choices) != len(stored):
 		return nil, false, needsDecision()
-	case len(plan.Slices) == 0:
-		return nil, false, errors.New("the plan has no slice")
 	}
 	keys := make(map[string]bool, len(plan.Slices))
 	for _, sl := range plan.Slices {
@@ -458,8 +456,9 @@ func planRecords(plan api.Plan, stored []api.ADRProposal, choices []api.ADRChoic
 				}
 				p = edit
 			}
+			// A plan without a slice, as the learnings step has it, accepts global records only.
 			key := p.Slice
-			if key == "" {
+			if key == "" && len(plan.Slices) > 0 {
 				key = plan.Slices[0].Key
 			}
 			leaves := p.Global || target != nil

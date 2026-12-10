@@ -134,6 +134,8 @@ const settings = {
   global_pause: false,
   owner_locale: 'en-US',
   owner_locale_set: false,
+  // The switch "Propose learnings after a merge". It has its own route.
+  propose_learnings: true,
 }
 // The profile of the mock user. Remove the token in the profile to see the setup flow. The
 // mock takes a token that starts with ghp_ or github_pat_ and refuses every other text, as
@@ -246,6 +248,7 @@ const stepSettings = [
   { step: 'implement', model: 'claude-sonnet-5-5', effort: 'medium' },
   { step: 'rework', model: 'claude-sonnet-5-5', effort: 'medium' },
   { step: 'review', model: 'claude-opus-5-5', effort: 'high' },
+  { step: 'learnings', model: 'claude-sonnet-5-5', effort: 'low' },
 ]
 const efforts = ['low', 'medium', 'high', 'xhigh', 'max']
 let counter = 100
@@ -549,6 +552,7 @@ function makeItem(fields: Partial<Stored> & Pick<Stored, 'id' | 'repository_id' 
     parent: null,
     depends_on: [],
     earlier_work: [],
+    learning: null,
     ...fields,
   }
 }
@@ -713,6 +717,39 @@ const mockPipelineSteps: PipelineStep[] = [
   { id: 'review', kind: 'review', provider: 'claude', model: 'claude-opus-5-5', effort: 'high' },
   { id: 'merge', kind: 'merge' },
 ]
+
+// The finished work item has learnings that wait for the owner: one global skill and one record.
+{
+  const finished = items.find((item) => item.id === 'wi_done')
+  if (finished) {
+    finished.learning = {
+      state: 'proposed',
+      reason: '',
+      summary: 'The passkey flow is reusable beyond this repository.',
+      adrs: [
+        {
+          title: 'Offer passkeys before passwords',
+          context: 'The passkey flow replaced the password form in this change.',
+          decision: 'A web app offers passkeys first and keeps a password as the fallback.',
+          consequences: 'Every app needs a recovery path for a lost device.',
+          global: true,
+        },
+      ],
+      adr_states: [{ state: 'proposed' }],
+      global_skills: [
+        {
+          name: 'passkey-login',
+          description: 'Add passkey login to a web app with WebAuthn.',
+          text: '---\nname: passkey-login\ndescription: Add passkey login to a web app with WebAuthn.\n---\n\n# Passkey login\n\n1. Register the credential with the server challenge.\n2. Verify the assertion on the server.\n',
+        },
+      ],
+      skill_states: [{ state: 'proposed' }],
+      created_at: ago(2 * HOUR),
+      updated_at: ago(HOUR),
+      decided_at: null,
+    }
+  }
+}
 
 // Runs and audit entries.
 {
@@ -990,7 +1027,7 @@ function listView(item: Stored): WorkItem {
   const total = itemRuns(item.id).reduce((sum, run) => addUsage(sum, run.usage), zeroUsage())
   const {
     body: _b, planned_paths: _p, generated_paths: _g, skills: _s, references: _refs, feedback: _f, limits: _l, runs: _r, cards: _c, audit: _a,
-    plan: _plan, children: _children, parent: _parent, depends_on: _depends, earlier_work: _earlier, ...rest
+    plan: _plan, children: _children, parent: _parent, depends_on: _depends, earlier_work: _earlier, learning: _learning, ...rest
   } = item
   const slices = items.filter((other) => other.parent_id === item.id)
   return {
@@ -1201,6 +1238,10 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
         settings.owner_locale = tag
         settings.owner_locale_set = true
         return ok({ owner_locale: tag })
+      }
+      if (id === 'learnings') {
+        settings.propose_learnings = body.propose_learnings === true
+        return ok({ propose_learnings: settings.propose_learnings })
       }
       if (id !== 'steps') return fail(404, 'not found')
       const incoming = Array.isArray(body.steps) ? (body.steps as Array<Record<string, string>>) : []
@@ -1581,6 +1622,30 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
         item.children_total = info.slices.length
       }
       audit(item.id, 0, 'plan_approved', `plan approved with ${info.slices.length} slices: Approved`)
+      return ok(listView(item))
+    }
+
+    case 'POST work-items/:id/learnings/decide': {
+      const item = items.find((i) => i.id === id)
+      const learning = item?.learning
+      if (!item || !learning || learning.state !== 'proposed') return fail(409, 'no learning proposals wait for a decision')
+      const adrs = learning.adrs ?? []
+      const skills = learning.global_skills ?? []
+      const adrChoices = Array.isArray(body.adrs) ? (body.adrs as Array<{ decision?: string }>) : []
+      const skillChoices = Array.isArray(body.skills) ? (body.skills as Array<{ decision?: string }>) : []
+      if (adrChoices.length !== adrs.length || skillChoices.length !== skills.length) return fail(400, 'decide on every proposal of the learnings')
+      const states = (choices: Array<{ decision?: string }>): ADRState[] | null =>
+        choices.every((choice) => choice.decision === 'accept' || choice.decision === 'reject')
+          ? choices.map((choice) => ({ state: choice.decision === 'accept' ? 'accepted' : 'rejected' }))
+          : null
+      const adrStates = states(adrChoices)
+      const skillStates = states(skillChoices)
+      if (!adrStates || !skillStates) return fail(400, 'decide on every proposal of the learnings')
+      learning.adr_states = adrStates
+      learning.skill_states = skillStates
+      learning.state = 'done'
+      learning.decided_at = new Date().toISOString()
+      audit(item.id, 0, 'skill_accepted', 'the owner decided on the learnings')
       return ok(listView(item))
     }
 

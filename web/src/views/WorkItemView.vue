@@ -9,6 +9,7 @@ import InboxCard from '../components/InboxCard.vue'
 import MarkdownText from '../components/MarkdownText.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
+import LearningsPanel from '../components/LearningsPanel.vue'
 import PipelineLine from '../components/PipelineLine.vue'
 import PlanGate from '../components/PlanGate.vue'
 import SkeletonList from '../components/SkeletonList.vue'
@@ -333,6 +334,9 @@ async function retryCleanup(): Promise<void> {
       </section>
 
       <InboxCard v-for="card in answerCards" :key="card.id" :card="card" :link-work-item="false" @answered="refresh" />
+
+      <!-- A skipped step shows in the timeline only. The other states have a card of their own. -->
+      <LearningsPanel v-if="item.learning && item.learning.state !== 'skipped'" :item="item" @changed="refresh" />
 
       <TabBar :tabs="tabs" :model-value="activeTab" :label="t('workItem.tabs')" id-prefix="item" @update:model-value="selectTab" />
 

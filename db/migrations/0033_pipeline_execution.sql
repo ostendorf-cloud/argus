@@ -14,8 +14,9 @@ ALTER TABLE work_item ADD CONSTRAINT work_item_next_step_check CHECK (next_step 
     ('plan', 'implement', 'precheck', 'review', 'rework', 'merge', 'session_read', 'session_write'));
 
 ALTER TABLE run DROP CONSTRAINT run_step_type_check;
+-- The step learnings of migration 0032 stays a valid step of a run.
 ALTER TABLE run ADD CONSTRAINT run_step_type_check CHECK (step_type IN
-    ('plan', 'implement', 'precheck', 'review', 'rework', 'merge', 'session_read', 'session_write'));
+    ('plan', 'implement', 'precheck', 'review', 'rework', 'merge', 'learnings', 'session_read', 'session_write'));
 
 -- The id of the pipeline step a run belongs to, so the usage can be told per step.
 ALTER TABLE run ADD COLUMN step_id text NOT NULL DEFAULT '';

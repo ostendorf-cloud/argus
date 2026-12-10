@@ -87,7 +87,7 @@ const defaultMaxChangedLines = 5000
 
 const agentUsage = `usage:
   argus ask "<question>" [--option "<label>"]... [--recommend <n>]
-  argus report --summary "<text>" [--verdict approve|rework] [--finding "<text>"]... [--plan <file>]`
+  argus report --summary "<text>" [--verdict approve|rework] [--finding "<text>"]... [--plan <file>] [--learnings <file>]`
 
 // usageError is a wrong call. The usage text follows its message.
 type usageError string
@@ -149,8 +149,9 @@ func agentCLI(args []string, stdout io.Writer) error {
 			res.Findings = append(res.Findings, v)
 			return nil
 		})
-		var planFile string
+		var planFile, learningsFile string
 		fs.StringVar(&planFile, "plan", "", "the file with the plan of a plan step")
+		fs.StringVar(&learningsFile, "learnings", "", "the file with the proposals of a learnings step")
 		if err := fs.Parse(args[1:]); err != nil {
 			return usageError(err.Error())
 		}
@@ -169,6 +170,13 @@ func agentCLI(args []string, stdout io.Writer) error {
 				return err
 			}
 			res.Plan = &p
+		}
+		if learningsFile != "" {
+			l, err := readLearningsFile(learningsFile)
+			if err != nil {
+				return err
+			}
+			res.Learnings = &l
 		}
 		b, err := json.Marshal(res)
 		if err != nil {
@@ -215,6 +223,36 @@ func readPlanFile(name string) (api.Plan, error) {
 		return api.Plan{}, fmt.Errorf("the plan is invalid: %w", err)
 	}
 	return p, nil
+}
+
+// readLearningsFile reads and checks the proposals file of a learnings step. A file that breaks
+// a rule is an error, so the session fixes it in the same run.
+func readLearningsFile(name string) (api.Learnings, error) {
+	var l api.Learnings
+	f, err := os.Open(name)
+	if err != nil {
+		return l, fmt.Errorf("read the learnings: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, api.MaxPlanBytes+1))
+	if err != nil {
+		return l, fmt.Errorf("read the learnings: %w", err)
+	}
+	if len(b) > api.MaxPlanBytes {
+		return l, fmt.Errorf("the learnings file is larger than %d bytes", api.MaxPlanBytes)
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&l); err != nil {
+		return api.Learnings{}, fmt.Errorf("the learnings file is not valid: %w", err)
+	}
+	if dec.More() {
+		return api.Learnings{}, errors.New("the learnings file holds more than one JSON value")
+	}
+	if err := l.Validate(); err != nil {
+		return api.Learnings{}, fmt.Errorf("the learnings are invalid: %w", err)
+	}
+	return l, nil
 }
 
 func validVerdict(v string) bool { return v == verdictApprove || v == verdictRework }
