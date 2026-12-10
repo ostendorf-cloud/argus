@@ -82,6 +82,84 @@ func TestAnAcceptedGlobalRecordBecomesAWorkItemOfTheConfigurationRepository(t *t
 	}
 }
 
+// Records of one approval that go to one directory in several work items take consecutive
+// numbers, whatever the count.
+func TestRecordsOfOneApprovalForOneDirectoryGetConsecutiveNumbers(t *testing.T) {
+	for _, n := range []int{2, 3} {
+		e := globalEnv(t, true)
+		dev := e.enrol("mac")
+		var adrs []api.ADRProposal
+		var choices []api.ADRChoice
+		for i := range n {
+			r := globalRecord
+			r.Title = "Passkeys come first " + string(rune('a'+i))
+			adrs = append(adrs, r)
+			choices = append(choices, api.ADRChoice{Decision: api.ADRAccept})
+		}
+		item, _ := e.toGate(dev, globalPlan(adrs))
+		if status := e.approve(item.ID, api.PlanApproval{Round: 1, ADRs: choices}); status != http.StatusOK {
+			t.Fatalf("approve = %d", status)
+		}
+		cfg := e.itemsOf(cfgRepoName)
+		if len(cfg) != n {
+			t.Fatalf("n=%d: work items of the configuration repository = %+v", n, cfg)
+		}
+		mem, err := e.srv.wsOf(context.Background(), e.store.WorkspaceID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := map[int]bool{}
+		for _, c := range cfg {
+			info, err := e.store.GetWorkItemInfo(context.Background(), c.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files, err := e.store.PendingWorkItemFiles(context.Background(), c.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bf, _, err := mem.jobFilesOf(context.Background(), info, files)
+			if err != nil || len(bf) != 1 {
+				t.Fatalf("n=%d: files %+v, %v", n, bf, err)
+			}
+			if seen[bf[0].Plus] {
+				t.Fatalf("n=%d: two records share the offset %d", n, bf[0].Plus)
+			}
+			seen[bf[0].Plus] = true
+		}
+		for i := 1; i <= n; i++ {
+			if !seen[i] {
+				t.Fatalf("n=%d: offsets = %v, want 1 to %d", n, seen, n)
+			}
+		}
+	}
+}
+
+// A second plan that proposes the same record title or skill name as an open work item of the
+// configuration repository is refused when the owner accepts it, with a text in both locales.
+func TestASecondPlanCannotAcceptTheSameRecordOrSkillWhileTheFirstIsOpen(t *testing.T) {
+	e := globalEnv(t, true)
+	dev := e.enrol("mac")
+	first, _ := e.toGate(dev, globalPlan([]api.ADRProposal{globalRecord}, passkeyProposal()))
+	second, _ := e.toGate(dev, globalPlan([]api.ADRProposal{globalRecord}, passkeyProposal()))
+	both := api.PlanApproval{Round: 1, ADRs: []api.ADRChoice{{Decision: api.ADRAccept}}, Skills: []api.SkillChoice{{Decision: api.ADRAccept}}}
+	if status := e.approve(first.ID, both); status != http.StatusOK {
+		t.Fatalf("approve first = %d", status)
+	}
+	body := e.rawAPI(http.MethodPost, "/api/v1/work-items/"+second.ID+"/plan/approve", both)
+	if !strings.Contains(body, "err.skillPending") && !strings.Contains(body, "err.recordPending") {
+		t.Fatalf("answer = %s", body)
+	}
+	if len(e.itemsOf(cfgRepoName)) != 2 {
+		t.Fatalf("the refused approval made work items: %+v", e.itemsOf(cfgRepoName))
+	}
+	// Rejecting both proposals is still fine.
+	reject := api.PlanApproval{Round: 1, ADRs: []api.ADRChoice{{Decision: api.ADRReject}}, Skills: []api.SkillChoice{{Decision: api.ADRReject}}}
+	if status := e.approve(second.ID, reject); status != http.StatusOK {
+		t.Fatalf("reject-by-choice = %d", status)
+	}
+}
+
 func TestAnEditCannotTurnAGlobalRecordIntoALocalOne(t *testing.T) {
 	e := globalEnv(t, true)
 	dev := e.enrol("mac")

@@ -49,7 +49,8 @@ import (
 //	    the typed settings have no allowRead.
 //	F11 The reference checkouts of a job (reference.go) lie below <state>/reference and are
 //	    read only. The reference root is denied for reading and writing in the sandbox and
-//	    for Read, Edit and Write in the file tools. The runner adds the directories of the
+//	    for Edit and Write in the file tools. The Read tool has no deny rule for the root,
+//	    the sandbox denyRead entry covers it. The runner adds the directories of the
 //	    run as allowRead entries and as Read allow rules, and nothing else below the root.
 //	    Nothing below the root is ever writable, and a configuration entry never reaches it:
 //	    the state directory stays refused in F4. The checkout has no .git directory, holds

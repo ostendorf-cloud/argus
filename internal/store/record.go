@@ -461,6 +461,43 @@ func (s *Store) PendingWorkItemFiles(ctx context.Context, workItemID string) ([]
 	return out, nil
 }
 
+// EarlierPendingRecordFiles counts the decision files that other open work items of the same
+// repository still have to add to the same directory and that were attached before the file
+// with the id. Such a file takes a number before this one, so two records of one approval
+// never get the same number.
+func (s *Store) EarlierPendingRecordFiles(ctx context.Context, f WorkItemFile) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `
+		SELECT count(*) FROM work_item_file o
+		JOIN work_item ow ON ow.id = o.work_item_id AND ow.workspace_id = o.workspace_id
+		JOIN work_item tw ON tw.id = $1 AND tw.workspace_id = o.workspace_id
+		WHERE o.workspace_id = $2 AND o.kind = 'decision' AND o.state = 'pending' AND o.target = $3
+		  AND o.work_item_id <> $1 AND ow.repository_id = tw.repository_id
+		  AND ow.deleted_at IS NULL AND ow.phase NOT IN ('done', 'cancelled')
+		  AND o.seq < (SELECT seq FROM work_item_file WHERE id = $4)`,
+		f.WorkItemID, s.workspaceID, f.Target, f.ID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count the earlier record files of %s: %w", f.Target, err)
+	}
+	return n, nil
+}
+
+// OpenFileClash reports whether an open work item of the repository holds a file of the kind
+// with the target and the slug that is wanted still.
+func (s *Store) OpenFileClash(ctx context.Context, repositoryID, kind, target, slug string) (bool, error) {
+	var found bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM work_item_file f
+			JOIN work_item w ON w.id = f.work_item_id AND w.workspace_id = f.workspace_id
+			WHERE f.workspace_id = $1 AND w.repository_id = $2 AND f.kind = $3 AND f.target = $4 AND f.slug = $5
+			  AND f.state <> 'dropped' AND w.deleted_at IS NULL AND w.phase NOT IN ('done', 'cancelled'))`,
+		s.workspaceID, repositoryID, kind, target, slug).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("look for an open file %s: %w", target, err)
+	}
+	return found, nil
+}
+
 // dropFiles marks the pending files of a work item as dropped. The caller holds the lock of
 // the work item.
 func (s *Store) dropFiles(ctx context.Context, tx pgx.Tx, workItemID string) error {

@@ -4,6 +4,7 @@
 // a full screen sheet at phone width. "left" is the navigation drawer.
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../i18n'
+import { lockScroll, unlockScroll } from '../lib/scrollLock'
 import AppIcon from './AppIcon.vue'
 
 const props = withDefaults(
@@ -29,12 +30,12 @@ function show(element: HTMLDialogElement): void {
   if (typeof element.showModal === 'function') element.showModal()
   else element.setAttribute('open', '')
   // The page behind the dialog does not scroll.
-  document.body.style.overflow = 'hidden'
+  lockScroll()
 }
 
 function hide(element: HTMLDialogElement): void {
   if (!element.hasAttribute('open')) return
-  document.body.style.overflow = ''
+  unlockScroll()
   if (typeof element.close === 'function') {
     element.close()
     return
@@ -60,9 +61,17 @@ function onClick(event: MouseEvent): void {
   if (event.target === dialog.value) emit('close')
 }
 
-// The browser closes the dialog on Escape by itself. The parent only has to learn of it.
-function onCancel(event: Event): void {
+// One press of Escape raises the keydown and then the cancel event. Both ask to close, and the
+// parent must hear of it once, so it can show an unsaved prompt once.
+let escapeSeen = false
+
+function escape(event: Event): void {
   event.preventDefault()
+  if (escapeSeen) return
+  escapeSeen = true
+  setTimeout(() => {
+    escapeSeen = false
+  })
   emit('close')
 }
 
@@ -80,9 +89,9 @@ function onNativeClose(): void {
     aria-modal="true"
     :aria-label="label"
     @click="onClick"
-    @cancel="onCancel"
+    @cancel="escape"
     @close="onNativeClose"
-    @keydown.esc.prevent="emit('close')"
+    @keydown.esc="escape"
   >
     <div class="modal-box">
       <header v-if="titled" class="modal-head">

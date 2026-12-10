@@ -135,6 +135,29 @@ func TestAReferenceThatCannotBeFetchedIsMissingAndTheOthersStay(t *testing.T) {
 	}
 }
 
+func TestAReferenceOverTheLimitIsRefusedBeforeAnyFileIsWritten(t *testing.T) {
+	e := newEnv(t, "commit")
+	e.runner.referenceLimit = 100
+	e.otherRepo("other/big", map[string]string{"a.txt": strings.Repeat("a", 80), "b.txt": strings.Repeat("b", 80)})
+	e.otherRepo("other/small", map[string]string{"a.txt": "tiny\n"})
+	job := e.jobWithReferences(passkeyRef("other/big"), passkeyRef("other/small"))
+	refs := e.runner.prepareReferences(context.Background(), job)
+	t.Cleanup(func() { e.runner.removeReferences(job.RunID) })
+	if len(refs) != 2 || refs[0].Dir != "" || !strings.Contains(refs[0].Problem, "limit") || refs[1].Dir == "" {
+		t.Fatalf("references = %+v", refs)
+	}
+	if _, err := os.Stat(filepath.Join(e.state, "reference", job.RunID, "other+big")); err == nil {
+		t.Error("the directory of the refused reference was left")
+	}
+}
+
+func TestTreeSize(t *testing.T) {
+	in := "100644 blob aaaa      12\ta b.txt\n160000 commit bbbb       -\tsub\n100755 blob cccc       8\tx\n"
+	if got := treeSize(in); got != 20 {
+		t.Fatalf("treeSize = %d", got)
+	}
+}
+
 func TestAReferenceWithAWrongBranchIsMissingAndDoesNotFail(t *testing.T) {
 	e := newEnv(t, "commit")
 	e.otherRepo("other/auth", map[string]string{"README.md": "auth\n"})

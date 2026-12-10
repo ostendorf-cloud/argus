@@ -1011,6 +1011,8 @@ export default {
   'srv.err.noLearnings': 'No learning proposals wait for a decision.',
   'srv.err.learningNeedsDecision': 'Decide on every proposal of the learnings.',
   'srv.err.skillTaken': 'A skill named {name} exists already.',
+  'srv.err.skillPending': 'Another plan proposes a skill named {name} already, and its work item is still open. Wait until it is merged or cancelled.',
+  'srv.err.recordPending': 'A decision record titled {title} is already proposed in an open work item of the configuration repository. Wait until it is merged or cancelled, or change the title.',
   'srv.err.roundLimit': 'The plan round limit of {max} is reached. Approve, edit or cancel instead.',
   'srv.err.planDecided': 'The plan was decided in the meantime. Reload the page.',
   'srv.err.already.done': 'The work item is already done.',
@@ -1354,6 +1356,7 @@ export default {
   'srv.err.pipelineNoConfigRepo':
     'No configuration repository is set, so there is no place to change the pipelines. Name one in your profile.',
   'srv.err.pipelineConfigPaused': 'The configuration repository is paused. Resume it first.',
+  'srv.err.pipelineChangeOpen': 'A work item that changes the pipelines is open already.',
   'nav.pipelines': 'Pipelines',
   'nav.pipeline': 'Pipeline',
   'pipelines.description':
