@@ -200,4 +200,18 @@ describe('WorkView filters', () => {
       expect(view.find(`label[for="${id}"]`).exists()).toBe(true)
     }
   })
+
+  it('badges a done item with open proposals and finds it under "needs me"', async () => {
+    const proposed = item('e', { title: 'Done with proposals', phase: 'done', open_proposals: 2 })
+    open.push(proposed)
+    try {
+      const view = await mountView('/en-US/work?state=needs_me')
+      expect(titles(view)).toEqual(['Fix the login', 'Done with proposals'])
+      const badges = view.findAll('[data-test="proposals-badge"]')
+      expect(badges).toHaveLength(1)
+      expect(badges[0]!.text()).toBe('2 proposals open')
+    } finally {
+      open.pop()
+    }
+  })
 })

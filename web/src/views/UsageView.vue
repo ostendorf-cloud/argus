@@ -177,6 +177,13 @@ function ranking(
 
 const byRepository = computed(() => ranking(report.value?.by_repository, (b) => b.label || b.key))
 const byStep = computed(() => ranking(report.value?.by_step, (b) => stepLabel(b.label || b.key)))
+// A step id of a pipeline reads "pipeline / id". The plan step has no pipeline and shows its id.
+// A run without a step id stands under the name of its step type.
+const byPipelineStep = computed(() =>
+  ranking(report.value?.by_pipeline_step, (b) =>
+    b.step_id ? (b.pipeline ? `${b.pipeline} / ${b.step_id}` : b.step_id) : stepLabel(b.label),
+  ),
+)
 const byModel = computed(() =>
   ranking(report.value?.by_model, (b) => b.label || b.key || t('usage.unknownModel')),
 )
@@ -332,6 +339,10 @@ const byWorkItem = computed(() =>
         <section class="card stack" aria-labelledby="by-step-heading">
           <h3 id="by-step-heading">{{ t('usage.byStep') }}</h3>
           <HBarList :items="byStep" :description="t('usage.byStep')" />
+        </section>
+        <section class="card stack" aria-labelledby="by-pipeline-step-heading" data-test="by-pipeline-step">
+          <h3 id="by-pipeline-step-heading">{{ t('usage.byPipelineStep') }}</h3>
+          <HBarList :items="byPipelineStep" :description="t('usage.byPipelineStep')" />
         </section>
         <section class="card stack" aria-labelledby="by-model-heading">
           <h3 id="by-model-heading">{{ t('usage.byModel') }}</h3>

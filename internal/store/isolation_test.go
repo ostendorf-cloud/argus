@@ -425,6 +425,8 @@ func (w *isoWS) snapshot(t *testing.T) string {
 	add(s.ProposalTitles(ctx, w.repo, "accepted", 10))
 	add(s.GetLearning(ctx, w.earlier.ID))
 	add(s.RejectedSkillNames(ctx, 10))
+	add(s.RejectedSkillNamesOf(ctx, w.repo, w.earlier.ID, 10))
+	add(s.ListLearningProposals(ctx))
 	add(s.ProposeLearnings(ctx))
 	own, global, more, err := s.BriefRecords(ctx, w.repo)
 	add(multi{own, global, more}, err)
@@ -633,6 +635,10 @@ func isolationCases() map[string][]isoCase {
 		"RejectedSkillNames": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
 			return b.RejectedSkillNames(ctx, 10)
 		}), wantEmpty}},
+		"RejectedSkillNamesOf": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
+			return b.RejectedSkillNamesOf(ctx, a.repo, a.earlier.ID, 10)
+		}), wantEmpty}},
+		"ListLearningProposals": {{plain((*Store).ListLearningProposals), wantOwn}},
 		"SetProposeLearnings": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetProposeLearnings(ctx, false)
 		}), wantOwn}},
@@ -896,6 +902,9 @@ func isolationCases() map[string][]isoCase {
 		}), wantEmpty}},
 		"ListWorkItemInfos": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]WorkItemInfo, error) {
 			return b.ListWorkItemInfos(ctx, true)
+		}), wantOwn}},
+		"ListWorkItemInfosForOwner": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]WorkItemInfo, error) {
+			return b.ListWorkItemInfosForOwner(ctx, true)
 		}), wantOwn}},
 		"MarkBranchCreated": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.MarkBranchCreated(ctx, a.item.ID)

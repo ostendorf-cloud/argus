@@ -13,6 +13,9 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
+// rejectedSkillLimit is the number of rejected skill names of one work item that the server reads.
+const rejectedSkillLimit = 100
+
 // checkSkillProposal checks a skill proposal as a skill of the configuration repository and
 // returns it with the text in the form of the file: no trailing blank lines and one final line
 // feed. The text is session output and the owner edit, so nothing is trusted: the same parser
@@ -49,6 +52,16 @@ func (s *wsCtx) dropGlobalProposals(ctx context.Context, item core.WorkItem, p *
 	} else {
 		for _, k := range index {
 			taken[k.Ref[strings.Index(k.Ref, ":")+1:]] = true
+		}
+	}
+	// A skill the owner rejected for this work item is not proposed again, like a rejected title.
+	if len(p.GlobalSkills) > 0 {
+		if rejected, err := s.store.RejectedSkillNamesOf(ctx, item.RepositoryID, item.ID, rejectedSkillLimit); err != nil {
+			s.log.Error("read the rejected skills of the work item", "work_item", item.ID, "error", err)
+		} else {
+			for _, n := range rejected {
+				taken[n] = true
+			}
 		}
 	}
 	var skills []api.SkillProposal

@@ -229,6 +229,40 @@ func (s *Store) RejectedSkillNames(ctx context.Context, limit int) ([]string, er
 	return out, nil
 }
 
+// LearningProposalInfo is a finished work item whose learnings wait for the owner, with the names
+// the inbox shows.
+type LearningProposalInfo struct {
+	WorkItemID     string
+	WorkItemTitle  string
+	RepositoryName string
+	// Proposals is the number of record and skill proposals.
+	Proposals int
+	// Since is when the proposals arrived.
+	Since time.Time
+}
+
+// ListLearningProposals returns the learnings steps with open proposals of work items that are
+// not deleted, oldest first. The decision covers every proposal at once, so a step is open as
+// long as its state is proposed.
+func (s *Store) ListLearningProposals(ctx context.Context) ([]LearningProposalInfo, error) {
+	rows, err := s.pool.Query(ctx, `SELECT l.work_item_id, w.title, p.name,
+			jsonb_array_length(l.records) + jsonb_array_length(l.skills), l.updated_at
+		FROM learning l JOIN work_item w ON w.id = l.work_item_id AND w.workspace_id = l.workspace_id
+			JOIN repository p ON p.id = w.repository_id AND p.workspace_id = w.workspace_id
+		WHERE l.workspace_id = $1 AND l.state = 'proposed' AND w.deleted_at IS NULL
+		ORDER BY l.updated_at, l.work_item_id`, s.workspaceID)
+	out, err := collect(rows, err, func(row pgx.Row) (LearningProposalInfo, error) {
+		var i LearningProposalInfo
+		err := row.Scan(&i.WorkItemID, &i.WorkItemTitle, &i.RepositoryName, &i.Proposals, &i.Since)
+		i.Since = i.Since.UTC()
+		return i, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the open learning proposals: %w", err)
+	}
+	return out, nil
+}
+
 // ErrLearningSkillTaken means an accepted skill has the name of a skill of the active
 // configuration state. The check runs inside the transaction of the decision.
 var ErrLearningSkillTaken = errors.New("a skill of that name exists already")
@@ -390,6 +424,8 @@ func (s *Store) DecideLearning(ctx context.Context, workItemID string, records [
 					return err
 				}
 				skillSlots[i].FileID = file.ID
+			} else if err := s.rememberSkillRejectionTx(ctx, tx, repositoryID, workItemID, p.Name); err != nil {
+				return err
 			}
 			skillSlots[i].SkillProposal, skillSlots[i].State = p, state
 			if err := appendAudit(ctx, tx, s.workspaceID, workItemID, event, "",
