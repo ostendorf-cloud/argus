@@ -617,7 +617,7 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 		}
 	}
 	if run.Step == core.StepPlan {
-		in.NoConceptChange, in.NoDecisionRecords = !repo.Policy.WriteConcept, !repo.Policy.WriteDecisions
+		in.NoConceptChange, in.RecordsInConfig = !repo.Policy.WriteConcept, !repo.Policy.WriteDecisions
 		if err := s.planBriefInput(ctx, &in, item); err != nil {
 			return nil, err
 		}

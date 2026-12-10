@@ -105,7 +105,7 @@ describe('RepositoryAdvanced', () => {
 
   it('says only what is true about decision records and the concept', () => {
     const text = mountAdvanced(repository()).text()
-    expect(text).toContain('propose no decision record')
+    expect(text).toContain('Accepted records become files in your configuration repository')
     expect(text).toContain('Generate a concept is refused and hidden')
     expect(text).not.toContain('stored for this repository')
   })

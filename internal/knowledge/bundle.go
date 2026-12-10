@@ -125,6 +125,10 @@ func Build(tree Tree) (api.KnowledgeBundle, []byte, string, error) {
 		for _, sk := range rules.Skills {
 			bundle.Skills = append(bundle.Skills, bundleSkill(sk))
 		}
+		// The accepted records of one repository of other people reach only its sessions.
+		if sk, ok := ruleRecordsSkill(rules.Key, rules.Records); ok {
+			bundle.Skills = append(bundle.Skills, sk)
+		}
 	}
 	// The accepted global records reach a session as one generated skill.
 	if sk, ok := decisionsSkill(st.Records); ok {

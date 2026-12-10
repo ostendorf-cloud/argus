@@ -470,9 +470,23 @@ func (t *tarReader) ruleLimit(rel string, segs []string, isDir bool) (int64, boo
 			return 0, false
 		}
 		return t.skillLimit(rel, rp.Rest, dirs, MaxRuleDirSkills, "the directory has more than %d skills")
+	case RuleRecordSub:
+		if isDir {
+			return 0, false
+		}
+		if len(rp.Rest) != 2 || !recordFilePattern.MatchString(rp.Rest[1]) {
+			t.add(rel, true, "the file is ignored, a record is %s/NNNN-slug.md", RuleRecordSub)
+			return 0, false
+		}
+		if t.records >= MaxRecordFiles {
+			t.add(rel, false, "there are more than %d decision records", MaxRecordFiles)
+			return 0, false
+		}
+		t.records++
+		return MaxRecordFile, true
 	}
 	if !isDir {
-		t.add(rel, true, "the file is ignored, a repository directory holds AGENTS.md and skills only")
+		t.add(rel, true, "the file is ignored, a repository directory holds AGENTS.md, skills and decisions only")
 	}
 	return 0, false
 }

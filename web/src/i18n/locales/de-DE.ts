@@ -451,6 +451,8 @@ export default {
     'plan.adr.decisionFor': 'Deine Entscheidung zu {title}',
     'plan.record.slice': 'Teilaufgabe, die die Datei anlegt',
     'plan.record.sliceHint': 'Die Datei kommt in den Pull Request dieser Teilaufgabe.',
+    'plan.adr.inConfigHint':
+      'Die Einstellungen dieses Repositorys halten Entscheidungseinträge aus ihm heraus. Ein angenommener Eintrag wird zur Datei in deinem Konfigurations-Repository, mit einem eigenen Pull Request. In diesem Repository erscheint nichts davon.',
     'plan.adr.state.accepted': 'Angenommen',
     'plan.adr.state.rejected': 'Abgelehnt',
     'plan.adr.state.discarded': 'Mit dem Plan verworfen',
@@ -697,6 +699,7 @@ export default {
     'records.invalid': 'Die Datei lässt sich nicht als Eintrag lesen.',
     'records.duplicate': 'Eine andere Datei hat dieselbe Nummer.',
     'records.duplicateBadge': 'Nummer doppelt',
+    'records.fromConfigBadge': 'Eigene Regeln',
     'records.fileHint': 'Die Datei im Repository ist der Eintrag. Um ihn zu ändern, ersetze ihn durch einen neuen Eintrag.',
     'adr.status.proposed': 'Vorgeschlagen',
     'adr.status.accepted': 'Angenommen',
@@ -1338,16 +1341,17 @@ export default {
     'repo.advanced.writeDecisions': 'Entscheidungsprotokolle schreiben',
     'repo.advanced.writeConcept': 'Das Konzept schreiben',
     'repo.advanced.writeDecisionsHelp':
-      'Aus: Pläne für dieses Repository schlagen keinen Entscheidungseintrag vor, ein trotzdem gelieferter Vorschlag wird verworfen, und für das Repository lässt sich kein Eintrag anlegen.',
+      'Aus: Argus schreibt keinen Eintrag in dieses Repository. Angenommene Einträge werden zu Dateien in deinem Konfigurations-Repository, unter repositories/owner/name/decisions, mit einem eigenen Pull Request. Sie gelten nur für dieses Repository.',
     'repo.advanced.writeConceptHelp':
       'Aus: Pläne für dieses Repository schlagen keine Konzeptänderung vor, ein trotzdem gelieferter Vorschlag wird verworfen, und "Konzept erzeugen" wird abgelehnt und ausgeblendet.',
     'repo.advanced.changeInstructionFiles': 'Anweisungsdateien ändern',
     'repo.advanced.changeInstructionFilesHelp':
       'Aus: Argus lehnt eine Aufgabe ab, deren geplante Pfade eine vorhandene AGENTS.md, eine vorhandene CLAUDE.md oder einen vorhandenen Skills-Link nennen.',
     'srv.err.conceptOff': 'Die Einstellungen dieses Repositorys erlauben keine Konzeptdatei.',
-    'srv.err.recordsOff': 'Die Einstellungen dieses Repositorys erlauben keine Entscheidungseinträge.',
+    'srv.err.recordsNoConfigRepo':
+      'Die Einstellungen dieses Repositorys halten Entscheidungseinträge aus ihm heraus, und das Konfigurations-Repository kann sie nicht aufnehmen. Lege zuerst ein Konfigurations-Repository fest und registriere es als Repository.',
+    'srv.err.recordsNoKey': 'Der Name dieses Repositorys ist kein Paar Eigentümer/Name, das ein Verzeichnis des Konfigurations-Repositorys benennt.',
     'srv.note.conceptNotAllowed': '{summary} (Eine Konzeptänderung wurde verworfen: Die Einstellungen des Repositorys erlauben keine.)',
-    'srv.note.recordsNotAllowed': '{summary} (Vorschläge für Entscheidungseinträge wurden verworfen: Die Einstellungen des Repositorys erlauben keine.)',
     'repo.advanced.useKnowledge': 'Das Wissen des Repositorys nutzen',
     'repo.advanced.useKnowledgeHelp': 'Aus: Briefings für dieses Repository nennen die Skills nicht, die das Repository selbst enthält. Die Regeln deines Konfigurations-Repositorys bleiben.',
     'repo.advanced.merges': 'Argus mergt',

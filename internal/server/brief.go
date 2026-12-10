@@ -34,10 +34,11 @@ type briefInput struct {
 	// lists them, RecordsMore says that further ones were left out by the reader of the store.
 	Records     []briefRecord
 	RecordsMore bool
-	// NoConceptChange and NoDecisionRecords say that the settings of the repository allow no
-	// concept change and no decision record. Only the plan step reads them.
-	NoConceptChange   bool
-	NoDecisionRecords bool
+	// NoConceptChange says that the settings of the repository allow no concept change.
+	// RecordsInConfig says that they keep decision records out of the repository, so an accepted
+	// record becomes a file of the configuration repository. Only the plan step reads them.
+	NoConceptChange bool
+	RecordsInConfig bool
 	// PendingRecords are the titles of the records the owner accepted that no file holds yet,
 	// and RejectedRecords the titles of those the owner rejected. Only the plan step reads them.
 	PendingRecords  []string
@@ -272,8 +273,8 @@ func buildPlanBrief(in briefInput) string {
 	} else {
 		rules += conceptRule
 	}
-	if in.NoDecisionRecords {
-		rules += "\n- Propose no decision record. The settings of this repository do not allow one. Leave the key `adrs` out."
+	if in.RecordsInConfig {
+		rules += foreignDecisionRule
 	} else {
 		rules += decisionRule
 	}
@@ -295,6 +296,17 @@ var decisionRule = "\n" + strings.TrimSpace(`
   `+"`context`"+`, `+"`decision`"+` and `+"`consequences`"+` (Markdown, required, each at most `+fmt.Sprint(api.MaxADRText)+` characters, no line that equals a heading of a record)
   and optionally `+"`slice`"+` (the key of the slice whose pull request adds the file, the first slice when you leave it out).
   Write a record in English. It becomes a file in the repository, and the owner reads it before it is accepted.
+  The records above are decided already. Do not repeat one and do not propose a rejected one again. The owner decides on each proposal.`)
+
+// foreignDecisionRule is the line of the plan brief about a decision record for a repository
+// whose settings keep records out of it. The record is kept in the configuration repository of
+// the owner and never reaches this repository.
+var foreignDecisionRule = "\n" + strings.TrimSpace(`
+- Propose a decision record only when the change settles a lasting choice of structure, technology or convention that later work must follow.
+  Most plans propose none. Add to the plan JSON the key `+"`adrs`"+`: at most `+fmt.Sprint(api.MaxADRProposals)+` objects with `+"`title`"+` (one line, at most `+fmt.Sprint(api.MaxADRTitle)+` characters),
+  `+"`context`"+`, `+"`decision`"+` and `+"`consequences`"+` (Markdown, required, each at most `+fmt.Sprint(api.MaxADRText)+` characters, no line that equals a heading of a record).
+  Leave the key `+"`slice`"+` out. The settings of this repository keep records out of it, so an accepted record becomes a file in the configuration repository of the owner.
+  Write a record in English, and write it so that it does not depend on a file of this repository. The owner reads it before it is accepted.
   The records above are decided already. Do not repeat one and do not propose a rejected one again. The owner decides on each proposal.`)
 
 // skillDeliver is the line of the plan brief about the `skills` key. It is empty when the

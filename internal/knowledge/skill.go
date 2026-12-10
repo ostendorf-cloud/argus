@@ -22,6 +22,10 @@ const (
 	ReservedSkillName = "argus-decisions"
 )
 
+// reservedSkillPattern matches the names of the generated skills: the global one and one per
+// repository of other people, see RuleRecordSkillName.
+var reservedSkillPattern = regexp.MustCompile(`^` + ReservedSkillName + `(-[0-9a-f]{10})?$`)
+
 var skillNamePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // skillKeys are the keys that a SKILL.md of Argus may hold. allowed-tools is accepted by the
@@ -145,8 +149,8 @@ func ParseSkill(dir string, files map[string][]byte, strict bool) (Skill, []Prob
 			add(SkillFile, fileLine("name"), "name must be lower case letters, digits and single hyphens, at most %d characters", MaxSkillName)
 		case name != dir:
 			add(SkillFile, fileLine("name"), "name must equal the directory name")
-		case name == ReservedSkillName:
-			add(SkillFile, fileLine("name"), "the name %s is reserved for the skill that Argus generates", ReservedSkillName)
+		case reservedSkillPattern.MatchString(name):
+			add(SkillFile, fileLine("name"), "the name %s is reserved for the skills that Argus generates", name)
 		}
 	}
 	if d, ok := text("description"); !ok && !doc.Has("description") {

@@ -594,6 +594,7 @@ function keyFor(index: number, name: string): string {
     <div v-if="adrProposals.length > 0" class="stack concept" data-test="plan-adrs">
       <h3>{{ t('plan.adr.heading') }}</h3>
       <p class="muted small">{{ t('plan.adr.hint') }}</p>
+      <p v-if="plan?.records_in_config" class="muted small" data-test="plan-adrs-in-config">{{ t('plan.adr.inConfigHint') }}</p>
       <p v-if="adrsOpen && needsAdrDecision" class="muted small">{{ t('plan.adr.needDecision') }}</p>
       <article v-for="(proposal, index) in adrProposals" :key="index" class="slice stack tight" data-test="plan-adr">
         <header class="row spread">
@@ -633,7 +634,7 @@ function keyFor(index: number, name: string): string {
               {{ t('plan.adr.reject') }}
             </button>
           </div>
-          <div v-if="adrPicks[index] !== 'reject' && sliceKeys.length > 1" class="field">
+          <div v-if="adrPicks[index] !== 'reject' && sliceKeys.length > 1 && !plan?.records_in_config" class="field">
             <label :for="`adr-${index}-slice`">{{ t('plan.record.slice') }}</label>
             <select :id="`adr-${index}-slice`" v-model="adrSlices[index]" data-test="adr-slice" :disabled="busy">
               <option v-for="key in sliceKeys" :key="key" :value="key">{{ key }}</option>

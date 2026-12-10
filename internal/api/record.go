@@ -174,6 +174,11 @@ type DecisionRecord struct {
 	// same number.
 	Problem   string `json:"problem"`
 	Duplicate bool   `json:"duplicate"`
+	// FromConfig is true for a record that the configuration repository keeps for a repository
+	// of other people, in repositories/<owner>/<name>/decisions. RepositoryID and
+	// RepositoryName then name the repository it belongs to, and SourceURL points into the
+	// configuration repository.
+	FromConfig bool `json:"from_config"`
 }
 
 // NewDecisionRecord is the body of POST /decision-records. It creates a work item that adds

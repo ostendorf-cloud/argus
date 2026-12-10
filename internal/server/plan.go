@@ -74,13 +74,6 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 		}
 		e.Reason += " (A concept change was dropped: the settings of the repository do not allow one.)"
 	}
-	if !policy.WriteDecisions && len(p.ADRs) > 0 {
-		p.ADRs = nil
-		if e.Msg.Key == "" {
-			e.Msg = core.NewMsg("note.recordsNotAllowed", "summary", e.Reason)
-		}
-		e.Reason += " (Decision record proposals were dropped: the settings of the repository do not allow records.)"
-	}
 	// A concept change is read against the file as it is now. The blob is stored with the plan,
 	// and a proposal equal to the cached text never reaches the owner.
 	conceptBase := ""
@@ -251,12 +244,31 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	// With the records switched off, an accepted record goes to the configuration repository. It
+	// cannot be accepted without a place there, and it is never written into the repository.
+	var recTarget *recordTarget
 	if !policy.WriteDecisions {
 		for _, c := range req.ADRs {
-			if c.Decision == api.ADRAccept {
-				writeErrorMsg(w, http.StatusConflict, "the settings of the repository do not allow decision records", core.NewMsg("err.recordsOff"))
+			if c.Decision != api.ADRAccept {
+				continue
+			}
+			repo, err := s.store.GetRepository(ctx, item.RepositoryID)
+			if err != nil {
+				s.fail(w, r, err)
 				return
 			}
+			target, err := s.foreignRecordTarget(ctx, repo)
+			var bad *recordChoiceError
+			switch {
+			case errors.As(err, &bad):
+				writeErrorMsg(w, http.StatusConflict, bad.text, *bad.msg)
+				return
+			case err != nil:
+				s.fail(w, r, err)
+				return
+			}
+			recTarget = &target
+			break
 		}
 	}
 
@@ -320,7 +332,7 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 		writeErrorMsg(w, http.StatusBadRequest, "the plan proposes no concept change", core.NewMsg("err.noConceptChange"))
 		return
 	}
-	records, recordsRewrote, err := planRecords(plan, row.Plan.ADRs, req.ADRs, s.now().UTC().Format("2006-01-02"))
+	records, recordsRewrote, err := planRecords(plan, row.Plan.ADRs, req.ADRs, s.now().UTC().Format("2006-01-02"), recTarget)
 	if err != nil {
 		var bad *recordChoiceError
 		if errors.As(err, &bad) && bad.msg != nil {

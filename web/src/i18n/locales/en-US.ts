@@ -448,6 +448,8 @@ export default {
   'plan.adr.decisionFor': 'Your decision on {title}',
   'plan.record.slice': 'Slice that adds the file',
   'plan.record.sliceHint': 'The file goes into the pull request of this slice.',
+  'plan.adr.inConfigHint':
+    'The settings of this repository keep decision records out of it. An accepted record becomes a file in your configuration repository, with a pull request of its own. Nothing of it appears in this repository.',
   'plan.adr.state.accepted': 'Accepted',
   'plan.adr.state.rejected': 'Rejected',
   'plan.adr.state.discarded': 'Dropped with the plan',
@@ -690,6 +692,7 @@ export default {
   'records.invalid': 'The file cannot be read as a record.',
   'records.duplicate': 'Another file has the same number.',
   'records.duplicateBadge': 'Number used twice',
+  'records.fromConfigBadge': 'Owner rules',
   'records.fileHint': 'The file in the repository is the record. To change it, replace it with a new record.',
   'adr.status.proposed': 'Proposed',
   'adr.status.accepted': 'Accepted',
@@ -1323,16 +1326,17 @@ export default {
   'repo.advanced.writeDecisions': 'Write decision records',
   'repo.advanced.writeConcept': 'Write the concept',
   'repo.advanced.writeDecisionsHelp':
-    'Off: plans for this repository propose no decision record, a proposal that arrives anyway is dropped, and a record cannot be added for it.',
+    'Off: no record is written into this repository. Accepted records become files in your configuration repository, in repositories/owner/name/decisions, with a pull request of their own. They count for this repository only.',
   'repo.advanced.writeConceptHelp':
     'Off: plans for this repository propose no concept change, a proposal that arrives anyway is dropped, and Generate a concept is refused and hidden.',
   'repo.advanced.changeInstructionFiles': 'Change instruction files',
   'repo.advanced.changeInstructionFilesHelp':
     'Off: Argus refuses a work item whose planned paths name an AGENTS.md, a CLAUDE.md or a skills link that exists.',
   'srv.err.conceptOff': 'The settings of this repository do not allow a concept file.',
-  'srv.err.recordsOff': 'The settings of this repository do not allow decision records.',
+  'srv.err.recordsNoConfigRepo':
+    'The settings of this repository keep decision records out of it, and the configuration repository cannot take them. Set a configuration repository and register it as a repository first.',
+  'srv.err.recordsNoKey': 'The name of this repository is no owner/name pair that names a directory of the configuration repository.',
   'srv.note.conceptNotAllowed': '{summary} (A concept change was dropped: the settings of the repository do not allow one.)',
-  'srv.note.recordsNotAllowed': '{summary} (Decision record proposals were dropped: the settings of the repository do not allow records.)',
   'repo.advanced.useKnowledge': 'Use the knowledge of the repository',
   'repo.advanced.useKnowledgeHelp': 'Off: briefs for this repository do not name the skills the repository itself carries. The rules of your configuration repository stay.',
   'repo.advanced.merges': 'Argus merges',

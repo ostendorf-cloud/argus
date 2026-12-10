@@ -229,6 +229,7 @@ function rowKey(item: KnowledgeItem): string {
                   {{ t('knowledge.problem') }}
                 </span>
                 <span v-if="item.duplicate" class="badge bad" data-test="knowledge-duplicate">{{ t('records.duplicateBadge') }}</span>
+                <span v-if="item.from_config" class="badge" data-test="knowledge-from-config">{{ t('records.fromConfigBadge') }}</span>
                 <span v-if="item.problem !== ''" class="sub" data-test="knowledge-problem-text">{{ item.problem }}</span>
                 <span v-else class="sub">{{ item.title }}</span>
               </th>

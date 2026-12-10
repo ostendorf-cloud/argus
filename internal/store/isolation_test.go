@@ -587,6 +587,12 @@ func isolationCases() map[string][]isoCase {
 		"RecordByNumber": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
 			return b.RecordByNumber(ctx, a.repo, 1)
 		}),
+		"RecordByNumberIn": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.RecordByNumberIn(ctx, "", "acme/app", 1)
+		}),
+		"RecordNumbersIn": {{val(func(ctx context.Context, b *Store, a *isoWS) (map[int]bool, error) {
+			return b.RecordNumbersIn(ctx, "", "acme/app")
+		}), wantEmpty}},
 		"RecordFiles": {{val(func(ctx context.Context, b *Store, a *isoWS) (map[string]RecordRow, error) {
 			return b.RecordFiles(ctx, a.repo)
 		}), wantEmpty}},

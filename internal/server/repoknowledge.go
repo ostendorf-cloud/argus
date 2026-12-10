@@ -724,9 +724,9 @@ func (s *wsCtx) listKnowledge(w http.ResponseWriter, r *http.Request) {
 		for _, d := range recs {
 			rec := toDecisionRecord(d, false)
 			out.Items = append(out.Items, api.KnowledgeItem{Kind: api.KnowledgeKindDecision, Scope: rec.Scope, RepositoryID: rec.RepositoryID,
-				RepositoryName: rec.RepositoryName, Name: recordRef(rec.Number, rec.Scope == api.RecordScopeGlobal), Description: rec.Summary,
+				RepositoryName: rec.RepositoryName, Name: recordRefOf(rec.Number, rec.Scope == api.RecordScopeGlobal, rec.FromConfig), Description: rec.Summary,
 				Tags: []string{}, Paths: []string{}, SourceURL: rec.SourceURL, Version: rec.Version, Problem: rec.Problem,
-				ID: rec.ID, Number: rec.Number, Title: rec.Title, Status: rec.Status, Duplicate: rec.Duplicate})
+				ID: rec.ID, Number: rec.Number, Title: rec.Title, Status: rec.Status, Duplicate: rec.Duplicate, FromConfig: rec.FromConfig})
 		}
 	}
 	tags, err := s.store.KnowledgeTags(ctx)

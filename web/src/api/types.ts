@@ -255,6 +255,8 @@ export interface KnowledgeItem {
   title?: string
   status?: string
   duplicate?: boolean
+  /** True for a decision record the configuration repository keeps for a repository of other people. */
+  from_config?: boolean
   /** owner is a skill that the configuration repository keeps for one repository of other people. */
   scope: 'global' | 'owner' | 'repository'
   repository_id: string
@@ -521,6 +523,8 @@ export interface PlanInfo extends Plan {
   concept_stale: boolean
   /** One state per proposal of adrs, in the same order. */
   adr_states?: ADRState[] | null
+  /** True while the settings of the repository keep records out of it: an accepted record goes to the configuration repository. */
+  records_in_config?: boolean
 }
 
 export interface PlanApproval {
@@ -685,6 +689,8 @@ export interface DecisionRecord {
   problem: string
   /** True when another file has the same number. */
   duplicate: boolean
+  /** True for a record the configuration repository keeps for a repository of other people. */
+  from_config?: boolean
 }
 
 /** The body of POST /decision-records. It creates a work item that adds the file. */
