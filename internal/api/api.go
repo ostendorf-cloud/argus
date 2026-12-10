@@ -558,12 +558,14 @@ type WorkItemDetail struct {
 	GeneratedPaths []string `json:"generated_paths"`
 	// Skills are the skills the plan chose for this slice, "global:<name>" or "repo:<name>".
 	// The brief adds the skills that match the planned paths when the job starts.
-	Skills   []string     `json:"skills"`
-	Feedback string       `json:"feedback"`
-	Limits   Limits       `json:"limits"`
-	Runs     []Run        `json:"runs"`
-	Cards    []Card       `json:"cards"`
-	Audit    []AuditEntry `json:"audit"`
+	Skills []string `json:"skills"`
+	// References are the repositories the implementer of this slice may read.
+	References []SliceReference `json:"references"`
+	Feedback   string           `json:"feedback"`
+	Limits     Limits           `json:"limits"`
+	Runs       []Run            `json:"runs"`
+	Cards      []Card           `json:"cards"`
+	Audit      []AuditEntry     `json:"audit"`
 	// Plan is the latest round of the plan. Nil until a plan step gave one.
 	Plan *PlanInfo `json:"plan"`
 	// Children are the slices of a parent.
@@ -871,11 +873,14 @@ type PushMessage struct {
 //	   without them.
 //	6  the job names the fork that receives the branch (Job.PushRepository). A runner of
 //	   protocol 5 would push the branch to the repository itself.
-const ProtocolVersion = 6
+//	7  the job names reference repositories (Job.References) that the runner checks out read
+//	   only. A runner of protocol 6 would start the session without the references that the
+//	   per-run instructions promise.
+const ProtocolVersion = 7
 
 // MinRunnerProtocol is the oldest runner protocol this server still serves. It was raised
-// to 6 with the fork, because an older runner would push to the repository itself.
-const MinRunnerProtocol = 6
+// to 7 with the reference repositories, because an older runner would ignore them.
+const MinRunnerProtocol = 7
 
 // Reasons of a protocol mismatch, as ProtocolRefusal.Reason and Device.Protocol.State say them.
 const (
@@ -1069,6 +1074,20 @@ type Job struct {
 	// most MaxJobFiles of at most MaxJobFile bytes. The brief tells the session to copy
 	// them into the work tree unchanged.
 	Files []JobFile `json:"files,omitempty"`
+	// References are repositories of the workspace that the session may read, at most
+	// MaxSliceReferences. Only implement and rework carry them. The runner checks each one out
+	// below its state directory, read only, with Git.Token. A reference that cannot be fetched
+	// does not fail the job.
+	References []JobReference `json:"references,omitempty"`
+}
+
+// JobReference is one reference repository of a job. The runner fetches the DefaultBranch.
+type JobReference struct {
+	// Repository is "owner/name".
+	Repository    string `json:"repository"`
+	DefaultBranch string `json:"default_branch"`
+	// Why is one line that says why the plan named the repository. It is data.
+	Why string `json:"why"`
 }
 
 // KnowledgeRequest is the body of POST /runner/v1/knowledge. Hash is the bundle hash of a

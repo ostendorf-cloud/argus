@@ -329,6 +329,7 @@ export default {
   'workItem.feedback': 'Feedback for the next step',
   'workItem.pathsAndLimits': 'Paths and limits',
   'workItem.skills': 'Skills named for this change',
+  'workItem.references': 'Reference repositories for this change',
   'workItem.timeline': 'Timeline',
   'workItem.timelineEmpty': 'Nothing happened yet.',
   'workItem.runOf': 'Run: {step}',
@@ -396,6 +397,10 @@ export default {
   'plan.slice.skillsHint': 'The brief names these skills. Skills that match the planned paths are added when the job starts.',
   'plan.slice.noSkills': 'None named',
   'plan.slice.removeSkill': 'Remove skill {name}',
+  'plan.slice.references': 'Reference repositories the implementer may read',
+  'plan.slice.referencesHint':
+    'The implementer gets a read only checkout of the default branch of each one. Remove one to withhold it.',
+  'plan.slice.removeReference': 'Remove reference {name}',
   'plan.sliceKey': 'Key',
   'plan.branch': 'Branch',
   'plan.sliceType': 'Type of the change',
@@ -840,6 +845,8 @@ export default {
     '{summary} (A concept change was dropped: the concept is longer than a brief shows.)',
   'srv.note.skillsDropped':
     '{summary} (Skills that the index does not hold were dropped from the plan: {names}.)',
+  'srv.note.referencesDropped':
+    '{summary} (Reference repositories that are not registered in the workspace were dropped from the plan: {names}.)',
   'srv.note.decisionsDropped':
     '{summary} (Decision records that the index does not hold were dropped from the plan: {names}.)',
 

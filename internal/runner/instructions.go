@@ -82,13 +82,17 @@ func (r *Runner) instructionsPath(runID string) string {
 // repository first, then the instructions of commit. The CLI takes one file, so both lie in
 // it. The rules of the owner come first and say that they take precedence. It returns the file
 // name and "" when there is nothing to pass on. The caller removes the file.
-func (r *Runner) writeInstructions(ctx context.Context, runID, cache, commit, owner string) (string, error) {
+func (r *Runner) writeInstructions(ctx context.Context, runID, cache, commit, owner, references string) (string, error) {
 	text, err := r.instructions(ctx, cache, commit)
 	if err != nil {
 		return "", err
 	}
 	if owner != "" {
 		text = strings.TrimRight(owner+"\n"+text, "\n") + "\n"
+	}
+	// The references come last, so nothing above reads as part of them.
+	if references != "" {
+		text = strings.TrimRight(text+"\n"+references, "\n") + "\n"
 	}
 	if text == "" {
 		return "", nil

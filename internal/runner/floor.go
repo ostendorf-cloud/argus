@@ -47,6 +47,13 @@ import (
 //	    of allowWrite and allowRead, and it denies reading the rest of the cache root. A
 //	    configuration entry never gets there: the state directory stays refused in F4, and
 //	    the typed settings have no allowRead.
+//	F11 The reference checkouts of a job (reference.go) lie below <state>/reference and are
+//	    read only. The reference root is denied for reading and writing in the sandbox and
+//	    for Read, Edit and Write in the file tools. The runner adds the directories of the
+//	    run as allowRead entries and as Read allow rules, and nothing else below the root.
+//	    Nothing below the root is ever writable, and a configuration entry never reaches it:
+//	    the state directory stays refused in F4. The checkout has no .git directory, holds
+//	    no link, and its instruction and settings files carry the suffix .reference.
 //
 // The merge order: decode the settings of the bundle strictly (F2, F6), check F4 and F7,
 // build every list as the entries of the runner followed by the entries of the repository,
@@ -69,8 +76,11 @@ type runnerSettings struct {
 	DenyRead  []string
 	DenyWrite []string
 	// AllowWrite and AllowRead hold the build cache of the repository of the run (F10).
+	// AllowRead also holds the reference checkouts of the run (F11).
 	AllowWrite []string
 	AllowRead  []string
+	// Allow holds the Read rules of the reference checkouts of the run (F11).
+	Allow []string
 }
 
 // floorPaths are the paths the floor needs. Every path is absolute.
@@ -389,7 +399,7 @@ func mergeSettings(base runnerSettings, repo knowledge.ToolSettings, p floorPath
 	}
 
 	// Lists are unions, runner entries first.
-	out.Permissions.Allow = union(nil, repo.Permissions.Allow)
+	out.Permissions.Allow = union(base.Allow, repo.Permissions.Allow)
 	out.Permissions.Deny = union(base.Deny, repo.Permissions.Deny)
 	if n := repo.Sandbox.Network; len(n.AllowedDomains)+len(n.DeniedDomains) > 0 {
 		out.Sandbox.Network = &struct {
@@ -456,6 +466,11 @@ func checkFloorResult(raw []byte, base runnerSettings, p floorPaths) error {
 	for _, path := range base.AllowRead {
 		if !slices.Contains(got.Sandbox.Filesystem.AllowRead, path) {
 			return violation("the allowRead entry %s of the build cache is missing (F10)", shorten(path, 80))
+		}
+	}
+	for _, rule := range base.Allow {
+		if !slices.Contains(got.Permissions.Allow, rule) {
+			return violation("the Read rule %s of a reference repository is missing (F11)", shorten(rule, 80))
 		}
 	}
 	for _, groups := range got.Hooks {
