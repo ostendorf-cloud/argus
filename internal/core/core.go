@@ -141,6 +141,10 @@ type WorkItem struct {
 	// StartedAt is set when the first step started.
 	StartedAt *time.Time
 	Limits    Limits
+	// Handoff is the part of the repository policy the scheduler reads. The store fills it
+	// from the repository when it applies an event and does not keep it on the item. The zero
+	// value is the default policy.
+	Handoff Handoff
 }
 
 // CardReason names why a work item waits for the owner.
@@ -160,6 +164,9 @@ const (
 	// CardSubject means a pushed commit of the pull request has a subject that is no
 	// Conventional Commit. No session can rewrite a pushed commit, so the owner does.
 	CardSubject CardReason = "commit_subject"
+	// CardBranchReady means the branch is pushed, checked and reviewed, and no pull request
+	// exists. The owner marks the work done, or Argus does when the branch landed upstream.
+	CardBranchReady CardReason = "branch_ready"
 	// CardConceptStale means docs/concept.md changed in the repository after the owner accepted
 	// a change of it. The change would undo the other edit, so the owner drops it or cancels.
 	CardConceptStale CardReason = "concept_stale"
@@ -172,6 +179,7 @@ const (
 	OptionCancel   = "cancel"
 	OptionRecheck  = "recheck"
 	OptionRewrote  = "rewrote"
+	OptionDone     = "done"
 	// OptionDropConcept answers a concept_stale card: the work item goes on without the
 	// concept change.
 	OptionDropConcept = "drop"
@@ -205,6 +213,8 @@ func FixedOptions(reason CardReason) []CardOption {
 		return []CardOption{cont, cancel}
 	case CardSignature:
 		return []CardOption{{Key: OptionRecheck, Label: "I registered the key, check again"}, cancel}
+	case CardBranchReady:
+		return []CardOption{{Key: OptionDone, Label: "The work is done"}, cancel}
 	case CardSubject:
 		return []CardOption{{Key: OptionRewrote, Label: "I rewrote the history, check again"}, cancel}
 	case CardConceptStale:

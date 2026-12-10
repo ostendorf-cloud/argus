@@ -29,7 +29,7 @@
 //	GET    /api/v1/repositories                -> []Repository
 //	POST   /api/v1/repositories                NewRepository -> Repository (409 with the message key err.setupIncomplete while the profile lacks the name, the email or the token)
 //	GET    /api/v1/github/repositories         -> GitHubRepositories (?refresh=1 skips the cache of one minute, 502 when GitHub fails)
-//	PATCH  /api/v1/repositories/{id}           RepositoryPatch -> Repository
+//	PATCH  /api/v1/repositories/{id}           RepositoryPatch -> Repository (400 with err.forkInvalid, err.forkNotFound, err.forkNotAFork, err.forkWrongParent or err.forkNoPush for a bad fork, 409 while a work item of the repository holds a branch and the fork changes)
 //	DELETE /api/v1/repositories/{id}           -> 204 (409 while a work item is not done or cancelled)
 //	POST   /api/v1/repositories/{id}/webhook   -> Repository. Creates the webhook at GitHub (409 with err.webhookOff while ARGUS_WEBHOOK_URL is empty). A GitHub login without the scope answers webhook.state "needs_scope" and changes nothing.
 //	DELETE /api/v1/repositories/{id}/webhook   -> Repository. Removes the webhook at GitHub (?force=1 drops only the row when GitHub refuses)
@@ -337,6 +337,51 @@ type Repository struct {
 	Webhook Webhook `json:"webhook"`
 	// Knowledge is what the index read from the agent files of the repository. It is always set.
 	Knowledge RepoKnowledge `json:"knowledge"`
+	// Policy holds the advanced settings. It is always set.
+	Policy RepositoryPolicy `json:"policy"`
+}
+
+// RepositoryPolicy holds the advanced settings of a repository. The defaults are what Argus did
+// before the settings existed. See docs/user/2.guides/7.foreign-repositories.md.
+type RepositoryPolicy struct {
+	// WriteAgentFiles off refuses "Prepare this repository" and the planned creation of AGENTS.md,
+	// CLAUDE.md and the skills link.
+	WriteAgentFiles bool `json:"write_agent_files"`
+	// ChangeInstructionFiles off refuses a planned change to an AGENTS.md, a CLAUDE.md or a skills
+	// link that exists.
+	ChangeInstructionFiles bool `json:"change_instruction_files"`
+	// WriteSkills off refuses a planned path below .agents/skills or .claude/skills.
+	WriteSkills bool `json:"write_skills"`
+	// WriteDecisions off: no decision record is proposed or made for the repository.
+	// WriteConcept off: no concept change is proposed, applied or generated for it.
+	WriteDecisions bool `json:"write_decisions"`
+	WriteConcept   bool `json:"write_concept"`
+	// UseRepositoryKnowledge off keeps the skills of the repository out of the briefs.
+	UseRepositoryKnowledge bool `json:"use_repository_knowledge"`
+	// ArgusMerges off means Argus never merges. It has an effect only in the mode ready: a
+	// draft is never merged and without a pull request there is nothing to merge.
+	ArgusMerges bool `json:"argus_merges"`
+	// PullRequestMode is ready, draft or none.
+	PullRequestMode string `json:"pull_request_mode"`
+	// BranchDone is owner or upstream. It matters only in the mode none.
+	BranchDone string `json:"branch_done"`
+	// Fork is "owner/name" of the fork that receives the branches, or empty.
+	Fork string `json:"fork"`
+}
+
+// RepositoryPolicyPatch changes the settings that are set. The server checks the result as a
+// whole before it stores it.
+type RepositoryPolicyPatch struct {
+	WriteAgentFiles        *bool   `json:"write_agent_files"`
+	ChangeInstructionFiles *bool   `json:"change_instruction_files"`
+	WriteSkills            *bool   `json:"write_skills"`
+	WriteDecisions         *bool   `json:"write_decisions"`
+	WriteConcept           *bool   `json:"write_concept"`
+	UseRepositoryKnowledge *bool   `json:"use_repository_knowledge"`
+	ArgusMerges            *bool   `json:"argus_merges"`
+	PullRequestMode        *string `json:"pull_request_mode"`
+	BranchDone             *string `json:"branch_done"`
+	Fork                   *string `json:"fork"`
 }
 
 // The states of Webhook.State.
@@ -401,6 +446,8 @@ type RepositoryPatch struct {
 	DefaultBranch *string `json:"default_branch"`
 	// ProfileID moves the repository to another identity profile of the user.
 	ProfileID *string `json:"profile_id"`
+	// Policy changes the advanced settings.
+	Policy *RepositoryPolicyPatch `json:"policy"`
 }
 
 // Concept is the concept file docs/concept.md of a repository as the index shows it. The text
@@ -653,7 +700,7 @@ type Card struct {
 	WorkItemTitle  string `json:"work_item_title"`
 	RepositoryName string `json:"repository_name"`
 	// Reason is question, budget, attempts, rework_cap, unavailable, plan_gate,
-	// commit_signature or commit_subject.
+	// commit_signature, commit_subject or branch_ready.
 	Reason   string `json:"reason"`
 	Question string `json:"question"`
 	// Msg is Question as a message key with parameters, absent for a card without one.
@@ -673,6 +720,9 @@ type Card struct {
 	// app then offers "Register the key and check again": it registers the key through
 	// POST /signing-keys, then answers the card.
 	RegisterKey *CardKey `json:"register_key,omitempty"`
+	// CompareURL is set on an open branch_ready card: the page at GitHub that compares the
+	// branch with the default branch of the repository.
+	CompareURL string `json:"compare_url,omitempty"`
 }
 
 // CardKey names the key a card offers to register.
@@ -819,11 +869,13 @@ type PushMessage struct {
 //	   (KnowledgeBundle.Repositories and BundleSkill.Repository). The runner passes the rules
 //	   of the job's repository to the session. A runner of protocol 4 would run the session
 //	   without them.
-const ProtocolVersion = 5
+//	6  the job names the fork that receives the branch (Job.PushRepository). A runner of
+//	   protocol 5 would push the branch to the repository itself.
+const ProtocolVersion = 6
 
 // MinRunnerProtocol is the oldest runner protocol this server still serves. It was raised
-// to 5 with the rules for repositories, because an older runner would run without them.
-const MinRunnerProtocol = 5
+// to 6 with the fork, because an older runner would push to the repository itself.
+const MinRunnerProtocol = 6
 
 // Reasons of a protocol mismatch, as ProtocolRefusal.Reason and Device.Protocol.State say them.
 const (
@@ -975,7 +1027,11 @@ type Job struct {
 	// Repository is "owner/repo". CloneURL is its https URL without a credential.
 	Repository string `json:"repository"`
 	CloneURL   string `json:"clone_url"`
-	BaseBranch string `json:"base_branch"`
+	// PushRepository is "owner/name" of the fork that receives the branch of the job. Empty
+	// means the repository itself. The runner fetches the branch from there, pushes there and
+	// pushes nowhere else. The base branch always comes from Repository.
+	PushRepository string `json:"push_repository,omitempty"`
+	BaseBranch     string `json:"base_branch"`
 	// Branch is the branch of the pull request. For implement it may not exist on the remote
 	// yet: the runner then creates it from BaseBranch. Otherwise the runner starts from the
 	// remote branch. Empty for plan.

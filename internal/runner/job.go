@@ -57,6 +57,11 @@ func validateJob(job api.Job) error {
 	case !validRef(job.BaseBranch):
 		return fmt.Errorf("job has an invalid base branch %q", job.BaseBranch)
 	}
+	if job.PushRepository != "" {
+		if err := validPushRepository(job); err != nil {
+			return err
+		}
+	}
 	// The server validates both. The runner does not trust it for a command line.
 	if job.Model != "" {
 		if err := core.ValidModel(job.Model); err != nil {
@@ -91,6 +96,22 @@ func validateJob(job api.Job) error {
 		return fmt.Errorf("job has an unknown step %q", job.Step)
 	}
 	return validateJobFiles(job.Files)
+}
+
+// validPushRepository checks the fork a job names: "owner/name" with the same strict parts as
+// the repository, and a repository other than the one of the job. A plan has no branch and
+// takes none. The runner never pushes to a place that fails this check.
+func validPushRepository(job api.Job) error {
+	owner, name, ok := strings.Cut(job.PushRepository, "/")
+	switch {
+	case !ok || !nameRE.MatchString(owner) || !nameRE.MatchString(name) || strings.Contains(name, ".."):
+		return fmt.Errorf("job has an invalid push repository %q", job.PushRepository)
+	case strings.EqualFold(job.PushRepository, job.Repository):
+		return fmt.Errorf("job names the repository %q as its own fork", job.PushRepository)
+	case job.Step == stepPlan:
+		return errors.New("a plan job has no push repository")
+	}
+	return nil
 }
 
 // jobFilesDir is the directory below the out directory that holds the files of a job.
@@ -535,7 +556,7 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	if err := r.client.post(ctx, "/runner/v1/runs/"+job.RunID+"/token", nil, &token); err != nil {
 		return fail("get a push token: %v", err)
 	}
-	remote, err := r.remote(job)
+	remote, err := r.pushRemote(job)
 	if err != nil {
 		return fail("%v", err)
 	}

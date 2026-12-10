@@ -5,7 +5,7 @@ import type { Decision, Repository } from '../api/types'
 import { setLocale } from '../i18n'
 import { clearErrors } from '../state'
 import { stubFetch, type Recorded } from '../test/fetch'
-import { noKnowledge } from '../test/knowledge'
+import { defaultPolicy, noKnowledge } from '../test/knowledge'
 import DecisionsView from './DecisionsView.vue'
 
 function decision(id: string, fields: Partial<Decision> = {}): Decision {
@@ -34,6 +34,7 @@ const repositories: Repository[] = [
     profile_label: 'Personal',
     webhook: { state: 'off', reason_code: '', reason: '', token_kind: 'classic', verified_at: null, last_delivery_at: null },
     knowledge: noKnowledge,
+    policy: defaultPolicy,
   },
 ]
 

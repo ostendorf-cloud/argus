@@ -23,6 +23,7 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/auth"
 	"github.com/ostendorf-cloud/argus/internal/commitrules"
 	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/scheduler"
 	"github.com/ostendorf-cloud/argus/internal/sshkey"
 	"github.com/ostendorf-cloud/argus/internal/store"
@@ -150,7 +151,14 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 func toRepository(r store.Repository, p store.Profile, hook api.Webhook, knowledge api.RepoKnowledge) api.Repository {
 	return api.Repository{ID: r.ID, Name: r.Name, DefaultBranch: r.DefaultBranch, Paused: r.Paused,
 		CreatedAt: r.CreatedAt, ProfileID: p.ID, ProfileLabel: p.Label, Webhook: hook,
-		Knowledge: knowledge}
+		Knowledge: knowledge, Policy: toPolicy(r.Policy)}
+}
+
+// toPolicy converts the policy of a repository.
+func toPolicy(p core.RepositoryPolicy) api.RepositoryPolicy {
+	return api.RepositoryPolicy{WriteAgentFiles: p.WriteAgentFiles, ChangeInstructionFiles: p.ChangeInstructionFiles, WriteSkills: p.WriteSkills, WriteDecisions: p.WriteDecisions,
+		WriteConcept: p.WriteConcept, UseRepositoryKnowledge: p.UseRepositoryKnowledge, ArgusMerges: p.ArgusMerges,
+		PullRequestMode: string(p.PullRequestMode), BranchDone: string(p.BranchDone), Fork: p.Fork}
 }
 
 // knowledgeViews reads the index rows of the repositories and the open prepare items, for the
@@ -543,7 +551,104 @@ func (s *wsCtx) patchRepository(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.Policy != nil && !s.patchPolicy(w, r, id, *req.Policy) {
+		return
+	}
 	s.writeRepository(w, r, id)
+}
+
+// patchPolicy applies the changed settings to the stored policy of a repository. It answers
+// the error and returns false when the result is not valid or not allowed.
+func (s *wsCtx) patchPolicy(w http.ResponseWriter, r *http.Request, id string, in api.RepositoryPolicyPatch) bool {
+	ctx := r.Context()
+	repo, err := s.store.GetRepository(ctx, id)
+	if err != nil {
+		s.fail(w, r, err)
+		return false
+	}
+	p := repo.Policy
+	set := func(dst *bool, v *bool) {
+		if v != nil {
+			*dst = *v
+		}
+	}
+	set(&p.WriteAgentFiles, in.WriteAgentFiles)
+	set(&p.ChangeInstructionFiles, in.ChangeInstructionFiles)
+	set(&p.WriteSkills, in.WriteSkills)
+	set(&p.WriteDecisions, in.WriteDecisions)
+	set(&p.WriteConcept, in.WriteConcept)
+	set(&p.UseRepositoryKnowledge, in.UseRepositoryKnowledge)
+	set(&p.ArgusMerges, in.ArgusMerges)
+	if in.PullRequestMode != nil {
+		p.PullRequestMode = core.PullRequestMode(*in.PullRequestMode)
+	}
+	if in.BranchDone != nil {
+		p.BranchDone = core.BranchDone(*in.BranchDone)
+	}
+	if in.Fork != nil {
+		p.Fork = strings.TrimSpace(*in.Fork)
+	}
+	switch {
+	case p.PullRequestMode != core.PullRequestReady && p.PullRequestMode != core.PullRequestDraft && p.PullRequestMode != core.PullRequestNone,
+		p.BranchDone != core.BranchDoneOwner && p.BranchDone != core.BranchDoneUpstream:
+		writeErrorMsg(w, http.StatusBadRequest, "pull_request_mode must be ready, draft or none and branch_done owner or upstream",
+			core.NewMsg("err.policyInvalid"))
+		return false
+	}
+	if p.Fork != repo.Policy.Fork && p.Fork != "" {
+		if !s.validFork(w, r, repo.Name, p.Fork) {
+			return false
+		}
+	} else if !core.ValidFork(p.Fork) {
+		writeErrorMsg(w, http.StatusBadRequest, "fork must be owner/name", core.NewMsg("err.forkInvalid"))
+		return false
+	}
+	switch err := s.store.SetRepositoryPolicy(ctx, id, p); {
+	case errors.Is(err, store.ErrRepositoryBusy):
+		writeErrorMsg(w, http.StatusConflict, "the fork, the pull request mode, the end of a branch and the merge switch cannot change while a work item holds a branch or a pull request", core.NewMsg("err.policyBusy"))
+		return false
+	case err != nil:
+		s.fail(w, r, err)
+		return false
+	}
+	return true
+}
+
+// validFork checks that fork exists, the token reaches it, it is a fork of repo and the token
+// may push to it. It answers the error and returns false otherwise.
+func (s *wsCtx) validFork(w http.ResponseWriter, r *http.Request, repo, fork string) bool {
+	if !core.ValidFork(fork) || strings.EqualFold(fork, repo) {
+		writeErrorMsg(w, http.StatusBadRequest, "fork must be owner/name and differ from the repository", core.NewMsg("err.forkInvalid"))
+		return false
+	}
+	// The compare endpoint and the head of a pull request name a branch of a fork as
+	// "owner:branch". That form cannot tell two repositories of one owner apart, so a fork that
+	// has the owner of the repository is refused. docs.github.com/en/rest/commits/commits shows
+	// no form that names the repository.
+	if forkOwner, _, _ := strings.Cut(fork, "/"); strings.EqualFold(forkOwner, strings.SplitN(repo, "/", 2)[0]) {
+		writeErrorMsg(w, http.StatusBadRequest, "a fork of the same owner cannot be named in a pull request head", core.NewMsg("err.forkSameOwner"))
+		return false
+	}
+	info, err := s.gh.Repo(r.Context(), fork)
+	switch {
+	case errors.Is(err, github.ErrNotFound):
+		writeErrorMsg(w, http.StatusBadRequest, "the fork does not exist or the token cannot see it", core.NewMsg("err.forkNotFound"))
+		return false
+	case err != nil:
+		s.log.Warn("read the fork", "fork", fork, "error", err)
+		writeError(w, http.StatusBadGateway, "GitHub could not be asked about the fork")
+		return false
+	case !info.Fork:
+		writeErrorMsg(w, http.StatusBadRequest, "the repository is not a fork", core.NewMsg("err.forkNotAFork"))
+		return false
+	case !strings.EqualFold(info.Parent, repo):
+		writeErrorMsg(w, http.StatusBadRequest, "the repository is a fork of another repository", core.NewMsg("err.forkWrongParent", "parent", info.Parent))
+		return false
+	case !info.CanPush:
+		writeErrorMsg(w, http.StatusBadRequest, "the token cannot push to the fork", core.NewMsg("err.forkNoPush"))
+		return false
+	}
+	return true
 }
 
 // removeRepository hides a repository in Argus. Its webhook is removed at GitHub, best effort.

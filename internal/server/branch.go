@@ -44,7 +44,7 @@ func (s *wsCtx) moveToNextBranch(ctx context.Context, itemID string) {
 	// The error text comes from the runner and may hold session output, and a network error
 	// carries the same marker. Only a branch that exists at GitHub is a leftover. When it does
 	// not, or GitHub cannot say, the name stays and the normal retry runs.
-	exists, err := s.gh.BranchExists(ctx, repo.Name, item.Branch)
+	exists, err := s.gh.BranchExists(ctx, repo.Policy.PushRepository(repo.Name), item.Branch)
 	if err != nil {
 		s.log.Warn("move to the next branch: check the branch", "work_item", itemID, "branch", item.Branch, "error", err)
 		return
@@ -98,7 +98,7 @@ func (s *wsCtx) pickBranch(ctx context.Context, item store.WorkItemInfo, repo st
 		if used {
 			continue
 		}
-		exists, err := s.gh.BranchExists(ctx, repo.Name, name)
+		exists, err := s.gh.BranchExists(ctx, repo.Policy.PushRepository(repo.Name), name)
 		if err != nil {
 			return "", fmt.Errorf("check the branch %s at GitHub: %w", name, err)
 		}

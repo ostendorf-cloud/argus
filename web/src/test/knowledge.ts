@@ -1,4 +1,4 @@
-import type { RepoKnowledge } from '../api/types'
+import type { RepoKnowledge, RepositoryPolicy } from '../api/types'
 
 /** The knowledge of a repository that was never read. */
 export const noKnowledge: RepoKnowledge = {
@@ -16,6 +16,20 @@ export const noKnowledge: RepoKnowledge = {
   head_sha: '',
   refreshing: false,
   prepare_open: false,
+}
+
+/** The settings of a repository that was never changed. */
+export const defaultPolicy: RepositoryPolicy = {
+  write_agent_files: true,
+  change_instruction_files: true,
+  write_skills: true,
+  write_decisions: true,
+  write_concept: true,
+  use_repository_knowledge: true,
+  argus_merges: true,
+  pull_request_mode: 'ready',
+  branch_done: 'owner',
+  fork: '',
 }
 
 /** The knowledge of a repository that was read, with the given fields changed. */
