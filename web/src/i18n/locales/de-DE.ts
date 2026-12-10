@@ -158,6 +158,7 @@ export default {
     'reason.commit_signature': 'Commit-Signatur',
     'reason.commit_subject': 'Commit-Betreff',
     'reason.concept_stale': 'Konzept geändert',
+    'reason.learning_proposals': 'Erkenntnisse',
     'phase.triage': 'In Sichtung',
     'phase.ready': 'Eingeplant',
     'phase.readyFor': 'Eingeplant: {step}',
@@ -207,6 +208,7 @@ export default {
     'inbox.withdrawnAt': 'Zurückgezogen am {time}. Eine Antwort ist nicht mehr nötig.',
     'inbox.reviewPlan': 'Plan prüfen',
     'inbox.planGateHere': 'Entscheide im Abschnitt Plan auf dieser Seite.',
+    'inbox.reviewLearnings': 'Vorschläge prüfen',
 
     // Aufgaben
     'work.description': 'Alle Aufgaben und wo sie im Ablauf stehen.',
@@ -700,6 +702,7 @@ export default {
     'usage.metricLabel': 'Maß für die Ranglisten',
     'usage.byRepository': 'Nach Repository',
     'usage.byStep': 'Nach Schritt',
+    'usage.byPipelineStep': 'Nach Pipeline und Schritt',
     'usage.byModel': 'Nach Modell',
     'usage.byWorkItem': 'Nach Aufgabe, die ersten {count}',
     'chart.noData': 'Keine Daten in diesem Zeitraum.',
@@ -786,6 +789,7 @@ export default {
     'count.errorTimes': '{count}-mal | {count}-mal',
     'count.openCards': '{count} offene Karte | {count} offene Karten',
     'count.workItems': '{count} Aufgabe | {count} Aufgaben',
+    'count.openProposals': '{count} Vorschlag offen | {count} Vorschläge offen',
     'count.tokens': '{count} Token | {count} Tokens',
     'count.runs': '{count} Lauf | {count} Läufe',
     'count.days': '{count} Tag | {count} Tage',
@@ -926,6 +930,8 @@ export default {
     'srv.card.planRound':
         'Planrunde {round} von {max}, ein Teil: {summary} | Planrunde {round} von {max}, {slices} Teile: {summary}',
     'srv.card.question': 'Frage der Sitzung: {text}',
+    'srv.card.learningProposals':
+        '{count} Vorschlag aus den Erkenntnissen wartet auf deine Entscheidung bei dieser fertigen Aufgabe. | {count} Vorschläge aus den Erkenntnissen warten auf deine Entscheidung bei dieser fertigen Aufgabe.',
     'srv.card.ciUnavailable': 'CI-Ergebnis {n}-mal nicht verfügbar: {reason}',
     'srv.card.attempts': 'Schritt {step} ist {n}-mal fehlgeschlagen: {why}',
     'srv.card.reworkCap': 'Grenze von {max} Nachbesserungsrunden erreicht, letzter Grund: {why}',
@@ -1342,6 +1348,7 @@ export default {
     'srv.err.pipelineNoConfigRepo':
       'Es ist kein Konfigurations-Repository gesetzt, also gibt es keinen Ort für die Änderung der Pipelines. Lege eines in deinem Profil fest.',
     'srv.err.pipelineConfigPaused': 'Das Konfigurations-Repository ist pausiert. Setze es zuerst fort.',
+    'srv.err.pipelineChangeOpen': 'Eine Aufgabe, die die Pipelines ändert, ist schon offen.',
     'nav.pipelines': 'Pipelines',
     'nav.pipeline': 'Pipeline',
     'pipelines.description':

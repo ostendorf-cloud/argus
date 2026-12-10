@@ -19,6 +19,7 @@ import {
   applyFilters,
   emptyFilters,
   hasActiveFilter,
+  hasOpenProposals,
   parseFilters,
   patchFilters,
   sortKeys,
@@ -251,6 +252,9 @@ function onCreated(): void {
               <span class="row status">
                 <span class="badge" :class="phaseTone(item.phase)">{{ statusText(item) }}</span>
                 <span v-if="item.paused" class="badge warn">{{ t('state.paused') }}</span>
+                <span v-if="hasOpenProposals(item)" class="badge warn" data-test="proposals-badge">{{
+                  tn('count.openProposals', item.open_proposals ?? 0)
+                }}</span>
               </span>
               <PipelineLine class="steps" :item="item" compact />
             </td>

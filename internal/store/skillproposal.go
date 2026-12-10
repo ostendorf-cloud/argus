@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -63,10 +64,40 @@ func (s *Store) decideSkills(ctx context.Context, tx pgx.Tx, item core.WorkItem,
 			}
 			slots[i].FileID = file.ID
 		}
+		if !c.Accept {
+			if err := s.rememberSkillRejectionTx(ctx, tx, item.RepositoryID, item.ID, p.Name); err != nil {
+				return nil, err
+			}
+		}
 		if err := appendAudit(ctx, tx, s.workspaceID, item.ID, event, "",
 			"the owner "+state+" the skill proposal: "+p.Name, core.NewMsg(key, "name", p.Name), nil); err != nil {
 			return nil, err
 		}
 	}
 	return slots, nil
+}
+
+// rememberSkillRejectionTx stores the name of a global skill the owner rejected for a work
+// item, so a later plan or learnings step of the same work item does not propose it again.
+func (s *Store) rememberSkillRejectionTx(ctx context.Context, tx pgx.Tx, repositoryID, workItemID, name string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO skill_proposal (workspace_id, repository_id, work_item_id, name)
+		VALUES ($1, $2, $3, $4)`, s.workspaceID, repositoryID, workItemID, name)
+	return err
+}
+
+// RejectedSkillNamesOf returns the names of the global skills the owner rejected for the work
+// item, newest first and at most limit.
+func (s *Store) RejectedSkillNamesOf(ctx context.Context, repositoryID, workItemID string, limit int) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT name FROM skill_proposal
+		WHERE workspace_id = $1 AND repository_id = $2 AND work_item_id = $3 ORDER BY created_at DESC, id LIMIT $4`,
+		s.workspaceID, repositoryID, workItemID, limit)
+	out, err := collect(rows, err, func(row pgx.Row) (string, error) {
+		var n string
+		err := row.Scan(&n)
+		return n, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the rejected skills of %s: %w", workItemID, err)
+	}
+	return out, nil
 }

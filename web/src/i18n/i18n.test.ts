@@ -81,8 +81,12 @@ describe('catalogue', () => {
       for (const [key, text] of file.entries) {
         expect(text.trim(), key).not.toBe('')
         expect([...new Set(placeholders(text))], key).toEqual([...new Set(placeholders(schema.get(key) ?? ''))])
-        // Two texts of the server hold plural forms, see lib/servertext.ts.
-        const counted = key.startsWith('count.') || key === 'srv.card.planRound' || key === 'srv.card.signature'
+        // Three texts of the server hold plural forms, see lib/servertext.ts.
+        const counted =
+          key.startsWith('count.') ||
+          key === 'srv.card.planRound' ||
+          key === 'srv.card.signature' ||
+          key === 'srv.card.learningProposals'
         expect(text.split(' | ').length, key).toBe(counted ? 2 : 1)
       }
     },

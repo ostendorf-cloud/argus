@@ -41,6 +41,7 @@ const reasonKeys: Record<string, MessageKey> = {
   commit_subject: 'reason.commit_subject',
   branch_ready: 'reason.branch_ready',
   concept_stale: 'reason.concept_stale',
+  learning_proposals: 'reason.learning_proposals',
 }
 
 export function reasonLabel(reason: string): string {
@@ -146,7 +147,7 @@ export function verdictLabel(verdict: string): string {
 
 /** A question is ordinary work. Every other reason means something went off the path. */
 export function reasonTone(reason: string): Tone {
-  return reason === 'question' ? 'active' : 'warn'
+  return reason === 'question' || reason === 'learning_proposals' ? 'active' : 'warn'
 }
 
 export function deviceState(device: Pick<Device, 'online' | 'revoked'>): { text: string; tone: Tone } {

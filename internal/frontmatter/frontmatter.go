@@ -256,6 +256,23 @@ type parser struct {
 	doc   Doc
 }
 
+// checkLine refuses tabs, hidden, blank-looking and control characters in one line.
+func checkLine(l string, ln int) *Error {
+	for _, r := range l {
+		switch {
+		case r == '\t':
+			return errAt(ln, "tabs are not allowed, use spaces")
+		case HiddenRune(r):
+			return errAt(ln, "invisible or formatting character U+%04X is not allowed", r)
+		case BlankRune(r):
+			return errAt(ln, "blank-looking character U+%04X is not allowed, use a plain space", r)
+		case badRune(r):
+			return errAt(ln, "control characters are not allowed")
+		}
+	}
+	return nil
+}
+
 // Parse reads the head of a front matter block, or a whole argus.yaml.
 func Parse(head []byte) (Doc, error) {
 	if len(head) > MaxHeadBytes {
@@ -272,17 +289,8 @@ func Parse(head []byte) (Doc, error) {
 	p := &parser{lines: make([]string, len(raw))}
 	for i, l := range raw {
 		l = strings.TrimSuffix(l, "\r")
-		for _, r := range l {
-			switch {
-			case r == '\t':
-				return Doc{}, errAt(i+1, "tabs are not allowed, use spaces")
-			case HiddenRune(r):
-				return Doc{}, errAt(i+1, "invisible or formatting character U+%04X is not allowed", r)
-			case BlankRune(r):
-				return Doc{}, errAt(i+1, "blank-looking character U+%04X is not allowed, use a plain space", r)
-			case badRune(r):
-				return Doc{}, errAt(i+1, "control characters are not allowed")
-			}
+		if err := checkLine(l, i+1); err != nil {
+			return Doc{}, err
 		}
 		p.lines[i] = l
 	}

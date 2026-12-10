@@ -143,6 +143,13 @@ async function send(answer: string): Promise<void> {
       <p v-else class="muted small">{{ t('inbox.planGateHere') }}</p>
     </div>
 
+    <!-- The learnings are decided in the panel of the finished work item. The entry has no answer. -->
+    <div v-else-if="open && card.reason === 'learning_proposals'" class="row">
+      <RouterLink v-if="linkWorkItem" class="btn primary" :to="lp(`/work/${card.work_item_id}`)">
+        {{ t('inbox.reviewLearnings') }}
+      </RouterLink>
+    </div>
+
     <div v-else-if="open && options.length > 0" class="stack">
       <ul class="choices" role="group" :aria-label="t('inbox.choices')">
         <li v-for="(option, index) in options" :key="option.label">
