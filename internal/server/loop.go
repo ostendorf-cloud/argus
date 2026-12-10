@@ -204,6 +204,7 @@ func (s *wsCtx) tick(ctx context.Context) {
 // expireRuns marks every run with an expired lease as lost and returns its step to the
 // queue. It also frees an item whose run ended without an event, after a server crash.
 func (s *wsCtx) expireRuns(ctx context.Context) {
+	s.sweepLearnings(ctx)
 	runs, err := s.store.ExpiredRuns(ctx)
 	if err != nil {
 		s.log.Error("tick: expired runs", "error", err)
@@ -214,6 +215,13 @@ func (s *wsCtx) expireRuns(ctx context.Context) {
 		if err := s.store.MarkRunLost(ctx, run.ID, reason); err != nil {
 			if !errors.Is(err, store.ErrNotRunning) {
 				s.log.Error("tick: mark run lost", "run", run.ID, "error", err)
+			}
+			continue
+		}
+		// The learnings step has one attempt and belongs to no work item state.
+		if run.Step == core.StepLearnings {
+			if err := s.store.FailLearningOfRun(ctx, run.ID, reason); err != nil {
+				s.log.Error("tick: fail the learnings of a lost run", "run", run.ID, "error", err)
 			}
 			continue
 		}

@@ -2,7 +2,7 @@ import type { Run, StepSetting } from '../api/types'
 import { t } from '../i18n'
 
 /** The steps that run a session, in pipeline order. */
-export const SESSION_STEPS = ['plan', 'implement', 'rework', 'review'] as const
+export const SESSION_STEPS = ['plan', 'implement', 'rework', 'review', 'learnings'] as const
 
 /** The values of `claude --effort`. */
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const

@@ -483,7 +483,7 @@ Every other word, also one that starts with a dash, belongs to the question.`,
 }
 
 func reportCommand() *cobra.Command {
-	var summary, verdict, plan string
+	var summary, verdict, plan, learnings string
 	var findings []string
 	cmd := &cobra.Command{
 		Use:   "report --summary <text>",
@@ -495,7 +495,8 @@ command again.`,
 		Example: `  argus report --summary "Added the endpoint and its tests"
   argus report --summary "Looks good" --verdict approve
   argus report --summary "Two problems" --verdict rework --finding "Missing test" --finding "Wrong status code"
-  argus report --summary "Plan ready" --plan plan.json`,
+  argus report --summary "Plan ready" --plan plan.json
+  argus report --summary "Something reusable" --learnings learnings.json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			call := []string{"report"}
 			f := cmd.Flags()
@@ -511,6 +512,9 @@ command again.`,
 			if f.Changed("plan") {
 				call = append(call, "--plan", plan)
 			}
+			if f.Changed("learnings") {
+				call = append(call, "--learnings", learnings)
+			}
 			return agentCall(cmd, append(call, args...))
 		},
 	}
@@ -519,6 +523,7 @@ command again.`,
 	f.StringVar(&verdict, "verdict", "", "approve or rework, required for a review step")
 	f.StringArrayVar(&findings, "finding", nil, "one finding, repeat the flag for more")
 	f.StringVar(&plan, "plan", "", "JSON file with the plan, required for a plan step")
+	f.StringVar(&learnings, "learnings", "", "JSON file with the proposals of a learnings step, left out when there are none")
 	return cmd
 }
 

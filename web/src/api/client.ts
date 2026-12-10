@@ -21,6 +21,7 @@ import type {
   NewWorkItem,
   PauseRequest,
   PlanApproval,
+  LearningDecision,
   PlanRejection,
   IdentityProfileInput,
   Profile,
@@ -182,6 +183,10 @@ export const api = {
       ...(onlyIfUnset ? { only_if_unset: true } : {}),
     }),
 
+  /** The switch "Propose learnings after a merge". */
+  putLearningSettings: (proposeLearnings: boolean) =>
+    request<{ propose_learnings: boolean }>('PUT', `${v1}/settings/learnings`, { propose_learnings: proposeLearnings }),
+
   stepSettings: () => request<StepSettings>('GET', `${v1}/settings/steps`),
   putStepSettings: (body: StepSettings) => request<StepSettings>('PUT', `${v1}/settings/steps`, body),
 
@@ -247,6 +252,9 @@ export const api = {
     request<WorkItem>('POST', `${v1}/work-items/${id(workItemId)}/plan/approve`, body),
   rejectPlan: (workItemId: string, body: PlanRejection) =>
     request<WorkItem>('POST', `${v1}/work-items/${id(workItemId)}/plan/reject`, body),
+  /** Accepts, edits or rejects each learning of a finished work item. */
+  decideLearning: (workItemId: string, body: LearningDecision) =>
+    request<WorkItem>('POST', `${v1}/work-items/${id(workItemId)}/learnings/decide`, body),
 
   cards: (state: ListState = 'open') => list<Card>(`${v1}/cards?state=${state}`),
   answerCard: (cardId: string, body: Answer) =>

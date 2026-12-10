@@ -141,7 +141,7 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 	}
 	p.ADRs = s.freshRecords(ctx, before, p.ADRs)
 	// Global proposals that are invalid, taken or over the limit never reach the owner.
-	if dropped := s.dropGlobalProposals(ctx, before, &p); len(dropped) > 0 {
+	if dropped := s.dropGlobalProposals(ctx, before, &p, api.MaxGlobalProposals); len(dropped) > 0 {
 		names := strings.Join(dropped, ", ")
 		if e.Msg.Key == "" {
 			e.Msg = core.NewMsg("note.globalDropped", "summary", e.Reason, "names", names)

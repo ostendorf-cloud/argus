@@ -49,6 +49,11 @@ func (s *wsCtx) after(ctx context.Context, before core.WorkItem, e scheduler.Eve
 			s.notify(ctx, item, a.Reason)
 		})
 	}
+	// A work item that is done after the merge of its last slice gets one learnings step. A
+	// slice is part of its parent and never asks on its own.
+	if item.Phase == core.PhaseDone && before.Phase != core.PhaseDone && item.ParentID == "" {
+		s.queueLearning(ctx, item)
+	}
 	// A gate sent the item back to an agent, or to the owner at the rework cap. Either way
 	// the next rework brief needs the reason.
 	capped := item.CardReason == core.CardReworkCap && before.CardReason != core.CardReworkCap

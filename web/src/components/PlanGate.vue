@@ -12,13 +12,23 @@ import type {
   WorkItemDetail,
 } from '../api/types'
 import { t, tn } from '../i18n'
-import { MAX_ADR_TITLE, proposalProblem, proposalStateText } from '../lib/adr'
+import {
+  adrDraftInvalid,
+  adrDrafts as draftsOf,
+  editedRecord,
+  skillChoiceOf,
+  skillDraftInvalid,
+  skillDrafts as skillTextsOf,
+  type Choice,
+} from '../lib/proposals'
 import { branchName, commitTypes } from '../lib/branch'
 import { diffLines, diffStats, foldDiff } from '../lib/diff'
 import { formatInt, splitLines } from '../lib/format'
 import { reportError } from '../state'
 import DictateButton from './DictateButton.vue'
+import AdrProposalCard from './AdrProposalCard.vue'
 import MarkdownText from './MarkdownText.vue'
+import SkillProposalCard from './SkillProposalCard.vue'
 
 // The plan of a work item: the latest round, and at the gate the three decisions of the
 // owner. The decision on a concept change stands apart from the decision on the slices.
@@ -167,7 +177,6 @@ watch(
   { immediate: true },
 )
 
-type Choice = '' | 'accept' | 'edit' | 'reject'
 const choice = ref<Choice>('')
 const conceptDraft = ref('')
 
@@ -239,7 +248,7 @@ watch(
   () => [plan.value?.round, adrProposals.value.length] as const,
   () => {
     adrPicks.value = adrProposals.value.map(() => '')
-    adrDrafts.value = adrProposals.value.map((proposal) => ({ ...proposal }))
+    adrDrafts.value = draftsOf(adrProposals.value)
     adrSlices.value = adrProposals.value.map(defaultSlice)
   },
   { immediate: true },
@@ -250,19 +259,8 @@ watch(sliceKeys, (keys) => {
   adrSlices.value = adrSlices.value.map((key) => (keys.includes(key) ? key : (keys[0] ?? '')))
 })
 
-function pickAdr(index: number, next: Choice): void {
-  adrPicks.value[index] = next
-  const proposal = adrProposals.value[index]
-  if (next === 'edit' && proposal && adrDrafts.value[index] === undefined) adrDrafts.value[index] = { ...proposal }
-}
-
 const needsAdrDecision = computed(() => adrsOpen.value && adrPicks.value.some((entry) => entry === ''))
-const adrProblem = computed(() =>
-  adrPicks.value.some((entry, index) => {
-    const draft = adrDrafts.value[index]
-    return entry === 'edit' && (draft === undefined || proposalProblem(draft) !== null)
-  }),
-)
+const adrProblem = computed(() => adrPicks.value.some((entry, index) => adrDraftInvalid(entry, adrDrafts.value[index])))
 
 function adrChoices(): ADRChoice[] {
   return adrProposals.value.map((_, index) => {
@@ -273,17 +271,8 @@ function adrChoices(): ADRChoice[] {
     const original = adrProposals.value[index]
     const isGlobal = original?.global === true
     if (pick === 'edit' && draft) {
-      return {
-        decision: 'accept',
-        proposal: {
-          title: draft.title.trim(),
-          context: draft.context.trim(),
-          decision: draft.decision.trim(),
-          consequences: draft.consequences.trim(),
-          // A global record names no slice.
-          ...(isGlobal ? { global: true } : { slice }),
-        },
-      }
+      // A global record names no slice.
+      return { decision: 'accept', proposal: editedRecord(draft, isGlobal ? { global: true } : { slice }) }
     }
     // Another slice is no edit of the text, but it has to travel with the text.
     if (original && !isGlobal && slice !== defaultSlice(original)) {
@@ -308,25 +297,18 @@ watch(
   () => [plan.value?.round, skillProposals.value.length] as const,
   () => {
     skillPicks.value = skillProposals.value.map(() => '')
-    skillDrafts.value = skillProposals.value.map((proposal) => proposal.text)
+    skillDrafts.value = skillTextsOf(skillProposals.value)
   },
   { immediate: true },
 )
 
 const needsSkillDecision = computed(() => skillsOpen.value && skillPicks.value.some((entry) => entry === ''))
-const skillProblem = computed(() =>
-  skillPicks.value.some((entry, index) => entry === 'edit' && (skillDrafts.value[index] ?? '').trim() === ''),
-)
+const skillProblem = computed(() => skillPicks.value.some((entry, index) => skillDraftInvalid(entry, skillDrafts.value[index])))
 
 function skillChoices(): SkillChoice[] {
-  return skillProposals.value.map((original, index) => {
-    if (skillPicks.value[index] === 'reject') return { decision: 'reject' }
-    if (skillPicks.value[index] === 'edit') {
-      // The description is read from the front matter of the edited text.
-      return { decision: 'accept', proposal: { name: original.name, description: '', text: skillDrafts.value[index] ?? '' } }
-    }
-    return { decision: 'accept' }
-  })
+  return skillProposals.value.map((original, index) =>
+    skillChoiceOf(skillPicks.value[index] ?? '', original, skillDrafts.value[index] ?? ''),
+  )
 }
 
 // ---- decisions ----------------------------------------------------------------------
@@ -713,47 +695,19 @@ function keyFor(index: number, name: string): string {
       <p v-else class="muted small">{{ t('plan.adr.hint') }}</p>
       <p v-if="!group.global && plan?.records_in_config" class="muted small" data-test="plan-adrs-in-config">{{ t('plan.adr.inConfigHint') }}</p>
       <p v-if="adrsOpen && needsAdrDecision" class="muted small">{{ t('plan.adr.needDecision') }}</p>
-      <article v-for="{ index, proposal } in group.entries" :key="index" class="slice stack tight" data-test="plan-adr">
-        <header class="row spread">
-          <h4>
-            {{ proposal.title }}
-            <span v-if="group.global" class="badge active" data-test="global-badge">{{ t('plan.global.badge') }}</span>
-          </h4>
-          <span
-            v-if="adrStates[index] && adrStates[index].state !== 'proposed'"
-            class="badge"
-            :class="adrStates[index].state === 'accepted' ? 'good' : 'neutral'"
-          >
-            {{ proposalStateText(adrStates[index].state) }}
-          </span>
-        </header>
-        <template v-if="adrPicks[index] !== 'edit' || !adrsOpen">
-          <div v-if="proposal.context" class="stack tight">
-            <h5>{{ t('adr.context') }}</h5>
-            <MarkdownText :source="proposal.context" />
-          </div>
-          <div class="stack tight">
-            <h5>{{ t('adr.decision') }}</h5>
-            <MarkdownText :source="proposal.decision" />
-          </div>
-          <div v-if="proposal.consequences" class="stack tight">
-            <h5>{{ t('adr.consequences') }}</h5>
-            <MarkdownText :source="proposal.consequences" />
-          </div>
-        </template>
-
-        <template v-if="adrsOpen">
-          <div class="segmented" role="group" :aria-label="t('plan.adr.decisionFor', { title: proposal.title })">
-            <button type="button" data-test="adr-accept" :aria-pressed="adrPicks[index] === 'accept'" :disabled="busy" @click="pickAdr(index, 'accept')">
-              {{ t('plan.adr.accept') }}
-            </button>
-            <button type="button" data-test="adr-edit" :aria-pressed="adrPicks[index] === 'edit'" :disabled="busy" @click="pickAdr(index, 'edit')">
-              {{ t('plan.adr.edit') }}
-            </button>
-            <button type="button" data-test="adr-reject" :aria-pressed="adrPicks[index] === 'reject'" :disabled="busy" @click="pickAdr(index, 'reject')">
-              {{ t('plan.adr.reject') }}
-            </button>
-          </div>
+      <AdrProposalCard
+        v-for="{ index, proposal } in group.entries"
+        :key="index"
+        v-model:pick="adrPicks[index]"
+        v-model:draft="adrDrafts[index]"
+        :proposal="proposal"
+        :state="adrStates[index]?.state"
+        :open="adrsOpen"
+        :busy="busy"
+        :global="group.global"
+        :id-prefix="`adr-${index}`"
+      >
+        <template #options>
           <div v-if="adrPicks[index] !== 'reject' && sliceKeys.length > 1 && !plan?.records_in_config && !group.global" class="field">
             <label :for="`adr-${index}-slice`">{{ t('plan.record.slice') }}</label>
             <select :id="`adr-${index}-slice`" v-model="adrSlices[index]" data-test="adr-slice" :disabled="busy">
@@ -761,26 +715,8 @@ function keyFor(index: number, name: string): string {
             </select>
             <span class="hint">{{ t('plan.record.sliceHint') }}</span>
           </div>
-          <div v-if="adrPicks[index] === 'edit' && adrDrafts[index]" class="stack">
-            <div class="field">
-              <label :for="`adr-${index}-title`">{{ t('adr.title') }}</label>
-              <input :id="`adr-${index}-title`" v-model="adrDrafts[index].title" type="text" :maxlength="MAX_ADR_TITLE" :disabled="busy" />
-            </div>
-            <div class="field">
-              <label :for="`adr-${index}-context`">{{ t('adr.context') }}</label>
-              <textarea :id="`adr-${index}-context`" v-model="adrDrafts[index].context" rows="3" :disabled="busy"></textarea>
-            </div>
-            <div class="field">
-              <label :for="`adr-${index}-decision`">{{ t('adr.decision') }}</label>
-              <textarea :id="`adr-${index}-decision`" v-model="adrDrafts[index].decision" rows="3" :disabled="busy"></textarea>
-            </div>
-            <div class="field">
-              <label :for="`adr-${index}-consequences`">{{ t('adr.consequences') }}</label>
-              <textarea :id="`adr-${index}-consequences`" v-model="adrDrafts[index].consequences" rows="3" :disabled="busy"></textarea>
-            </div>
-          </div>
         </template>
-      </article>
+      </AdrProposalCard>
     </div>
 
     <!-- Global skills become files in the configuration repository. Only the text can be edited. -->
@@ -788,40 +724,17 @@ function keyFor(index: number, name: string): string {
       <h3>{{ t('plan.skill.heading') }}</h3>
       <p class="muted small" data-test="plan-skills-hint">{{ t('plan.skill.hint') }}</p>
       <p v-if="skillsOpen && needsSkillDecision" class="muted small">{{ t('plan.skill.needDecision') }}</p>
-      <article v-for="(proposal, index) in skillProposals" :key="index" class="slice stack tight" data-test="plan-skill">
-        <header class="row spread">
-          <h4>
-            {{ proposal.name }}
-            <span class="badge active">{{ t('plan.global.badge') }}</span>
-          </h4>
-          <span
-            v-if="skillStates[index] && skillStates[index].state !== 'proposed'"
-            class="badge"
-            :class="skillStates[index].state === 'accepted' ? 'good' : 'neutral'"
-          >
-            {{ proposalStateText(skillStates[index].state) }}
-          </span>
-        </header>
-        <p>{{ proposal.description }}</p>
-        <pre v-if="skillPicks[index] !== 'edit' || !skillsOpen" class="codeblock" data-test="skill-text">{{ proposal.text }}</pre>
-        <template v-if="skillsOpen">
-          <div class="segmented" role="group" :aria-label="t('plan.skill.decisionFor', { name: proposal.name })">
-            <button type="button" data-test="skill-accept" :aria-pressed="skillPicks[index] === 'accept'" :disabled="busy" @click="skillPicks[index] = 'accept'">
-              {{ t('plan.adr.accept') }}
-            </button>
-            <button type="button" data-test="skill-edit" :aria-pressed="skillPicks[index] === 'edit'" :disabled="busy" @click="skillPicks[index] = 'edit'">
-              {{ t('plan.adr.edit') }}
-            </button>
-            <button type="button" data-test="skill-reject" :aria-pressed="skillPicks[index] === 'reject'" :disabled="busy" @click="skillPicks[index] = 'reject'">
-              {{ t('plan.adr.reject') }}
-            </button>
-          </div>
-          <div v-if="skillPicks[index] === 'edit'" class="field">
-            <label :for="`skill-${index}-text`">{{ t('plan.skill.textLabel') }}</label>
-            <textarea :id="`skill-${index}-text`" v-model="skillDrafts[index]" class="code" rows="14" :disabled="busy"></textarea>
-          </div>
-        </template>
-      </article>
+      <SkillProposalCard
+        v-for="(proposal, index) in skillProposals"
+        :key="index"
+        v-model:pick="skillPicks[index]"
+        v-model:text="skillDrafts[index]"
+        :proposal="proposal"
+        :state="skillStates[index]?.state"
+        :open="skillsOpen"
+        :busy="busy"
+        :id-prefix="`skill-${index}`"
+      />
     </div>
 
     <p v-if="plan.state === 'rejected' && plan.comment" class="prewrap comment">{{ plan.comment }}</p>

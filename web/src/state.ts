@@ -80,6 +80,25 @@ export async function setGlobalPause(paused: boolean): Promise<boolean> {
   }
 }
 
+/** True while a change of the switch "Propose learnings after a merge" is on its way. */
+export const savingLearnings = ref(false)
+
+/** Switches "Propose learnings after a merge". Returns false when the server refused, and reports why. */
+export async function setProposeLearnings(on: boolean): Promise<boolean> {
+  if (savingLearnings.value) return false
+  savingLearnings.value = true
+  try {
+    const saved = await api.putLearningSettings(on)
+    if (settings.value) settings.value = { ...settings.value, propose_learnings: saved.propose_learnings }
+    return true
+  } catch (cause) {
+    reportError(cause)
+    return false
+  } finally {
+    savingLearnings.value = false
+  }
+}
+
 /** True while the language of the texts written to the owner is on its way to the server. */
 export const savingOwnerLocale = ref(false)
 

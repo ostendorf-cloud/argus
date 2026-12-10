@@ -17,6 +17,7 @@ const helpKeys: Record<string, MessageKey> = {
   implement: 'pipeline.help.implement',
   rework: 'pipeline.help.rework',
   review: 'pipeline.help.review',
+  learnings: 'pipeline.help.learnings',
 }
 
 function adopt(steps: StepSetting[]): void {

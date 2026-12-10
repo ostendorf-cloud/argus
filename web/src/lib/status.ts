@@ -15,6 +15,7 @@ const stepKeys: Record<string, MessageKey> = {
   review: 'step.review',
   rework: 'step.rework',
   merge: 'step.merge',
+  learnings: 'step.learnings',
 }
 
 export function stepLabel(step: string): string {
