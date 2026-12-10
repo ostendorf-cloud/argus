@@ -524,6 +524,11 @@ type WorkItem struct {
 	// repository (key wait.noKeyDevice), and absent otherwise. Nothing is retried: the item
 	// starts when a device that offers the key polls.
 	WaitMsg *Msg `json:"wait_msg,omitempty"`
+	// Pipeline is the name of the development pipeline the item runs by, empty until it has
+	// one: an idea that is not planned yet, or an item that did not start.
+	Pipeline string `json:"pipeline"`
+	// Stage is the id of the own step of the pipeline the item stands at, empty at a fixed step.
+	Stage string `json:"stage"`
 }
 
 // NewWorkItem is the body of POST /work-items. Body is the idea, or with ReadySlice the
@@ -563,9 +568,14 @@ type WorkItemDetail struct {
 	References []SliceReference `json:"references"`
 	Feedback   string           `json:"feedback"`
 	Limits     Limits           `json:"limits"`
-	Runs       []Run            `json:"runs"`
-	Cards      []Card           `json:"cards"`
-	Audit      []AuditEntry     `json:"audit"`
+	// PipelineSteps are the steps of the pipeline the item runs by, as stored with it, in
+	// order. Empty while the item has no pipeline. The texts are plain text.
+	PipelineSteps []PipelineStep `json:"pipeline_steps"`
+	// PipelineDescription is the description of that pipeline.
+	PipelineDescription string       `json:"pipeline_description"`
+	Runs                []Run        `json:"runs"`
+	Cards               []Card       `json:"cards"`
+	Audit               []AuditEntry `json:"audit"`
 	// Plan is the latest round of the plan. Nil until a plan step gave one.
 	Plan *PlanInfo `json:"plan"`
 	// Children are the slices of a parent.
@@ -659,6 +669,9 @@ type Run struct {
 	ID         string `json:"id"`
 	WorkItemID string `json:"work_item_id"`
 	Step       string `json:"step"`
+	// StepID is the id of the step of the pipeline the run belongs to, empty for a run from
+	// before the pipelines. The usage of the run counts for that step.
+	StepID     string `json:"step_id"`
 	DeviceID   string `json:"device_id"`
 	DeviceName string `json:"device_name"`
 	SessionID  string `json:"session_id"`
@@ -876,11 +889,17 @@ type PushMessage struct {
 //	7  the job names reference repositories (Job.References) that the runner checks out read
 //	   only. A runner of protocol 6 would start the session without the references that the
 //	   per-run instructions promise.
-const ProtocolVersion = 7
+//	9  the pipelines of the configuration repository run. A plan slice names its pipeline
+//	   (Slice.Pipeline), which the agent CLI of a runner of protocol 8 or lower refuses as an
+//	   unknown field. A job may end without a commit (Job.AllowNoChange) and the result of a
+//	   writing step carries its verdict. An older runner would fail such a step. Protocol 8
+//	   belongs to another change.
+const ProtocolVersion = 9
 
 // MinRunnerProtocol is the oldest runner protocol this server still serves. It was raised
-// to 7 with the reference repositories, because an older runner would ignore them.
-const MinRunnerProtocol = 7
+// to 9 with the pipelines, because an older runner would refuse the plan of a slice with a
+// pipeline and fail an own step that changes nothing.
+const MinRunnerProtocol = 9
 
 // Reasons of a protocol mismatch, as ProtocolRefusal.Reason and Device.Protocol.State say them.
 const (
@@ -1049,6 +1068,9 @@ type Job struct {
 	CreateBranch bool `json:"create_branch"`
 	// HeadSHA is the commit a review looks at. Empty for the first implement and for plan.
 	HeadSHA string `json:"head_sha"`
+	// AllowNoChange is true for an own step of a pipeline that may push. Such a step may end
+	// without a commit: the runner then pushes nothing and reports the head it started from.
+	AllowNoChange bool `json:"allow_no_change,omitempty"`
 	// MaxChangedLines is the largest slice a plan may ask for. The runner passes it to the
 	// session as ARGUS_MAX_CHANGED_LINES.
 	MaxChangedLines int `json:"max_changed_lines"`

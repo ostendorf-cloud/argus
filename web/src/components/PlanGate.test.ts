@@ -160,6 +160,42 @@ describe('PlanGate', () => {
     expect(gate.find('[data-test="plan-concept"]').exists()).toBe(false)
   })
 
+  it('offers a select of the pipelines per slice with the description, and sends a changed choice as an edit', async () => {
+    const { requests } = server()
+    const pipelines = [
+      { name: 'code', description: 'Use for code changes.', default: true },
+      { name: 'docs', description: 'Use for documentation only.', default: false },
+    ]
+    const gate = mountGate(item(planInfo({ pipelines, slices: [slice('a', { pipeline: 'docs' }), slice('b')] })))
+    await flushPromises()
+    const selects = gate.findAll('[data-test="slice-pipeline"] select')
+    expect(selects).toHaveLength(2)
+    expect((selects[0]!.element as HTMLSelectElement).value).toBe('docs')
+    expect((selects[1]!.element as HTMLSelectElement).value).toBe('code')
+    expect(gate.findAll('[data-test="slice-pipeline-description"]').map((n) => n.text())).toEqual([
+      'Use for documentation only.',
+      'Use for code changes.',
+    ])
+
+    // Without a change nothing is sent as an edit.
+    await gate.get('[data-test="plan-approve"]').trigger('click')
+    await flushPromises()
+    expect(posts(requests)[0]?.body).toEqual({ round: 1 })
+
+    await selects[1]!.setValue('docs')
+    await gate.get('[data-test="plan-approve"]').trigger('click')
+    await flushPromises()
+    const body = posts(requests)[1]?.body as { plan?: { slices: Slice[] } }
+    expect(body.plan?.slices.map((s) => s.pipeline)).toEqual(['docs', 'docs'])
+  })
+
+  it('shows no select when the state has at most one development pipeline', async () => {
+    server()
+    const gate = mountGate(item(planInfo({ pipelines: [{ name: 'code', description: 'd', default: true }] })))
+    await flushPromises()
+    expect(gate.find('[data-test="slice-pipeline"]').exists()).toBe(false)
+  })
+
   it('lists the earlier work the plan saw with links, and nothing without it', async () => {
     server()
     const work = {

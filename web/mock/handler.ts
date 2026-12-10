@@ -19,6 +19,7 @@ import type {
   SigningKeyStatus,
   RepoKnowledge,
   Repository,
+  PipelineStep,
   RepositoryPolicy,
   Run,
   Slice,
@@ -530,6 +531,8 @@ function makeItem(fields: Partial<Stored> & Pick<Stored, 'id' | 'repository_id' 
     cleanup_pending: false,
     cleanup_failed: false,
     delete_requested: false,
+    pipeline: '',
+    stage: '',
     usage: zeroUsage(),
     body: '## Goal\n\nDescribe the change.\n',
     planned_paths: [],
@@ -693,8 +696,23 @@ function proposePlan(item: Stored): void {
       },
     ],
     skill_states: [{ state: 'proposed' }],
+    // The state defines two development pipelines, so the owner may choose one per slice.
+    pipelines: [
+      { name: 'default', description: 'Turns one planned slice into a merged pull request. Use it for every slice.', default: true },
+      { name: 'docs', description: 'Use for slices that change documentation only.', default: false },
+    ],
   }
+  for (const planned of item.plan.slices) planned.pipeline = 'default'
 }
+
+/** The steps of the development pipeline `default`, with one own step, for the mock. */
+const mockPipelineSteps: PipelineStep[] = [
+  { id: 'implement', kind: 'implement', provider: 'claude', model: 'claude-sonnet-5-5', effort: 'medium' },
+  { id: 'security', kind: 'session', provider: 'claude', model: 'claude-sonnet-5-5', effort: 'medium', brief: 'Look for leaked secrets.', access: 'read', result: 'blocking' },
+  { id: 'precheck', kind: 'precheck' },
+  { id: 'review', kind: 'review', provider: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+  { id: 'merge', kind: 'merge' },
+]
 
 // Runs and audit entries.
 {
@@ -758,6 +776,8 @@ function proposePlan(item: Stored): void {
   makeRun(done, 'review', 4 * DAY - 5 * HOUR, 'succeeded', { result: { summary: 'One finding left.', verdict: 'rework', findings: ['The store test does not cover a cancelled context.'] } })
   makeRun(done, 'rework', 4 * DAY - 6 * HOUR, 'succeeded', { result: { summary: 'Added the test.' } })
   makeRun(done, 'review', 4 * DAY - 7 * HOUR, 'succeeded', { result: { summary: 'The change matches the plan and is covered by tests.', verdict: 'approve' } })
+  makeRun(done, 'session_read', 4 * DAY - 1.5 * HOUR, 'succeeded', { step_id: 'security', result: { summary: 'No secret found.', verdict: 'approve' } })
+  done.pipeline = 'default'
   audit(done.id, 4 * DAY - 7.4 * HOUR, 'merge', 'verdict approve and CI green on the head commit', done.head_sha)
 
   const cancelled = items[8] as Stored
@@ -991,6 +1011,8 @@ function detailView(item: Stored): WorkItemDetail {
     runs: itemRuns(item.id),
     cards: cards.filter((c) => c.work_item_id === item.id),
     audit: audits[item.id] ?? [],
+    pipeline_steps: item.pipeline ? mockPipelineSteps : [],
+    pipeline_description: item.pipeline ? 'Turns one planned slice into a merged pull request.' : '',
     children: items.filter((other) => other.parent_id === item.id).map(listView),
     parent: parent ? ref(parent) : null,
     depends_on: item.depends_on?.map((dependency) => {
@@ -1553,6 +1575,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
         item.next_step = 'implement'
         item.skills = info.slices[0]?.skills ?? []
         item.references = info.slices[0]?.references ?? []
+        item.pipeline = info.slices[0]?.pipeline || 'default'
       } else {
         item.phase = 'waiting_children'
         item.children_total = info.slices.length

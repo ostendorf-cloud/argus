@@ -86,6 +86,10 @@ type Slice struct {
 	// Skills names the skills the implementer must follow: "global:<name>" or "repo:<name>".
 	// At most MaxSliceSkills. The server drops names that its index does not hold.
 	Skills []string `json:"skills,omitempty"`
+	// Pipeline names the development pipeline the slice runs by, one of the names the brief
+	// lists. Empty means the default pipeline. The server replaces a name that the active
+	// state does not define with the default. The owner can change it at the plan gate.
+	Pipeline string `json:"pipeline,omitempty"`
 	// Decisions names the decision records the implementer must keep: "ADR-0003" for a record
 	// of the repository, "global ADR-0002" for one of the workspace and "owner ADR-0002" for one
 	// that the configuration repository keeps for this repository. At most
@@ -162,6 +166,9 @@ type PlanInfo struct {
 	// it. An accepted record then goes to the configuration repository with a pull request of
 	// its own, and no slice carries it.
 	RecordsInConfig bool `json:"records_in_config"`
+	// Pipelines are the development pipelines of the active state that a slice may run by. It
+	// is empty when the state defines at most one: there is nothing to choose then.
+	Pipelines []PipelineChoice `json:"pipelines"`
 }
 
 // PlanApproval is the body of POST /work-items/{id}/plan/approve.
@@ -197,6 +204,10 @@ type WorkItemRef struct {
 	Title string `json:"title"`
 	Phase string `json:"phase"`
 }
+
+// PipelineNameRE is the form of the name of a pipeline, the same as the configuration
+// repository checks.
+var PipelineNameRE = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$`)
 
 var sliceKeyRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
@@ -326,6 +337,9 @@ func (s Slice) validate(n, maxChangedLines int, keys map[string]bool) error {
 				return err
 			}
 		}
+	}
+	if s.Pipeline != "" && !PipelineNameRE.MatchString(s.Pipeline) {
+		return fmt.Errorf("%s names the pipeline %q, which is not 1 to 40 characters of a-z, 0-9 and \"-\"", where, s.Pipeline)
 	}
 	if len(s.Skills) > MaxSliceSkills {
 		return fmt.Errorf("%s names %d skills, the limit is %d", where, len(s.Skills), MaxSliceSkills)

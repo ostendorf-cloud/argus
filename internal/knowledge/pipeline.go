@@ -79,9 +79,10 @@ var PipelineKinds = []string{PipelineRefinement, PipelineDevelopment}
 // StepKinds are the valid kinds of a step.
 var StepKinds = []string{KindPlan, KindImplement, KindPrecheck, KindReview, KindRework, KindMerge, KindSession}
 
-// PipelineStep is one step of a pipeline. Model and Effort are the values that apply: what the
-// file leaves out is filled from the defaults of the engine, and both stay empty for a step
-// that runs no session.
+// PipelineStep is one step of a pipeline. Model and Effort are what the file sets, empty when
+// it leaves them out: the engine then takes the setting of the workspace for the step. Both
+// stay empty for a step that runs no session. The built-in pipelines carry the values that
+// apply.
 type PipelineStep struct {
 	ID       string `json:"id"`
 	Kind     string `json:"kind"`
@@ -316,6 +317,9 @@ func parseStep(file string, it frontmatter.Item, seen map[string]bool) (Pipeline
 	st.Model = get("model", true, 0)
 	st.Effort = get("effort", true, 0)
 	st.Instructions = get("instructions", false, MaxStepInstructions)
+	if strings.Contains(st.Instructions, ExtraInstructionsMarker) {
+		fail("instructions", "the instructions contain %q, the delimiter of the instruction block in a brief", ExtraInstructionsMarker)
+	}
 	st.Brief = get("brief", false, MaxStepBrief)
 	st.Access = get("access", true, 0)
 	st.Result = get("result", true, 0)
@@ -343,19 +347,17 @@ func parseStep(file string, it frontmatter.Item, seen map[string]bool) (Pipeline
 		case !in(Providers, st.Provider):
 			fail("provider", "the provider %s is not known, only %s is valid in this version", shortName(st.Provider), strings.Join(Providers, ", "))
 		}
-		def := core.DefaultStepSettings()[core.StepType(st.Kind)]
-		if own {
-			def = core.DefaultStepSettings()[core.StepImplement]
+		// A model or an effort that the file leaves out stays empty. The engine takes the
+		// setting of the workspace for the step then, so a change in the app still counts.
+		if it.Has("model") {
+			if err := core.ValidModel(st.Model); err != nil {
+				fail("model", "the model name is not valid: use 1 to 64 letters, digits, - . _ [ ], starting with a letter or digit")
+			}
 		}
-		if !it.Has("model") {
-			st.Model = def.Model
-		} else if err := core.ValidModel(st.Model); err != nil {
-			fail("model", "the model name is not valid: use 1 to 64 letters, digits, - . _ [ ], starting with a letter or digit")
-		}
-		if !it.Has("effort") {
-			st.Effort = def.Effort
-		} else if err := core.ValidEffort(st.Effort); err != nil {
-			fail("effort", "the effort %s is not known, use one of %s", shortName(st.Effort), strings.Join(core.Efforts, ", "))
+		if it.Has("effort") {
+			if err := core.ValidEffort(st.Effort); err != nil {
+				fail("effort", "the effort %s is not known, use one of %s", shortName(st.Effort), strings.Join(core.Efforts, ", "))
+			}
 		}
 	}
 	if own {
@@ -401,12 +403,12 @@ func checkPipelineOrder(file string, p Pipeline, items []frontmatter.Item) []Pro
 	if p.Kind == PipelineRefinement {
 		for i, st := range p.Steps {
 			switch {
-			case st.Kind != KindPlan && st.Kind != KindSession:
-				fail(i, "a refinement pipeline takes the step kind plan and own steps, not %s", st.Kind)
-			case st.Kind == KindSession && st.Access != AccessRead:
-				fail(i, "an own step of a refinement pipeline may only read: there is no branch to write to")
-			case st.Kind == KindSession && (!hasPos(pos, KindPlan) || i < pos[KindPlan]):
-				fail(i, "an own step of a refinement pipeline must come after the plan step")
+			case st.Kind == KindSession:
+				// The engine runs no session between the plan and the plan gate yet. A definition
+				// that validated and then did not run as written would be worse than a refusal.
+				fail(i, "an own step in a refinement pipeline is not supported yet: the engine runs only the plan step, use a development pipeline for an own step")
+			case st.Kind != KindPlan:
+				fail(i, "a refinement pipeline takes the step kind plan, not %s", st.Kind)
 			}
 		}
 		if !hasPos(pos, KindPlan) {

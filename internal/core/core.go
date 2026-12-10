@@ -22,18 +22,48 @@ const (
 	StepReview    StepType = "review"
 	StepRework    StepType = "rework"
 	StepMerge     StepType = "merge"
+	// StepSessionRead and StepSessionWrite are an own session step of a pipeline of the
+	// configuration repository. The first only reads like a review, the second may push to the
+	// branch like an implement. WorkItem.StageID says which own step it is.
+	StepSessionRead  StepType = "session_read"
+	StepSessionWrite StepType = "session_write"
 )
 
 // NeedsSession reports whether a step runs as an agent session on a device.
 // Precheck and merge are done by the scheduler itself.
 func (t StepType) NeedsSession() bool {
-	return t == StepPlan || t == StepImplement || t == StepReview || t == StepRework
+	return t == StepPlan || t == StepImplement || t == StepReview || t == StepRework || t.IsOwn()
 }
 
 // Pushes reports whether a step pushes commits. Only such a step gets a git token that can
-// write. Plan and review only read.
+// write. Plan, review and a read only own step only read.
 func (t StepType) Pushes() bool {
-	return t == StepImplement || t == StepRework
+	return t == StepImplement || t == StepRework || t == StepSessionWrite
+}
+
+// IsOwn reports whether a step is an own session step of a pipeline.
+func (t StepType) IsOwn() bool {
+	return t == StepSessionRead || t == StepSessionWrite
+}
+
+// OwnStage is an own session step of the pipeline of a work item, as the scheduler reads it.
+type OwnStage struct {
+	ID string `json:"id"`
+	// After is the fixed step the stage follows in the pipeline: implement, precheck or review.
+	// A rework step in the definition does not count, rework has no fixed place.
+	After StepType `json:"after"`
+	// Write is true when the step may push to the branch.
+	Write bool `json:"write"`
+	// Blocking is true when findings of the step send the work item into a rework round.
+	Blocking bool `json:"blocking"`
+}
+
+// Step is the step type a stage runs as.
+func (o OwnStage) Step() StepType {
+	if o.Write {
+		return StepSessionWrite
+	}
+	return StepSessionRead
 }
 
 // Phase is the state of a work item.
@@ -145,6 +175,15 @@ type WorkItem struct {
 	// from the repository when it applies an event and does not keep it on the item. The zero
 	// value is the default policy.
 	Handoff Handoff
+	// StageID names the own step of the pipeline that is next or in progress. It is empty
+	// unless Next is an own step.
+	StageID string
+	// Own lists the own steps of the pipeline the work item runs by, in order. The store fills
+	// it from the definition that was stored with the work item.
+	Own []OwnStage
+	// PipelineProblem is set when the stored pipeline of the work item does not pass its check.
+	// The scheduler then stops the item and calls the owner.
+	PipelineProblem string
 }
 
 // CardReason names why a work item waits for the owner.

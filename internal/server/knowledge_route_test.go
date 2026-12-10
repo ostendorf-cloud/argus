@@ -131,15 +131,16 @@ func TestARunnerOfAnOlderProtocolIsRefusedBecauseItWouldRunWithoutTheKnowledgeOr
 	// the knowledge that the run claims. Protocol 3 would run one without the files of the job.
 	// Protocol 4 would run one without the rules of the owner for the repository. Protocol 5
 	// would push the branch to the repository and not to its fork. Protocol 6 would run one
-	// without the reference repositories that its instructions promise.
-	for _, protocol := range []int{1, 2, 3, 4, 5, 6} {
+	// without the reference repositories that its instructions promise. Protocol 7 would refuse
+	// the plan of a slice that names a pipeline and fail an own step that changes nothing.
+	for _, protocol := range []int{1, 2, 3, 4, 5, 6, 7, 8} {
 		status, ref := rawPoll(e, d, protocol)
 		if status != http.StatusUpgradeRequired || ref.Reason != api.ProtocolRunnerTooOld || ref.MinRunnerProtocol != api.MinRunnerProtocol {
 			t.Fatalf("poll of protocol %d = %d %+v", protocol, status, ref)
 		}
 	}
-	if api.MinRunnerProtocol != 7 || api.ProtocolVersion != 7 {
-		t.Fatalf("protocol %d, minimum %d, want 7 and 7", api.ProtocolVersion, api.MinRunnerProtocol)
+	if api.MinRunnerProtocol != 9 || api.ProtocolVersion != 9 {
+		t.Fatalf("protocol %d, minimum %d, want 9 and 9", api.ProtocolVersion, api.MinRunnerProtocol)
 	}
 	// No job went out to the device, and none is waiting for it in a run.
 	if runs := e.runs(); len(runs) != 0 {

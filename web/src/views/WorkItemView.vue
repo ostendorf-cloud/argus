@@ -32,7 +32,7 @@ import {
   runLabel,
   runTone,
   statusText,
-  stepLabel,
+  runStepLabel,
   verdictLabel,
 } from '../lib/status'
 import { eventLabel, serverText } from '../lib/servertext'
@@ -314,7 +314,10 @@ async function retryCleanup(): Promise<void> {
             >#{{ item.pr_number }}</a
           >
         </div>
-        <PipelineLine :item="item" :runs="runs" />
+        <p v-if="item.pipeline" class="muted small" data-test="item-pipeline" :title="item.pipeline_description">
+          {{ t('workItem.pipelineName', { name: item.pipeline }) }}
+        </p>
+        <PipelineLine :item="item" :runs="runs" :steps="item.pipeline_steps" />
         <div v-if="gateOpen && item.plan" class="row call" data-test="plan-call">
           <strong>{{ t('workItem.waitingForYou') }}</strong>
           <button type="button" class="btn primary small" data-test="open-plan" @click="selectTab('plan')">
@@ -432,7 +435,10 @@ async function retryCleanup(): Promise<void> {
         <ul class="rows card links" data-test="slices">
           <li v-for="child in children" :key="child.id" class="row spread">
             <RouterLink :to="lp(`/work/${child.id}`)">{{ child.title }}</RouterLink>
-            <span class="badge" :class="phaseTone(child.phase)">{{ statusText(child) }}</span>
+            <span class="row">
+              <code v-if="child.pipeline" class="badge neutral" data-test="slice-pipeline" :title="t('workItem.pipeline')">{{ child.pipeline }}</code>
+              <span class="badge" :class="phaseTone(child.phase)">{{ statusText(child) }}</span>
+            </span>
           </li>
         </ul>
       </section>
@@ -532,7 +538,8 @@ async function retryCleanup(): Promise<void> {
             <tbody>
               <tr v-for="run in runs" :key="run.id">
                 <th scope="row">
-                  {{ stepLabel(run.step) }}
+                  {{ runStepLabel(run) }}
+                  <span v-if="run.step_id" class="sub muted small mono" data-test="run-step-id">{{ run.step_id }}</span>
                   <span class="sub muted small num">{{ formatDateTime(run.started_at) }}</span>
                   <span
                     v-if="run.config_commit"
@@ -597,7 +604,7 @@ async function retryCleanup(): Promise<void> {
             <template v-else>
               <div class="row">
                 <time class="muted small num" :datetime="entry.at">{{ formatDateTime(entry.at) }}</time>
-                <strong>{{ t('workItem.runOf', { step: stepLabel(entry.run.step) }) }}</strong>
+                <strong>{{ t('workItem.runOf', { step: runStepLabel(entry.run) }) }}</strong>
                 <span class="badge" :class="runTone(entry.run.status)">{{ runLabel(entry.run.status) }}</span>
                 <span
                   v-if="entry.run.result.verdict"

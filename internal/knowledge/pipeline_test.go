@@ -65,8 +65,9 @@ func TestParsePipelineValid(t *testing.T) {
 	if got := p.Steps[1].Brief; !strings.Contains(got, "# not a comment") {
 		t.Fatalf("brief = %q", got)
 	}
-	if rv := p.Steps[3]; rv.Model != core.DefaultModelStrong || rv.Effort != "medium" {
-		t.Fatalf("review defaults = %+v", rv)
+	// What the file leaves out stays empty, the workspace settings fill it when the step runs.
+	if rv := p.Steps[3]; rv.Model != "" || rv.Effort != "medium" {
+		t.Fatalf("review = %+v", rv)
 	}
 	if pc := p.Steps[2]; pc.Provider != "" || pc.Model != "" {
 		t.Fatalf("precheck holds session fields: %+v", pc)
@@ -135,8 +136,8 @@ func TestParsePipelineProblems(t *testing.T) {
 		{"hidden character", dev("  - id: a\n    kind: implement\n    instructions: \"a" + string(rune(0x200b)) + "b\"\n"), "invisible or formatting"},
 		{"no steps", "version: 1\nname: x\ndescription: d\nkind: development\n", "needs a list steps"},
 		{"content after list", dev(sImpl) + "extra: 1\n", "nothing may follow"},
-		{"refinement without plan", "version: 1\nname: x\ndescription: d\nkind: refinement\nsteps:\n" + own("a", "read"), "must come after the plan step"},
-		{"refinement writes", "version: 1\nname: x\ndescription: d\nkind: refinement\nsteps:\n  - id: p\n    kind: plan\n" + own("a", "write"), "may only read"},
+		{"refinement without plan", "version: 1\nname: x\ndescription: d\nkind: refinement\nsteps:\n" + own("a", "read"), "not supported yet"},
+		{"refinement own step", "version: 1\nname: x\ndescription: d\nkind: refinement\nsteps:\n  - id: p\n    kind: plan\n" + own("a", "read"), "not supported yet"},
 		{"refinement review", "version: 1\nname: x\ndescription: d\nkind: refinement\nsteps:\n  - id: p\n    kind: plan\n" + sRev, "takes the step kind plan"},
 	}
 	for _, tc := range tests {

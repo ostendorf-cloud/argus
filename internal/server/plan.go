@@ -139,6 +139,19 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 		}
 		e.Reason += " (Reference repositories that are not registered in the workspace were dropped from the plan: " + names + ".)"
 	}
+	// A pipeline name that the active state does not define falls back to the default, with a note.
+	if set, err := s.loadPipelines(ctx); err != nil {
+		s.log.Error("read the pipelines of the plan", "work_item", before.ID, "error", err)
+	} else if unknown := resolveSlicePipelines(&p, set); len(unknown) > 0 {
+		names := strings.Join(unknown, ", ")
+		// An earlier note stays: the message nests it as the summary of this one.
+		if e.Msg.Key == "" {
+			e.Msg = core.NewMsg("note.pipelinesDropped", "summary", e.Reason, "names", names)
+		} else {
+			e.Msg = core.NewMsg("note.pipelinesDropped", "summary", e.Msg, "names", names)
+		}
+		e.Reason += " (Pipelines that the active state does not define were replaced by the default: " + names + ".)"
+	}
 	p.ADRs = s.freshRecords(ctx, before, p.ADRs)
 	// Global proposals that are invalid, taken or over the limit never reach the owner.
 	if dropped := s.dropGlobalProposals(ctx, before, &p); len(dropped) > 0 {
@@ -321,6 +334,11 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 		globalRepo = id
 	}
 
+	pipelines, err := s.loadPipelines(ctx)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	plan := row.Plan
 	edited, rewrote := false, false
 	if req.Plan != nil {
@@ -330,9 +348,14 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 		edit.ConceptChange = row.Plan.ConceptChange
 		edit.ADRs = row.Plan.ADRs
 		edit.GlobalSkills = row.Plan.GlobalSkills
+		// Both sides name a pipeline the same way before they are compared, so a plan that
+		// names the default or none is not an edit.
+		resolveSlicePipelines(&edit, pipelines)
+		resolveSlicePipelines(&plan, pipelines)
 		edited = !reflect.DeepEqual(normalisePlan(edit), normalisePlan(plan))
 		plan = edit
 	}
+	resolveSlicePipelines(&plan, pipelines)
 	if err := plan.Validate(item.Limits.MaxChangedLines); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -438,6 +461,7 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 	d, err := s.store.ApprovePlan(ctx, item.ID, store.PlanDecision{
 		Round: row.Round, Plan: plan, Edited: edited, Bodies: renderSliceBodies(plan, full.Title, full.Body),
 		Concept: req.Concept, ConceptText: req.ConceptText, Records: records, Skills: skills, Rewrote: rewrote,
+		Pipelines: planSnapshots(plan, pipelines),
 	})
 	switch {
 	case errors.Is(err, store.ErrSkillDecision):

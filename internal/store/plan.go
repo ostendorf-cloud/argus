@@ -172,6 +172,10 @@ type PlanDecision struct {
 	// Rewrote is true when the owner edited the concept change or a record proposal. It makes
 	// the decision a decision and not a routine approval. The slices have Edited.
 	Rewrote bool
+	// Pipelines holds the development pipeline of each slice by the key of the slice. A slice
+	// without an entry gets none stored: the engine then resolves the default when its first
+	// step starts.
+	Pipelines map[string]PipelineSnapshot
 }
 
 // ApprovePlan applies EventPlanApproved in one transaction. One slice makes the work item
@@ -473,6 +477,11 @@ func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkIte
 				WHERE id = $1 AND workspace_id = $9`,
 			parent.ID, a.Bodies[0], nonNil(sl.PlannedPaths), nonNil(sl.GeneratedPaths), sl.Type, sl.Branch, sl.Summary, sl.Title,
 			s.workspaceID, nonNil(sl.Skills), nonNil(sl.Decisions), nonNilSliceRefs(sl.References))
+		if err == nil {
+			if snap, ok := a.Pipelines[sl.Key]; ok {
+				err = setPipeline(ctx, tx, s.workspaceID, parent.ID, snap)
+			}
+		}
 		return map[string]string{sl.Key: parent.ID}, err
 	}
 	ids := make(map[string]string, len(plan.Slices))
@@ -496,6 +505,11 @@ func (s *Store) createSlices(ctx context.Context, tx pgx.Tx, parent core.WorkIte
 			child.ID, a.Bodies[i], nonNil(sl.GeneratedPaths), sl.Key, parent.Paused, sl.Type, sl.Branch, sl.Summary, sl.Title,
 			s.workspaceID, nonNil(sl.Skills), nonNil(sl.Decisions), nonNilSliceRefs(sl.References)); err != nil {
 			return nil, err
+		}
+		if snap, ok := a.Pipelines[sl.Key]; ok {
+			if err := setPipeline(ctx, tx, s.workspaceID, child.ID, snap); err != nil {
+				return nil, err
+			}
 		}
 		if err := appendAudit(ctx, tx, s.workspaceID, child.ID, "sliced", "",
 			fmt.Sprintf("slice %d of %d of %q", i+1, len(plan.Slices), parent.Title),

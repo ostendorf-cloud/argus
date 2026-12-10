@@ -170,6 +170,15 @@ func TestMigrationAppliesOnAStage1Database(t *testing.T) {
 	if err := d.applyMigrations(ctx, beforeUsers(t, migs)); err != nil {
 		t.Fatalf("plan migration: %v", err)
 	}
+	// The query of a work item names columns of a later migration. They are added alone.
+	for _, stmt := range []string{
+		`ALTER TABLE work_item ADD COLUMN stage_id text NOT NULL DEFAULT ''`,
+		`ALTER TABLE work_item ADD COLUMN pipeline jsonb`,
+	} {
+		if _, err := s.pool.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
 	got, err := s.GetWorkItem(ctx, "old")
 	if err != nil {
 		t.Fatal(err)

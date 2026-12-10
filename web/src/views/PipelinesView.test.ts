@@ -40,7 +40,6 @@ function list(fields: Partial<PipelineList> = {}): PipelineList {
     built_in: false,
     config_repository: 'acme/config',
     commit: '9a8b7c6d5e4f30211203948576a6b5c4d3e2f101',
-    engine: 'builtin',
     ...fields,
   }
 }
@@ -93,7 +92,7 @@ describe('PipelinesView', () => {
     expect(rows[0]!.find('[data-test="pipeline-description"]').text()).toBe('Use for slices that change documentation only.')
     expect(rows[0]!.find('[data-test="pipeline-built-in"]').exists()).toBe(false)
     expect(view.find('[data-test="pipelines-empty"]').exists()).toBe(false)
-    expect(view.find('[data-test="pipelines-engine-notice"]').text()).toContain('built-in behaviour')
+    expect(view.find('[data-test="pipelines-engine-notice"]').exists()).toBe(false)
   })
 
   it('marks built-in pipelines and explains where the files live', async () => {

@@ -38,9 +38,14 @@ type PipelineList struct {
 	ConfigRepository string `json:"config_repository"`
 	// Commit is the commit of the active state, empty when none is active.
 	Commit string `json:"commit"`
-	// Engine says what the engine does with the definitions. In this version it is always
-	// "builtin": the definitions are shown and checked, the engine runs its built-in behaviour.
-	Engine string `json:"engine"`
+}
+
+// PipelineChoice is a development pipeline a plan may choose for a slice.
+type PipelineChoice struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// Default is true for the pipeline a slice without a choice runs by.
+	Default bool `json:"default"`
 }
 
 // PipelineChange is the instruction to change the pipelines, in words.

@@ -1082,6 +1082,15 @@ func isolationCases() map[string][]isoCase {
 			_, created, err := b.UpsertConfigState(ctx, a.cfgRepo, NewConfigState{CommitSHA: a.cfgCommit, Valid: true, Bundle: []byte("{}")})
 			return created, err
 		}), wantRefused}},
+		"GetPipeline": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.GetPipeline(ctx, a.item.ID)
+		}),
+		"SetPipeline": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetPipeline(ctx, a.item.ID, PipelineSnapshot{Name: "changed", Definition: []byte(`{}`)})
+		}),
+		"SetRunStepID": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetRunStepID(ctx, a.run.ID, "changed")
+		}), wantOwn}},
 		"SetRunModel": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetRunModel(ctx, a.run.ID, "changed", "low")
 		}), wantOwn}},

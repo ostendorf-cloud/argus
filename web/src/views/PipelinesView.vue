@@ -36,8 +36,6 @@ const example = 'pipeline/docs.yaml'
   <PageHeader :title="t('nav.pipelines')" :description="t('pipelines.description')" width="narrow" />
 
   <div class="page narrow stack">
-    <p class="card notice" role="note" data-test="pipelines-engine-notice">{{ t('pipelines.engineNotice') }}</p>
-
     <SkeletonList v-if="list === null" :rows="2" :label="t('pipelines.loading')" />
 
     <template v-else>

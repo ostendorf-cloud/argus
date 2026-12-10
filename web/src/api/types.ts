@@ -357,7 +357,15 @@ export type Phase =
   | 'done'
   | 'cancelled'
 
-export type StepName = 'plan' | 'implement' | 'precheck' | 'review' | 'rework' | 'merge'
+export type StepName =
+  | 'plan'
+  | 'implement'
+  | 'precheck'
+  | 'review'
+  | 'rework'
+  | 'merge'
+  | 'session_read'
+  | 'session_write'
 
 /**
  * Where a cost comes from. reported is the figure of the session, estimated is computed from
@@ -448,6 +456,10 @@ export interface WorkItem {
   cleanup_failed: boolean
   /** True while the item waits for that cleanup, then to be deleted. */
   delete_requested: boolean
+  /** The development pipeline the item runs by. Empty until it has one. */
+  pipeline?: string
+  /** The id of the own step of the pipeline the item stands at. Empty at a fixed step. */
+  stage?: string
 }
 
 export interface NewWorkItem {
@@ -489,6 +501,8 @@ export interface Slice {
   decisions?: string[]
   /** Repositories of the workspace the implementer may read, at most two. Absent means none. */
   references?: SliceReference[]
+  /** The development pipeline the slice runs by. Empty or absent means the default. */
+  pipeline?: string
 }
 
 /** A repository a slice may read: `owner/name` and one line why. */
@@ -537,6 +551,8 @@ export interface PlanInfo extends Plan {
   skill_states?: ADRState[] | null
   /** True while the settings of the repository keep records out of it: an accepted record goes to the configuration repository. */
   records_in_config?: boolean
+  /** The development pipelines a slice may run by. Empty when the state defines at most one. */
+  pipelines?: PipelineChoice[] | null
 }
 
 export interface PlanApproval {
@@ -576,6 +592,8 @@ export interface Run {
   id: string
   work_item_id: string
   step: string
+  /** The id of the pipeline step the run belongs to. Empty for a run from before the pipelines. */
+  step_id?: string
   device_id: string
   device_name: string
   session_id: string
@@ -776,6 +794,9 @@ export interface WorkItemDetail extends WorkItem {
   references?: SliceReference[] | null
   feedback: string
   limits: Limits
+  /** The steps of the pipeline the item runs by, in order. Empty until it has one. */
+  pipeline_steps?: PipelineStep[] | null
+  pipeline_description?: string
   runs: Run[] | null
   cards: Card[] | null
   audit: AuditEntry[] | null
@@ -1063,8 +1084,14 @@ export interface PipelineList {
   config_repository: string
   /** The commit of the active state, empty when none is active. */
   commit: string
-  /** builtin: the engine runs its built-in behaviour whatever the definitions say. */
-  engine: string
+}
+
+/** A development pipeline a plan may choose for a slice. */
+export interface PipelineChoice {
+  name: string
+  description: string
+  /** True for the pipeline a slice without a choice runs by. */
+  default: boolean
 }
 
 export interface PipelineChangeCreated {

@@ -1,10 +1,26 @@
-import type { CostKind, Run, Usage, WorkItem } from '../api/types'
+import type { CostKind, PipelineStep, Run, Usage, WorkItem } from '../api/types'
 
 // The pipeline line of a work item: the stations it walks through and where it stands.
 // The mapping is a pure function of the data the API gives. The list has no runs, so the
 // runs are optional: without them a station has no usage.
 
-export type StationKey = 'plan' | 'approval' | 'implement' | 'checks' | 'review' | 'merge' | 'slices'
+export type StationKey =
+  | 'plan'
+  | 'approval'
+  | 'implement'
+  | 'checks'
+  | 'review'
+  | 'merge'
+  | 'slices'
+  /** An own step of the pipeline of the item, by the id of the step. */
+  | `own:${string}`
+
+/** What an own step reported: its notes, or its findings. All text is plain text. */
+export interface StationResult {
+  summary: string
+  findings: string[]
+  verdict: string
+}
 
 /**
  * done: passed. current: work happens or is queued here. waiting: the owner has to decide.
@@ -27,12 +43,44 @@ export interface Station {
   /** Merged slices and all slices, on the slices station only. */
   merged: number
   total: number
+  /** The id of the step, on an own station only. */
+  label: string
+  /** What the last finished run of an own step reported, null without one. */
+  result: StationResult | null
 }
 
 export type PipelineInput = Pick<
   WorkItem,
   'phase' | 'next_step' | 'card_reason' | 'rework_rounds' | 'plan_rounds' | 'parent_id' | 'children_total' | 'children_done'
-> & { plan?: { state: string } | null }
+> & { plan?: { state: string } | null; stage?: string }
+
+/** The stations of a development pipeline in the order of its steps. A rework step is part of implement. */
+function developmentKeys(steps: PipelineStep[] | null | undefined): StationKey[] {
+  const fixed: StationKey[] = ['implement', 'checks', 'review', 'merge']
+  if (!steps || steps.length === 0) return fixed
+  const out: StationKey[] = []
+  for (const step of steps) {
+    if (step.kind === 'implement') out.push('implement')
+    else if (step.kind === 'precheck') out.push('checks')
+    else if (step.kind === 'review') out.push('review')
+    else if (step.kind === 'merge') out.push('merge')
+    else if (step.kind === 'session') out.push(`own:${step.id}`)
+  }
+  return fixed.every((key) => out.includes(key)) ? out : fixed
+}
+
+/** The runs of an own step. */
+function ownRuns(runs: Run[] | null | undefined, id: string): Run[] {
+  return (runs ?? []).filter((run) => (run.step === 'session_read' || run.step === 'session_write') && run.step_id === id)
+}
+
+function lastResult(runs: Run[]): StationResult | null {
+  const done = runs.filter((run) => run.status === 'succeeded')
+  const last = done[done.length - 1]
+  if (!last) return null
+  const { summary, findings, verdict } = last.result
+  return { summary: summary ?? '', findings: findings ?? [], verdict: verdict ?? '' }
+}
 
 /** The steps of a run, by the station they belong to. A rework is the implement step again. */
 const stationSteps: Partial<Record<StationKey, string[]>> = {
@@ -81,6 +129,9 @@ function cursor(item: PipelineInput, keys: StationKey[]): { key: StationKey; sta
       return parent ? at('slices') : at('checks')
     case 'review':
       return parent ? at('slices') : at('review')
+    case 'session_read':
+    case 'session_write':
+      return parent ? at('slices') : at(`own:${item.stage ?? ''}`)
     case 'merge':
       // The CI gate right before the merge belongs to the merge station.
       return parent ? at('slices') : at('merge')
@@ -130,11 +181,11 @@ function checksFailed(runs: Run[] | null | undefined): boolean {
 }
 
 /** The stations of a work item, left to right. */
-export function pipeline(item: PipelineInput, runs?: Run[] | null): Station[] {
+export function pipeline(item: PipelineInput, runs?: Run[] | null, steps?: PipelineStep[] | null): Station[] {
   const parent = item.children_total > 0
   const keys: StationKey[] = [
     ...(hasPlanStage(item, runs) ? (['plan', 'approval'] as const) : []),
-    ...(parent ? (['slices'] as const) : (['implement', 'checks', 'review', 'merge'] as const)),
+    ...(parent ? (['slices'] as const) : developmentKeys(steps)),
   ]
 
   const at = item.phase === 'done' || item.phase === 'cancelled' ? null : cursor(item, keys)
@@ -172,10 +223,13 @@ export function pipeline(item: PipelineInput, runs?: Run[] | null): Station[] {
       state = 'failed'
     }
 
-    const own = (runs ?? []).filter((run) => (stationSteps[key] ?? []).includes(run.step))
+    const ownId = key.startsWith('own:') ? key.slice(4) : null
+    const own = ownId !== null ? ownRuns(runs, ownId) : (runs ?? []).filter((run) => (stationSteps[key] ?? []).includes(run.step))
     return {
       key,
       state,
+      label: ownId ?? '',
+      result: ownId !== null ? lastResult(own) : null,
       runs: own.length,
       usage: sumUsage(own),
       rework: key === 'implement' ? item.rework_rounds : 0,
