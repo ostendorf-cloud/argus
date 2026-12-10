@@ -1375,4 +1375,12 @@ export default {
       'Optional, als owner/name. Argus pusht Branches in diesen Fork und öffnet Pull Requests von dort. Es legt nie einen Fork an. Dein Token muss den Fork erreichen und darf dorthin pushen.',
     'repo.advanced.forkSave': 'Fork speichern',
     'repo.advanced.saved': 'Gespeichert.',
+    'repo.settings.open': 'Einstellungen',
+    'repo.settings.openLabel': 'Einstellungen von {name}',
+    'repo.settings.title': 'Einstellungen von {name}',
+    'repo.settings.tabs': 'Gruppen von Einstellungen',
+    'repo.settings.general': 'Allgemein',
+    'repo.settings.careful': 'Vorsichtig',
+    'repo.settings.fork': 'Fork {name}',
+    'repo.settings.discard': 'Der Fork ist nicht gespeichert. Einstellungen schließen und den Fork verwerfen?',
 } satisfies MessageSchema

@@ -53,9 +53,13 @@ afterEach(() => {
 })
 
 describe('RepositoryAdvanced', () => {
-  it('is collapsed by default', () => {
+  it('shows the settings at once and reports an unsaved fork', async () => {
     const view = mountAdvanced(repository())
-    expect(view.find('details').attributes('open')).toBeUndefined()
+    expect(view.find('details').exists()).toBe(false)
+    expect(view.find('[data-test="write-skills"]').exists()).toBe(true)
+    expect(view.emitted('dirty')?.at(-1)).toEqual([false])
+    await view.get('[data-test="fork"]').setValue('me/app')
+    expect(view.emitted('dirty')?.at(-1)).toEqual([true])
   })
 
   it('sends one setting alone', async () => {
