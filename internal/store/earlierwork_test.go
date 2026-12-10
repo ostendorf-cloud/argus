@@ -2,12 +2,41 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/core"
 )
+
+// A tsvector holds at most 1 MB. A huge body must not fail the insert or the update of a work
+// item, and the title stays searchable.
+func TestWorkItemWithAHugeBodyStaysSearchable(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	repo, err := s.CreateRepository(ctx, "acme/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for i := 0; b.Len() < 1<<20; i++ {
+		fmt.Fprintf(&b, "word%dx ", i)
+	}
+	item, err := s.CreatePlannedWorkItem(ctx, core.WorkItem{RepositoryID: repo, Title: "zebra crossing", Phase: core.PhaseDone,
+		Next: core.StepImplement}, b.String(), nil, Naming{})
+	if err != nil {
+		t.Fatalf("insert with a body of %d bytes: %v", b.Len(), err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE work_item SET body = $2, pr_number = 3 WHERE id = $1`, item.ID, b.String()+"more"); err != nil {
+		t.Fatalf("update with a huge body: %v", err)
+	}
+	got, err := s.SimilarWork(ctx, "none", "zebra:*", 0, EarlierWorkLimit)
+	if err != nil || len(got) != 1 || got[0].ID != item.ID {
+		t.Fatalf("search for the title = %+v, %v", got, err)
+	}
+}
 
 func TestSimilarWorkCountsMergedWorkOfTheWorkspaceOnly(t *testing.T) {
 	d := newTestDB(t)
