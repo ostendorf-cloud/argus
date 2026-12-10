@@ -65,6 +65,33 @@ interface DraftSlice {
   references: SliceReference[]
 }
 
+// The development pipeline of each slice. With at most one pipeline there is nothing to choose,
+// and the list is empty. The choice is kept apart from the draft, so it works in the read view too.
+const pipelines = computed(() => plan.value?.pipelines ?? [])
+const choosable = computed(() => atGate.value && pipelines.value.length > 1)
+const defaultPipeline = computed(() => pipelines.value.find((choice) => choice.default)?.name ?? '')
+const choices = reactive<Record<string, string>>({})
+
+watch(
+  plan,
+  (info) => {
+    for (const key of Object.keys(choices)) delete choices[key]
+    for (const slice of info?.slices ?? []) choices[slice.key] = slice.pipeline || defaultPipeline.value
+  },
+  { immediate: true },
+)
+
+function pipelineDescription(name: string | undefined): string {
+  return pipelines.value.find((choice) => choice.name === name)?.description ?? ''
+}
+
+// True when the owner chose another pipeline than the plan proposes.
+const pipelineChanged = computed(() =>
+  (plan.value?.slices ?? []).some(
+    (slice) => (choices[slice.key] ?? '') !== (slice.pipeline || defaultPipeline.value),
+  ),
+)
+
 const editing = ref(false)
 const draft = reactive<{ text: string; slices: DraftSlice[] }>({ text: '', slices: [] })
 
@@ -115,6 +142,7 @@ function toPlan(): Plan {
       ...(slice.skills.length === 0 ? {} : { skills: [...slice.skills] }),
       ...(slice.decisions.length === 0 ? {} : { decisions: [...slice.decisions] }),
       ...(slice.references.length === 0 ? {} : { references: slice.references.map((reference) => ({ ...reference })) }),
+      ...(choosable.value && choices[slice.key] ? { pipeline: choices[slice.key] } : {}),
     })),
   }
 }
@@ -332,6 +360,10 @@ async function approve(): Promise<void> {
   if (!info || !canApprove.value) return
   const body: PlanApproval = { round: info.round }
   if (editing.value) body.plan = toPlan()
+  else if (choosable.value && pipelineChanged.value) {
+    // Only the choice of a pipeline changed. The rest of the plan is sent as it was proposed.
+    body.plan = { plan: info.plan, slices: info.slices.map((slice) => ({ ...slice, pipeline: choices[slice.key] })) }
+  }
   if (conceptProposed.value) {
     body.concept = choice.value === 'reject' ? 'reject' : 'accept'
     if (choice.value === 'edit') body.concept_text = conceptDraft.value
@@ -454,6 +486,16 @@ function keyFor(index: number, name: string): string {
             >
             <template v-else>{{ t('plan.noDependencies') }}</template>
           </p>
+          <div v-if="choosable" class="field" data-test="slice-pipeline">
+            <label :for="`pipeline-${slice.key}`">{{ t('plan.pipeline') }}</label>
+            <select :id="`pipeline-${slice.key}`" v-model="choices[slice.key]" :disabled="busy">
+              <option v-for="choice in pipelines" :key="choice.name" :value="choice.name">{{ choice.name }}</option>
+            </select>
+            <p class="muted small prewrap" data-test="slice-pipeline-description">{{ pipelineDescription(choices[slice.key]) }}</p>
+          </div>
+          <p v-else-if="slice.pipeline && pipelines.length > 1" class="muted small" data-test="slice-pipeline-name">
+            {{ t('plan.pipeline') }}: <code>{{ slice.pipeline }}</code>
+          </p>
           <!-- The summary is for the owner. The rest becomes the pull request. -->
           <template v-if="slice.summary">
             <p class="prewrap" data-test="slice-summary">{{ slice.summary }}</p>
@@ -499,6 +541,13 @@ function keyFor(index: number, name: string): string {
           <div class="field">
             <label :for="keyFor(index, 'title')">{{ t('plan.sliceTitle') }}</label>
             <input :id="keyFor(index, 'title')" v-model="slice.title" type="text" />
+          </div>
+          <div v-if="choosable" class="field" data-test="slice-pipeline">
+            <label :for="keyFor(index, 'pipeline')">{{ t('plan.pipeline') }}</label>
+            <select :id="keyFor(index, 'pipeline')" v-model="choices[slice.key]">
+              <option v-for="choice in pipelines" :key="choice.name" :value="choice.name">{{ choice.name }}</option>
+            </select>
+            <p class="muted small prewrap">{{ pipelineDescription(choices[slice.key]) }}</p>
           </div>
           <div class="form-grid">
             <div class="field">

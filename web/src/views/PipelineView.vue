@@ -47,8 +47,6 @@ function kindLabel(kind: string): string {
   </PageHeader>
 
   <div class="page narrow stack">
-    <p class="card notice" role="note">{{ t('pipelines.engineNotice') }}</p>
-
     <EmptyState v-if="missing" icon="pipeline" :title="t('pipelines.notFound')">
       <RouterLink class="btn" :to="lp('/pipelines')">{{ t('pipelines.back') }}</RouterLink>
     </EmptyState>

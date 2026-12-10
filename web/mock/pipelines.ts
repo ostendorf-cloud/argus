@@ -85,6 +85,5 @@ export function mockPipelineList(settings: StepSetting[], repository: string, ac
     built_in: !active,
     config_repository: repository,
     commit: activeCommit,
-    engine: 'builtin',
   }
 }

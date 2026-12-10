@@ -1579,6 +1579,21 @@ func TestCleanStartRemovesStaleWorktrees(t *testing.T) {
 	}
 }
 
+// An own step of a pipeline that may push can end without a commit. Nothing is pushed then.
+func TestAJobThatMayChangeNothingSucceedsWithoutACommit(t *testing.T) {
+	e := newEnv(t, "none")
+	job := e.job(stepImplement)
+	job.AllowNoChange = true
+	fin := e.runJob(job)
+	if fin.Outcome != api.OutcomeSucceeded || fin.HeadSHA == "" || fin.Error != "" {
+		t.Fatalf("finish = %+v", fin)
+	}
+	if e.remoteHas(job.Branch) {
+		t.Fatal("a run without a commit pushed")
+	}
+	e.checkClean()
+}
+
 func TestRunLoop(t *testing.T) {
 	e := newEnv(t, "commit")
 	e.server.jobs = []api.Job{e.job(stepImplement)}

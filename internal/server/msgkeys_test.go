@@ -29,7 +29,8 @@ func TestEveryMessageKeyOfTheServerHasATextInTheWebApp(t *testing.T) {
 
 	// A key with a part that is computed ends in a dot. The test lists what the code can add.
 	dynamic := map[string][]string{
-		"step.":        {string(core.StepPlan), string(core.StepImplement), string(core.StepRework), string(core.StepReview), string(core.StepPrecheck), string(core.StepMerge)},
+		"step.": {string(core.StepPlan), string(core.StepImplement), string(core.StepRework), string(core.StepReview), string(core.StepPrecheck), string(core.StepMerge),
+			string(core.StepSessionRead), string(core.StepSessionWrite)},
 		"action.name.": {string(scheduler.ActionMerge), string(scheduler.ActionMarkReady), string(scheduler.ActionRunPrechecks), string(scheduler.ActionRerunCI)},
 		"why.":         {string(scheduler.EventStepFailed), string(scheduler.EventLeaseExpired)},
 		"err.already.": {string(core.PhaseDone), string(core.PhaseCancelled)},

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/knowledge"
 	"github.com/ostendorf-cloud/argus/internal/scheduler"
 )
 
@@ -17,7 +18,7 @@ const workItemColumns = `id, workspace_id, repository_id, title, priority, phase
 	planned_paths, rework_rounds, attempts, ci_reruns, ci_unavailable, ready, head_sha, approved_sha,
 	card_reason, paused, created_at, started_at,
 	max_changed_lines, max_context_tokens, max_rework_rounds, max_attempts, max_ci_reruns,
-	COALESCE(parent_id, ''), plan_rounds, max_plan_rounds,
+	COALESCE(parent_id, ''), plan_rounds, max_plan_rounds, stage_id, pipeline,
 	(SELECT COALESCE(array_agg(d.depends_on_id ORDER BY d.depends_on_id), '{}') FROM work_item_dependency d
 		JOIN work_item x ON x.id = d.depends_on_id
 		WHERE d.work_item_id = work_item.id AND d.workspace_id = work_item.workspace_id AND x.phase <> 'done')`
@@ -27,6 +28,7 @@ type workItemScan struct {
 	w                       core.WorkItem
 	priority                int
 	phase, next, cardReason string
+	pipeline                []byte
 }
 
 // dest returns the scan targets in the order of workItemColumns.
@@ -37,7 +39,7 @@ func (x *workItemScan) dest() []any {
 		&w.HeadSHA, &w.ApprovedSHA, &x.cardReason, &w.Paused, &w.CreatedAt, &w.StartedAt,
 		&w.Limits.MaxChangedLines, &w.Limits.MaxContextTokens, &w.Limits.MaxReworkRounds,
 		&w.Limits.MaxAttempts, &w.Limits.MaxCIReruns,
-		&w.ParentID, &w.PlanRounds, &w.Limits.MaxPlanRounds, &w.WaitsFor}
+		&w.ParentID, &w.PlanRounds, &w.Limits.MaxPlanRounds, &w.StageID, &x.pipeline, &w.WaitsFor}
 }
 
 // item returns the scanned work item.
@@ -49,6 +51,15 @@ func (x *workItemScan) item() core.WorkItem {
 	w.CardReason = core.CardReason(x.cardReason)
 	w.CreatedAt = w.CreatedAt.UTC()
 	w.StartedAt = utcPtr(w.StartedAt)
+	// The own steps come from the stored definition, checked again. A definition that does not
+	// pass stops the item with a problem and never runs with fewer steps than it names.
+	if len(x.pipeline) > 0 {
+		if p, err := knowledge.DecodePipeline(x.pipeline); err != nil {
+			w.PipelineProblem = err.Error()
+		} else {
+			w.Own = knowledge.OwnStages(p)
+		}
+	}
 	return w
 }
 
@@ -228,14 +239,14 @@ func (s *Store) saveDecision(ctx context.Context, tx pgx.Tx, e scheduler.Event, 
 				max_changed_lines = $12, max_context_tokens = $13, max_rework_rounds = $14,
 				max_attempts = $15, max_ci_reruns = $16,
 				ci_unavailable = $17, ready = $18, head_sha = $19, approved_sha = $20, card_reason = $21,
-				plan_rounds = $22, max_plan_rounds = $23
+				plan_rounds = $22, max_plan_rounds = $23, stage_id = $25
 			WHERE id = $1 AND workspace_id = $24`,
 		w.ID, w.Title, int(w.Priority), string(w.Phase), string(w.Next), paths,
 		w.ReworkRounds, w.Attempts, w.CIReruns, w.Paused, w.StartedAt,
 		w.Limits.MaxChangedLines, w.Limits.MaxContextTokens, w.Limits.MaxReworkRounds,
 		w.Limits.MaxAttempts, w.Limits.MaxCIReruns,
 		w.CIUnavailable, w.Ready, w.HeadSHA, w.ApprovedSHA, string(w.CardReason),
-		w.PlanRounds, w.Limits.MaxPlanRounds, s.workspaceID); err != nil {
+		w.PlanRounds, w.Limits.MaxPlanRounds, s.workspaceID, w.StageID); err != nil {
 		return err
 	}
 	var at any

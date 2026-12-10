@@ -146,6 +146,8 @@ export default {
     'step.review': 'Review',
     'step.rework': 'Nacharbeit',
     'step.merge': 'Merge',
+    'step.sessionRead': 'eigener Schritt (liest)',
+    'step.sessionWrite': 'eigener Schritt (schreibt)',
     'step.learnings': 'Erkenntnisse',
     'reason.question': 'Frage',
     'reason.budget': 'Budget',
@@ -338,6 +340,10 @@ export default {
     'workItem.skills': 'Genannte Skills für diese Änderung',
     'workItem.references': 'Referenz-Repositories für diese Änderung',
     'workItem.timeline': 'Verlauf',
+    'workItem.pipeline': 'Pipeline',
+    'workItem.pipelineName': 'Pipeline: {name}',
+    'pipeline.own': 'Eigener Schritt',
+    'pipeline.verdict.rework': 'Befunde',
     'workItem.timelineEmpty': 'Noch ist nichts passiert.',
     'workItem.runOf': 'Lauf: {step}',
     'workItem.verdict': 'Urteil: {verdict}',
@@ -412,6 +418,7 @@ export default {
     'plan.slice.removeReference': 'Referenz {name} entfernen',
     'plan.sliceKey': 'Schlüssel',
     'plan.branch': 'Branch',
+    'plan.pipeline': 'Pipeline',
     'plan.sliceType': 'Art der Änderung',
     'plan.sliceBranch': 'Branch-Name',
     'plan.sliceBranchHint': 'Der Branch heißt {name}. Ist der Name vergeben, kommt eine Nummer dazu.',
@@ -795,6 +802,8 @@ export default {
     'srv.step.review': 'Review',
     'srv.step.precheck': 'Vorprüfung',
     'srv.step.merge': 'Merge',
+    'srv.step.session_read': 'eigener Schritt (liest)',
+    'srv.step.session_write': 'eigener Schritt (schreibt)',
     'srv.step.learnings': 'Erkenntnisse',
     'srv.action.name.merge': 'Merge',
     'srv.action.name.mark_ready': 'Bereit setzen',
@@ -811,6 +820,14 @@ export default {
     'srv.audit.ownerCalled': 'Du wirst gebraucht: {card}',
     'srv.audit.stepStarted': 'Schritt {step} gestartet.',
     'srv.audit.pushed': 'Änderung gepusht, wartet auf CI.',
+    'srv.card.pipelineInvalid': 'Die Pipeline dieses Slices kann nicht laufen: {reason}. Brich die Arbeit ab und plane sie neu.',
+    'srv.audit.pushedStage': 'Änderung gepusht, der eigene Schritt {step} folgt.',
+    'srv.audit.prechecksGreenStage': 'Vorprüfung grün, der eigene Schritt {step} folgt.',
+    'srv.audit.reviewApprovedStage': 'Review bestanden, der eigene Schritt {step} folgt.',
+    'srv.audit.stageNext': 'Eigener Schritt {step} fertig, der eigene Schritt {next} folgt.',
+    'srv.audit.stageDoneCI': 'Eigener Schritt {step} fertig, wartet auf CI.',
+    'srv.audit.stageDoneReview': 'Eigener Schritt {step} fertig, das Review folgt.',
+    'srv.why.stageRework': 'Der eigene Schritt {step} verlangt Nachbesserung: {reason}',
     'srv.audit.prechecksGreen': 'Vorprüfung grün, das Review folgt.',
     'srv.audit.reviewApproved': 'Review bestanden, der Merge folgt, sobald CI auf dem neuesten Commit grün ist.',
     'srv.audit.markedReady':
@@ -898,6 +915,8 @@ export default {
         '{summary} (Skills, die der Index nicht kennt, wurden aus dem Plan entfernt: {names}.)',
     'srv.note.referencesDropped':
         '{summary} (Referenz-Repositories, die im Workspace nicht registriert sind, wurden aus dem Plan entfernt: {names}.)',
+    'srv.note.pipelinesDropped':
+        '{summary} (Pipelines, die die aktive Version nicht definiert, wurden durch die Standard-Pipeline ersetzt: {names}.)',
     'srv.note.decisionsDropped':
         '{summary} (Entscheidungseinträge, die der Index nicht kennt, wurden aus dem Plan entfernt: {names}.)',
     'srv.note.globalDropped':
@@ -1325,8 +1344,6 @@ export default {
     'nav.pipeline': 'Pipeline',
     'pipelines.description':
       'Wie Arbeit durch Argus läuft: Die Verfeinerung macht aus einer Idee fertige Slices, die Entwicklung macht aus einem Slice einen gemergten Pull Request.',
-    'pipelines.engineNotice':
-      'In dieser Version zeigt und prüft Argus die Definitionen. Die Engine führt weiterhin das eingebaute Verhalten aus, eine geänderte Definition ändert also noch nicht, wie Arbeit läuft.',
     'pipelines.loading': 'Pipelines werden geladen',
     'pipelines.listLabel': 'Pipelines',
     'pipelines.builtIn': 'Eingebaut',

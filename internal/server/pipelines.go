@@ -38,7 +38,7 @@ func toAPIPipeline(p knowledge.Pipeline) api.Pipeline {
 // built-in ones when the state defines none or no state is active.
 func (s *wsCtx) pipelinesOfActiveState(r *http.Request) (api.PipelineList, error) {
 	ctx := r.Context()
-	out := api.PipelineList{Pipelines: []api.Pipeline{}, Engine: "builtin"}
+	out := api.PipelineList{Pipelines: []api.Pipeline{}}
 	repo, err := s.store.GetConfigRepo(ctx)
 	switch {
 	case err == nil:
@@ -57,25 +57,45 @@ func (s *wsCtx) pipelinesOfActiveState(r *http.Request) (api.PipelineList, error
 		}
 		out.Commit = st.CommitSHA
 	}
+	settings, err := s.store.StepSettings(ctx)
+	if err != nil {
+		return out, err
+	}
+	have := map[string]bool{}
 	for _, row := range rows {
 		var p knowledge.Pipeline
 		if err := json.Unmarshal(row.Definition, &p); err != nil {
 			return out, fmt.Errorf("decode the pipeline %s: %w", row.Name, err)
 		}
+		have[p.Kind] = true
+		// A step that sets no model or effort runs with the setting of the workspace.
+		for i, st := range p.Steps {
+			set := settings[core.StepType(st.Kind)]
+			if st.Kind == knowledge.KindSession {
+				set = settings[core.StepImplement]
+			}
+			if st.Model == "" && runsSession(st) {
+				p.Steps[i].Model = set.Model
+			}
+			if st.Effort == "" && runsSession(st) {
+				p.Steps[i].Effort = set.Effort
+			}
+		}
 		out.Pipelines = append(out.Pipelines, toAPIPipeline(p))
 	}
-	if len(out.Pipelines) > 0 {
-		return out, nil
-	}
-	settings, err := s.store.StepSettings(ctx)
-	if err != nil {
-		return out, err
-	}
-	out.BuiltIn = true
+	// A kind that the state does not define runs by the built-in pipeline of that kind.
+	out.BuiltIn = len(out.Pipelines) == 0
 	for _, p := range knowledge.BuiltinPipelines(settings) {
-		out.Pipelines = append(out.Pipelines, toAPIPipeline(p))
+		if !have[p.Kind] {
+			out.Pipelines = append(out.Pipelines, toAPIPipeline(p))
+		}
 	}
 	return out, nil
+}
+
+// runsSession reports whether a step of a pipeline runs a session, so it has a model.
+func runsSession(st knowledge.PipelineStep) bool {
+	return st.Kind == knowledge.KindSession || core.StepType(st.Kind).NeedsSession()
 }
 
 func (s *wsCtx) listPipelines(w http.ResponseWriter, r *http.Request) {
@@ -124,7 +144,7 @@ func pipelineChangeBody(instruction string) string {
 	b.WriteString("  - `brief`, `access` (`read` or `write`) and `result` (`blocking` or `notes`): required for a step of the kind `session`, and only there\n\n")
 	b.WriteString("Rules.\n\n")
 	b.WriteString("- A development pipeline holds the steps `implement`, `precheck`, `review` and `merge` once each, in this order. `merge` is last. `rework` is optional and stands between `implement` and `merge`.\n")
-	b.WriteString("- A refinement pipeline holds one `plan` step. Own steps there only read and come after `plan`.\n")
+	b.WriteString("- A refinement pipeline holds one `plan` step and no own step.\n")
 	b.WriteString("- An own step stands after `implement` and before `merge`. An own step that writes stands before `precheck`.\n")
 	b.WriteString("- Use plain text. Keep a brief under " + fmt.Sprint(knowledge.MaxStepBrief>>10) + " KiB and a file under " + fmt.Sprint(knowledge.MaxPipelineFile>>10) + " KiB. At most " + fmt.Sprint(knowledge.MaxPipelines) + " pipelines.\n\n")
 	b.WriteString("Instruction of the owner:\n\n")

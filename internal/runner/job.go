@@ -548,7 +548,16 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		return fail("session left uncommitted changes")
 	}
 	if head == start {
-		return fail("no commit")
+		if !job.AllowNoChange {
+			return fail("no commit")
+		}
+		// An own step of a pipeline may find nothing to change. Nothing is pushed then, and the
+		// head the step started from is the result.
+		fin.Outcome, fin.HeadSHA = api.OutcomeSucceeded, start
+		if hasReport {
+			fin.Result = api.RunResult{Summary: report.Summary, Verdict: report.Verdict, Findings: report.Findings}
+		}
+		return fin
 	}
 	// The push is never forced, so a rewritten history could not land anyway.
 	if ok, err := r.descends(ctx, job, start, head); err != nil {
@@ -587,7 +596,8 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	// Only a push that made the ref counts as the creation of the branch.
 	fin.BranchCreated = created
 	if hasReport {
-		fin.Result = api.RunResult{Summary: report.Summary, Findings: report.Findings}
+		// The verdict is read for an own step that blocks. The server ignores it for any other step.
+		fin.Result = api.RunResult{Summary: report.Summary, Verdict: report.Verdict, Findings: report.Findings}
 	}
 	return fin
 }
