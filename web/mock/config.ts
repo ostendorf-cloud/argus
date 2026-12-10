@@ -113,6 +113,11 @@ let history: ConfigActivation[] = [
 let counter = 2
 
 /** The commit of the active version, for the run rows of the mock. */
+/** The configuration repository as owner/name, empty when none is set. */
+export function configRepositoryName(): string {
+  return repository
+}
+
 export function configActiveCommit(): string {
   return versions.find((v) => v.id === activeId)?.commit ?? ''
 }

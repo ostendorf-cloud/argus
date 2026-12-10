@@ -20,6 +20,9 @@ import type {
   NewRepository,
   NewWorkItem,
   PauseRequest,
+  PipelineChangeCreated,
+  Pipeline,
+  PipelineList,
   PlanApproval,
   LearningDecision,
   PlanRejection,
@@ -294,6 +297,13 @@ export const api = {
     }),
   rollbackConfig: (confirm: string) =>
     request<ConfigOverview>('POST', `${v1}/knowledge/config/rollback`, { confirm_loosening: confirm }),
+
+  /** The pipelines of the active configuration state, or the built-in ones. */
+  pipelines: () => request<PipelineList>('GET', `${v1}/pipelines`),
+  pipeline: (name: string) => request<Pipeline>('GET', `${v1}/pipelines/${id(name)}`),
+  /** Makes the work item in the configuration repository that carries out the change. */
+  changePipelines: (instruction: string) =>
+    request<PipelineChangeCreated>('POST', `${v1}/pipelines/change`, { instruction }),
 
   usage: (days: number) => request<UsageReport>('GET', `${v1}/usage?days=${days}`),
 

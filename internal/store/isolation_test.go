@@ -129,7 +129,9 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 		Skills: []ConfigSkill{{Name: "skill-" + tag, Description: "a skill", Tags: []string{"t"}, Paths: []string{"a/**"}},
 			// A skill that the configuration repository keeps for the repository "org/<tag>".
 			{Name: "rule-" + tag, Repository: strings.ToLower("org/" + tag), Path: "repositories/org/" + tag + "/skills/rule-" + tag + "/SKILL.md",
-				Description: "a rule", Tags: []string{"t"}}}})
+				Description: "a rule", Tags: []string{"t"}}},
+		Pipelines: []ConfigPipeline{{Name: "pipe-" + tag, Kind: "development", Description: "pipeline of " + tag,
+			Path: "pipeline/pipe-" + tag + ".yaml", Definition: []byte(`{"name":"pipe-` + tag + `"}`)}}})
 	must(err)
 	w.cfgState = cfg.ID
 	_, err = s.ActivateConfigState(ctx, ConfigActivateParams{StateID: cfg.ID, Kind: ConfigActivate, UserID: "user-" + tag, At: now,
@@ -377,6 +379,8 @@ func (w *isoWS) snapshot(t *testing.T) string {
 	add(s.ConfigHistory(ctx, 100))
 	addConfig(s.ConfigFiles(ctx, w.cfgState))
 	addConfig(s.ConfigSkills(ctx, w.cfgState))
+	addConfig(s.ConfigPipelines(ctx, w.cfgState))
+	add(s.ActiveConfigPipelines(ctx))
 	addConfig(s.ConfigBundle(ctx, w.cfgState))
 	addConfig(s.ConfigBundleByHash(ctx, w.cfgHash))
 	add(func() (any, error) {
@@ -1099,9 +1103,13 @@ func isolationCases() map[string][]isoCase {
 		"ConfigSkills": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
 			return b.ConfigSkills(ctx, a.cfgState)
 		}),
-		"GetConfigRepo":    {{plain((*Store).GetConfigRepo), wantOwn}},
-		"GetConfigState":   lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) { return b.GetConfigState(ctx, a.cfgState) }),
-		"ListConfigStates": {{plain((*Store).ListConfigStates), wantOwn}},
+		"ConfigPipelines": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.ConfigPipelines(ctx, a.cfgState)
+		}),
+		"ActiveConfigPipelines": {{plain((*Store).ActiveConfigPipelines), wantOwn}},
+		"GetConfigRepo":         {{plain((*Store).GetConfigRepo), wantOwn}},
+		"GetConfigState":        lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) { return b.GetConfigState(ctx, a.cfgState) }),
+		"ListConfigStates":      {{plain((*Store).ListConfigStates), wantOwn}},
 		"PruneConfigStates": {{val(func(ctx context.Context, b *Store, _ *isoWS) (int, error) {
 			return b.PruneConfigStates(ctx)
 		}), wantOwn}},

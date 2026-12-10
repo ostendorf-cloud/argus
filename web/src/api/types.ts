@@ -1057,3 +1057,46 @@ export interface ConfigDiff {
   /** What the owner sends back to confirm exactly this list. Empty when the list is. */
   loosening_token: string
 }
+
+/** One step of a pipeline. Model and effort are the values that apply. All text is plain text. */
+export interface PipelineStep {
+  id: string
+  /** plan, implement, precheck, review, rework, merge or session. */
+  kind: string
+  provider?: string
+  model?: string
+  effort?: string
+  instructions?: string
+  brief?: string
+  /** read or write, on an own step. */
+  access?: string
+  /** blocking or notes, on an own step. */
+  result?: string
+}
+
+/** A pipeline of the active configuration state, or a built-in one. */
+export interface Pipeline {
+  name: string
+  /** refinement or development. */
+  kind: string
+  description: string
+  built_in: boolean
+  path?: string
+  steps: PipelineStep[]
+}
+
+export interface PipelineList {
+  pipelines: Pipeline[]
+  /** True when the list shows the built-in pipelines. */
+  built_in: boolean
+  /** owner/name of the configuration repository, empty when none is set. */
+  config_repository: string
+  /** The commit of the active state, empty when none is active. */
+  commit: string
+  /** builtin: the engine runs its built-in behaviour whatever the definitions say. */
+  engine: string
+}
+
+export interface PipelineChangeCreated {
+  work_item_id: string
+}

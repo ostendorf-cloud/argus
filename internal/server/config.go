@@ -279,6 +279,7 @@ func (s *wsCtx) fetchConfigState(ctx context.Context, repository string, o refOr
 		n.Manifest = mustJSON(st.Manifest)
 		n.Settings = json.RawMessage(st.SettingsJSON)
 		n.Skills = configSkills(st.Skills)
+		n.Pipelines = configPipelines(st.Pipelines)
 		for _, rules := range st.Rules {
 			n.Skills = append(n.Skills, configSkills(rules.Skills)...)
 		}

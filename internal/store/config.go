@@ -120,6 +120,17 @@ type NewConfigState struct {
 	BundleHash   string
 	Files        []NewConfigFile
 	Skills       []ConfigSkill
+	Pipelines    []ConfigPipeline
+}
+
+// ConfigPipeline is one pipeline definition of a state. Definition is the JSON of the checked
+// definition.
+type ConfigPipeline struct {
+	Name        string
+	Kind        string
+	Description string
+	Path        string
+	Definition  json.RawMessage
 }
 
 // ConfigActivationRow is one activation or rollback.
@@ -355,6 +366,11 @@ func (s *Store) UpsertConfigState(ctx context.Context, repository string, n NewC
 				s.workspaceID, id, k.Name, k.Description, k.License, k.Compatibility, jsonOr(k.Metadata, "{}"),
 				nonNil(k.Tags), nonNil(k.Paths), k.CIJob, k.Body, k.FileCount, k.Bytes, k.Repository, k.Path)
 		}
+		for _, p := range n.Pipelines {
+			b.Queue(`INSERT INTO config_pipeline (workspace_id, state_id, name, kind, description, path, definition)
+				VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+				s.workspaceID, id, p.Name, p.Kind, p.Description, p.Path, jsonOr(p.Definition, "{}"))
+		}
 		if b.Len() == 0 {
 			return nil
 		}
@@ -469,6 +485,45 @@ func (s *Store) ConfigSkills(ctx context.Context, stateID string) ([]ConfigSkill
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the skills of configuration state %s: %w", stateID, err)
+	}
+	return out, nil
+}
+
+// ConfigPipelines returns the pipelines of a state by name. The state must exist in the workspace.
+func (s *Store) ConfigPipelines(ctx context.Context, stateID string) ([]ConfigPipeline, error) {
+	if _, err := s.GetConfigState(ctx, stateID); err != nil {
+		return nil, err
+	}
+	return s.pipelinesOf(ctx, stateID)
+}
+
+// ActiveConfigPipelines returns the pipelines of the active state by name. It is empty when
+// no state is active.
+func (s *Store) ActiveConfigPipelines(ctx context.Context) ([]ConfigPipeline, error) {
+	var active *string
+	err := s.pool.QueryRow(ctx, `SELECT active_state_id FROM config_repo WHERE workspace_id = $1`, s.workspaceID).Scan(&active)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && active == nil) {
+		return []ConfigPipeline{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the active configuration state: %w", err)
+	}
+	return s.pipelinesOf(ctx, *active)
+}
+
+func (s *Store) pipelinesOf(ctx context.Context, stateID string) ([]ConfigPipeline, error) {
+	rows, err := s.pool.Query(ctx, `SELECT name, kind, description, path, definition
+		FROM config_pipeline WHERE state_id = $1 AND workspace_id = $2 ORDER BY name`, stateID, s.workspaceID)
+	out, err := collect(rows, err, func(row pgx.Row) (ConfigPipeline, error) {
+		var p ConfigPipeline
+		err := row.Scan(&p.Name, &p.Kind, &p.Description, &p.Path, &p.Definition)
+		return p, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the pipelines of configuration state %s: %w", stateID, err)
+	}
+	if out == nil {
+		out = []ConfigPipeline{}
 	}
 	return out, nil
 }

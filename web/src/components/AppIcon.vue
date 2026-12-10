@@ -73,6 +73,7 @@ const shapes = {
   },
   book: { paths: ['M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2V4z', 'M5 18a2 2 0 0 1 2-2h12'] },
   back: { paths: ['M19 12H5', 'M11 6l-6 6 6 6'] },
+  pipeline: { paths: ['M7.5 6h9', 'M6 8.5v3a2 2 0 0 0 2 2h8a2 2 0 0 1 2 2v1.5'], circles: [[6, 6, 2], [18, 18, 2]] },
 } satisfies Record<string, Shape>
 
 export type IconName = keyof typeof shapes

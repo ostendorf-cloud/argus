@@ -17,6 +17,8 @@ import DevicesView from './views/DevicesView.vue'
 import InboxView from './views/InboxView.vue'
 import KnowledgeView from './views/KnowledgeView.vue'
 import LoginView from './views/LoginView.vue'
+import PipelinesView from './views/PipelinesView.vue'
+import PipelineView from './views/PipelineView.vue'
 import ProfileView from './views/ProfileView.vue'
 import RepositoriesView from './views/RepositoriesView.vue'
 import SettingsView from './views/SettingsView.vue'
@@ -85,6 +87,14 @@ const pages: RouteRecordRaw[] = [
     name: 'config-versions',
     component: ConfigVersionView,
     meta: { titleKey: 'nav.configVersions' },
+  },
+  { path: 'pipelines', name: 'pipelines', component: PipelinesView, meta: { titleKey: 'nav.pipelines' } },
+  {
+    path: 'pipelines/:name',
+    name: 'pipeline',
+    component: PipelineView,
+    props: (route) => ({ name: String(route.params.name) }),
+    meta: { titleKey: 'nav.pipeline' },
   },
   { path: 'settings', name: 'settings', component: SettingsView, meta: { titleKey: 'nav.settings' } },
   { path: 'profile', name: 'profile', component: ProfileView, meta: { titleKey: 'nav.profile' } },

@@ -388,6 +388,7 @@ describe('language in the path', () => {
       '/de-DE/usage',
       '/de-DE/decisions',
       '/de-DE/knowledge',
+      '/de-DE/pipelines',
     ])
     expect(mainNav(app).map((link) => link.find('span').text())).toEqual([
       'Posteingang',
@@ -397,6 +398,7 @@ describe('language in the path', () => {
       'Verbrauch',
       'Entscheidungen',
       'Wissen',
+      'Pipelines',
     ])
     expect(app.find('[data-test="settings-link"]').text()).toBe('Einstellungen')
     expect(document.title).toBe('Aufgaben · Argus')
@@ -501,6 +503,7 @@ describe('sidebar navigation', () => {
       '/en-US/usage',
       '/en-US/decisions',
       '/en-US/knowledge',
+      '/en-US/pipelines',
     ])
     expect(app.find('[data-test="settings-link"]').attributes('href')).toBe('/en-US/settings')
   })
@@ -585,7 +588,7 @@ describe('drawer on a narrow screen', () => {
     await flushPromises()
     expect(drawer(app).attributes('open')).toBeDefined()
     expect(app.find('[data-test="menu"]').attributes('aria-expanded')).toBe('true')
-    expect(drawer(app).findAll('[data-test="main-nav"] a')).toHaveLength(7)
+    expect(drawer(app).findAll('[data-test="main-nav"] a')).toHaveLength(8)
 
     await drawer(app).trigger('keydown', { key: 'Escape' })
     await flushPromises()
