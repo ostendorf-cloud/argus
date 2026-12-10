@@ -847,7 +847,7 @@ func (s *wsCtx) getWorkItem(w http.ResponseWriter, r *http.Request) {
 		Audit: mapSlice(audit, func(a store.AuditEntry) api.AuditEntry {
 			return api.AuditEntry{At: a.At, Event: a.Event, SHA: a.SHA, Reason: a.Reason, Msg: a.Msg}
 		}),
-		Children: []api.WorkItem{}, DependsOn: []api.WorkItemRef{},
+		Children: []api.WorkItem{}, DependsOn: []api.WorkItemRef{}, EarlierWork: []api.EarlierWork{},
 	}
 	if err := s.planDetail(ctx, item, &detail); err != nil {
 		s.fail(w, r, err)
@@ -889,6 +889,14 @@ func (s *wsCtx) planDetail(ctx context.Context, item store.WorkItemInfo, d *api.
 		d.Plan = info
 	case !errors.Is(err, store.ErrNotFound):
 		return err
+	}
+	// Only an idea that has or awaits a plan shows what its plan sees.
+	if item.ParentID == "" && (d.Plan != nil || item.Next == core.StepPlan) {
+		list, err := s.earlierWork(ctx, item)
+		if err != nil {
+			return err
+		}
+		d.EarlierWork = toEarlierWork(list)
 	}
 	children, err := s.store.ListChildren(ctx, item.ID)
 	if err != nil {

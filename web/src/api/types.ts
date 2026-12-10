@@ -755,6 +755,18 @@ export interface WorkItemDetail extends WorkItem {
   parent: WorkItemRef | null
   /** The slices this item waits for, merged or not. */
   depends_on: WorkItemRef[] | null
+  /** Similar finished work of the workspace that a plan of this item sees. Texts are data. */
+  earlier_work?: EarlierWork[] | null
+}
+
+/** One finished work item that resembles another one. */
+export interface EarlierWork {
+  id: string
+  title: string
+  summary: string
+  repository_name: string
+  pr_number: number
+  pr_url: string
 }
 
 export interface PauseRequest {

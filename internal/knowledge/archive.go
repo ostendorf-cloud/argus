@@ -422,7 +422,7 @@ func (t *tarReader) ruleLimit(rel string, segs []string, isDir bool) (int64, boo
 		switch {
 		case !isDir:
 			t.add(rel, false, "a file must lie in %s/<owner>/<name>/", RulesDir)
-		case !ValidRulePart(segs[1], MaxRuleOwner):
+		case !ValidRuleOwner(segs[1], MaxRuleOwner):
 			t.add(rel, false, "the owner directory name is not a GitHub owner name")
 		}
 		return 0, false

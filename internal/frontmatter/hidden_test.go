@@ -42,6 +42,15 @@ func TestBlankRune(t *testing.T) {
 			t.Errorf("U+%04X must be refused in front matter, got %v", r, err)
 		}
 	}
+	// The Hangul fillers are refused as hidden first, so only the predicate is checked.
+	for _, r := range []rune{0x3164, 0x115F, 0x1160} {
+		if !BlankRune(r) {
+			t.Errorf("U+%04X must count as blank-looking", r)
+		}
+		if _, err := Parse([]byte("k: a" + string(r) + "b\n")); err == nil {
+			t.Errorf("U+%04X must be refused in front matter", r)
+		}
+	}
 	for _, r := range []rune{'a', ' ', '\t', '\n', 'ü', '日', 0x2013, 0x1F600} {
 		if BlankRune(r) {
 			t.Errorf("U+%04X must stay", r)

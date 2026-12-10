@@ -543,6 +543,7 @@ function makeItem(fields: Partial<Stored> & Pick<Stored, 'id' | 'repository_id' 
     children: [],
     parent: null,
     depends_on: [],
+    earlier_work: [],
     ...fields,
   }
 }
@@ -601,6 +602,12 @@ const items: Stored[] = [
     id: 'wi_gate', repository_id: 'repo_argus', title: 'Let the owner decide on a plan before work starts', phase: 'waiting_owner', next_step: 'plan',
     card_reason: 'plan_gate', plan_rounds: 1, attempts: 0, created_at: ago(3 * HOUR), started_at: ago(2.5 * HOUR),
     body: 'Before a session builds anything, a plan should go to the owner. The plan may split the work into slices.',
+    earlier_work: [
+      {
+        id: 'wi_done', title: 'Add the PostgreSQL store', summary: 'The store keeps work items, runs and plans in PostgreSQL.',
+        repository_name: 'acme/argus', pr_number: 5, pr_url: 'https://github.com/acme/argus/pull/5',
+      },
+    ],
   }),
   // A parent whose slices are in work. The first one is merged, the second one waits for it.
   makeItem({
@@ -943,7 +950,7 @@ function listView(item: Stored): WorkItem {
   const total = itemRuns(item.id).reduce((sum, run) => addUsage(sum, run.usage), zeroUsage())
   const {
     body: _b, planned_paths: _p, generated_paths: _g, skills: _s, feedback: _f, limits: _l, runs: _r, cards: _c, audit: _a,
-    plan: _plan, children: _children, parent: _parent, depends_on: _depends, ...rest
+    plan: _plan, children: _children, parent: _parent, depends_on: _depends, earlier_work: _earlier, ...rest
   } = item
   const slices = items.filter((other) => other.parent_id === item.id)
   return {

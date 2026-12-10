@@ -617,6 +617,23 @@ func TestCreatingAgainReplacesTheOldHook(t *testing.T) {
 	}
 }
 
+func TestAReadErrorOfTheOldHookFailsTheCall(t *testing.T) {
+	e := hookEnv(t)
+	repo := e.repo()
+	ctx := context.Background()
+	e.verifiedHook(repo.ID)
+	// A column the read cannot scan makes GetWebhook fail with an error that is not "not found".
+	if _, err := e.pool.Exec(ctx, `ALTER TABLE repository_webhook ALTER COLUMN created_at TYPE text USING created_at::text`); err != nil {
+		t.Fatal(err)
+	}
+	if status := e.api(http.MethodPost, "/api/v1/repositories/"+repo.ID+"/webhook", nil, nil); status != http.StatusInternalServerError {
+		t.Fatalf("create again with an unreadable old hook = %d", status)
+	}
+	if len(e.gh.hooks) != 1 || len(e.gh.deletedHooks) != 0 {
+		t.Fatalf("GitHub was called: hooks %+v, deleted %v", e.gh.hooks, e.gh.deletedHooks)
+	}
+}
+
 func TestAFailedRemovalOfTheOldHookKeepsTheOldHook(t *testing.T) {
 	e := hookEnv(t)
 	repo := e.repo()

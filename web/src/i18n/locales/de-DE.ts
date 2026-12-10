@@ -382,6 +382,9 @@ export default {
     'plan.summary': 'Zusammenfassung der Session',
     'plan.text': 'Was sich ändert und warum',
     'plan.planText': 'Plantext, Markdown',
+    'plan.earlierWork': 'Frühere Arbeit, die der Plan sah',
+    'plan.earlierWorkHint':
+      'Fertige Arbeit dieses Arbeitsbereichs, die der Idee ähnelt. Die Session prüft sie vor neuer Recherche.',
     'plan.slices': 'Teilaufgaben',
     'plan.oneSlice': 'Eine Teilaufgabe: Diese Aufgabe setzt sie selbst um.',
     'plan.manySlices': 'Mehrere Teilaufgaben: Jede wird eine eigene Aufgabe.',
