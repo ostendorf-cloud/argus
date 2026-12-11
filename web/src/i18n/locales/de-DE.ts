@@ -97,6 +97,9 @@ export default {
     'settings.learningsTitle': 'Erkenntnisse nach einem Merge vorschlagen',
     'settings.learningsText':
       'Nach dem Merge einer Aufgabe prüft eine kurze, lesende Sitzung, ob etwas Wiederverwendbares entstanden ist, und schlägt einen globalen Skill oder einen globalen Entscheidungseintrag vor. Du nimmst jeden Vorschlag an, bearbeitest oder verwirfst ihn auf der fertigen Aufgabe. Meistens schlägt die Sitzung nichts vor. Dafür brauchst du ein Konfigurations-Repository. Für Aufgaben des Konfigurations-Repositorys selbst läuft der Schritt nicht.',
+    'settings.planReferencesTitle': 'Plan darf Repositories früherer Arbeit lesen',
+    'settings.planReferencesText':
+      'Nennst du für eine Idee kein Referenz-Repository, bekommt die Planungssitzung lesende Kopien der Repositories der beiden passendsten fertigen Aufgaben. Sie schaut dort zuerst nach, wie die frühere Arbeit ein ähnliches Problem gelöst hat. Ein Repository, das sein Wissen aus Briefings heraushält oder keine Pull Requests öffnet, wird so nie gewählt. Du kannst es weiterhin selbst nennen.',
     'pipeline.title': 'Pipeline',
     'pipeline.text':
       'Modell und Denkaufwand, mit denen jeder Schritt läuft. Eine Änderung gilt für den nächsten Schritt, der startet. Ein laufender Schritt behält seine Werte.',
@@ -272,6 +275,11 @@ export default {
     'workForm.generatedPaths': 'Erzeugte Pfade',
     'workForm.generatedPathsHint': 'Einer je Zeile. Sie zählen nicht zur Größengrenze.',
     'workForm.advanced': 'Erweitert',
+    'workForm.planReferences': 'Referenz-Repositories für den Plan',
+    'workForm.planReferencesHint':
+      'Bis zu zwei andere Repositories dieses Workspaces, die die Planungssitzung lesen darf, zum Beispiel die App, die dasselbe Feature zuerst gebaut hat. Leer lässt den Server aus früherer Arbeit wählen, wenn der Workspace es erlaubt.',
+    'workForm.planReferenceChoose': 'Repository hinzufügen',
+    'workForm.planReferenceRemove': '{name} entfernen',
     'workForm.default': 'Standard',
     'workForm.needRepository': 'Wähle ein Repository.',
     'workForm.needTitleAndPlan': 'Titel und Plan sind nötig.',
@@ -343,6 +351,11 @@ export default {
     'workItem.pathsAndLimits': 'Pfade und Grenzen',
     'workItem.skills': 'Genannte Skills für diese Änderung',
     'workItem.references': 'Referenz-Repositories für diese Änderung',
+    'workItem.planReferences': 'Referenz-Repositories des Plans',
+    'workItem.planReferencesHint': 'Die Planungssitzung liest diese Repositories lesend, bevor sie plant.',
+    'workItem.planReferenceOwner': 'Von dir genannt',
+    'workItem.planReferenceEarlier': 'Aus früherer Arbeit gewählt',
+    'workItem.planReferenceRemove': 'Entfernen',
     'workItem.timeline': 'Verlauf',
     'workItem.pipeline': 'Pipeline',
     'workItem.pipelineName': 'Pipeline: {name}',

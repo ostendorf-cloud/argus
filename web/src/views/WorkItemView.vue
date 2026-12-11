@@ -167,6 +167,23 @@ async function setPaused(paused: boolean): Promise<void> {
   }
 }
 
+/** Takes one repository out of the references the owner named for the plan. */
+async function removePlanReference(repository: string): Promise<void> {
+  const current = item.value
+  if (!current) return
+  const keep = (current.plan_references ?? [])
+    .filter((reference) => reference.source === 'owner' && reference.repository !== repository)
+    .map((reference) => ({ repository: reference.repository, why: reference.why }))
+  busy.value = true
+  try {
+    item.value = await api.putPlanReferences(props.id, keep)
+  } catch (cause) {
+    reportError(cause)
+  } finally {
+    busy.value = false
+  }
+}
+
 async function cancel(): Promise<void> {
   if (!item.value) return
   if (!window.confirm(cancelQuestion.value)) return
@@ -477,6 +494,28 @@ async function retryCleanup(): Promise<void> {
           <p v-for="reference in item.references" :key="reference.repository">
             <code>{{ reference.repository }}</code>
             <span class="muted small"> · {{ reference.why }}</span>
+          </p>
+        </div>
+        <!-- The repositories the plan session reads, named by the owner or picked from earlier work. -->
+        <div v-if="(item.plan_references?.length ?? 0) > 0" class="stack tight" data-test="plan-references">
+          <h3>{{ t('workItem.planReferences') }}</h3>
+          <p class="muted small">{{ t('workItem.planReferencesHint') }}</p>
+          <p v-for="reference in item.plan_references" :key="reference.repository" class="row">
+            <code>{{ reference.repository }}</code>
+            <span class="badge neutral" data-test="plan-reference-source">
+              {{ reference.source === 'earlier' ? t('workItem.planReferenceEarlier') : t('workItem.planReferenceOwner') }}
+            </span>
+            <span class="muted small">{{ reference.why }}</span>
+            <button
+              v-if="item.plan_references_editable && reference.source === 'owner'"
+              type="button"
+              class="btn small"
+              data-test="plan-reference-remove"
+              :disabled="busy"
+              @click="removePlanReference(reference.repository)"
+            >
+              {{ t('workItem.planReferenceRemove') }}
+            </button>
           </p>
         </div>
         <details v-if="(item.planned_paths?.length ?? 0) + (item.generated_paths?.length ?? 0) > 0">

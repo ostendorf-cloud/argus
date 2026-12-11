@@ -264,6 +264,28 @@ func (s *Store) SetProposeLearnings(ctx context.Context, on bool) error {
 	return nil
 }
 
+// PlanReadsEarlierWork returns the switch "Let the plan read repositories of earlier work". It
+// is on while the workspace never set it.
+func (s *Store) PlanReadsEarlierWork(ctx context.Context) (bool, error) {
+	on := true
+	err := s.pool.QueryRow(ctx, `SELECT plan_reads_earlier_work FROM settings WHERE workspace_id = $1`, s.workspaceID).Scan(&on)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("read the plan references switch: %w", err)
+	}
+	return on, nil
+}
+
+// SetPlanReadsEarlierWork stores the switch "Let the plan read repositories of earlier work".
+func (s *Store) SetPlanReadsEarlierWork(ctx context.Context, on bool) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO settings (workspace_id, plan_reads_earlier_work) VALUES ($1, $2)
+		ON CONFLICT (workspace_id) DO UPDATE SET plan_reads_earlier_work = EXCLUDED.plan_reads_earlier_work, updated_at = now()`,
+		s.workspaceID, on)
+	if err != nil {
+		return fmt.Errorf("set the plan references switch: %w", err)
+	}
+	return nil
+}
+
 // SetRepositoryPause switches the pause of one repository.
 func (s *Store) SetRepositoryPause(ctx context.Context, repositoryID string, paused bool) error {
 	tag, err := s.pool.Exec(ctx, `UPDATE repository SET paused = $3

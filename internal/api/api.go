@@ -293,6 +293,38 @@ type Settings struct {
 	// ProposeLearnings is the switch "Propose learnings after a merge". It has its own route.
 	// What a PUT of the settings says about it is ignored.
 	ProposeLearnings bool `json:"propose_learnings"`
+	// PlanReadsEarlierWork is the switch "Let the plan read repositories of earlier work". It
+	// has its own route. What a PUT of the settings says about it is ignored.
+	PlanReadsEarlierWork bool `json:"plan_reads_earlier_work"`
+}
+
+// PlanReferenceSettings is the body of PUT /settings/plan-references and its answer.
+type PlanReferenceSettings struct {
+	// PlanReadsEarlierWork lets the server pick the repositories of the best earlier work as
+	// references of a plan when the owner named none. It is on by default.
+	PlanReadsEarlierWork bool `json:"plan_reads_earlier_work"`
+}
+
+// Sources of a plan reference.
+const (
+	// PlanReferenceOwner marks a reference the owner named.
+	PlanReferenceOwner = "owner"
+	// PlanReferenceEarlier marks a reference the server picked from the earlier work.
+	PlanReferenceEarlier = "earlier"
+)
+
+// PlanReference is one repository the plan session of an idea reads. Why is one line.
+type PlanReference struct {
+	Repository string `json:"repository"`
+	Why        string `json:"why"`
+	// Source is PlanReferenceOwner or PlanReferenceEarlier.
+	Source string `json:"source"`
+}
+
+// PlanReferenceUpdate is the body of PUT /work-items/{id}/plan-references. It replaces the
+// references the owner named. It works until the first session of the item started.
+type PlanReferenceUpdate struct {
+	PlanReferences []SliceReference `json:"plan_references"`
 }
 
 // OwnerLocale is the body of PUT /settings/owner-locale and its answer.
@@ -559,6 +591,10 @@ type NewWorkItem struct {
 	PlannedPaths   []string `json:"planned_paths"`
 	GeneratedPaths []string `json:"generated_paths"`
 	Limits         Limits   `json:"limits"`
+	// PlanReferences are up to MaxSliceReferences repositories of the workspace, other than
+	// the target, that the plan session reads. The reason is optional. They apply to an idea
+	// and are ignored for a ready slice.
+	PlanReferences []SliceReference `json:"plan_references"`
 }
 
 // WorkItemDetail is one work item with its history.
@@ -574,8 +610,14 @@ type WorkItemDetail struct {
 	Skills []string `json:"skills"`
 	// References are the repositories the implementer of this slice may read.
 	References []SliceReference `json:"references"`
-	Feedback   string           `json:"feedback"`
-	Limits     Limits           `json:"limits"`
+	// PlanReferences are the repositories the plan session of this idea reads, named by the
+	// owner or picked from earlier work. Empty for an item without a plan step.
+	PlanReferences []PlanReference `json:"plan_references"`
+	// PlanReferencesEditable says that the owner may still change PlanReferences, because no
+	// session of the item has started.
+	PlanReferencesEditable bool   `json:"plan_references_editable"`
+	Feedback               string `json:"feedback"`
+	Limits                 Limits `json:"limits"`
 	// PipelineSteps are the steps of the pipeline the item runs by, as stored with it, in
 	// order. Empty while the item has no pipeline. The texts are plain text.
 	PipelineSteps []PipelineStep `json:"pipeline_steps"`
@@ -930,12 +972,15 @@ type PushMessage struct {
 //	10 a new step "resign" (Job.Step): the runner signs the commits of the branch again
 //	   without a session and force pushes the branch under a lease on Job.HeadSHA. A runner of
 //	   protocol 9 refuses the job as an unknown step.
-const ProtocolVersion = 10
+//	11 a plan job and the read steps of a refinement pipeline carry reference repositories
+//	   (Job.References). A runner of protocol 10 refuses such a job, because it accepts
+//	   references on implement and rework jobs only.
+const ProtocolVersion = 11
 
 // MinRunnerProtocol is the oldest runner protocol this server still serves. It was raised
-// to 10 with the re-sign job, because an older runner would refuse the step as unknown and
-// the scheduler hands it to every device that offers the key.
-const MinRunnerProtocol = 10
+// to 11 with the references of a plan job, because an older runner fails the job that
+// carries them and the scheduler hands plan jobs to every device.
+const MinRunnerProtocol = 11
 
 // Reasons of a protocol mismatch, as ProtocolRefusal.Reason and Device.Protocol.State say them.
 const (
@@ -1135,7 +1180,8 @@ type Job struct {
 	// them into the work tree unchanged.
 	Files []JobFile `json:"files,omitempty"`
 	// References are repositories of the workspace that the session may read, at most
-	// MaxSliceReferences. Only implement and rework carry them. The runner checks each one out
+	// MaxSliceReferences. Implement, rework, plan and the read steps of a refinement pipeline
+	// carry them. The runner checks each one out
 	// below its state directory, read only, with Git.Token. A reference that cannot be fetched
 	// does not fail the job.
 	References []JobReference `json:"references,omitempty"`

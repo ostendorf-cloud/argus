@@ -147,6 +147,8 @@ export interface Settings {
   owner_locale_set?: boolean
   /** The switch "Propose learnings after a merge". It has its own route. */
   propose_learnings?: boolean
+  /** The switch "Let the plan read repositories of earlier work". It has its own route. */
+  plan_reads_earlier_work?: boolean
 }
 
 /** The model and the reasoning effort of one step that runs a session. */
@@ -483,6 +485,8 @@ export interface NewWorkItem {
   planned_paths: string[]
   generated_paths: string[]
   limits: Limits
+  /** Up to two other repositories of the workspace that the plan session reads. Only for an idea. */
+  plan_references?: SliceReference[]
 }
 
 /** One planned pull request. */
@@ -515,6 +519,11 @@ export interface Slice {
 export interface SliceReference {
   repository: string
   why: string
+}
+
+/** A repository the plan session reads, and who chose it: the owner or the pick from earlier work. */
+export interface PlanReference extends SliceReference {
+  source: 'owner' | 'earlier'
 }
 
 /** A proposal for a new concept document of the repository. */
@@ -819,6 +828,10 @@ export interface WorkItemDetail extends WorkItem {
   skills: string[] | null
   /** The reference repositories the plan named for this slice. */
   references?: SliceReference[] | null
+  /** The repositories the plan session of an idea reads, named by the owner or picked from earlier work. */
+  plan_references?: PlanReference[] | null
+  /** True while the owner may still change the references of the plan: no session started. */
+  plan_references_editable?: boolean
   feedback: string
   limits: Limits
   /** The steps of the pipeline the item runs by, in order. Empty until it has one. */

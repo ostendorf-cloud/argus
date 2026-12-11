@@ -51,7 +51,24 @@ const form = reactive({
   planned: '',
   generated: '',
   limits: emptyLimits(),
+  // The names of the reference repositories of the plan, at most two. Only an idea has them.
+  planRefs: [] as string[],
 })
+const maxPlanRefs = 2
+const targetName = computed(() => props.repositories.find((repository) => repository.id === form.repository_id)?.name ?? '')
+// The repositories that may still be added: not the target and not one that is chosen already.
+const refCandidates = computed(() =>
+  props.repositories.filter((repository) => repository.name !== targetName.value && !form.planRefs.includes(repository.name)),
+)
+// A change of the target drops a reference that now names the target itself.
+watch(targetName, (name) => {
+  form.planRefs = form.planRefs.filter((chosen) => chosen !== name)
+})
+function addPlanRef(event: Event): void {
+  const select = event.target as HTMLSelectElement
+  if (select.value !== '' && form.planRefs.length < maxPlanRefs) form.planRefs.push(select.value)
+  select.value = ''
+}
 // The start values count only for a repository the list has, so a stale link opens a plain form.
 watch(
   () => props.initial,
@@ -96,6 +113,7 @@ function reset(): void {
   form.planned = ''
   form.generated = ''
   form.limits = emptyLimits()
+  form.planRefs = []
 }
 
 async function submit(): Promise<void> {
@@ -128,6 +146,8 @@ async function submit(): Promise<void> {
     // An idea names no paths: the plan does.
     planned_paths: form.readySlice ? splitLines(form.planned) : [],
     generated_paths: form.readySlice ? splitLines(form.generated) : [],
+    // Only an idea has a plan step that reads references.
+    plan_references: form.readySlice ? [] : form.planRefs.map((repository) => ({ repository, why: '' })),
     limits: {
       max_changed_lines: limitValue('max_changed_lines'),
       max_context_tokens: limitValue('max_context_tokens'),
@@ -199,6 +219,35 @@ async function submit(): Promise<void> {
       ></textarea>
       <span class="hint">{{ form.readySlice ? t('workForm.planHint') : t('workForm.ideaHint') }}</span>
       <DictateButton v-model="form.body" :disabled="busy" />
+    </div>
+
+    <div v-if="!form.readySlice && repositories.length > 1" class="field" data-test="plan-references-field">
+      <label for="wi-plan-reference">{{ t('workForm.planReferences') }}</label>
+      <div v-if="form.planRefs.length > 0" class="row">
+        <span v-for="name in form.planRefs" :key="name" class="badge neutral row" data-test="plan-reference-chip">
+          <code>{{ name }}</code>
+          <button
+            type="button"
+            class="btn small"
+            :aria-label="t('workForm.planReferenceRemove', { name })"
+            :disabled="busy"
+            @click="form.planRefs = form.planRefs.filter((chosen) => chosen !== name)"
+          >
+            x
+          </button>
+        </span>
+      </div>
+      <select
+        v-if="form.planRefs.length < maxPlanRefs"
+        id="wi-plan-reference"
+        :disabled="busy || refCandidates.length === 0"
+        data-test="plan-reference-select"
+        @change="addPlanRef"
+      >
+        <option value="">{{ t('workForm.planReferenceChoose') }}</option>
+        <option v-for="repository in refCandidates" :key="repository.id" :value="repository.name">{{ repository.name }}</option>
+      </select>
+      <span class="hint">{{ t('workForm.planReferencesHint') }}</span>
     </div>
 
     <div v-if="form.readySlice" class="form-grid">

@@ -94,6 +94,7 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	route(mux, "PUT /api/v1/settings", (*wsCtx).putSettings)
 	route(mux, "PUT /api/v1/settings/owner-locale", (*wsCtx).putOwnerLocale)
 	route(mux, "PUT /api/v1/settings/learnings", (*wsCtx).putLearningSettings)
+	route(mux, "PUT /api/v1/settings/plan-references", (*wsCtx).putPlanReferenceSettings)
 	route(mux, "GET /api/v1/settings/steps", (*wsCtx).getStepSettings)
 	route(mux, "PUT /api/v1/settings/steps", (*wsCtx).putStepSettings)
 	route(mux, "GET /api/v1/repositories", (*wsCtx).listRepositories)
@@ -125,6 +126,7 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	route(mux, "GET /api/v1/work-items", (*wsCtx).listWorkItems)
 	route(mux, "POST /api/v1/work-items", (*wsCtx).createWorkItem)
 	route(mux, "GET /api/v1/work-items/{id}", (*wsCtx).getWorkItem)
+	route(mux, "PUT /api/v1/work-items/{id}/plan-references", (*wsCtx).putPlanReferences)
 	route(mux, "POST /api/v1/work-items/{id}/pause", (*wsCtx).pauseWorkItem)
 	route(mux, "POST /api/v1/work-items/{id}/cancel", (*wsCtx).cancelWorkItem)
 	route(mux, "DELETE /api/v1/work-items/{id}", (*wsCtx).deleteWorkItem)
@@ -298,7 +300,12 @@ func (s *wsCtx) writeSettings(w http.ResponseWriter, r *http.Request, pause bool
 		s.fail(w, r, err)
 		return
 	}
-	out := api.Settings{GlobalPause: pause, OwnerLocale: tag, OwnerLocaleSet: tag != "", ProposeLearnings: learnings}
+	planReads, err := s.store.PlanReadsEarlierWork(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := api.Settings{GlobalPause: pause, OwnerLocale: tag, OwnerLocaleSet: tag != "", ProposeLearnings: learnings, PlanReadsEarlierWork: planReads}
 	if tag == "" {
 		out.OwnerLocale = s.cfg.DefaultLocale
 	}
@@ -787,13 +794,27 @@ func (s *wsCtx) createWorkItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := s.store.GetRepository(r.Context(), req.RepositoryID); err != nil {
+	target, err := s.store.GetRepository(r.Context(), req.RepositoryID)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusBadRequest, "repository_id names no repository")
 			return
 		}
 		s.fail(w, r, err)
 		return
+	}
+	// The references of the plan belong to an idea. A ready slice has no plan step.
+	var planRefs []api.SliceReference
+	if !req.ReadySlice && len(req.PlanReferences) > 0 {
+		repos, err := s.store.ListRepositories(r.Context())
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if planRefs, err = checkPlanReferences(req.PlanReferences, repos, target.Name); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	// A finished plan implements at once. An idea goes through the plan step first, and the
 	// paths of the owner are ignored: the plan names them.
@@ -818,10 +839,10 @@ func (s *wsCtx) createWorkItem(w http.ResponseWriter, r *http.Request) {
 		}
 		naming = store.Naming{CommitType: req.CommitType, BranchSlug: slug}
 	}
-	item, err := s.store.CreatePlannedWorkItem(r.Context(), core.WorkItem{
+	item, err := s.store.CreatePlannedWorkItemWith(r.Context(), core.WorkItem{
 		RepositoryID: req.RepositoryID, Title: req.Title, Priority: core.Priority(priority),
 		Phase: core.PhaseReady, Next: next, PlannedPaths: paths, Limits: limits,
-	}, req.Body, generated, naming)
+	}, req.Body, generated, naming, planRefs)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -859,6 +880,7 @@ func (s *wsCtx) getWorkItem(w http.ResponseWriter, r *http.Request) {
 			return api.AuditEntry{At: a.At, Event: a.Event, SHA: a.SHA, Reason: a.Reason, Msg: a.Msg}
 		}),
 		Children: []api.WorkItem{}, DependsOn: []api.WorkItemRef{}, EarlierWork: []api.EarlierWork{},
+		PlanReferences: []api.PlanReference{},
 	}
 	if err := s.planDetail(ctx, item, &detail); err != nil {
 		s.fail(w, r, err)
@@ -924,6 +946,21 @@ func (s *wsCtx) planDetail(ctx context.Context, item store.WorkItemInfo, d *api.
 			return err
 		}
 		d.EarlierWork = toEarlierWork(list)
+	}
+	// What the owner named stays visible. The picks from earlier work show while the plan is
+	// still to come or waits for the owner, which is when they matter.
+	if item.ParentID == "" {
+		repos, err := s.store.ListRepositories(ctx)
+		if err != nil {
+			return err
+		}
+		d.PlanReferences = ownerPlanReferences(item.PlanReferences, repos, item.RepositoryName)
+		if len(d.PlanReferences) == 0 && (item.Next == core.StepPlan || (d.Plan != nil && d.Plan.State == "proposed")) {
+			if d.PlanReferences, err = s.planReferences(ctx, item, item.RepositoryName, repos); err != nil {
+				return err
+			}
+		}
+		d.PlanReferencesEditable = item.Next == core.StepPlan && len(d.Runs) == 0
 	}
 	children, err := s.store.ListChildren(ctx, item.ID)
 	if err != nil {
