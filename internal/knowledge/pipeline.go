@@ -244,8 +244,11 @@ func ParsePipeline(file string, src []byte) (Pipeline, []Problem) {
 		return p, ps
 	}
 	seen := map[string]bool{}
-	for _, it := range items {
+	for i, it := range items {
 		st, sps := parseStep(file, it, seen)
+		for j := range sps {
+			sps[j].Field = fmt.Sprintf("steps[%d].%s", i, sps[j].Field)
+		}
 		ps = append(ps, sps...)
 		p.Steps = append(p.Steps, st)
 	}
@@ -263,7 +266,7 @@ func parseStep(file string, it frontmatter.Item, seen map[string]bool) (Pipeline
 		if line == 0 {
 			line = it.Start
 		}
-		ps = append(ps, Problem{Path: file, Line: line, Message: fmt.Sprintf(format, args...)})
+		ps = append(ps, Problem{Path: file, Line: line, Field: key, Message: fmt.Sprintf(format, args...)})
 	}
 	var st PipelineStep
 	for _, k := range it.Keys() {
@@ -389,7 +392,7 @@ func parseStep(file string, it frontmatter.Item, seen map[string]bool) (Pipeline
 func checkPipelineOrder(file string, p Pipeline, items []frontmatter.Item) []Problem {
 	var ps []Problem
 	fail := func(i int, format string, args ...any) {
-		ps = append(ps, Problem{Path: file, Line: items[i].Start, Message: fmt.Sprintf(format, args...)})
+		ps = append(ps, Problem{Path: file, Line: items[i].Start, Field: fmt.Sprintf("steps[%d]", i), Message: fmt.Sprintf(format, args...)})
 	}
 	pos := map[string]int{}
 	for i, st := range p.Steps {

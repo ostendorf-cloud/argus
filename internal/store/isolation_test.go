@@ -381,6 +381,10 @@ func (w *isoWS) snapshot(t *testing.T) string {
 	addConfig(s.ConfigSkills(ctx, w.cfgState))
 	addConfig(s.ConfigPipelines(ctx, w.cfgState))
 	add(s.ActiveConfigPipelines(ctx))
+	add(func() (any, error) {
+		f, found, err := s.ActiveConfigFile(ctx, "AGENTS.md")
+		return []any{f, found}, err
+	}())
 	addConfig(s.ConfigBundle(ctx, w.cfgState))
 	addConfig(s.ConfigBundleByHash(ctx, w.cfgHash))
 	add(func() (any, error) {
@@ -737,6 +741,10 @@ func isolationCases() map[string][]isoCase {
 		"OpenOriginWorkItem": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
 			// A has an open prepare item in its repository. For B the repository does not exist.
 			return b.OpenOriginWorkItem(ctx, a.repo, "prepare")
+		}), wantEmpty}},
+		"OpenOriginWorkItemID": {{val(func(ctx context.Context, b *Store, a *isoWS) (string, error) {
+			// The same as above: for B the repository of A does not exist.
+			return b.OpenOriginWorkItemID(ctx, a.repo, "prepare")
 		}), wantEmpty}},
 		"RecordRepoCheck": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.RecordRepoCheck(ctx, a.repo, RepoCheck{At: now, Err: "x"})
@@ -1122,9 +1130,13 @@ func isolationCases() map[string][]isoCase {
 			return b.ConfigPipelines(ctx, a.cfgState)
 		}),
 		"ActiveConfigPipelines": {{plain((*Store).ActiveConfigPipelines), wantOwn}},
-		"GetConfigRepo":         {{plain((*Store).GetConfigRepo), wantOwn}},
-		"GetConfigState":        lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) { return b.GetConfigState(ctx, a.cfgState) }),
-		"ListConfigStates":      {{plain((*Store).ListConfigStates), wantOwn}},
+		"ActiveConfigFile": {{func(ctx context.Context, b *Store, _ *isoWS) (any, error) {
+			f, found, err := b.ActiveConfigFile(ctx, "AGENTS.md")
+			return multi{f, found}, err
+		}, wantOwn}},
+		"GetConfigRepo":    {{plain((*Store).GetConfigRepo), wantOwn}},
+		"GetConfigState":   lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) { return b.GetConfigState(ctx, a.cfgState) }),
+		"ListConfigStates": {{plain((*Store).ListConfigStates), wantOwn}},
 		"PruneConfigStates": {{val(func(ctx context.Context, b *Store, _ *isoWS) (int, error) {
 			return b.PruneConfigStates(ctx)
 		}), wantOwn}},
