@@ -37,7 +37,7 @@ func TestCreateHook(t *testing.T) {
 		t.Errorf("body = %v", body)
 	}
 	events, _ := body["events"].([]any)
-	if len(events) != 5 || events[0] != "check_run" || events[4] != "push" {
+	if len(events) != 6 || events[0] != "check_run" || events[4] != "push" || events[5] != "issues" {
 		t.Errorf("events = %v", events)
 	}
 

@@ -51,6 +51,7 @@ let wrapper: VueWrapper | null = null
 let router: Router
 let requests: Recorded[] = []
 let globalPause = false
+let intakeWaiting = 0
 let ownerLocale = 'en-US'
 let ownerLocaleSet = true
 const storedToken = {
@@ -99,6 +100,7 @@ function server(): void {
   way = 'oidc'
   emailsFail = false
   globalPause = false
+  intakeWaiting = 0
   ownerLocale = 'en-US'
   ownerLocaleSet = true
   profile = profileOf({ git_name: 'Ada Lovelace', git_email: 'ada@example.org', token: storedToken })
@@ -122,6 +124,8 @@ function server(): void {
     switch (key) {
       case 'GET /api/v1/cards':
         return { body: [card('c1'), card('c2')] }
+      case 'GET /api/v1/intake/summary':
+        return { body: { new: intakeWaiting } }
       case 'GET /api/v1/settings':
         return { body: { global_pause: globalPause, owner_locale: ownerLocale, owner_locale_set: ownerLocaleSet } }
       case 'PUT /api/v1/settings/owner-locale':
@@ -382,6 +386,7 @@ describe('language in the path', () => {
     const app = await start('/de-DE/work')
     expect(mainNav(app).map((link) => link.attributes('href'))).toEqual([
       '/de-DE/inbox',
+      '/de-DE/intake',
       '/de-DE/work',
       '/de-DE/repositories',
       '/de-DE/devices',
@@ -392,6 +397,7 @@ describe('language in the path', () => {
     ])
     expect(mainNav(app).map((link) => link.find('span').text())).toEqual([
       'Posteingang',
+      'Eingang',
       'Aufgaben',
       'Repositorys',
       'Geräte',
@@ -497,6 +503,7 @@ describe('sidebar navigation', () => {
     const app = await start('/en-US/inbox')
     expect(mainNav(app).map((link) => link.attributes('href'))).toEqual([
       '/en-US/inbox',
+      '/en-US/intake',
       '/en-US/work',
       '/en-US/repositories',
       '/en-US/devices',
@@ -506,6 +513,17 @@ describe('sidebar navigation', () => {
       '/en-US/pipelines',
     ])
     expect(app.find('[data-test="settings-link"]').attributes('href')).toBe('/en-US/settings')
+  })
+
+  it('shows how many intake items wait on the intake entry, and none when nothing waits', async () => {
+    intakeWaiting = 3
+    const app = await start('/en-US/work')
+    expect(navLink(app, '/en-US/intake')?.find('[data-test="intake-badge"]').text()).toContain('3')
+    expect(navLink(app, '/en-US/intake')?.text()).toContain('3 new items')
+    app.unmount()
+    intakeWaiting = 0
+    const quiet = await start('/en-US/work')
+    expect(navLink(quiet, '/en-US/intake')?.find('[data-test="intake-badge"]').exists()).toBe(false)
   })
 
   it('marks the entry of the current route and only that one', async () => {
@@ -588,7 +606,7 @@ describe('drawer on a narrow screen', () => {
     await flushPromises()
     expect(drawer(app).attributes('open')).toBeDefined()
     expect(app.find('[data-test="menu"]').attributes('aria-expanded')).toBe('true')
-    expect(drawer(app).findAll('[data-test="main-nav"] a')).toHaveLength(8)
+    expect(drawer(app).findAll('[data-test="main-nav"] a')).toHaveLength(9)
 
     await drawer(app).trigger('keydown', { key: 'Escape' })
     await flushPromises()

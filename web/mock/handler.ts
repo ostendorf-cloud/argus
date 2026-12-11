@@ -32,6 +32,7 @@ import type {
   WorkItemRef,
 } from '../src/api/types'
 import { configActiveCommit, configHandle, configRepositoryName } from './config.ts'
+import { intakeHandle, intakeOriginOf, type IntakeContext } from './intake.ts'
 import { mockPipelineList } from './pipelines.ts'
 
 export interface MockResponse {
@@ -1064,7 +1065,23 @@ function detailView(item: Stored): WorkItemDetail {
       const current = items.find((other) => other.id === dependency.id)
       return current ? ref(current) : dependency
     }) ?? [],
+    intake: intakeOriginOf(item.id),
   }
+}
+
+/** What the mock intake needs from the rest of the mock. */
+const intakeContext: IntakeContext = {
+  repositories: () => repositories.map((r) => ({ id: r.id, name: r.name })),
+  makeWork: (repositoryId, title, text, itemId) => {
+    if (!setupComplete()) return 'finish the setup first'
+    const item = makeItem({
+      id: nextId('wi'), repository_id: repositoryId, title, body: text, phase: 'ready', next_step: 'plan', priority: 1, attempts: 0,
+      created_at: new Date().toISOString(), planned_paths: [], generated_paths: [], limits: { ...defaultLimits },
+    })
+    items.push(item)
+    audit(item.id, 0, 'create', `the owner accepted the intake item ${itemId}`)
+    return listView(item)
+  },
 }
 
 function bucket(key: string, label: string, list: Run[]): UsageBucket {
@@ -1165,6 +1182,8 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
   const [resource, id, action, sub] = parts
   const configAnswer = configHandle(method, parts, body)
   if (configAnswer) return configAnswer
+  const intakeAnswer = intakeHandle(method, parts, body, query, intakeContext)
+  if (intakeAnswer) return intakeAnswer
   const route =
     resource === 'push'
       ? `${method} push/${id ?? ''}`

@@ -6,9 +6,9 @@ import EmptyState from '../components/EmptyState.vue'
 import InboxCard from '../components/InboxCard.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
-import { lp, t } from '../i18n'
+import { lp, t, tn } from '../i18n'
 import { usePolling } from '../lib/poll'
-import { openCardCount, reportError } from '../state'
+import { intakeNewCount, openCardCount, reportError } from '../state'
 
 const cards = ref<Card[] | null>(null)
 const showAnswered = ref(false)
@@ -64,6 +64,10 @@ function onAnswered(updated: Card): void {
     <SkeletonList v-if="cards === null" :rows="3" tall :label="t('inbox.loading')" />
 
     <template v-else>
+      <div v-if="intakeNewCount" class="card row spread" data-test="intake-note">
+        <p>{{ tn('count.intakeWaiting', intakeNewCount) }}</p>
+        <RouterLink class="btn small" :to="lp('/intake')">{{ t('inbox.intakeAction') }}</RouterLink>
+      </div>
       <EmptyState
         v-if="openCards.length === 0"
         icon="inbox"

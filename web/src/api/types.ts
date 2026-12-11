@@ -818,6 +818,121 @@ export interface WorkItemDetail extends WorkItem {
   earlier_work?: EarlierWork[] | null
   /** The learnings step of a finished work item. Null for an item that never reached done and for a slice. */
   learning?: LearningInfo | null
+  /** Where the work came from, when it was made from an intake item. */
+  intake?: IntakeOrigin | null
+}
+
+export type IntakeKind = 'api' | 'github_issues'
+export type IntakeMode = 'inbox' | 'auto'
+export type IntakeSourceState = 'active' | 'paused'
+export type IntakeItemState = 'new' | 'accepted' | 'rejected' | 'superseded'
+
+export interface IntakeGitHubSettings {
+  /** The label that marks the issues to take. It has no default. */
+  label: string
+  /** Ids of registered repositories. Empty means all of them. */
+  repositories: string[]
+  /** Also take issues of other accounts than the owner. */
+  other_authors: boolean
+}
+
+/** A source of incoming work. The key is never in it, only its hint. */
+export interface IntakeSource {
+  id: string
+  kind: IntakeKind
+  name: string
+  /** The fixed repository of an api source. Empty for github_issues. */
+  repository_id: string
+  repository_name: string
+  mode: IntakeMode
+  state: IntakeSourceState
+  github?: IntakeGitHubSettings | null
+  has_key: boolean
+  /** The last four characters of the key. */
+  key_hint: string
+  key_created_at: string | null
+  /** How many items wait for the owner. */
+  new_items: number
+  created_at: string
+  /** Repositories of a github_issues source whose webhook was made before the event issues existed. */
+  hooks_without_issues: string[] | null
+  /** What the polls left out: a running count with the last reason, its time and the link of the last issue. */
+  skipped: IntakeSkipped
+}
+
+export interface IntakeSkipped {
+  count: number
+  /** Why the last issue was left out. It holds no text of the issue. */
+  reason: string
+  at: string | null
+  /** The address of the last skipped issue. Empty when unknown. */
+  link: string
+}
+
+export interface NewIntakeSource {
+  kind: IntakeKind
+  name: string
+  repository_id?: string
+  mode: IntakeMode
+  github?: IntakeGitHubSettings
+}
+
+export interface IntakeSourcePatch {
+  name?: string
+  repository_id?: string
+  mode?: IntakeMode
+  state?: IntakeSourceState
+  github?: IntakeGitHubSettings
+}
+
+/** A new source. key is set for an api source, this once. */
+export interface IntakeSourceCreated extends IntakeSource {
+  key?: string
+}
+
+export interface IntakeKey {
+  source: IntakeSource
+  key: string
+}
+
+/** Incoming work. The title and the body are data of the outside system: show them as text. */
+export interface IntakeItem {
+  id: string
+  source_id: string
+  source_name: string
+  source_kind: IntakeKind
+  repository_id: string
+  repository_name: string
+  external_id: string
+  title: string
+  body: string
+  /** True when the list cut the body. The detail has all of it. */
+  body_truncated: boolean
+  link: string
+  state: IntakeItemState
+  work_item_id: string
+  received_at: string
+  decided_at: string | null
+  ignored_updates: number
+  /** Counts the changes of the title and the text. An accept names the version the owner saw. */
+  version: number
+}
+
+export interface IntakeAccepted {
+  item: IntakeItem
+  work_item: WorkItem
+}
+
+export interface IntakeSummary {
+  new: number
+}
+
+export interface IntakeOrigin {
+  source_name: string
+  source_kind: IntakeKind
+  external_id: string
+  /** The link back to the item in the outside system. May be empty. */
+  link: string
 }
 
 export type LearningState = 'skipped' | 'pending' | 'running' | 'nothing' | 'proposed' | 'done' | 'failed'
