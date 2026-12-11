@@ -6,7 +6,16 @@ import StepSettingsCard from '../components/StepSettingsCard.vue'
 import ThemeChoice from '../components/ThemeChoice.vue'
 import { computed } from 'vue'
 import { locales, t } from '../i18n'
-import { savingLearnings, savingOwnerLocale, savingPause, setGlobalPause, setProposeLearnings, settings } from '../state'
+import {
+  savingLearnings,
+  savingOwnerLocale,
+  savingPause,
+  savingPlanReferences,
+  setGlobalPause,
+  setPlanReadsEarlierWork,
+  setProposeLearnings,
+  settings,
+} from '../state'
 
 // The name of the language in its own language, or the tag when the app has no such locale.
 const ownerLanguage = computed(() => {
@@ -25,6 +34,12 @@ async function onLearnings(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const wanted = input.checked
   if (!(await setProposeLearnings(wanted))) input.checked = !wanted
+}
+
+async function onPlanReferences(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const wanted = input.checked
+  if (!(await setPlanReadsEarlierWork(wanted))) input.checked = !wanted
 }
 </script>
 
@@ -70,6 +85,25 @@ async function onLearnings(event: Event): Promise<void> {
         </label>
       </div>
       <p class="muted">{{ t('settings.learningsText') }}</p>
+    </section>
+
+    <section class="card stack" aria-labelledby="settings-plan-references" data-test="settings-plan-references">
+      <div class="row spread">
+        <h2 id="settings-plan-references">{{ t('settings.planReferencesTitle') }}</h2>
+        <label class="switch">
+          <input
+            type="checkbox"
+            role="switch"
+            data-test="plan-reads-earlier-work"
+            :checked="settings?.plan_reads_earlier_work ?? true"
+            :disabled="settings === null || savingPlanReferences"
+            :aria-label="t('settings.planReferencesTitle')"
+            @change="onPlanReferences"
+          />
+          <span aria-hidden="true">{{ (settings?.plan_reads_earlier_work ?? true) ? t('state.on') : t('state.off') }}</span>
+        </label>
+      </div>
+      <p class="muted">{{ t('settings.planReferencesText') }}</p>
     </section>
 
     <section class="card stack" aria-labelledby="settings-push">

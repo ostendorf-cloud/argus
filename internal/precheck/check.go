@@ -117,23 +117,24 @@ func generatedPrefixes(declared []string) []string {
 	return out
 }
 
-// isLockExempt reports whether f is a lock file whose manifest is in scope or changed in the diff.
-func isLockExempt(f File, d Diff, planned []string) bool {
-	p := f.Path()
+// isLockExempt reports whether p is a lock file whose manifest is in scope or changed in the diff.
+func isLockExempt(p string, changed map[string]bool, planned []string) bool {
 	m, ok := lockManifests[path.Base(p)]
 	if !ok {
 		return false
 	}
 	manifest := path.Join(path.Dir(p), m)
-	if inScope(manifest, planned) {
-		return true
+	return inScope(manifest, planned) || changed[manifest]
+}
+
+// changedPaths is the set of paths the diff changes, one entry per file. A lookup in it keeps
+// the lock file check linear in the number of files.
+func changedPaths(d Diff) map[string]bool {
+	set := make(map[string]bool, len(d.Files))
+	for _, f := range d.Files {
+		set[f.Path()] = true
 	}
-	for _, g := range d.Files {
-		if g.Path() == manifest {
-			return true
-		}
-	}
-	return false
+	return set
 }
 
 func normalizePaths(planned []string) []string {
@@ -151,6 +152,7 @@ func normalizePaths(planned []string) []string {
 // are exempt. Each exempt file is listed as an informational finding so the reviewer sees it.
 func checkSize(d Diff, lim core.Limits, planned, generated []string) []Finding {
 	var out, info []Finding
+	changed := changedPaths(d)
 	n := 0
 	for _, f := range d.Files {
 		lines := len(f.Added) + len(f.Removed)
@@ -160,7 +162,7 @@ func checkSize(d Diff, lim core.Limits, planned, generated []string) []Finding {
 				Check: CheckSize, Severity: SeverityInfo, File: f.Path(),
 				Message: fmt.Sprintf("%d changed lines exempt from the size limit: declared generated output", lines),
 			})
-		case isLockExempt(f, d, planned):
+		case isLockExempt(f.Path(), changed, planned):
 			info = append(info, Finding{
 				Check: CheckSize, Severity: SeverityInfo, File: f.Path(),
 				Message: fmt.Sprintf("%d changed lines exempt from the size limit: lock file with its manifest", lines),
@@ -187,12 +189,14 @@ func checkScope(d Diff, planned []string) []Finding {
 		return nil // plan does not name paths
 	}
 	var out []Finding
+	changed := changedPaths(d)
 	for _, f := range d.Files {
-		if isLockExempt(f, d, norm) {
-			continue
-		}
 		for _, p := range uniquePaths(f) {
-			if !inScope(p, norm) {
+			// A lock file is exempt on its own path, so a move of one out of scope still shows.
+			if isCleanRelative(p) && isLockExempt(p, changed, norm) {
+				continue
+			}
+			if !isCleanRelative(p) || !inScope(p, norm) {
 				out = append(out, Finding{
 					Check: CheckScope, Severity: SeverityRed, File: p,
 					Message: "file is outside the planned paths",
@@ -211,10 +215,17 @@ func uniquePaths(f File) []string {
 	if f.OldPath != "" && !isCopy {
 		ps = append(ps, f.OldPath)
 	}
-	if f.NewPath != "" && f.NewPath != f.OldPath {
+	if f.NewPath != "" && (f.NewPath != f.OldPath || isCopy) {
 		ps = append(ps, f.NewPath)
 	}
 	return ps
+}
+
+// isCleanRelative reports whether a path from a diff is relative and already in its shortest
+// form. Git never writes any other path, so a path with "..", "." or a doubled slash is never
+// in scope, even when a planned prefix matches its start.
+func isCleanRelative(p string) bool {
+	return p != "" && p == path.Clean(p) && !strings.HasPrefix(p, "/") && p != ".." && !strings.HasPrefix(p, "../")
 }
 
 func inScope(p string, planned []string) bool {

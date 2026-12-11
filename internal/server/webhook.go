@@ -59,6 +59,10 @@ func (s *Server) hookedPoll() time.Duration {
 // validSignature checks the header X-Hub-Signature-256 ("sha256=" and the hex HMAC SHA-256 of
 // the raw body) in constant time. A missing or malformed header is invalid.
 func validSignature(secret, body []byte, header string) bool {
+	// An empty secret signs nothing: anyone can compute that signature.
+	if len(secret) == 0 {
+		return false
+	}
 	hexSum, ok := strings.CutPrefix(header, "sha256=")
 	if !ok {
 		return false

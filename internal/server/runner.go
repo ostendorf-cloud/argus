@@ -733,6 +733,19 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 			return nil, err
 		}
 	}
+	// The plan step and the read steps of a refinement pipeline read the same repositories. A
+	// failed read of the list never fails the step: it runs without references.
+	var planRefs []api.JobReference
+	if run.Step == core.StepPlan || planStage {
+		if repos, err := s.store.ListRepositories(ctx); err != nil {
+			s.log.Warn("read the repositories of the plan references", "work_item", item.ID, "error", err)
+		} else if refs, err := s.planReferences(ctx, item, repo.Name, repos); err != nil {
+			s.log.Warn("read the plan references", "work_item", item.ID, "error", err)
+		} else {
+			in.PlanReferences = briefReferences(refs)
+			planRefs = planJobReferences(refs, repos)
+		}
+	}
 	job := &api.Job{
 		Identity: api.GitIdentity{Name: profile.GitName, Email: profile.GitEmail},
 		RunID:    run.ID, WorkItemID: item.ID, Title: item.Title, Step: runnerStep(run.Step),
@@ -751,6 +764,7 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 		Git:              api.GitToken{Token: token.Value, ExpiresAt: token.ExpiresAt},
 		Knowledge:        ref,
 		Files:            jobFiles,
+		References:       planRefs,
 	}
 	if run.Step != core.StepPlan && !planStage {
 		job.CommitType = commitType(item.CommitType)

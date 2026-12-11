@@ -95,6 +95,9 @@ export default {
   'settings.learningsTitle': 'Propose learnings after a merge',
   'settings.learningsText':
     'When a work item is merged, one short read only session checks whether something reusable came out of it and proposes a global skill or a global decision record. You accept, edit or reject each proposal on the finished work item. Most of the time it proposes nothing. This needs a configuration repository, and it does not run for work items of the configuration repository itself.',
+  'settings.planReferencesTitle': 'Let the plan read repositories of earlier work',
+  'settings.planReferencesText':
+    'When you name no reference repository for an idea, the plan session gets read only copies of the repositories of the two best matching finished work items. It looks there first for how the earlier work solved a similar problem. A repository that keeps its knowledge out of briefs, or opens no pull requests, is never picked this way. You can still name it yourself.',
   'pipeline.title': 'Pipeline',
   'pipeline.text':
     'The model and the reasoning effort each step runs with. A change applies to the next step that starts. A step that is running keeps its values.',
@@ -270,6 +273,11 @@ export default {
   'workForm.generatedPaths': 'Generated paths',
   'workForm.generatedPathsHint': 'One per line. They do not count towards the size limit.',
   'workForm.advanced': 'Advanced',
+  'workForm.planReferences': 'Reference repositories for the plan',
+  'workForm.planReferencesHint':
+    'Up to two other repositories of this workspace that the plan session may read, for example the app that built the same feature first. Empty lets the server pick from earlier work, when the workspace allows it.',
+  'workForm.planReferenceChoose': 'Add a repository',
+  'workForm.planReferenceRemove': 'Remove {name}',
   'workForm.default': 'Default',
   'workForm.needRepository': 'Choose a repository.',
   'workForm.needTitleAndPlan': 'Title and plan are required.',
@@ -341,6 +349,11 @@ export default {
   'workItem.pathsAndLimits': 'Paths and limits',
   'workItem.skills': 'Skills named for this change',
   'workItem.references': 'Reference repositories for this change',
+  'workItem.planReferences': 'Reference repositories of the plan',
+  'workItem.planReferencesHint': 'The plan session reads these repositories, read only, before it plans.',
+  'workItem.planReferenceOwner': 'Named by you',
+  'workItem.planReferenceEarlier': 'Picked from earlier work',
+  'workItem.planReferenceRemove': 'Remove',
   'workItem.timeline': 'Timeline',
   'workItem.pipeline': 'Pipeline',
   'workItem.pipelineName': 'Pipeline: {name}',

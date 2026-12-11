@@ -120,10 +120,21 @@ func Parse(raw string) (Diff, error) {
 	var d Diff
 	var cur *File
 	sawPaths := false
+	// copied is true when the entry names the source of a copy. Only then may a file that
+	// counts as added keep an old path.
+	copied := false
 
 	finish := func() error {
 		if cur == nil {
 			return nil
+		}
+		// A deleted file has no new path, and an added file has no old path unless it is a copy.
+		// An entry that says otherwise names a path the checks would not see.
+		if cur.Status == StatusDeleted && cur.NewPath != "" && cur.NewPath != cur.OldPath {
+			return fmt.Errorf("deleted file %q names the different new path %q", truncate(cur.OldPath, 60), truncate(cur.NewPath, 60))
+		}
+		if cur.Status == StatusAdded && !copied && cur.OldPath != "" {
+			return fmt.Errorf("added file %q names an old path", truncate(cur.NewPath, 60))
 		}
 		// The 'diff --git' line names both sides even for an add or a delete.
 		if cur.Status == StatusDeleted {
@@ -152,6 +163,7 @@ func Parse(raw string) (Diff, error) {
 			}
 			cur = &File{OldPath: oldP, NewPath: newP, Status: StatusModified}
 			sawPaths = false
+			copied = false
 			i++
 			continue
 		}
@@ -160,6 +172,12 @@ func Parse(raw string) (Diff, error) {
 		}
 		if strings.HasPrefix(line, "diff ") {
 			return Diff{}, fmt.Errorf("line %d: unsupported diff format: %q", i+1, line)
+		}
+
+		isStatusLine := strings.HasPrefix(line, "deleted file mode ") || strings.HasPrefix(line, "new file mode ") ||
+			strings.HasPrefix(line, "rename from ") || strings.HasPrefix(line, "copy from ")
+		if isStatusLine && cur.Status != StatusModified {
+			return Diff{}, fmt.Errorf("line %d: a second kind of change for one file", i+1)
 		}
 
 		switch {
@@ -196,6 +214,7 @@ func Parse(raw string) (Diff, error) {
 				cur.Status = StatusRenamed
 			} else {
 				cur.Status = StatusAdded
+				copied = true
 			}
 		case strings.HasPrefix(line, "rename to "), strings.HasPrefix(line, "copy to "):
 			p, err := parsePathValue(line[strings.Index(line, " to ")+len(" to "):])

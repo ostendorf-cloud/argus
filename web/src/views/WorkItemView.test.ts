@@ -391,6 +391,57 @@ describe('WorkItemView summary of a slice', () => {
     expect(view.find('[data-test="item-summary"]').exists()).toBe(false)
     expect(view.text()).not.toContain('Goes to GitHub')
   })
+
+  it('shows the repositories the plan reads and who chose each one', async () => {
+    server(
+      item({
+        plan_references: [
+          { repository: 'acme/auth', why: 'built passkey login', source: 'owner' },
+          { repository: 'acme/web', why: 'earlier work: Passkeys', source: 'earlier' },
+        ],
+        plan_references_editable: false,
+      }),
+    )
+    const view = mountView()
+    await flushPromises()
+    const block = view.get('[data-test="plan-references"]')
+    const sources = block.findAll('[data-test="plan-reference-source"]').map((badge) => badge.text())
+    expect(sources).toEqual(['Named by you', 'Picked from earlier work'])
+    expect(block.text()).toContain('acme/auth')
+    // Nothing can be removed once a session started.
+    expect(block.find('[data-test="plan-reference-remove"]').exists()).toBe(false)
+  })
+
+  it('shows no reference block for an item without plan references', async () => {
+    server(item({}))
+    const view = mountView()
+    await flushPromises()
+    expect(view.find('[data-test="plan-references"]').exists()).toBe(false)
+  })
+
+  it('removes a reference the owner named while the item has not started', async () => {
+    const named = item({
+      plan_references: [
+        { repository: 'acme/auth', why: 'x', source: 'owner' },
+        { repository: 'acme/web', why: 'y', source: 'owner' },
+      ],
+      plan_references_editable: true,
+    })
+    const { requests } = stubFetch((request) => {
+      if (request.method === 'PUT' && request.url === '/api/v1/work-items/wi1/plan-references') {
+        return { body: { ...named, plan_references: [{ repository: 'acme/web', why: 'y', source: 'owner' }] } }
+      }
+      return { body: named }
+    })
+    const view = mountView()
+    await flushPromises()
+    // Only the references the owner named can be removed, and the one that stays is sent back.
+    await view.findAll('[data-test="plan-reference-remove"]')[0]!.trigger('click')
+    await flushPromises()
+    const put = requests.find((r) => r.method === 'PUT')
+    expect(put?.body).toEqual({ plan_references: [{ repository: 'acme/web', why: 'y' }] })
+    expect(view.findAll('[data-test="plan-reference-source"]')).toHaveLength(1)
+  })
 })
 
 describe('WorkItemView tabs', () => {
