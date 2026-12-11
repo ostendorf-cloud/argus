@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/ostendorf-cloud/argus/internal/logging"
+	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
 // opsServer is a Server with what the middleware and the loop need and no database.
@@ -75,6 +78,49 @@ func TestGateHealthAndReadiness(t *testing.T) {
 	}
 	if code, _ := get("/anything"); code != 204 {
 		t.Fatalf("a normal route while draining = %d, want it served", code)
+	}
+}
+
+func TestGateAnswersCarryTheSecurityHeadersAndAnID(t *testing.T) {
+	g := NewGate(nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
+	req.Header.Set(RequestIDHeader, "from-ingress")
+	rec := httptest.NewRecorder()
+	g.ServeHTTP(rec, req)
+	if rec.Code != 503 || rec.Header().Get(RequestIDHeader) != "from-ingress" ||
+		!strings.Contains(rec.Header().Get("Content-Security-Policy"), "default-src 'none'") ||
+		rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("503 of the gate: %d %v", rec.Code, rec.Header())
+	}
+	rec = httptest.NewRecorder()
+	g.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if len(rec.Header().Get(RequestIDHeader)) != 16 {
+		t.Errorf("no made request id on /healthz: %v", rec.Header())
+	}
+}
+
+func TestMetricsCachesAFailedOverview(t *testing.T) {
+	pool, err := pgxpool.New(context.Background(), "postgres://nobody@127.0.0.1:1/none?sslmode=disable&connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	m := NewMetrics("test")
+	m.db = store.NewDB(pool)
+	m.window = time.Minute
+	var out bytes.Buffer
+	for i := 0; i < 3; i++ {
+		out.Reset()
+		if err := m.Write(context.Background(), &out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := m.collectEr.Load(); n != 1 {
+		t.Errorf("the database was asked %d times in three scrapes, want 1", n)
+	}
+	text := out.String()
+	if !strings.Contains(text, "argus_overview_stale 1") || strings.Contains(text, "# TYPE argus_queue_depth") {
+		t.Errorf("stale gauge or leftover gauges wrong:\n%s", text)
 	}
 }
 
@@ -282,12 +328,56 @@ func TestRunUntilLetsThePassFinish(t *testing.T) {
 	}
 	stop := make(chan struct{})
 	done := make(chan struct{})
-	go func() { defer close(done); s.runUntil(stop, 5*time.Second, tick) }()
+	go func() {
+		defer close(done)
+		if err := s.runUntil(stop, 5*time.Second, tick); err != nil {
+			t.Errorf("runUntil = %v", err)
+		}
+	}()
 	<-started
 	close(stop)
 	<-done
 	if !finished.Load() {
 		t.Fatal("the pass was cut although the grace period was long")
+	}
+}
+
+func TestRunUntilGivesUpOnAPassThatIgnoresItsContext(t *testing.T) {
+	s, _ := opsServer(t, Config{Tick: 5 * time.Millisecond})
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	tick := func(context.Context) {
+		close(started)
+		<-release
+	}
+	stop := make(chan struct{})
+	result := make(chan error, 1)
+	go func() { result <- s.runUntil(stop, 50*time.Millisecond, tick) }()
+	<-started
+	close(stop)
+	select {
+	case err := <-result:
+		if !errors.Is(err, ErrTickStuck) {
+			t.Fatalf("runUntil = %v, want ErrTickStuck", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the loop waits for a stuck pass without a bound")
+	}
+}
+
+func TestRunUntilStartsNoPassAfterStop(t *testing.T) {
+	s, _ := opsServer(t, Config{Tick: time.Millisecond})
+	stop := make(chan struct{})
+	close(stop)
+	var runs atomic.Int32
+	for i := 0; i < 50; i++ {
+		if err := s.runUntil(stop, time.Second, func(context.Context) { runs.Add(1) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := runs.Load(); n != 0 {
+		t.Fatalf("%d passes started after stop", n)
 	}
 }
 
@@ -302,7 +392,12 @@ func TestRunUntilCancelsAPassAfterTheGrace(t *testing.T) {
 	}
 	stop := make(chan struct{})
 	done := make(chan struct{})
-	go func() { defer close(done); s.runUntil(stop, 50*time.Millisecond, tick) }()
+	go func() {
+		defer close(done)
+		if err := s.runUntil(stop, 50*time.Millisecond, tick); err != nil {
+			t.Errorf("runUntil = %v", err)
+		}
+	}()
 	<-started
 	close(stop)
 	select {

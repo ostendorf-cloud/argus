@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"sync/atomic"
 	"time"
+
+	"github.com/ostendorf-cloud/argus/internal/logging"
 )
 
 // readyTimeout bounds the database check of /readyz.
@@ -54,7 +56,7 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		switch r.URL.Path {
 		case "/healthz":
-			statusAnswer(w, http.StatusOK, "ok")
+			statusAnswer(w, r, http.StatusOK, "ok")
 			return
 		case "/readyz":
 			g.readyz(w, r)
@@ -64,7 +66,7 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := g.handler.Load()
 	if h == nil {
 		w.Header().Set("Retry-After", "5")
-		statusAnswer(w, http.StatusServiceUnavailable, "starting")
+		statusAnswer(w, r, http.StatusServiceUnavailable, "starting")
 		return
 	}
 	(*h).ServeHTTP(w, r)
@@ -73,10 +75,10 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (g *Gate) readyz(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case g.draining.Load():
-		statusAnswer(w, http.StatusServiceUnavailable, "shutting down")
+		statusAnswer(w, r, http.StatusServiceUnavailable, "shutting down")
 		return
 	case g.handler.Load() == nil:
-		statusAnswer(w, http.StatusServiceUnavailable, "starting")
+		statusAnswer(w, r, http.StatusServiceUnavailable, "starting")
 		return
 	}
 	ping := g.ping.Load()
@@ -84,18 +86,26 @@ func (g *Gate) readyz(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
 		defer cancel()
 		if err := (*ping)(ctx); err != nil {
-			statusAnswer(w, http.StatusServiceUnavailable, "not ready")
+			statusAnswer(w, r, http.StatusServiceUnavailable, "not ready")
 			return
 		}
 	}
-	statusAnswer(w, http.StatusOK, "ready")
+	statusAnswer(w, r, http.StatusOK, "ready")
 }
 
-// statusAnswer writes the status word. It is the only body of a health route.
-func statusAnswer(w http.ResponseWriter, code int, word string) {
+// statusAnswer writes the status word. It is the only body of a health route and of the 503
+// before the server is set. It carries the headers the middleware sets on every other answer.
+func statusAnswer(w http.ResponseWriter, r *http.Request, code int, word string) {
+	id := r.Header.Get(RequestIDHeader)
+	if !logging.ValidRequestID(id) {
+		id = logging.NewRequestID()
+	}
+	w.Header().Set(RequestIDHeader, id)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(code)
 	_, _ = w.Write([]byte(word + "\n"))
 }

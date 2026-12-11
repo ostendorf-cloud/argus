@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -51,30 +52,43 @@ func TestShutdownLetsARequestInFlightComplete(t *testing.T) {
 	<-inHandler
 
 	stopLoop := make(chan struct{})
-	loopDone := make(chan struct{})
-	go func() { <-stopLoop; close(loopDone) }()
-	cfg := config{shutdownDelay: 150 * time.Millisecond, shutdownTimeout: 5 * time.Second}
+	loopDone := make(chan error, 1)
+	go func() { <-stopLoop; loopDone <- nil }()
+	cfg := config{shutdownDelay: time.Second, shutdownTimeout: 10 * time.Second}
 	waited := false
 	shutdownErr := make(chan error, 1)
 	go func() {
 		shutdownErr <- shutdown(slog.New(slog.DiscardHandler), cfg, gate, srv, nil, stopLoop, loopDone, func() { waited = true })
 	}()
 
-	// During the delay the server is not ready but still serves.
-	time.Sleep(50 * time.Millisecond)
-	resp, err := http.Get(base + "/readyz")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("readyz during the shutdown = %d, want 503", resp.StatusCode)
+	// During the delay the server is not ready but still serves. Poll until /readyz says so.
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 2 * time.Second}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		resp, err := client.Get(base + "/readyz")
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusServiceUnavailable {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("readyz did not turn 503 (last error %v)", err)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 
-	// The request ends after the listener has closed.
-	time.Sleep(250 * time.Millisecond)
-	if _, err := net.DialTimeout("tcp", ln.Addr().String(), 200*time.Millisecond); err == nil {
-		t.Fatal("the server still accepts connections")
+	// After the delay the listener closes while the request in flight is still held.
+	for {
+		c, err := net.DialTimeout("tcp", ln.Addr().String(), 200*time.Millisecond)
+		if err != nil {
+			break
+		}
+		_ = c.Close()
+		if time.Now().After(deadline) {
+			t.Fatal("the server still accepts connections")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	close(release)
 	r := <-got
@@ -91,6 +105,19 @@ func TestShutdownLetsARequestInFlightComplete(t *testing.T) {
 	}
 	if !waited {
 		t.Error("shutdown did not wait for the background work")
+	}
+}
+
+func TestShutdownFailsWhenTheLoopIsStuck(t *testing.T) {
+	gate := server.NewGate(nil)
+	gate.Serve(http.NotFoundHandler(), func(context.Context) error { return nil })
+	stopLoop := make(chan struct{})
+	loopDone := make(chan error, 1)
+	loopDone <- server.ErrTickStuck
+	cfg := config{shutdownTimeout: time.Second}
+	err := shutdown(slog.New(slog.DiscardHandler), cfg, gate, &http.Server{Handler: gate}, nil, stopLoop, loopDone, func() {})
+	if !errors.Is(err, server.ErrTickStuck) {
+		t.Fatalf("shutdown = %v, want ErrTickStuck", err)
 	}
 }
 

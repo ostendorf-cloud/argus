@@ -543,19 +543,15 @@ func run(ctx context.Context, log *slog.Logger) error {
 	})
 
 	stopLoop := make(chan struct{})
-	loopDone := make(chan struct{})
-	go func() {
-		defer close(loopDone)
-		srv.RunUntil(stopLoop, cfg.shutdownTimeout)
-	}()
+	loopDone := make(chan error, 1)
+	go func() { loopDone <- srv.RunUntil(stopLoop, cfg.shutdownTimeout) }()
 	gate.Serve(srv.Handler(), st.Ping)
 	log.Info("server started", "listen", cfg.listen, "public_url", cfg.server.PublicURL, "ready", true)
 
 	select {
 	case err := <-serveErr:
 		close(stopLoop)
-		<-loopDone
-		return fmt.Errorf("serve: %w", err)
+		return errors.Join(fmt.Errorf("serve: %w", err), <-loopDone)
 	case <-ctx.Done():
 	}
 	return shutdown(log, cfg, gate, httpServer, metricsServer, stopLoop, loopDone, srv.Wait)
@@ -567,7 +563,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 // time. Both are bound by the shutdown timeout. The server holds no lease: the lease of a run
 // is a row that the runner renews, so there is nothing to release.
 func shutdown(log *slog.Logger, cfg config, gate *server.Gate, httpServer, metricsServer *http.Server,
-	stopLoop chan struct{}, loopDone <-chan struct{}, wait func()) error {
+	stopLoop chan struct{}, loopDone <-chan error, wait func()) error {
 	log.Info("shutting down", "delay", cfg.shutdownDelay, "timeout", cfg.shutdownTimeout)
 	gate.Drain()
 	time.Sleep(cfg.shutdownDelay)
@@ -578,11 +574,14 @@ func shutdown(log *slog.Logger, cfg config, gate *server.Gate, httpServer, metri
 	if metricsServer != nil {
 		_ = metricsServer.Shutdown(shutdownCtx)
 	}
-	<-loopDone
+	loopErr := <-loopDone
 	// Web push deliveries end by their own deadline.
 	wait()
 	if err != nil {
 		return fmt.Errorf("shutdown: %w", err)
+	}
+	if loopErr != nil {
+		return fmt.Errorf("shutdown: %w", loopErr)
 	}
 	log.Info("shutdown complete")
 	return nil

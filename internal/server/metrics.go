@@ -215,8 +215,10 @@ func (m *Metrics) overview(ctx context.Context) (store.Overview, bool) {
 	}
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
-	if m.cacheOK && time.Since(m.cacheAt) < overviewCacheTTL {
-		return m.cache, true
+	// A failure is cached as long as a success, so a database that is down costs one wait of
+	// overviewTimeout in ten seconds and not one per scrape.
+	if !m.cacheAt.IsZero() && time.Since(m.cacheAt) < overviewCacheTTL {
+		return m.cache, m.cacheOK
 	}
 	ctx, cancel := context.WithTimeout(ctx, overviewTimeout)
 	defer cancel()
@@ -224,7 +226,7 @@ func (m *Metrics) overview(ctx context.Context) (store.Overview, bool) {
 	m.cacheAt = time.Now()
 	if err != nil {
 		m.collectEr.Add(1)
-		m.cacheOK = false
+		m.cache, m.cacheOK = store.Overview{}, false
 		return store.Overview{}, false
 	}
 	m.cache, m.cacheOK = o, true
@@ -360,6 +362,14 @@ func (m *Metrics) Write(ctx context.Context, w io.Writer) error {
 		for _, r := range runs {
 			p.sample("argus_runs", labels("step_type", r.StepType, "status", r.Status), r.Count)
 		}
+	}
+	if m.db != nil {
+		stale := 1
+		if haveOver {
+			stale = 0
+		}
+		p.head("argus_overview_stale", "gauge", "1 when the counts from the database could not be read and the gauges argus_work_items, argus_queue_depth, argus_devices_online, argus_devices and argus_runs are left out, otherwise 0.")
+		p.sample("argus_overview_stale", "", stale)
 	}
 	p.head("argus_metrics_collect_errors_total", "counter", "Scrapes in which the counts could not be read from the database.")
 	p.sample("argus_metrics_collect_errors_total", "", m.collectEr.Load())
