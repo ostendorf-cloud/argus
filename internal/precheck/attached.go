@@ -131,8 +131,16 @@ func attachedProblem(f File, content string) string {
 	case f.AddedNoEOL:
 		return "the file does not end with a line feed"
 	}
+	// A new file is one block of added lines from line 1. Context or a gap between hunks
+	// means the added lines are not the whole text.
+	if len(f.Context) > 0 {
+		return "the diff of the file shows unchanged lines, a new file has none"
+	}
 	texts := make([]string, len(f.Added))
 	for i, l := range f.Added {
+		if l.Number != i+1 {
+			return "the added lines of the file are not one block from line 1"
+		}
 		texts[i] = l.Text
 	}
 	if strings.Join(texts, "\n")+"\n" != content {
