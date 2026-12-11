@@ -30,7 +30,7 @@ func TestEveryMessageKeyOfTheServerHasATextInTheWebApp(t *testing.T) {
 	// A key with a part that is computed ends in a dot. The test lists what the code can add.
 	dynamic := map[string][]string{
 		"step.": {string(core.StepPlan), string(core.StepImplement), string(core.StepRework), string(core.StepReview), string(core.StepPrecheck), string(core.StepMerge),
-			string(core.StepSessionRead), string(core.StepSessionWrite)},
+			string(core.StepSessionRead), string(core.StepSessionWrite), string(core.StepResign)},
 		"action.name.": {string(scheduler.ActionMerge), string(scheduler.ActionMarkReady), string(scheduler.ActionRunPrechecks), string(scheduler.ActionRerunCI)},
 		"why.":         {string(scheduler.EventStepFailed), string(scheduler.EventLeaseExpired)},
 		"err.already.": {string(core.PhaseDone), string(core.PhaseCancelled)},
@@ -85,10 +85,11 @@ func TestEveryMessageKeyOfTheServerHasATextInTheWebApp(t *testing.T) {
 		scheduler.EventOwnerAnswered, scheduler.EventCI, scheduler.EventPrecheck, scheduler.EventSignatureFailed,
 		scheduler.EventSubjectFailed, scheduler.EventConceptStale, scheduler.EventReview, scheduler.EventActionFailed, scheduler.EventMarkedReady,
 		scheduler.EventHeadMoved, scheduler.EventMerged, scheduler.EventMergeBlocked, scheduler.EventCancelled,
-		scheduler.EventPlanned, scheduler.EventPlanApproved, scheduler.EventPlanRejected, scheduler.EventChildrenDone}
+		scheduler.EventPlanned, scheduler.EventPlanApproved, scheduler.EventPlanRejected, scheduler.EventChildrenDone,
+		scheduler.EventResignFailed}
 	names := []string{"action.rerun_ci", "action.run_prechecks", "action.mark_ready", "action.merge", "pull_request_closed",
 		"concept_rejected", "concept_updated", "sliced", "deleted", "cleanup", "cleanup_failed", "cleanup_gave_up",
-		"cleanup_branch_returned", "cleanup_verify_failed", "delete_stopped", "branch_exists"}
+		"cleanup_branch_returned", "cleanup_verify_failed", "delete_stopped", "branch_exists", "resign_requested"}
 	for _, e := range events {
 		names = append(names, string(e))
 	}

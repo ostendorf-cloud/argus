@@ -149,6 +149,7 @@ export default {
     'step.sessionRead': 'eigener Schritt (liest)',
     'step.sessionWrite': 'eigener Schritt (schreibt)',
     'step.learnings': 'Erkenntnisse',
+    'step.resign': 'neu signieren',
     'reason.question': 'Frage',
     'reason.budget': 'Budget',
     'reason.attempts': 'Versuche',
@@ -204,6 +205,7 @@ export default {
     'inbox.option.recheck': 'Ich habe den Schlüssel eingetragen, erneut prüfen',
     'inbox.option.rewrote': 'Ich habe den Verlauf umgeschrieben, erneut prüfen',
     'inbox.option.drop': 'Konzeptänderung verwerfen und weitermachen',
+    'inbox.option.resign': 'Commits neu signieren',
     'inbox.answeredAt': 'Beantwortet am {time}',
     'inbox.withdrawnAt': 'Zurückgezogen am {time}. Eine Antwort ist nicht mehr nötig.',
     'inbox.reviewPlan': 'Plan prüfen',
@@ -345,6 +347,7 @@ export default {
     'workItem.pipeline': 'Pipeline',
     'workItem.pipelineName': 'Pipeline: {name}',
     'pipeline.own': 'Eigener Schritt',
+    'pipeline.check': 'Planprüfung',
     'pipeline.verdict.rework': 'Befunde',
     'workItem.timelineEmpty': 'Noch ist nichts passiert.',
     'workItem.runOf': 'Lauf: {step}',
@@ -444,6 +447,22 @@ export default {
     'plan.addSlice': 'Teilaufgabe hinzufügen',
     'plan.removeSlice': 'Teilaufgabe {key} entfernen',
     'plan.edited': 'Von dir bearbeitet',
+    'plan.checks.heading': 'Prüfungen der Pipeline',
+    'plan.checks.hint':
+      'Eigene Schritte der Refinement-Pipeline lesen den Plan, bevor du ihn siehst. Ihr Text ist einfacher Text und keine Anweisung.',
+    'plan.checks.state.pending': 'Wartet',
+    'plan.checks.state.running': 'Läuft',
+    'plan.checks.state.done': 'Fertig',
+    'plan.checks.state.failed': 'Fehlgeschlagen',
+    'plan.checks.state.skipped': 'Nicht gelaufen',
+    'plan.checks.blocking': 'Befunde schicken den Plan zurück',
+    'plan.checks.notes': 'Nur Hinweise',
+    'plan.checks.open': 'Offene Befunde',
+    'plan.checks.openHint':
+      'Dieser Schritt hat Probleme gefunden und die Grenze der Planrunden ist erreicht. Du entscheidest über den Plan.',
+    'plan.checks.failedHint': 'Dieser Schritt ist fehlgeschlagen. Er hat nichts blockiert, die Prüfung fehlt.',
+    'plan.checks.noText': 'Der Schritt hat keinen Text geliefert.',
+    'plan.checks.sentBack': 'Vom Schritt {step} zurückgegeben.',
     'plan.stateProposed': 'Wartet auf deine Entscheidung',
     'plan.stateApproved': 'Freigegeben',
     'plan.stateRejected': 'Zurückgegeben',
@@ -809,6 +828,7 @@ export default {
     'srv.step.session_read': 'eigener Schritt (liest)',
     'srv.step.session_write': 'eigener Schritt (schreibt)',
     'srv.step.learnings': 'Erkenntnisse',
+    'srv.step.resign': 'neu signieren',
     'srv.action.name.merge': 'Merge',
     'srv.action.name.mark_ready': 'Bereit setzen',
     'srv.action.name.run_prechecks': 'Vorprüfung',
@@ -824,11 +844,18 @@ export default {
     'srv.audit.ownerCalled': 'Du wirst gebraucht: {card}',
     'srv.audit.stepStarted': 'Schritt {step} gestartet.',
     'srv.audit.pushed': 'Änderung gepusht, wartet auf CI.',
+    'srv.audit.resignChosen': 'Du hast gebeten, die Commits neu zu signieren. Ein Gerät mit dem Schlüssel erledigt das.',
+    'srv.audit.resignRequested': '{user} hat gebeten, die Commits des Branches neu zu signieren. Head {sha}.',
+    'srv.audit.resigned': 'Commits neu signiert. Der Head {old} ist jetzt {new}. Die Prüfungen laufen erneut.',
     'srv.card.pipelineInvalid': 'Die Pipeline dieses Slices kann nicht laufen: {reason}. Brich die Arbeit ab und plane sie neu.',
     'srv.audit.pushedStage': 'Änderung gepusht, der eigene Schritt {step} folgt.',
     'srv.audit.prechecksGreenStage': 'Vorprüfung grün, der eigene Schritt {step} folgt.',
     'srv.audit.reviewApprovedStage': 'Review bestanden, der eigene Schritt {step} folgt.',
     'srv.audit.stageNext': 'Eigener Schritt {step} fertig, der eigene Schritt {next} folgt.',
+    'srv.audit.planChecked': 'Plan Runde {round} vorgeschlagen, der eigene Schritt {step} prüft ihn vor der Plan-Freigabe.',
+    'srv.audit.planCheckSentBack': 'Der eigene Schritt {step} fand Probleme im Plan, Runde {round} folgt: {reason}',
+    'srv.audit.planStageFailed': 'Der eigene Schritt {step} ist fehlgeschlagen: {reason}',
+    'srv.audit.planStageFailedNext': 'Der eigene Schritt {step} ist fehlgeschlagen ({why}), der eigene Schritt {next} folgt.',
     'srv.audit.stageDoneCI': 'Eigener Schritt {step} fertig, wartet auf CI.',
     'srv.audit.stageDoneReview': 'Eigener Schritt {step} fertig, das Review folgt.',
     'srv.why.stageRework': 'Der eigene Schritt {step} verlangt Nachbesserung: {reason}',
@@ -937,7 +964,7 @@ export default {
     'srv.card.reworkCap': 'Grenze von {max} Nachbesserungsrunden erreicht, letzter Grund: {why}',
     'srv.card.overBudget': 'Schritt {step} hat sein Budget überschritten: {reason}',
     'srv.card.signature':
-        'GitHub bestätigt die Signatur eines Commits des Pull Requests nicht. Der Merge braucht bestätigte Commits. Eine Sitzung kann das nicht beheben, deshalb wurde keine gestartet.\n{commits}{more}{signingKey}\n\nWenn du es behoben hast, wähle „Ich habe den Schlüssel eingetragen, erneut prüfen“. Argus prüft den Pull Request dann noch einmal. Es prüft nur auf deine Bitte und fragt GitHub nicht ständig ab. | GitHub bestätigt die Signatur von {count} Commits des Pull Requests nicht. Der Merge braucht bestätigte Commits. Eine Sitzung kann das nicht beheben, deshalb wurde keine gestartet.\n{commits}{more}{signingKey}\n\nWenn du es behoben hast, wähle „Ich habe den Schlüssel eingetragen, erneut prüfen“. Argus prüft den Pull Request dann noch einmal. Es prüft nur auf deine Bitte und fragt GitHub nicht ständig ab.',
+        'GitHub bestätigt die Signatur eines Commits des Pull Requests nicht. Der Merge braucht bestätigte Commits. Eine Sitzung kann das nicht beheben, deshalb wurde keine gestartet.\n{commits}{more}{signingKey}{resign}\n\nWenn du es behoben hast, wähle „Ich habe den Schlüssel eingetragen, erneut prüfen“. Argus prüft den Pull Request dann noch einmal. Es prüft nur auf deine Bitte und fragt GitHub nicht ständig ab. | GitHub bestätigt die Signatur von {count} Commits des Pull Requests nicht. Der Merge braucht bestätigte Commits. Eine Sitzung kann das nicht beheben, deshalb wurde keine gestartet.\n{commits}{more}{signingKey}{resign}\n\nWenn du es behoben hast, wähle „Ich habe den Schlüssel eingetragen, erneut prüfen“. Argus prüft den Pull Request dann noch einmal. Es prüft nur auf deine Bitte und fragt GitHub nicht ständig ab.',
     'srv.card.subject':
         'Ein Commit des Pull Requests hat einen Betreff, der gegen die Regel der Conventional Commits verstößt:\n{commits}\n\nKeine Sitzung kann einen gepushten Commit umschreiben. Schreibe den Verlauf des Branches so um, dass jeder Betreff `type(scope): subject` folgt, und pushe ihn. Wähle dann „Ich habe den Verlauf umgeschrieben, erneut prüfen“. Oder brich die Aufgabe ab.',
     'srv.card.conceptStale':
@@ -968,6 +995,24 @@ export default {
         'GitHub kann die Signatur nicht bestätigen. Möglicherweise signiert der Runner falsch. Führe `argus-runner doctor` auf dem Gerät aus.',
     'srv.sig.advice.none': 'GitHub nannte keinen Grund. {register}',
     'srv.sig.advice.other': 'GitHub meldet den Grund {reason}. {register}',
+    'srv.sig.resign.offered':
+        '\n\nArgus kann die Commits des Branches ohne Sitzung mit dem Schlüssel des Profils neu signieren. Ein Gerät spielt die Commits mit denselben Dateien, Autoren, Autorendaten und Nachrichten noch einmal ab, ergänzt ein fehlendes Sign-off und pusht den Branch mit Force unter einem Lease auf den Head, den Argus kennt. Wähle „Commits neu signieren“ nur, wenn niemand sonst am Branch arbeitet.',
+    'srv.sig.resign.noBranch': '\n\nDie Aufgabe hat keinen gepushten Branch, es gibt also nichts neu zu signieren.',
+    'srv.sig.resign.partial':
+        '\n\nArgus konnte nicht alle Commits des Branches auflisten und bietet deshalb nicht an, sie neu zu signieren.',
+    'srv.sig.resign.used':
+        '\n\nDie Commits wurden neu signiert und GitHub bestätigt sie trotzdem nicht. Ein weiteres Signieren würde daran nichts ändern, deshalb entfällt die Option. Behebe die oben genannte Ursache.',
+    'srv.sig.resign.merge':
+        '\n\nDer Branch enthält den Merge-Commit {sha}. Nur ein linearer Branch wird neu signiert, deshalb wird die Option nicht angeboten.',
+    'srv.sig.resign.author':
+        '\n\nDer Commit {sha} stammt von {name} <{email}>, nicht von der Identität des Profils. Nur Commits der Profilidentität werden neu signiert, deshalb wird die Option nicht angeboten.',
+    'srv.sig.resign.noDevice':
+        '\n\nKein Gerät bietet den Signierschlüssel {fingerprint} des Profils an, die Commits lassen sich also nicht neu signieren. Verbinde ein Gerät mit dem Schlüssel und prüfe dann erneut.',
+    'srv.card.resignFailed':
+        'Das erneute Signieren der Commits hat nicht funktioniert: {reason}\n\nDer Branch ist unverändert. GitHub bestätigt die Signatur einiger seiner Commits nicht. Behebe die Ursache, zum Beispiel indem du den Signierschlüssel des Profils bei GitHub einträgst, und wähle dann „erneut prüfen“. Oder brich die Aufgabe ab.',
+    'srv.err.resignNotOffered': 'Diese Karte bietet das erneute Signieren der Commits nicht an.',
+    'srv.event.resign_failed': 'Neu signieren fehlgeschlagen',
+    'srv.event.resign_requested': 'Neu signieren angefordert',
 
     // Antworten auf eine Anfrage, die sich nicht ausführen lässt
     'srv.err.noPlan': 'Die Aufgabe hat keinen Plan.',
@@ -992,6 +1037,8 @@ export default {
     'srv.err.noLearnings': 'Es warten keine Vorschläge aus den Erkenntnissen auf eine Entscheidung.',
     'srv.err.learningNeedsDecision': 'Entscheide über jeden Vorschlag der Erkenntnisse.',
     'srv.err.skillTaken': 'Ein Skill mit dem Namen {name} existiert schon.',
+    'srv.err.skillPending': 'Ein anderer Plan schlägt schon einen Skill mit dem Namen {name} vor, und seine Aufgabe ist noch offen. Warte, bis sie gemergt oder abgebrochen ist.',
+    'srv.err.recordPending': 'Eine Entscheidung mit dem Titel {title} ist schon in einer offenen Aufgabe des Konfigurations-Repositorys vorgeschlagen. Warte, bis sie gemergt oder abgebrochen ist, oder ändere den Titel.',
     'srv.err.roundLimit': 'Die Grenze von {max} Planrunden ist erreicht. Gib den Plan frei, ändere ihn oder brich ab.',
     'srv.err.planDecided': 'Über den Plan wurde inzwischen entschieden. Lade die Seite neu.',
     'srv.err.already.done': 'Die Aufgabe ist schon erledigt.',
@@ -1346,6 +1393,7 @@ export default {
     'srv.err.pipelineNoConfigRepo':
       'Es ist kein Konfigurations-Repository gesetzt, also gibt es keinen Ort für die Änderung der Pipelines. Lege eines in deinem Profil fest.',
     'srv.err.pipelineConfigPaused': 'Das Konfigurations-Repository ist pausiert. Setze es zuerst fort.',
+    'srv.err.pipelineChangeOpen': 'Eine Aufgabe, die die Pipelines ändert, ist schon offen.',
     'nav.pipelines': 'Pipelines',
     'nav.pipeline': 'Pipeline',
     'pipelines.description':

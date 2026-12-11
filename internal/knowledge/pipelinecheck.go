@@ -70,10 +70,13 @@ func ValidatePipeline(p Pipeline) error {
 		}
 	}
 	if p.Kind == PipelineRefinement {
-		for _, st := range p.Steps {
-			if st.Kind != KindPlan {
-				return fmt.Errorf("a refinement pipeline takes only the step kind plan, not %s", st.Kind)
+		for i, st := range p.Steps {
+			if msg := refinementStepProblem(st, pos, i); msg != "" {
+				return fmt.Errorf("step %s: %s", st.ID, msg)
 			}
+		}
+		if !hasPos(pos, KindPlan) {
+			return errors.New("a refinement pipeline needs the step kind plan")
 		}
 		return nil
 	}
@@ -152,11 +155,32 @@ func validateStep(st PipelineStep) error {
 	return nil
 }
 
-// OwnStages converts the own steps of a validated development pipeline to the form of the
-// scheduler. A stage follows the last of implement, precheck and review before it. The rework
-// step has no fixed place and does not count.
+// refinementStepProblem says what is wrong with step i of a refinement pipeline, empty when it
+// is fine. pos holds the place of each fixed step. The own steps of a refinement pipeline check
+// the plan before the owner sees it. They only read: no branch exists yet.
+func refinementStepProblem(st PipelineStep, pos map[string]int, i int) string {
+	switch {
+	case st.Kind == KindSession && st.Access == AccessWrite:
+		return "an own step in a refinement pipeline may only read, because it checks a plan and there is no branch to change: use access: read"
+	case st.Kind == KindSession:
+		if at, ok := pos[KindPlan]; ok && at > i {
+			return "an own step in a refinement pipeline must come after the plan step, it checks the plan"
+		}
+	case st.Kind != KindPlan:
+		return fmt.Sprintf("a refinement pipeline takes the step kind plan and own steps, not %s", st.Kind)
+	}
+	return ""
+}
+
+// OwnStages converts the own steps of a validated pipeline to the form of the scheduler. In a
+// development pipeline a stage follows the last of implement, precheck and review before it. The
+// rework step has no fixed place and does not count. In a refinement pipeline every own step
+// follows the plan step.
 func OwnStages(p Pipeline) []core.OwnStage {
 	after := core.StepImplement
+	if p.Kind == PipelineRefinement {
+		after = core.StepPlan
+	}
 	var out []core.OwnStage
 	for _, st := range p.Steps {
 		switch st.Kind {

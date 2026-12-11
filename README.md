@@ -27,7 +27,8 @@ Questions for you arrive as cards in an inbox, never as text in a chat.
 | Web app | A Vue app behind nginx, installable as a PWA. Inbox, work items, devices, usage charts. |
 | Runner | `argus-runner` on each device. Starts sessions of the `claude` CLI, pushes their commits, reports back. |
 
-The pipeline of a work item: implement, pre-checks, review, rework, merge.
+The pipeline of a work item: plan, implement, pre-checks, review, rework, merge, then a step that proposes learnings.
+Pipelines defined in your configuration repository can change models, add instructions and add own steps.
 
 ## 🚀 Quick start
 
@@ -44,6 +45,7 @@ An installation has one way to sign in: Sign in with GitHub (an OAuth app), OIDC
 Log in with it. The web app then asks for the name and the email of your commits and for a GitHub personal access token.
 With Sign in with GitHub the identity and the token come from the login, see the [GitHub guide](docs/user/2.guides/3.github.md).
 Add a repository and a work item, and watch the pipeline run.
+The device that the script enrols must register its signing key at GitHub, see the trial page.
 The full walk through is in [docs/user/1.getting-started/1.local-trial.md](docs/user/1.getting-started/1.local-trial.md).
 
 ## ✨ Features
@@ -68,16 +70,21 @@ That GitHub shows the signed commits of the runner as verified is not verified y
 
 - [Local trial](docs/user/1.getting-started/1.local-trial.md): compose, first login, dev runner, first work item.
 - [Concepts](docs/user/1.getting-started/2.concepts.md): runner, session, work item, step, card, pipeline.
+- [How Argus compares](docs/user/1.getting-started/3.compare.md): what Argus is and is not, by category of tool.
 - [Devices](docs/user/2.guides/1.devices.md): install, enrol, doctor, autostart, revoke.
 - [Kubernetes](docs/user/2.guides/2.kubernetes.md): the chart, the Secret, Ingress, the token key.
 - [GitHub](docs/user/2.guides/3.github.md): your token, pull requests, CI, commit rules.
 - [Configuration repository](docs/user/2.guides/4.configuration-repository.md): layout, checks, versions, activation.
 - [Repository knowledge](docs/user/2.guides/5.repository-knowledge.md): the files a repository carries, how Argus reads them, prepare, the Knowledge view.
+- [Decision records](docs/user/2.guides/6.decision-records.md): records as files, how they get into a repository, what Argus checks.
+- [Foreign repositories](docs/user/2.guides/7.foreign-repositories.md): advanced settings, pull request modes, forks.
+- [Pipelines](docs/user/2.guides/8.pipelines.md): definitions in the configuration repository and how the engine runs them.
 - [Intake](docs/user/2.guides/9.intake.md): take work from a script, a tracker or GitHub issues.
 - [Configuration](docs/user/3.reference/1.configuration.md): every environment variable of the server.
 - [Runner CLI](docs/user/3.reference/2.runner-cli.md): every command of `argus-runner` and `argus`.
 - [Security](docs/user/3.reference/3.security.md): what a session can reach and what is verified.
 - [Versions](docs/user/3.reference/4.versions.md): which runner works with which server.
+- [Upgrading](docs/user/3.reference/5.upgrading.md): what an operator does when the runner protocol changes.
 
 ## 🤝 Contributing
 

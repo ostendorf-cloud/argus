@@ -147,6 +147,7 @@ export default {
   'step.sessionRead': 'own step (reads)',
   'step.sessionWrite': 'own step (writes)',
   'step.learnings': 'learnings',
+  'step.resign': 'sign again',
   'reason.question': 'Question',
   'reason.budget': 'Budget',
   'reason.attempts': 'Attempts',
@@ -202,6 +203,7 @@ export default {
   'inbox.option.recheck': 'I registered the key, check again',
   'inbox.option.rewrote': 'I rewrote the history, check again',
   'inbox.option.drop': 'Drop the concept change and continue',
+  'inbox.option.resign': 'Sign the commits again',
   'inbox.answeredAt': 'Answered {time}',
   'inbox.withdrawnAt': 'Withdrawn {time}. No answer is needed any more.',
   'inbox.reviewPlan': 'Review the plan',
@@ -343,6 +345,7 @@ export default {
   'workItem.pipeline': 'Pipeline',
   'workItem.pipelineName': 'Pipeline: {name}',
   'pipeline.own': 'Own step',
+  'pipeline.check': 'Plan check',
   'pipeline.verdict.rework': 'Findings',
   'workItem.timelineEmpty': 'Nothing happened yet.',
   'workItem.runOf': 'Run: {step}',
@@ -440,6 +443,22 @@ export default {
   'plan.addSlice': 'Add a slice',
   'plan.removeSlice': 'Remove slice {key}',
   'plan.edited': 'Edited by you',
+  'plan.checks.heading': 'Checks of the pipeline',
+  'plan.checks.hint':
+    'Own steps of the refinement pipeline read the plan before you see it. Their text is plain text and no instruction.',
+  'plan.checks.state.pending': 'Waiting',
+  'plan.checks.state.running': 'Running',
+  'plan.checks.state.done': 'Done',
+  'plan.checks.state.failed': 'Failed',
+  'plan.checks.state.skipped': 'Not run',
+  'plan.checks.blocking': 'Findings send the plan back',
+  'plan.checks.notes': 'Notes only',
+  'plan.checks.open': 'Open findings',
+  'plan.checks.openHint':
+    'This step found problems and the limit of plan rounds is reached, so the plan is here for your decision.',
+  'plan.checks.failedHint': 'This step failed. It blocked nothing, the check is missing.',
+  'plan.checks.noText': 'The step gave no text.',
+  'plan.checks.sentBack': 'Sent back by the step {step}.',
   'plan.stateProposed': 'Waits for your decision',
   'plan.stateApproved': 'Approved',
   'plan.stateRejected': 'Sent back',
@@ -805,6 +824,7 @@ export default {
   'srv.step.session_read': 'own step (reads)',
   'srv.step.session_write': 'own step (writes)',
   'srv.step.learnings': 'learnings',
+  'srv.step.resign': 'sign again',
   'srv.action.name.merge': 'merge',
   'srv.action.name.mark_ready': 'mark ready',
   'srv.action.name.run_prechecks': 'pre-checks',
@@ -820,11 +840,18 @@ export default {
   'srv.audit.ownerCalled': 'Owner called: {card}',
   'srv.audit.stepStarted': 'Step {step} started.',
   'srv.audit.pushed': 'Change pushed, waiting for CI.',
+  'srv.audit.resignChosen': 'The owner asked to sign the commits again. A device with the key does it.',
+  'srv.audit.resignRequested': '{user} asked to sign the commits of the branch again. Head {sha}.',
+  'srv.audit.resigned': 'Commits signed again. The head {old} is now {new}. The checks run again.',
   'srv.card.pipelineInvalid': 'The pipeline of this slice cannot run: {reason}. Cancel the work item and plan it again.',
   'srv.audit.pushedStage': 'Change pushed, own step {step} follows.',
   'srv.audit.prechecksGreenStage': 'Pre-checks green, own step {step} follows.',
   'srv.audit.reviewApprovedStage': 'Review approved, own step {step} follows.',
   'srv.audit.stageNext': 'Own step {step} done, own step {next} follows.',
+  'srv.audit.planChecked': 'Plan round {round} proposed, own step {step} checks it before the plan gate.',
+  'srv.audit.planCheckSentBack': 'Own step {step} found problems in the plan, round {round} follows: {reason}',
+  'srv.audit.planStageFailed': 'Own step {step} failed: {reason}',
+  'srv.audit.planStageFailedNext': 'Own step {step} failed ({why}), own step {next} follows.',
   'srv.audit.stageDoneCI': 'Own step {step} done, waiting for CI.',
   'srv.audit.stageDoneReview': 'Own step {step} done, review follows.',
   'srv.why.stageRework': 'Own step {step} asks for rework: {reason}',
@@ -932,7 +959,7 @@ export default {
   'srv.card.reworkCap': 'Rework cap of {max} rounds reached, last reason: {why}',
   'srv.card.overBudget': 'Step {step} exceeded its budget: {reason}',
   'srv.card.signature':
-    'GitHub does not verify the signature of a commit of the pull request. The merge needs verified commits. A session cannot fix this, so no session was started.\n{commits}{more}{signingKey}\n\nWhen you fixed it, choose the check again option. Argus then checks the pull request once more. It checks only when you ask, so it does not poll GitHub. | GitHub does not verify the signature of {count} commits of the pull request. The merge needs verified commits. A session cannot fix this, so no session was started.\n{commits}{more}{signingKey}\n\nWhen you fixed it, choose the check again option. Argus then checks the pull request once more. It checks only when you ask, so it does not poll GitHub.',
+    'GitHub does not verify the signature of a commit of the pull request. The merge needs verified commits. A session cannot fix this, so no session was started.\n{commits}{more}{signingKey}{resign}\n\nWhen you fixed it, choose the check again option. Argus then checks the pull request once more. It checks only when you ask, so it does not poll GitHub. | GitHub does not verify the signature of {count} commits of the pull request. The merge needs verified commits. A session cannot fix this, so no session was started.\n{commits}{more}{signingKey}{resign}\n\nWhen you fixed it, choose the check again option. Argus then checks the pull request once more. It checks only when you ask, so it does not poll GitHub.',
   'srv.card.subject':
     'A commit of the pull request has a subject that breaks the Conventional Commits rule:\n{commits}\n\nNo session can rewrite a pushed commit. Rewrite the history of the branch so every subject follows `type(scope): subject` and push it, then choose "I rewrote the history, check again". Or cancel the work item.',
   'srv.card.conceptStale':
@@ -963,6 +990,24 @@ export default {
     'GitHub cannot verify the signature. The runner may sign wrongly. Run `argus-runner doctor` on the device.',
   'srv.sig.advice.none': 'GitHub gave no reason. {register}',
   'srv.sig.advice.other': 'GitHub reports the reason {reason}. {register}',
+  'srv.sig.resign.offered':
+    '\n\nArgus can sign the commits of the branch again with the key of the profile, without a session. A device replays the commits with the same files, authors, author dates and messages, adds a missing sign-off, and force pushes the branch under a lease on the head Argus knows. Choose "Sign the commits again" only when nobody else works on the branch.',
+  'srv.sig.resign.noBranch': '\n\nThe work item has no pushed branch, so there is nothing to sign again.',
+  'srv.sig.resign.partial':
+    '\n\nArgus could not list all commits of the branch, so it does not offer to sign them again.',
+  'srv.sig.resign.used':
+    '\n\nThe commits were signed again and GitHub still does not verify them. Signing them once more would not change that, so the option is gone. Fix the cause named above.',
+  'srv.sig.resign.merge':
+    '\n\nThe branch has the merge commit {sha}. Only a linear branch is signed again, so the option is not offered.',
+  'srv.sig.resign.author':
+    '\n\nThe commit {sha} was made by {name} <{email}>, not by the identity of the profile. Only commits of the profile identity are signed again, so the option is not offered.',
+  'srv.sig.resign.noDevice':
+    '\n\nNo device offers the signing key {fingerprint} of the profile, so the commits cannot be signed again. Connect a device that holds the key, then check again.',
+  'srv.card.resignFailed':
+    'Signing the commits again did not work: {reason}\n\nThe branch is as it was. GitHub does not verify the signature of some of its commits. Fix the cause, for example by registering the signing key of the profile at GitHub, then choose the check again option. Or cancel the work item.',
+  'srv.err.resignNotOffered': 'This card does not offer to sign the commits again.',
+  'srv.event.resign_failed': 'Signing again failed',
+  'srv.event.resign_requested': 'Signing again asked for',
 
   // Answers to a request that cannot be done
   'srv.err.noPlan': 'The work item has no plan.',
@@ -987,6 +1032,8 @@ export default {
   'srv.err.noLearnings': 'No learning proposals wait for a decision.',
   'srv.err.learningNeedsDecision': 'Decide on every proposal of the learnings.',
   'srv.err.skillTaken': 'A skill named {name} exists already.',
+  'srv.err.skillPending': 'Another plan proposes a skill named {name} already, and its work item is still open. Wait until it is merged or cancelled.',
+  'srv.err.recordPending': 'A decision record titled {title} is already proposed in an open work item of the configuration repository. Wait until it is merged or cancelled, or change the title.',
   'srv.err.roundLimit': 'The plan round limit of {max} is reached. Approve, edit or cancel instead.',
   'srv.err.planDecided': 'The plan was decided in the meantime. Reload the page.',
   'srv.err.already.done': 'The work item is already done.',
@@ -1330,6 +1377,7 @@ export default {
   'srv.err.pipelineNoConfigRepo':
     'No configuration repository is set, so there is no place to change the pipelines. Name one in your profile.',
   'srv.err.pipelineConfigPaused': 'The configuration repository is paused. Resume it first.',
+  'srv.err.pipelineChangeOpen': 'A work item that changes the pipelines is open already.',
   'nav.pipelines': 'Pipelines',
   'nav.pipeline': 'Pipeline',
   'pipelines.description':

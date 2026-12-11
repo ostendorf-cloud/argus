@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/ostendorf-cloud/argus/internal/core"
 )
 
 func devSteps(s ...PipelineStep) Pipeline {
@@ -39,9 +41,32 @@ func TestValidatePipelineRefusesWhatTheFileCheckRefuses(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	ref := Pipeline{Version: 1, Name: "r", Description: "d", Kind: PipelineRefinement, Steps: []PipelineStep{{ID: "p", Kind: KindPlan}, vReader}}
-	if err := ValidatePipeline(ref); err == nil {
-		t.Error("an own step in a refinement pipeline is accepted")
+	plan := PipelineStep{ID: "p", Kind: KindPlan}
+	ref := func(s ...PipelineStep) Pipeline {
+		return Pipeline{Version: 1, Name: "r", Description: "d", Kind: PipelineRefinement, Steps: s}
+	}
+	if err := ValidatePipeline(ref(plan, vReader)); err != nil {
+		t.Errorf("a reading own step after the plan: %v", err)
+	}
+	for name, p := range map[string]Pipeline{
+		"writing own step":   ref(plan, vWriter),
+		"own step before":    ref(vReader, plan),
+		"no plan step":       ref(vReader),
+		"review in the plan": ref(plan, vRev),
+		"plan step twice":    ref(plan, PipelineStep{ID: "q", Kind: KindPlan}),
+	} {
+		if err := ValidatePipeline(p); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestOwnStagesOfARefinementPipelineFollowThePlan(t *testing.T) {
+	p := Pipeline{Version: 1, Name: "r", Description: "d", Kind: PipelineRefinement,
+		Steps: []PipelineStep{{ID: "p", Kind: KindPlan}, vReader}}
+	got := OwnStages(p)
+	if len(got) != 1 || got[0].ID != "o" || got[0].After != core.StepPlan || got[0].Write || !got[0].Blocking {
+		t.Fatalf("stages = %+v", got)
 	}
 }
 

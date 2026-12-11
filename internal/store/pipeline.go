@@ -51,6 +51,42 @@ func (s *Store) SetPipeline(ctx context.Context, itemID string, snap PipelineSna
 	return nil
 }
 
+// SetRefinement stores the refinement pipeline a work item plans by, when its plan step starts.
+// An item that has one keeps it: the first writer wins.
+func (s *Store) SetRefinement(ctx context.Context, itemID string, snap PipelineSnapshot) error {
+	if snap.Name == "" || len(snap.Definition) == 0 {
+		return errors.New("set refinement: a pipeline needs a name and a definition")
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE work_item SET
+			refinement_name = CASE WHEN refinement IS NULL THEN $3 ELSE refinement_name END,
+			refinement = COALESCE(refinement, $4::jsonb)
+		WHERE id = $1 AND workspace_id = $2`, itemID, s.workspaceID, snap.Name, string(snap.Definition))
+	if err != nil {
+		return fmt.Errorf("set refinement pipeline of %s: %w", itemID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("set refinement pipeline of %s: %w", itemID, ErrNotFound)
+	}
+	return nil
+}
+
+// GetRefinement returns the refinement pipeline a work item plans by, or ErrNoPipeline.
+func (s *Store) GetRefinement(ctx context.Context, itemID string) (PipelineSnapshot, error) {
+	var snap PipelineSnapshot
+	err := s.pool.QueryRow(ctx, `SELECT refinement_name, refinement FROM work_item
+		WHERE id = $1 AND workspace_id = $2 AND deleted_at IS NULL`, itemID, s.workspaceID).Scan(&snap.Name, &snap.Definition)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PipelineSnapshot{}, ErrNotFound
+	}
+	if err != nil {
+		return PipelineSnapshot{}, fmt.Errorf("get refinement pipeline of %s: %w", itemID, err)
+	}
+	if len(snap.Definition) == 0 {
+		return PipelineSnapshot{}, ErrNoPipeline
+	}
+	return snap, nil
+}
+
 // GetPipeline returns the pipeline a work item runs by, or ErrNoPipeline.
 func (s *Store) GetPipeline(ctx context.Context, itemID string) (PipelineSnapshot, error) {
 	var snap PipelineSnapshot

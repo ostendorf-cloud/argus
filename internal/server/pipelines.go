@@ -144,14 +144,17 @@ func pipelineChangeBody(instruction string) string {
 	b.WriteString("  - `brief`, `access` (`read` or `write`) and `result` (`blocking` or `notes`): required for a step of the kind `session`, and only there\n\n")
 	b.WriteString("Rules.\n\n")
 	b.WriteString("- A development pipeline holds the steps `implement`, `precheck`, `review` and `merge` once each, in this order. `merge` is last. `rework` is optional and stands between `implement` and `merge`.\n")
-	b.WriteString("- A refinement pipeline holds one `plan` step and no own step.\n")
-	b.WriteString("- An own step stands after `implement` and before `merge`. An own step that writes stands before `precheck`.\n")
+	b.WriteString("- A refinement pipeline holds one `plan` step. Own steps may follow it, and they only read: `access: read`. They check the plan before the owner sees it.\n")
+	b.WriteString("- In a development pipeline an own step stands after `implement` and before `merge`. An own step that writes stands before `precheck`.\n")
 	b.WriteString("- Use plain text. Keep a brief under " + fmt.Sprint(knowledge.MaxStepBrief>>10) + " KiB and a file under " + fmt.Sprint(knowledge.MaxPipelineFile>>10) + " KiB. At most " + fmt.Sprint(knowledge.MaxPipelines) + " pipelines.\n\n")
 	b.WriteString("Instruction of the owner:\n\n")
 	b.WriteString(instruction)
 	b.WriteString("\n")
 	return b.String()
 }
+
+// pipelineChangeOrigin marks the work item that changes the pipelines. At most one is open.
+const pipelineChangeOrigin = "pipeline-change"
 
 // postPipelineChange is the route "Change the pipelines". It makes a work item in the
 // configuration repository. A session edits the files and the result is a pull request there.
@@ -201,10 +204,15 @@ func (s *wsCtx) postPipelineChange(w http.ResponseWriter, r *http.Request) {
 			core.NewMsg("err.pipelineConfigPaused"))
 		return
 	}
-	item, err := s.store.CreatePlannedWorkItem(ctx, core.WorkItem{
+	item, err := s.store.CreateOriginWorkItem(ctx, core.WorkItem{
 		RepositoryID: cfg.RepositoryID, Title: "Change the pipelines", Priority: core.PriorityNormal,
 		Phase: core.PhaseReady, Next: core.StepImplement, PlannedPaths: []string{knowledge.PipelineDir}, Limits: core.DefaultLimits(),
-	}, pipelineChangeBody(instruction), nil, store.Naming{CommitType: "feat", BranchSlug: "change-pipelines"})
+	}, pipelineChangeBody(instruction), store.Naming{CommitType: "feat", BranchSlug: "change-pipelines"}, pipelineChangeOrigin)
+	if errors.Is(err, store.ErrOriginOpen) {
+		writeErrorMsg(w, http.StatusConflict, "a work item that changes the pipelines is open already",
+			core.NewMsg("err.pipelineChangeOpen"))
+		return
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return

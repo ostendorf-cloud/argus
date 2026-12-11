@@ -693,11 +693,12 @@ func (s *wsCtx) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo 
 		}
 		if bad := unverifiedCommits(commits); len(bad) > 0 {
 			// Only the owner can fix a signature GitHub does not verify.
-			device, key := s.deviceSigningKey(ctx, item.ID)
-			text, m := signatureCard(bad, device, key)
-			_, err := s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventSignatureFailed, SHA: item.HeadSHA,
-				Reason: text, Msg: m})
-			return err
+			e, serr := s.signatureEvent(ctx, item, repo, commits, bad, err == nil)
+			if serr != nil {
+				return serr
+			}
+			_, serr = s.apply(ctx, item.ID, e)
+			return serr
 		}
 		switch {
 		case len(red) > 0:

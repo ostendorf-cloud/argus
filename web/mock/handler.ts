@@ -706,8 +706,32 @@ function proposePlan(item: Stored): void {
       { name: 'default', description: 'Turns one planned slice into a merged pull request. Use it for every slice.', default: true },
       { name: 'docs', description: 'Use for slices that change documentation only.', default: false },
     ],
+    // The refinement pipeline has two own steps that read the plan before the owner sees it.
+    checks: [
+      {
+        step_id: 'architecture', state: 'done', blocking: true, verdict: 'approve', error: '', run_id: '',
+        summary: 'The store stays below the web app. No slice reaches across a layer.', findings: [],
+      },
+      {
+        step_id: 'sizes', state: 'done', blocking: false, verdict: 'approve', error: '', run_id: '',
+        summary: 'Both slices are below the limit of changed lines.', findings: [],
+      },
+    ],
+    sent_back_by: '',
   }
   for (const planned of item.plan.slices) planned.pipeline = 'default'
+}
+
+/** The own steps of the refinement pipeline of an item, derived from the checks of its plan, for the mock. */
+function refinementSteps(item: Stored): PipelineStep[] {
+  return (item.plan?.checks ?? []).map((check) => ({
+    id: check.step_id,
+    kind: 'session',
+    provider: 'claude',
+    brief: 'Check the plan.',
+    access: 'read',
+    result: check.blocking ? 'blocking' : 'notes',
+  }))
 }
 
 /** The steps of the development pipeline `default`, with one own step, for the mock. */
@@ -1058,6 +1082,7 @@ function detailView(item: Stored): WorkItemDetail {
     cards: cards.filter((c) => c.work_item_id === item.id),
     audit: audits[item.id] ?? [],
     pipeline_steps: item.pipeline ? mockPipelineSteps : [],
+    refinement_steps: refinementSteps(item),
     pipeline_description: item.pipeline ? 'Turns one planned slice into a merged pull request.' : '',
     children: items.filter((other) => other.parent_id === item.id).map(listView),
     parent: parent ? ref(parent) : null,
@@ -1730,7 +1755,13 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       if (item) {
         item.phase = 'ready'
         item.card_reason = ''
-        audit(item.id, 0, 'answer', 'the owner answered the card, the step returns to the queue')
+        if (found.reason === 'commit_signature' && answer === 'Sign the commits again') {
+          // The server then starts the re-sign job, which has no session.
+          item.next_step = 'resign'
+          audit(item.id, 0, 'resign_requested', 'the owner asked to sign the commits of the branch again', item.head_sha)
+        } else {
+          audit(item.id, 0, 'answer', 'the owner answered the card, the step returns to the queue')
+        }
       }
       // A fixed option of the server is a routine answer, free text and a chosen option of a session are decisions.
       const fixed = (found.options ?? []).some((option) => option.key !== undefined && option.key !== '' && option.label === answer)

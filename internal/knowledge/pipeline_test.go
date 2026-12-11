@@ -136,8 +136,9 @@ func TestParsePipelineProblems(t *testing.T) {
 		{"hidden character", dev("  - id: a\n    kind: implement\n    instructions: \"a" + string(rune(0x200b)) + "b\"\n"), "invisible or formatting"},
 		{"no steps", "version: 1\nname: x\ndescription: d\nkind: development\n", "needs a list steps"},
 		{"content after list", dev(sImpl) + "extra: 1\n", "nothing may follow"},
-		{"refinement without plan", "version: 1\nname: x\ndescription: d\nkind: refinement\nsteps:\n" + own("a", "read"), "not supported yet"},
-		{"refinement own step", "version: 1\nname: x\ndescription: d\nkind: refinement\nsteps:\n  - id: p\n    kind: plan\n" + own("a", "read"), "not supported yet"},
+		{"refinement without plan", "version: 1\nname: x\ndescription: d\nkind: refinement\nsteps:\n" + own("a", "read"), "needs the step kind plan"},
+		{"refinement own step that writes", "version: 1\nname: x\ndescription: d\nkind: refinement\nsteps:\n  - id: p\n    kind: plan\n" + own("a", "write"), "may only read"},
+		{"refinement own step before the plan", "version: 1\nname: x\ndescription: d\nkind: refinement\nsteps:\n" + own("a", "read") + "  - id: p\n    kind: plan\n", "must come after the plan step"},
 		{"refinement review", "version: 1\nname: x\ndescription: d\nkind: refinement\nsteps:\n  - id: p\n    kind: plan\n" + sRev, "takes the step kind plan"},
 	}
 	for _, tc := range tests {
@@ -150,6 +151,14 @@ func TestParsePipelineProblems(t *testing.T) {
 				t.Fatalf("want a problem with %q, got:\n%s", tc.want, problemText(ps))
 			}
 		})
+	}
+}
+
+func TestParsePipelineRefusesAScalarStepsKey(t *testing.T) {
+	src := "version: 1\nname: docs\ndescription: Docs.\nkind: development\nsteps: implement\n"
+	_, ps := ParsePipeline("pipeline/docs.yaml", []byte(src))
+	if !HasErrors(ps) || !strings.Contains(problemText(ps), "steps must be a list") {
+		t.Fatalf("problems:\n%s", problemText(ps))
 	}
 }
 
@@ -220,6 +229,23 @@ func TestGuideExampleIsValid(t *testing.T) {
 	example, _, _ := strings.Cut(rest, "```")
 	p, ps := ParsePipeline("pipeline/docs.yaml", []byte("version: 1\nname: docs\n"+example))
 	if HasErrors(ps) || len(p.Steps) != 6 {
+		t.Fatalf("steps = %d, problems:\n%s", len(p.Steps), problemText(ps))
+	}
+}
+
+// TestGuideRefinementExampleIsValid keeps the example of a refinement pipeline with own steps in line with the checks.
+func TestGuideRefinementExampleIsValid(t *testing.T) {
+	guide, err := os.ReadFile(filepath.Join("..", "..", "docs", "user", "2.guides", "8.pipelines.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(guide), "```yaml\nversion: 1\nname: refinement\n")
+	if !ok {
+		t.Fatal("the guide has no example of the pipeline refinement")
+	}
+	example, _, _ := strings.Cut(rest, "```")
+	p, ps := ParsePipeline("pipeline/refinement.yaml", []byte("version: 1\nname: refinement\n"+example))
+	if HasErrors(ps) || len(p.Steps) != 3 {
 		t.Fatalf("steps = %d, problems:\n%s", len(p.Steps), problemText(ps))
 	}
 }

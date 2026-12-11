@@ -264,6 +264,9 @@ type Runner struct {
 	revokedWait time.Duration
 	// passEnv names more variables a session inherits. Only tests set it.
 	passEnv []string
+	// referenceLimit replaces the size limit of a reference checkout when above zero. Only
+	// tests set it.
+	referenceLimit int64
 }
 
 // New checks the options and returns a Runner.

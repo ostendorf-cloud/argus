@@ -247,6 +247,51 @@ describe('pipeline numbers', () => {
     expect(keys({ ...input(), plan: { state: 'approved' } })).toContain('approval')
   })
 
+  describe('checks of the refinement pipeline', () => {
+    const checks = [
+      { id: 'arch', kind: 'session', access: 'read', result: 'blocking' },
+      { id: 'sizes', kind: 'session', access: 'read', result: 'notes' },
+    ]
+    const keys = (item: PipelineInput, runs?: Run[]): string =>
+      pipeline(item, runs, null, checks)
+        .map((s) => `${s.key}:${s.state}`)
+        .join(' ')
+
+    it('puts the own steps between the plan and the approval', () => {
+      expect(keys(input({ next_step: 'plan', phase: 'running' }))).toBe(
+        'plan:current check:arch:pending check:sizes:pending approval:pending implement:pending checks:pending review:pending merge:pending',
+      )
+    })
+
+    it('stands at the step that runs while the plan waits for its checks', () => {
+      const item = { ...input({ next_step: 'session_read', phase: 'running', plan_rounds: 1 }), plan: { state: 'proposed' }, stage: 'sizes' }
+      expect(keys(item)).toBe(
+        'plan:done check:arch:done check:sizes:current approval:pending implement:pending checks:pending review:pending merge:pending',
+      )
+    })
+
+    it('leaves the stations of a plan without own steps as they are', () => {
+      expect(pipeline(input({ next_step: 'plan' })).map((s) => s.key)).toEqual(['plan', 'approval', 'implement', 'checks', 'review', 'merge'])
+    })
+
+    it('shows the report of a check and marks one that failed', () => {
+      const ok = run('session_read', 100, 0.5, 'reported', { step_id: 'refine:arch', result: { summary: 'Fine.', verdict: 'approve', findings: [] } })
+      const bad = run('session_read', 100, 0.5, 'reported', { step_id: 'refine:sizes', status: 'failed' })
+      const item = { ...input({ next_step: 'plan', phase: 'waiting_owner', card_reason: 'plan_gate', plan_rounds: 1 }), plan: { state: 'proposed' } }
+      const stations = pipeline(item, [run('plan'), ok, bad], null, checks)
+      expect(stations.find((s) => s.key === 'check:arch')?.result?.summary).toBe('Fine.')
+      expect(stations.find((s) => s.key === 'check:sizes')?.state).toBe('failed')
+      expect(stations.find((s) => s.key === 'approval')?.state).toBe('waiting')
+    })
+
+    it('does not count the own step of a development pipeline with the same id', () => {
+      const item = { ...input({ next_step: 'merge', phase: 'waiting_ci', plan_rounds: 1 }), plan: { state: 'approved' } }
+      const runs = [run('plan'), run('implement'), run('session_read', 100, 0.5, 'reported', { step_id: 'arch' })]
+      const stations = pipeline(item, runs, null, checks)
+      expect(stations.find((s) => s.key === 'check:arch')?.runs).toBe(0)
+    })
+  })
+
   it('names only the five states', () => {
     const seen = new Set<StationState>()
     for (const item of [input(), input({ phase: 'done' }), input({ phase: 'cancelled' }), input({ phase: 'waiting_owner', card_reason: 'question' }), input({ phase: 'waiting_owner', card_reason: 'budget' })]) {

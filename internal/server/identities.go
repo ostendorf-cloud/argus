@@ -238,7 +238,7 @@ func (s *wsCtx) withWaits(ctx context.Context, items []api.WorkItem) error {
 	for i := range items {
 		it := &items[i]
 		// Only a step that pushes needs the key. A plan or a review starts on any device.
-		if it.Phase != string(core.PhaseReady) || it.Paused || len(it.WaitsFor) > 0 || !core.StepType(it.NextStep).Pushes() {
+		if it.Phase != string(core.PhaseReady) || it.Paused || len(it.WaitsFor) > 0 || !core.StepType(it.NextStep).Signs() {
 			continue
 		}
 		if m, ok := waits[it.RepositoryID]; ok {

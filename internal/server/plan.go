@@ -41,6 +41,7 @@ func (s *wsCtx) planBriefInput(ctx context.Context, in *briefInput, item store.W
 	case prev.State == "rejected":
 		in.PreviousPlan = renderPlanText(prev.Plan)
 		in.PreviousComment = prev.Comment
+		in.PreviousBy = prev.SentBackBy
 	}
 	return nil
 }
@@ -80,9 +81,7 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 	}
 	if !policy.WriteConcept && p.ConceptChange != nil {
 		p.ConceptChange = nil
-		if e.Msg.Key == "" {
-			e.Msg = core.NewMsg("note.conceptNotAllowed", "summary", e.Reason)
-		}
+		e.Msg = addNote(e, "note.conceptNotAllowed")
 		e.Reason += " (A concept change was dropped: the settings of the repository do not allow one.)"
 	}
 	// A concept change is read against the file as it is now. The blob is stored with the plan,
@@ -112,9 +111,7 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 		s.log.Error("read the skill index of the plan", "work_item", before.ID, "error", err)
 	} else if dropped := dropUnknownSkills(&p, index); len(dropped) > 0 {
 		names := strings.Join(dropped, ", ")
-		if e.Msg.Key == "" {
-			e.Msg = core.NewMsg("note.skillsDropped", "summary", e.Reason, "names", names)
-		}
+		e.Msg = addNote(e, "note.skillsDropped", "names", names)
 		e.Reason += " (Skills that the index does not hold were dropped from the plan: " + names + ".)"
 	}
 	// A record name that the index does not hold never reaches the owner either.
@@ -122,9 +119,7 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 		s.log.Error("read the records of the plan", "work_item", before.ID, "error", err)
 	} else if dropped := dropUnknownDecisions(&p, records); len(dropped) > 0 {
 		names := strings.Join(dropped, ", ")
-		if e.Msg.Key == "" {
-			e.Msg = core.NewMsg("note.decisionsDropped", "summary", e.Reason, "names", names)
-		}
+		e.Msg = addNote(e, "note.decisionsDropped", "names", names)
 		e.Reason += " (Decision records that the index does not hold were dropped from the plan: " + names + ".)"
 	}
 	// A reference must be a repository of this workspace, and never the target itself.
@@ -134,9 +129,7 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 		s.log.Error("read the target of the plan", "work_item", before.ID, "error", err)
 	} else if dropped := dropUnknownReferences(&p, repos, target.Name); len(dropped) > 0 {
 		names := strings.Join(dropped, ", ")
-		if e.Msg.Key == "" {
-			e.Msg = core.NewMsg("note.referencesDropped", "summary", e.Reason, "names", names)
-		}
+		e.Msg = addNote(e, "note.referencesDropped", "names", names)
 		e.Reason += " (Reference repositories that are not registered in the workspace were dropped from the plan: " + names + ".)"
 	}
 	// A pipeline name that the active state does not define falls back to the default, with a note.
@@ -144,21 +137,14 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 		s.log.Error("read the pipelines of the plan", "work_item", before.ID, "error", err)
 	} else if unknown := resolveSlicePipelines(&p, set); len(unknown) > 0 {
 		names := strings.Join(unknown, ", ")
-		// An earlier note stays: the message nests it as the summary of this one.
-		if e.Msg.Key == "" {
-			e.Msg = core.NewMsg("note.pipelinesDropped", "summary", e.Reason, "names", names)
-		} else {
-			e.Msg = core.NewMsg("note.pipelinesDropped", "summary", e.Msg, "names", names)
-		}
+		e.Msg = addNote(e, "note.pipelinesDropped", "names", names)
 		e.Reason += " (Pipelines that the active state does not define were replaced by the default: " + names + ".)"
 	}
 	p.ADRs = s.freshRecords(ctx, before, p.ADRs)
 	// Global proposals that are invalid, taken or over the limit never reach the owner.
 	if dropped := s.dropGlobalProposals(ctx, before, &p, api.MaxGlobalProposals); len(dropped) > 0 {
 		names := strings.Join(dropped, ", ")
-		if e.Msg.Key == "" {
-			e.Msg = core.NewMsg("note.globalDropped", "summary", e.Reason, "names", names)
-		}
+		e.Msg = addNote(e, "note.globalDropped", "names", names)
 		e.Reason += " (Global proposals that are invalid, taken or over the limit were dropped from the plan: " + names + ".)"
 	}
 	d, err := s.store.DecidePlanned(ctx, before.ID, run.ID, e.SHA, conceptBase, e, p)
@@ -169,6 +155,59 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 		return
 	}
 	s.after(ctx, before, e, d)
+}
+
+// openFileClash looks for an accepted skill or record that goes to the configuration repository
+// and whose file another open work item of that repository holds already, or that another
+// accepted proposal of the same approval repeats. Such a file would fail late at the pre-check
+// of the second work item, so the approval is refused now. It returns nil when nothing clashes.
+func (s *wsCtx) openFileClash(ctx context.Context, records []store.PlanRecord, skills []store.PlanSkill) (*recordChoiceError, error) {
+	type key struct{ repo, kind, target, slug string }
+	seen := map[key]bool{}
+	var items []*store.RecordWorkItem
+	var names []string
+	for _, k := range skills {
+		if k.Accept && k.Item != nil {
+			items, names = append(items, k.Item), append(names, k.Proposal.Name)
+		}
+	}
+	for _, rec := range records {
+		if rec.Accept && rec.Item != nil {
+			items, names = append(items, rec.Item), append(names, strings.TrimSpace(rec.Proposal.Title))
+		}
+	}
+	for i, it := range items {
+		f := it.File
+		k := key{it.RepositoryID, f.Kind, f.Target, f.Slug}
+		clash := seen[k]
+		seen[k] = true
+		if !clash {
+			var err error
+			if clash, err = s.store.OpenFileClash(ctx, it.RepositoryID, f.Kind, f.Target, f.Slug); err != nil {
+				return nil, err
+			}
+		}
+		if !clash {
+			continue
+		}
+		if f.Kind == store.FileKindSkill {
+			m := core.NewMsg("err.skillPending", "name", names[i])
+			return &recordChoiceError{text: "another open work item proposes a skill named " + names[i], msg: &m}, nil
+		}
+		m := core.NewMsg("err.recordPending", "title", names[i])
+		return &recordChoiceError{text: "another open work item proposes a decision record titled " + names[i], msg: &m}, nil
+	}
+	return nil, nil
+}
+
+// addNote returns the message of the event with one more note. The first note takes the reason
+// as its summary. A later note nests the message so far, so the card shows every note.
+func addNote(e scheduler.Event, key string, args ...any) core.Msg {
+	var summary any = e.Reason
+	if e.Msg.Key != "" {
+		summary = e.Msg
+	}
+	return core.NewMsg(key, append([]any{"summary", summary}, args...)...)
 }
 
 // freshConcept reads the files of the repository from GitHub now and returns the index row, so
@@ -450,6 +489,13 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 			writeErrorMsg(w, http.StatusConflict, "a skill named "+k.Proposal.Name+" exists already", core.NewMsg("err.skillTaken", "name", k.Proposal.Name))
 			return
 		}
+	}
+	if clash, err := s.openFileClash(ctx, records, skills); err != nil {
+		s.fail(w, r, err)
+		return
+	} else if clash != nil {
+		writeErrorMsg(w, http.StatusConflict, clash.text, *clash.msg)
+		return
 	}
 	rewrote = rewrote || recordsRewrote || skillsRewrote
 

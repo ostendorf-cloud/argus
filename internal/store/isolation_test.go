@@ -609,6 +609,12 @@ func isolationCases() map[string][]isoCase {
 		"PendingWorkItemFiles": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]WorkItemFile, error) {
 			return b.PendingWorkItemFiles(ctx, a.recItem.ID)
 		}), wantEmpty}},
+		"EarlierPendingRecordFiles": {{val(func(ctx context.Context, b *Store, a *isoWS) (int, error) {
+			return b.EarlierPendingRecordFiles(ctx, a.recFile)
+		}), wantEmpty}},
+		"OpenFileClash": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			return b.OpenFileClash(ctx, a.repo, FileKindDecision, a.recFile.Target, a.recFile.Slug)
+		}), wantEmpty}},
 		"ProposalTitles": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
 			return b.ProposalTitles(ctx, a.repo, "accepted", 10)
 		}), wantEmpty}},
@@ -1224,6 +1230,12 @@ func isolationCases() map[string][]isoCase {
 		}),
 		"SetPipeline": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetPipeline(ctx, a.item.ID, PipelineSnapshot{Name: "changed", Definition: []byte(`{}`)})
+		}),
+		"GetRefinement": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.GetRefinement(ctx, a.item.ID)
+		}),
+		"SetRefinement": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetRefinement(ctx, a.item.ID, PipelineSnapshot{Name: "changed", Definition: []byte(`{}`)})
 		}),
 		"SetRunStepID": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetRunStepID(ctx, a.run.ID, "changed")
