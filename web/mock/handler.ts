@@ -20,6 +20,7 @@ import type {
   SigningKeyStatus,
   RepoKnowledge,
   Repository,
+  PipelineEdit,
   PipelineStep,
   RepositoryPolicy,
   Run,
@@ -34,7 +35,7 @@ import type {
 } from '../src/api/types'
 import { configActiveCommit, configHandle, configRepositoryName } from './config.ts'
 import { intakeHandle, intakeOriginOf, type IntakeContext } from './intake.ts'
-import { mockPipelineList } from './pipelines.ts'
+import { checkPipeline, mockBase, mockPipelineList, renderPipeline } from './pipelines.ts'
 
 export interface MockResponse {
   status: number
@@ -1438,6 +1439,35 @@ function usageReport(days: number): UsageReport {
 const ok = (body?: unknown): MockResponse => (body === undefined ? { status: 204 } : { status: 200, body })
 const fail = (status: number, error: string): MockResponse => ({ status, body: { error } })
 
+/** The open work item that changes the file of a pipeline, by pipeline name. At most one per file. */
+const pipelineOpenChanges = new Map<string, string>()
+
+const mockPipelineNoRepository = (): MockResponse => ({
+  status: 409,
+  body: { error: 'no configuration repository is set', msg: { key: 'err.pipelineNoConfigRepo' } },
+})
+const mockPipelineBaseChanged = (): MockResponse => ({
+  status: 409,
+  body: { error: 'the pipeline file changed', msg: { key: 'err.pipelineBaseChanged' } },
+})
+const mockPipelineFileOpen = (): MockResponse => ({
+  status: 409,
+  body: { error: 'a work item that changes this pipeline file is open', msg: { key: 'err.pipelineFileOpen' } },
+})
+
+/** The work item of a pipeline file in the configuration repository, for the mock. */
+function makePipelineItem(repositoryId: string, title: string, text: string, name: string): Stored {
+  const item = makeItem({
+    id: nextId('wi'), repository_id: repositoryId, title, body: text,
+    phase: 'ready', next_step: 'implement', commit_type: 'feat', branch_slug: `pipeline-${name}`, priority: 1, attempts: 0,
+    created_at: new Date().toISOString(), planned_paths: [`pipeline/${name}.yaml`], generated_paths: [], limits: { ...defaultLimits },
+  })
+  items.push(item)
+  audit(item.id, 0, 'create', 'the owner added the work item')
+  pipelineOpenChanges.set(name, item.id)
+  return item
+}
+
 type Body = Record<string, unknown>
 
 export function handle(method: string, url: string, raw: unknown, csrf: boolean): MockResponse {
@@ -1800,7 +1830,54 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       const found = mockPipelineList(stepSettings, configRepositoryName(), configActiveCommit()).pipelines.find((p) => p.name === id)
       return found ? ok(found) : fail(404, 'no pipeline of that name')
     }
+    case 'GET pipelines/:id/source': {
+      const list = mockPipelineList(stepSettings, configRepositoryName(), configActiveCommit())
+      const found = list.pipelines.find((p) => p.name === id)
+      if (!found) return fail(404, 'no pipeline of that name')
+      const text = found.built_in ? '' : renderPipeline({ ...found, base: '' })
+      return ok({
+        pipeline: found,
+        text,
+        base: text === '' ? '' : mockBase(text),
+        commit: list.commit,
+        config_repository: list.config_repository,
+        open_work_item_id: pipelineOpenChanges.get(String(id)) ?? '',
+      })
+    }
+    case 'POST pipelines/:id/remove': {
+      if (!setupComplete()) return { status: 409, body: { error: 'finish the setup first', msg: { key: 'err.setupIncomplete' } } }
+      const target = repositories.find((r) => r.name === configRepositoryName())
+      if (configRepositoryName() === '' || !target) return mockPipelineNoRepository()
+      const found = mockPipelineList(stepSettings, configRepositoryName(), configActiveCommit()).pipelines.find((p) => p.name === id)
+      if (!found || found.built_in) return { status: 404, body: { error: 'no file', msg: { key: 'err.pipelineNoFile' } } }
+      if (body.base !== mockBase(renderPipeline({ ...found, base: '' }))) return mockPipelineBaseChanged()
+      if (pipelineOpenChanges.has(found.name)) return mockPipelineFileOpen()
+      const item = makePipelineItem(target.id, `Remove pipeline: ${found.name}`, `Delete the file \`pipeline/${found.name}.yaml\` from this configuration repository with \`git rm\`.\n\nChange no other file.\n`, found.name)
+      return { status: 201, body: { work_item_id: item.id } }
+    }
     case 'POST pipelines/:id': {
+      if (id === 'preview') {
+        const edit = body as unknown as PipelineEdit
+        return ok({ text: renderPipeline(edit), problems: checkPipeline(edit) })
+      }
+      if (id === 'edit') {
+        if (!setupComplete()) return { status: 409, body: { error: 'finish the setup first', msg: { key: 'err.setupIncomplete' } } }
+        const edit = body as unknown as PipelineEdit
+        const problems = checkPipeline(edit)
+        if (problems.length > 0) return { status: 422, body: { error: 'the definition is not a valid pipeline', problems } }
+        const target = repositories.find((r) => r.name === configRepositoryName())
+        if (configRepositoryName() === '' || !target) return mockPipelineNoRepository()
+        const current = mockPipelineList(stepSettings, configRepositoryName(), configActiveCommit()).pipelines.find((p) => p.name === edit.name)
+        const activeText = current && !current.built_in ? renderPipeline({ ...current, base: '' }) : ''
+        if ((edit.base ?? '') !== (activeText === '' ? '' : mockBase(activeText))) return mockPipelineBaseChanged()
+        if (activeText !== '' && activeText === renderPipeline(edit)) {
+          return { status: 409, body: { error: 'nothing to change', msg: { key: 'err.pipelineUnchanged' } } }
+        }
+        if (pipelineOpenChanges.has(edit.name)) return mockPipelineFileOpen()
+        const verb = activeText === '' ? 'Add' : 'Change'
+        const item = makePipelineItem(target.id, `${verb} pipeline: ${edit.name}`, `Add or change one pipeline file of this configuration repository: \`pipeline/${edit.name}.yaml\`. The file is attached to this job and holds the exact text.\n\nChange no other file.\n`, edit.name)
+        return { status: 201, body: { work_item_id: item.id } }
+      }
       if (id !== 'change') return fail(404, `no route ${method} ${path}`)
       if (!setupComplete()) return { status: 409, body: { error: 'finish the setup first', msg: { key: 'err.setupIncomplete' } } }
       const instruction = String(body.instruction ?? '').trim()

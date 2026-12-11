@@ -30,7 +30,10 @@ import type {
   PauseRequest,
   PipelineChangeCreated,
   Pipeline,
+  PipelineEdit,
   PipelineList,
+  PipelinePreview,
+  PipelineSource,
   PlanApproval,
   LearningDecision,
   PlanRejection,
@@ -320,6 +323,15 @@ export const api = {
   /** Makes the work item in the configuration repository that carries out the change. */
   changePipelines: (instruction: string) =>
     request<PipelineChangeCreated>('POST', `${v1}/pipelines/change`, { instruction }),
+  /** What the editor starts from: the definition, the active file and the base a save sends back. */
+  pipelineSource: (name: string) => request<PipelineSource>('GET', `${v1}/pipelines/${id(name)}/source`),
+  /** The file the definition produces and the problems of the validation. It changes nothing. */
+  previewPipeline: (edit: PipelineEdit) => request<PipelinePreview>('POST', `${v1}/pipelines/preview`, edit),
+  /** Makes the work item that adds or changes the file of the pipeline. */
+  savePipeline: (edit: PipelineEdit) => request<PipelineChangeCreated>('POST', `${v1}/pipelines/edit`, edit),
+  /** Makes the work item that removes the file of the pipeline. */
+  removePipeline: (name: string, base: string) =>
+    request<PipelineChangeCreated>('POST', `${v1}/pipelines/${id(name)}/remove`, { base }),
 
   intakeSources: () => list<IntakeSource>(`${v1}/intake/sources`),
   /** Makes a source. For an api source the answer holds the key, this once. */

@@ -306,7 +306,8 @@ func (s *wsCtx) jobFilesOf(ctx context.Context, item store.WorkItemInfo, files [
 			return nil, nil, fmt.Errorf("the attached file %q cannot be handed to a session", name)
 		}
 		entry := briefFile{Name: name, Target: f.Target, Concept: f.Kind == store.FileKindConcept,
-			Skill: f.Kind == store.FileKindSkill, Supersedes: f.Supersedes}
+			// A pipeline file is copied like a skill: its directory may not exist yet.
+			Skill: f.Kind == store.FileKindSkill || f.Kind == store.FileKindPipeline, Supersedes: f.Supersedes}
 		if f.Kind == store.FileKindDecision {
 			// Files of other work items are numbered first, then the earlier files of this one.
 			others, err := s.store.EarlierPendingRecordFiles(ctx, f)
