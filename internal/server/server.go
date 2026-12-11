@@ -464,6 +464,7 @@ func bodyError(w http.ResponseWriter, err error) {
 }
 
 // decode reads the JSON body into v. It answers the request and returns false on an error.
+// The size of a body is limited in one place: maxBody, applied to every route in Handler.
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
 		bodyError(w, err)

@@ -372,11 +372,11 @@ func TestSendStatus(t *testing.T) {
 		t.Fatalf("status 403: %v", err)
 	}
 	text := err.Error()
-	if !strings.Contains(text, "403") || !strings.Contains(text, strings.Repeat("a", 150)) {
-		t.Errorf("the error lacks status or body: %s", text)
+	if !strings.Contains(text, "403") {
+		t.Errorf("the error lacks the status: %s", text)
 	}
-	if strings.Count(text, "b") > 60 {
-		t.Errorf("the error carries the whole body: %s", text)
+	if strings.Contains(text, "aaaa") {
+		t.Errorf("the error carries the body of the answer: %s", text)
 	}
 }
 

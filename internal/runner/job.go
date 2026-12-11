@@ -480,13 +480,9 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		"GIT_AUTHOR_EMAIL":    job.Identity.Email,
 		"GIT_COMMITTER_NAME":  job.Identity.Name,
 		"GIT_COMMITTER_EMAIL": job.Identity.Email,
-		"GIT_TERMINAL_PROMPT": "0",
-		// A signing key of the device is out of reach in the sandbox, and the commits are
-		// Argus' own, not the owner's.
-		"GIT_CONFIG_COUNT":   "1",
-		"GIT_CONFIG_KEY_0":   "commit.gpgsign",
-		"GIT_CONFIG_VALUE_0": "false",
 	}
+	// No git configuration of the device applies in the session (gitenv.go).
+	maps.Copy(sessionVars, sessionGitEnv())
 	// The caches of the build tools lie in the cache of the repository, not in the home
 	// directory of the owner, which a session cannot write.
 	if buildCache != nil {

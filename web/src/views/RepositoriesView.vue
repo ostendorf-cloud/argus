@@ -341,13 +341,13 @@ async function remove(repository: Repository): Promise<void> {
     </EmptyState>
 
     <div v-else class="table-card">
-      <table class="data">
+      <table class="data tight">
         <thead>
           <tr>
             <th scope="col">{{ t('repo.colRepository') }}</th>
             <th scope="col" class="fit">{{ t('repo.defaultBranch') }}</th>
             <th scope="col" class="fit">{{ t('repo.colProfile') }}</th>
-            <th scope="col" class="fit">{{ t('repo.colConcept') }}</th>
+            <th scope="col" class="fit extra">{{ t('repo.colConcept') }}</th>
             <th scope="col">{{ t('repo.colAgentFiles') }}</th>
             <th v-if="serverFeatures.webhooks" scope="col" class="fit">{{ t('repo.colWebhook') }}</th>
             <th scope="col" class="fit">{{ t('repo.colState') }}</th>
@@ -375,7 +375,7 @@ async function remove(repository: Repository): Promise<void> {
             <td :data-label="t('repo.colProfile')" data-test="repository-profile-label">
               {{ repository.profile_label }}
             </td>
-            <td :data-label="t('repo.colConcept')" class="nowrap">
+            <td :data-label="t('repo.colConcept')" class="nowrap extra">
               <span v-if="repository.knowledge.has_concept">{{ t('repo.conceptFile') }}</span>
               <span v-else class="muted">{{ t('repo.noConcept') }}</span>
             </td>
@@ -452,7 +452,7 @@ async function remove(repository: Repository): Promise<void> {
               }}</span>
             </td>
             <td class="right nowrap">
-              <span class="btn-group">
+              <span class="btn-group actions-stack">
                 <button
                   type="button"
                   class="btn small"

@@ -101,12 +101,9 @@ type floorPaths struct {
 	HookFiles map[string]bool
 }
 
-// credentialPaths are paths below the home directory that hold credentials. They are denied
-// for reading and for writing.
-var credentialPaths = []string{
-	".ssh", ".gnupg", ".aws", ".kube", ".docker", ".netrc", ".git-credentials",
-	".config/gh", ".config/gcloud", "Library/Keychains",
-}
+// credentialPaths are paths below the home directory that hold credentials and history. They
+// are denied for reading and for writing. The groups are in denylist.go.
+var credentialPaths = homeDenyPaths()
 
 // protectedSystem are system directories that allowWrite must not touch. The shared
 // temporary directories are here too: any process of the user can plant files there. Both

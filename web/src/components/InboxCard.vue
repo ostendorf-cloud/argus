@@ -278,6 +278,13 @@ h2 {
   align-items: center;
   gap: var(--s2);
   text-align: left;
+  /* A long answer wraps inside its button instead of leaving the card. */
+  white-space: normal;
+  max-width: 100%;
+}
+
+.choices li {
+  max-width: 100%;
 }
 
 .closed {

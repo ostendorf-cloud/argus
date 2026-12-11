@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -27,6 +26,7 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/scheduler"
 	"github.com/ostendorf-cloud/argus/internal/sshkey"
 	"github.com/ostendorf-cloud/argus/internal/store"
+	"github.com/ostendorf-cloud/argus/internal/webpush"
 )
 
 // enrolmentTokenLife is how long an enrolment token is valid.
@@ -1590,9 +1590,8 @@ func (s *wsCtx) subscribePush(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	u, err := url.Parse(req.Endpoint)
-	if err != nil || u.Scheme != "https" || u.Host == "" || req.Keys.P256dh == "" || req.Keys.Auth == "" {
-		writeError(w, http.StatusBadRequest, "subscription needs an https endpoint and both keys")
+	if webpush.CheckEndpoint(req.Endpoint) != nil || req.Keys.P256dh == "" || req.Keys.Auth == "" {
+		writeError(w, http.StatusBadRequest, "subscription needs a public https endpoint and both keys")
 		return
 	}
 	if err := s.store.SavePushSubscription(r.Context(), store.PushSubscription{

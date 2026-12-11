@@ -151,9 +151,11 @@ func TestHTTPClientsBoundRedirectsAndTime(t *testing.T) {
 		t.Errorf("GitHub client, redirect to another host: err = %v, want a refusal", err)
 	}
 	push := pushHTTPClient()
-	for path, want := range map[string]int{"/moved": http.StatusMovedPermanently, "/away": http.StatusFound} {
-		if status, err := get(push, path); err != nil || status != want {
-			t.Errorf("push client on %s: %d, %v, want the redirect itself", path, status, err)
+	// The push client connects to public addresses only, so the loopback test server is out
+	// of reach. Its redirect behaviour is tested in the webpush package.
+	for _, path := range []string{"/moved", "/away"} {
+		if _, err := get(push, path); err == nil || !strings.Contains(err.Error(), "non public address") {
+			t.Errorf("push client on %s: err = %v, want a refusal of the address", path, err)
 		}
 	}
 	if gh.Timeout != 30*time.Second || push.Timeout <= 0 {
