@@ -70,7 +70,7 @@ func Assign(items []core.WorkItem, devices []core.Device, pauses Pauses) []Assig
 
 	var out []Assignment
 	for _, w := range Order(items) {
-		if w.Phase != core.PhaseReady || w.Paused || !w.Next.NeedsSession() {
+		if w.Phase != core.PhaseReady || w.Paused || !w.Next.OnDevice() {
 			continue
 		}
 		if pauses.Repositories[w.RepositoryID] {

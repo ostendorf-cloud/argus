@@ -291,12 +291,12 @@ func (s *wsCtx) assignOne(ctx context.Context, deviceID string) (*api.Job, error
 	if err != nil {
 		return nil, err
 	}
-	if a.Step.Pushes() && profile.SigningKey != a.SigningKey {
+	if a.Step.Signs() && profile.SigningKey != a.SigningKey {
 		s.log.Info("the profile of a repository changed during the assignment, nothing is handed out",
 			"work_item", item.ID, "device", deviceID)
 		return nil, nil
 	}
-	if a.Step.Pushes() {
+	if a.Step.Signs() {
 		if err := s.deviceOffers(ctx, deviceID, profile.SigningKey); err != nil {
 			s.log.Warn("the device does not offer the key of the job, nothing is handed out", "device", deviceID, "error", err)
 			return nil, nil
@@ -316,7 +316,7 @@ func (s *wsCtx) assignOne(ctx context.Context, deviceID string) (*api.Job, error
 	// The token comes before the run: while GitHub is down no step starts, and no item
 	// burns an attempt. Only a session that pushes gets a token that can write.
 	tokenCtx, cancel := context.WithTimeout(ctx, tokenTimeout)
-	token, err := s.gh.RepoToken(tokenCtx, repo.Name, a.Step.Pushes())
+	token, err := s.gh.RepoToken(tokenCtx, repo.Name, a.Step.Signs())
 	cancel()
 	if err != nil {
 		// A check of a plan never holds the plan gate closed: without a token it counts as failed,
@@ -439,6 +439,11 @@ func (s *wsCtx) assignment(ctx context.Context, deviceID string) (*scheduler.Ass
 	if err != nil {
 		return nil, err
 	}
+	// An item whose pipeline breaks a rule is no candidate. It gets its card here, so it never
+	// uses up the skip budget of a poll and never hides the healthy items behind it.
+	if items, err = s.dropBrokenItems(ctx, items); err != nil {
+		return nil, err
+	}
 	devices, err := s.store.ListDevices(ctx)
 	if err != nil {
 		return nil, err
@@ -482,7 +487,7 @@ func (s *wsCtx) assignment(ctx context.Context, deviceID string) (*scheduler.Ass
 		return nil, err
 	}
 	for i := range items {
-		if items[i].Next.Pushes() {
+		if items[i].Next.Signs() {
 			items[i].SigningKey = profiles[items[i].RepositoryID].SigningKey
 		}
 	}
@@ -492,6 +497,25 @@ func (s *wsCtx) assignment(ctx context.Context, deviceID string) (*scheduler.Ass
 		}
 	}
 	return nil, nil
+}
+
+// dropBrokenItems removes the items with a pipeline problem from the candidates. A ready item
+// among them gets the card of the problem. An item that waits already has its card.
+func (s *wsCtx) dropBrokenItems(ctx context.Context, items []core.WorkItem) ([]core.WorkItem, error) {
+	out := items[:0:0]
+	for _, it := range items {
+		if scheduler.StageProblem(it) == "" {
+			out = append(out, it)
+			continue
+		}
+		if it.Phase != core.PhaseReady {
+			continue
+		}
+		if _, err := s.apply(ctx, it.ID, scheduler.Event{Kind: scheduler.EventStepStarted, Time: s.now()}); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // deviceOffers checks that a job may name the key on the device. An empty key means the first
@@ -522,7 +546,7 @@ func (s *wsCtx) deviceOffers(ctx context.Context, deviceID, key string) error {
 // step started, which changes nothing a job reads.
 func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItemInfo, repo store.Repository, profile store.Profile, token github.Token) (*api.Job, error) {
 	// A job never names a key its device was not checked for.
-	if run.Step.Pushes() {
+	if run.Step.Signs() {
 		if err := s.deviceOffers(ctx, run.DeviceID, profile.SigningKey); err != nil {
 			return nil, err
 		}
@@ -539,6 +563,10 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 		if err := s.checkFork(ctx, repo); err != nil {
 			return nil, err
 		}
+	}
+	// A re-sign job has no session: no brief, no model, no knowledge and no references.
+	if run.Step == core.StepResign {
+		return s.resignJob(run, item, repo, profile, token)
 	}
 	// The settings of the repository are read with the repository, so a plan that was approved
 	// before they changed is stopped here too.
@@ -872,7 +900,7 @@ func (s *wsCtx) token(w http.ResponseWriter, r *http.Request, dev store.DeviceIn
 	if !ok {
 		return
 	}
-	if !run.Step.Pushes() {
+	if !run.Step.Signs() {
 		writeError(w, http.StatusForbidden, "a "+string(run.Step)+" run gets no push token")
 		return
 	}
@@ -915,6 +943,9 @@ func (s *wsCtx) token(w http.ResponseWriter, r *http.Request, dev store.DeviceIn
 func outcome(step core.StepType, req api.FinishRequest, maxChangedLines int) (status store.RunStatus, e scheduler.Event, errText string, ok bool) {
 	failed := func(reason string) (store.RunStatus, scheduler.Event, string, bool) {
 		return store.RunFailed, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: reason}, reason, true
+	}
+	if step == core.StepResign {
+		return resignOutcome(req)
 	}
 	switch req.Outcome {
 	case api.OutcomeSucceeded:

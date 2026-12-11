@@ -346,7 +346,8 @@ async function remove(repository: Repository): Promise<void> {
         </thead>
         <tbody>
           <template v-for="repository in repositories" :key="repository.id">
-          <tr>            <th scope="row">
+          <tr>
+            <th scope="row">
               <span class="primary">{{ repository.name }}</span>
               <span class="sub">{{ t('repo.addedOn', { time: formatDate(repository.created_at) }) }}</span>
               <span v-if="isForeignPreset(repository.policy) || hasFork(repository)" class="row marks">

@@ -154,6 +154,14 @@ func TestParsePipelineProblems(t *testing.T) {
 	}
 }
 
+func TestParsePipelineRefusesAScalarStepsKey(t *testing.T) {
+	src := "version: 1\nname: docs\ndescription: Docs.\nkind: development\nsteps: implement\n"
+	_, ps := ParsePipeline("pipeline/docs.yaml", []byte(src))
+	if !HasErrors(ps) || !strings.Contains(problemText(ps), "steps must be a list") {
+		t.Fatalf("problems:\n%s", problemText(ps))
+	}
+}
+
 func TestParsePipelineLines(t *testing.T) {
 	_, ps := ParsePipeline("pipeline/x.yaml", []byte(dev(sImpl, "  - id: a\n    kind: precheck\n    model: x\n", sRev, sMerge)))
 	if len(ps) != 1 || ps[0].Line != 10 {

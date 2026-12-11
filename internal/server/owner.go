@@ -1199,6 +1199,11 @@ func (s *wsCtx) answerCard(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The option to sign the commits again starts a job. The card must have offered it.
+	resign := card.Reason == string(core.CardSignature) && strings.TrimSpace(req.Answer) == core.ResignLabel
+	if resign && !s.allowResign(w, r, card) {
+		return
+	}
 	d, err := s.store.AnswerCard(ctx, id, req.Answer)
 	switch {
 	case errors.Is(err, store.ErrAlreadyAnswered), errors.Is(err, store.ErrCardWithdrawn),
@@ -1210,6 +1215,9 @@ func (s *wsCtx) answerCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.after(ctx, before, scheduler.Event{Kind: scheduler.EventOwnerAnswered, Reason: req.Answer}, d)
+	if resign {
+		s.auditResign(ctx, r, card.WorkItemID, before.HeadSHA)
+	}
 	if card, err = s.store.GetCard(ctx, id); err != nil {
 		s.fail(w, r, err)
 		return

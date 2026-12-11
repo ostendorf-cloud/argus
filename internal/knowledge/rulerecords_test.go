@@ -126,12 +126,16 @@ func TestTheArchiveKeepsTheRecordFilesBelowARepositoryDirectoryAndIgnoresOtherNa
 
 func TestTheRuleRecordKeyReadsOnlyADirectoryOfARepository(t *testing.T) {
 	for dir, want := range map[string]string{
-		"repositories/Acme/Widget/decisions": "acme/widget",
-		"repositories/a/b/decisions":         "a/b",
-		"repositories/a/b/skills":            "",
-		"repositories/a/decisions":           "",
-		"decisions":                          "",
-		"repositories/../b/decisions":        "",
+		"repositories/Acme/Widget/decisions":  "acme/widget",
+		"repositories/a/b/decisions":          "a/b",
+		"repositories/Acme/.github/decisions": "acme/.github",
+		"repositories/acme/.x.y/decisions":    "acme/.x.y",
+		"repositories/acme/./decisions":       "",
+		"repositories/acme/../decisions":      "",
+		"repositories/a/b/skills":             "",
+		"repositories/a/decisions":            "",
+		"decisions":                           "",
+		"repositories/../b/decisions":         "",
 	} {
 		if got, ok := RuleRecordKey(dir); got != want || ok != (want != "") {
 			t.Errorf("RuleRecordKey(%q) = %q, %v", dir, got, ok)

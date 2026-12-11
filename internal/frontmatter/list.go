@@ -49,6 +49,10 @@ func ParseList(src []byte, listKey string, maxItems int) (head Doc, items []Item
 	}
 	for i := range raw {
 		raw[i] = strings.TrimSuffix(raw[i], "\r")
+		// Every line is checked, also a comment outside an entry.
+		if cerr := checkLine(raw[i], i+1); cerr != nil {
+			return Doc{}, nil, false, cerr
+		}
 	}
 	at := -1
 	for i, l := range raw {
