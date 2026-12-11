@@ -1146,6 +1146,12 @@ func isolationCases() map[string][]isoCase {
 		"SetPipeline": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetPipeline(ctx, a.item.ID, PipelineSnapshot{Name: "changed", Definition: []byte(`{}`)})
 		}),
+		"GetRefinement": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.GetRefinement(ctx, a.item.ID)
+		}),
+		"SetRefinement": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetRefinement(ctx, a.item.ID, PipelineSnapshot{Name: "changed", Definition: []byte(`{}`)})
+		}),
 		"SetRunStepID": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetRunStepID(ctx, a.run.ID, "changed")
 		}), wantOwn}},

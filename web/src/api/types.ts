@@ -558,6 +558,26 @@ export interface PlanInfo extends Plan {
   records_in_config?: boolean
   /** The development pipelines a slice may run by. Empty when the state defines at most one. */
   pipelines?: PipelineChoice[] | null
+  /** The own steps of the refinement pipeline for this round, in order. Empty without own steps. */
+  checks?: PlanCheck[] | null
+  /** The id of the own step whose findings sent this round back. Empty when the owner did. */
+  sent_back_by?: string
+}
+
+export type PlanCheckState = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
+
+/** One own step of the refinement pipeline, for one round of the plan. All text is plain text. */
+export interface PlanCheck {
+  step_id: string
+  state: PlanCheckState
+  /** True when findings of the step send the plan back. */
+  blocking: boolean
+  /** approve or rework, set by a blocking step that is done. */
+  verdict: string
+  summary: string
+  findings: string[]
+  error: string
+  run_id: string
 }
 
 export interface PlanApproval {
@@ -802,6 +822,8 @@ export interface WorkItemDetail extends WorkItem {
   limits: Limits
   /** The steps of the pipeline the item runs by, in order. Empty until it has one. */
   pipeline_steps?: PipelineStep[] | null
+  /** The own steps of the refinement pipeline the item plans by, in order. Empty when it has none. */
+  refinement_steps?: PipelineStep[] | null
   pipeline_description?: string
   runs: Run[] | null
   cards: Card[] | null

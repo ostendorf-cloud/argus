@@ -53,7 +53,8 @@ func (t StepType) IsOwn() bool {
 // OwnStage is an own session step of the pipeline of a work item, as the scheduler reads it.
 type OwnStage struct {
 	ID string `json:"id"`
-	// After is the fixed step the stage follows in the pipeline: implement, precheck or review.
+	// After is the fixed step the stage follows in the pipeline: implement, precheck or review,
+	// or plan for a stage of a refinement pipeline, which checks the plan before the plan gate.
 	// A rework step in the definition does not count, rework has no fixed place.
 	After StepType `json:"after"`
 	// Write is true when the step may push to the branch.
@@ -182,8 +183,13 @@ type WorkItem struct {
 	// StageID names the own step of the pipeline that is next or in progress. It is empty
 	// unless Next is an own step.
 	StageID string
-	// Own lists the own steps of the pipeline the work item runs by, in order. The store fills
-	// it from the definition that was stored with the work item.
+	// Refining is true while the own steps of the refinement pipeline check a proposed plan: from
+	// the end of the plan session to the plan gate or to the next plan round. It is false before and
+	// after, so an approved plan can never be checked or reopened. The scheduler sets it.
+	Refining bool
+	// Own lists the own steps of the pipelines the work item runs by, in order: the stages of
+	// the refinement pipeline after the plan step first, then those of the development pipeline.
+	// The store fills it from the definitions that were stored with the work item.
 	Own []OwnStage
 	// PipelineProblem is set when the stored pipeline of the work item does not pass its check.
 	// The scheduler then stops the item and calls the owner.
@@ -264,6 +270,32 @@ func FixedOptions(reason CardReason) []CardOption {
 		return []CardOption{{Key: OptionDropConcept, Label: DropConceptLabel}, cancel}
 	}
 	return nil
+}
+
+// PlanStage returns the own step of the refinement pipeline that is next or in progress. Such a
+// step checks a plan that the planning session proposed and the owner has not decided on yet.
+// ok is false for every other state of the work item. The item says itself whether it is in its
+// refinement phase (Refining): the ids of two pipelines may be the same, so no id decides it.
+func (w WorkItem) PlanStage() (OwnStage, bool) {
+	if !w.Refining || w.Next != StepSessionRead || w.StageID == "" {
+		return OwnStage{}, false
+	}
+	for _, o := range w.Own {
+		if o.ID == w.StageID && o.After == StepPlan {
+			return o, true
+		}
+	}
+	return OwnStage{}, false
+}
+
+// Planning reports whether the work item is in the plan step or in an own step that checks its
+// plan. Neither changes a file, so neither holds paths nor starts the work item.
+func (w WorkItem) Planning() bool {
+	if w.Next == StepPlan {
+		return true
+	}
+	_, ok := w.PlanStage()
+	return ok
 }
 
 // Started reports whether any step of the work item has run.

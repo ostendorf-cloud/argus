@@ -160,6 +160,63 @@ describe('PlanGate', () => {
     expect(gate.find('[data-test="plan-concept"]').exists()).toBe(false)
   })
 
+  it('shows what each own step of the refinement pipeline said above the plan, as plain text', async () => {
+    server()
+    const gate = mountGate(
+      item(
+        planInfo({
+          checks: [
+            { step_id: 'arch', state: 'done', blocking: true, verdict: 'approve', summary: 'Layers hold. <b>not bold</b>', findings: [], error: '', run_id: 'r1' },
+            { step_id: 'sizes', state: 'done', blocking: false, verdict: 'approve', summary: 'Small.', findings: ['one is big'], error: '', run_id: 'r2' },
+          ],
+        }),
+      ),
+    )
+    await flushPromises()
+
+    const checks = gate.find('[data-test="plan-checks"]')
+    expect(checks.exists()).toBe(true)
+    expect(checks.text()).toContain('arch')
+    expect(checks.text()).toContain('Layers hold. <b>not bold</b>')
+    expect(checks.find('b').exists()).toBe(false)
+    expect(checks.text()).toContain('one is big')
+    expect(checks.text()).toContain('Findings send the plan back')
+    expect(checks.text()).toContain('Notes only')
+    expect(gate.find('[data-test="plan-check-open"]').exists()).toBe(false)
+    // The checks stand above the plan text.
+    const html = gate.html()
+    expect(html.indexOf('data-test="plan-checks"')).toBeLessThan(html.indexOf('What changes and why'))
+  })
+
+  it('shows open findings clearly and a failed step as failed', async () => {
+    server()
+    const gate = mountGate(
+      item(
+        planInfo({
+          checks: [
+            { step_id: 'arch', state: 'done', blocking: true, verdict: 'rework', summary: 'Still wrong.', findings: ['layer crossed'], error: '', run_id: 'r1' },
+            { step_id: 'sizes', state: 'failed', blocking: false, verdict: '', summary: '', findings: [], error: 'the session broke', run_id: 'r2' },
+          ],
+        }),
+      ),
+    )
+    await flushPromises()
+
+    expect(gate.find('[data-test="plan-check-arch"]').classes()).toContain('open')
+    expect(gate.find('[data-test="plan-check-open"]').text()).toContain('Open findings')
+    expect(gate.find('[data-test="plan-check-arch"]').text()).toContain('layer crossed')
+    const failed = gate.find('[data-test="plan-check-failed"]')
+    expect(failed.text()).toContain('This step failed')
+    expect(failed.text()).toContain('the session broke')
+  })
+
+  it('shows no checks without own steps', async () => {
+    server()
+    const gate = mountGate(item(planInfo({ checks: [] })))
+    await flushPromises()
+    expect(gate.find('[data-test="plan-checks"]').exists()).toBe(false)
+  })
+
   it('offers a select of the pipelines per slice with the description, and sends a changed choice as an edit', async () => {
     const { requests } = server()
     const pipelines = [

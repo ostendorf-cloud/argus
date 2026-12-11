@@ -14,6 +14,8 @@ export type StationKey =
   | 'slices'
   /** An own step of the pipeline of the item, by the id of the step. */
   | `own:${string}`
+  /** An own step of the refinement pipeline: it reads the plan before the plan approval. */
+  | `check:${string}`
 
 /** What an own step reported: its notes, or its findings. All text is plain text. */
 export interface StationResult {
@@ -74,6 +76,14 @@ function ownRuns(runs: Run[] | null | undefined, id: string): Run[] {
   return (runs ?? []).filter((run) => (run.step === 'session_read' || run.step === 'session_write') && run.step_id === id)
 }
 
+/**
+ * The runs of an own step of the refinement pipeline. The server prefixes the step id of such a run,
+ * so a step of a development pipeline with the same id is never counted here.
+ */
+function checkRuns(runs: Run[] | null | undefined, id: string): Run[] {
+  return (runs ?? []).filter((run) => run.step === 'session_read' && run.step_id === `refine:${id}`)
+}
+
 function lastResult(runs: Run[]): StationResult | null {
   const done = runs.filter((run) => run.status === 'succeeded')
   const last = done[done.length - 1]
@@ -109,6 +119,10 @@ function hasPlanStage(item: PipelineInput, runs: Run[] | null | undefined): bool
 
 /** The station the item stands at, and in which state. Phase done and cancelled are handled by the caller. */
 function cursor(item: PipelineInput, keys: StationKey[]): { key: StationKey; state: StationState } {
+  // An own step that reads the plan runs while the plan waits for its checks. It is not the
+  // own step of a development pipeline: the plan of such an item is not decided yet.
+  const checking =
+    item.next_step === 'session_read' && item.plan?.state === 'proposed' && keys.includes(`check:${item.stage ?? ''}`)
   const first = keys[0] as StationKey
   const waiting: StationState = waitingReasons.includes(item.card_reason) ? 'waiting' : 'failed'
   const state: StationState = item.phase === 'waiting_owner' ? waiting : 'current'
@@ -117,6 +131,7 @@ function cursor(item: PipelineInput, keys: StationKey[]): { key: StationKey; sta
     keys.includes(key) ? { key, state: next } : { key: first, state: next }
 
   if (item.phase === 'triage') return { key: first, state: 'current' }
+  if (checking) return at(`check:${item.stage ?? ''}`)
   switch (item.next_step) {
     case 'plan':
       if (item.phase === 'waiting_owner' && item.card_reason === 'plan_gate') return at('approval', 'waiting')
@@ -181,10 +196,16 @@ function checksFailed(runs: Run[] | null | undefined): boolean {
 }
 
 /** The stations of a work item, left to right. */
-export function pipeline(item: PipelineInput, runs?: Run[] | null, steps?: PipelineStep[] | null): Station[] {
+export function pipeline(
+  item: PipelineInput,
+  runs?: Run[] | null,
+  steps?: PipelineStep[] | null,
+  checks?: PipelineStep[] | null,
+): Station[] {
   const parent = item.children_total > 0
+  const checkKeys = (checks ?? []).filter((step) => step.kind === 'session').map((step): StationKey => `check:${step.id}`)
   const keys: StationKey[] = [
-    ...(hasPlanStage(item, runs) ? (['plan', 'approval'] as const) : []),
+    ...(hasPlanStage(item, runs) ? (['plan', ...checkKeys, 'approval'] as StationKey[]) : []),
     ...(parent ? (['slices'] as const) : developmentKeys(steps)),
   ]
 
@@ -223,8 +244,17 @@ export function pipeline(item: PipelineInput, runs?: Run[] | null, steps?: Pipel
       state = 'failed'
     }
 
-    const ownId = key.startsWith('own:') ? key.slice(4) : null
-    const own = ownId !== null ? ownRuns(runs, ownId) : (runs ?? []).filter((run) => (stationSteps[key] ?? []).includes(run.step))
+    const ownId = key.startsWith('own:') ? key.slice(4) : key.startsWith('check:') ? key.slice(6) : null
+    const own =
+      ownId === null
+        ? (runs ?? []).filter((run) => (stationSteps[key] ?? []).includes(run.step))
+        : key.startsWith('check:')
+          ? checkRuns(runs, ownId)
+          : ownRuns(runs, ownId)
+    // A check whose last run did not finish blocked nothing, but it did not check the plan.
+    if (key.startsWith('check:') && state === 'done' && own.length > 0 && own[own.length - 1]?.status !== 'succeeded') {
+      state = 'failed'
+    }
     return {
       key,
       state,

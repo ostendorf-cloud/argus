@@ -180,6 +180,50 @@ func (s *wsCtx) runPipeline(ctx context.Context, itemID, runID string) (knowledg
 	return p, nil
 }
 
+// planPipeline returns the refinement pipeline a work item plans by, checked again. An item that
+// has none yet and starts its first plan session gets the refinement pipeline of the active state
+// and keeps it, so a later state changes nothing for a plan in flight. An item that ran a session
+// already, such as one in flight before the own steps of a refinement pipeline, gets the built-in
+// pipeline: no own step starts in the middle of a plan. runID is the run that asks, which does
+// not count as an earlier one.
+func (s *wsCtx) planPipeline(ctx context.Context, itemID, runID string) (knowledge.Pipeline, error) {
+	snap, err := s.store.GetRefinement(ctx, itemID)
+	if errors.Is(err, store.ErrNoPipeline) {
+		runs, err := s.store.ListRuns(ctx, itemID)
+		if err != nil {
+			return knowledge.Pipeline{}, err
+		}
+		started := false
+		for _, r := range runs {
+			started = started || r.ID != runID
+		}
+		var def knowledge.Pipeline
+		for _, p := range builtinSnapshots() {
+			if p.Kind == knowledge.PipelineRefinement {
+				def = p
+			}
+		}
+		if !started {
+			set, err := s.loadPipelines(ctx)
+			if err != nil {
+				return knowledge.Pipeline{}, err
+			}
+			def = set.refinement()
+		}
+		snap = snapshotOf(def)
+		if err := s.store.SetRefinement(ctx, itemID, snap); err != nil {
+			return knowledge.Pipeline{}, err
+		}
+	} else if err != nil {
+		return knowledge.Pipeline{}, err
+	}
+	p, err := knowledge.DecodePipeline(snap.Definition)
+	if err != nil {
+		return knowledge.Pipeline{}, fmt.Errorf("the refinement pipeline of work item %s does not pass its check: %w", itemID, err)
+	}
+	return p, nil
+}
+
 // stepPlan is what a pipeline says about one session step of a run.
 type stepPlan struct {
 	// ID is the id of the pipeline step, empty when the pipeline names none for the run.

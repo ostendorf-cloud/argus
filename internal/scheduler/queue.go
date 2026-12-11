@@ -80,8 +80,8 @@ func Assign(items []core.WorkItem, devices []core.Device, pauses Pauses) []Assig
 		if len(w.WaitsFor) > 0 {
 			continue
 		}
-		// A plan session changes no file, so no other item can collide with it.
-		if w.Next != core.StepPlan && blocked(w, holders) {
+		// A plan session and a check of the plan change no file, so no other item can collide with them.
+		if !w.Planning() && blocked(w, holders) {
 			continue
 		}
 		device := pick(w, devices, free)
@@ -89,7 +89,7 @@ func Assign(items []core.WorkItem, devices []core.Device, pauses Pauses) []Assig
 			continue
 		}
 		free[device]--
-		if !w.Started() && w.Next != core.StepPlan {
+		if !w.Started() && !w.Planning() {
 			holders = append(holders, w)
 		}
 		out = append(out, Assignment{WorkItemID: w.ID, DeviceID: device, Step: w.Next, SigningKey: w.SigningKey})
@@ -97,10 +97,11 @@ func Assign(items []core.WorkItem, devices []core.Device, pauses Pauses) []Assig
 	return out
 }
 
-// holds reports whether a work item holds its planned paths. A plan step changes no file,
-// and a parent that waits for its slices has handed its work to them. Neither blocks anyone.
+// holds reports whether a work item holds its planned paths. A plan step and the check of a plan
+// change no file, and a parent that waits for its slices has handed its work to them. None of
+// them blocks anyone.
 func holds(w core.WorkItem) bool {
-	return w.Started() && w.Next != core.StepPlan && w.Phase != core.PhaseWaitingChildren
+	return w.Started() && !w.Planning() && w.Phase != core.PhaseWaitingChildren
 }
 
 // blocked reports whether another work item in the same repository holds overlapping paths.

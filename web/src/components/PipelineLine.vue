@@ -8,9 +8,16 @@ import AppIcon, { type IconName } from './AppIcon.vue'
 
 // The steps of a work item as a line. The full line has a text for every state. The compact
 // line is for a list row: small marks with the same information as a label.
-const props = defineProps<{ item: PipelineInput; runs?: Run[] | null; steps?: PipelineStep[] | null; compact?: boolean }>()
+const props = defineProps<{
+  item: PipelineInput
+  runs?: Run[] | null
+  steps?: PipelineStep[] | null
+  /** The own steps of the refinement pipeline, which read the plan before the plan approval. */
+  checks?: PipelineStep[] | null
+  compact?: boolean
+}>()
 
-const names: Record<Exclude<StationKey, `own:${string}`>, MessageKey> = {
+const names: Record<Exclude<StationKey, `own:${string}` | `check:${string}`>, MessageKey> = {
   plan: 'pipeline.plan',
   approval: 'pipeline.approval',
   implement: 'pipeline.implement',
@@ -48,8 +55,8 @@ interface Row {
 }
 
 function nameOf(station: Station): string {
-  if (station.key.startsWith('own:')) return station.label
-  return t(names[station.key as Exclude<StationKey, `own:${string}`>])
+  if (station.key.startsWith('own:') || station.key.startsWith('check:')) return station.label
+  return t(names[station.key as Exclude<StationKey, `own:${string}` | `check:${string}`>])
 }
 
 function report(station: Station): string[] {
@@ -77,7 +84,7 @@ function notes(station: Station): string[] {
 }
 
 const rows = computed<Row[]>(() =>
-  pipeline(props.item, props.runs, props.steps).map((station) => ({
+  pipeline(props.item, props.runs, props.steps, props.checks).map((station) => ({
     station,
     name: nameOf(station),
     state: t(states[station.state]),
@@ -111,7 +118,9 @@ const summary = computed(() =>
         <span class="name">{{ row.name }}</span>
         <span class="state">{{ row.state }}</span>
         <span v-for="note in row.notes" :key="note" class="note num">{{ note }}</span>
-        <span v-if="row.station.label" class="note" data-test="own-step">{{ t('pipeline.own') }}</span>
+        <span v-if="row.station.label" class="note" data-test="own-step">{{
+          row.station.key.startsWith('check:') ? t('pipeline.check') : t('pipeline.own')
+        }}</span>
         <span v-for="(line, at) in row.report" :key="at" class="note report" data-test="own-report">{{ line }}</span>
       </span>
     </li>

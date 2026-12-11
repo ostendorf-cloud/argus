@@ -6,12 +6,14 @@ import type {
   ADRProposal,
   Plan,
   PlanApproval,
+  PlanCheck,
+  PlanCheckState,
   SkillChoice,
   Slice,
   SliceReference,
   WorkItemDetail,
 } from '../api/types'
-import { t, tn } from '../i18n'
+import { t, tn, type MessageKey } from '../i18n'
 import {
   adrDraftInvalid,
   adrDrafts as draftsOf,
@@ -426,6 +428,29 @@ const stateTone = computed(() => {
 function keyFor(index: number, name: string): string {
   return `plan-${name}-${index}`
 }
+
+// The own steps of the refinement pipeline that read the plan before the owner sees it.
+const checks = computed(() => plan.value?.checks ?? [])
+
+const checkStates: Record<PlanCheckState, MessageKey> = {
+  pending: 'plan.checks.state.pending',
+  running: 'plan.checks.state.running',
+  done: 'plan.checks.state.done',
+  failed: 'plan.checks.state.failed',
+  skipped: 'plan.checks.state.skipped',
+}
+
+// A blocking step that found problems and left them open: the plan is here anyway because the
+// limit of plan rounds is reached. The state of a step that is not done has no verdict.
+function openFindings(check: PlanCheck): boolean {
+  return check.state === 'done' && check.blocking && check.verdict === 'rework'
+}
+
+function checkTone(check: PlanCheck): string {
+  if (openFindings(check) || check.state === 'failed') return 'warn'
+  if (check.state === 'done') return 'good'
+  return 'neutral'
+}
 </script>
 
 <template>
@@ -438,6 +463,44 @@ function keyFor(index: number, name: string): string {
         <span v-if="plan.edited" class="badge neutral">{{ t('plan.edited') }}</span>
       </div>
     </header>
+
+    <!-- What the own steps of the pipeline said. Plain text: it comes from a session. -->
+    <div v-if="checks.length > 0" class="stack tight" data-test="plan-checks">
+      <h3>{{ t('plan.checks.heading') }}</h3>
+      <p class="muted small">{{ t('plan.checks.hint') }}</p>
+      <p v-if="plan.sent_back_by" class="muted small" data-test="plan-sent-back-by">
+        {{ t('plan.checks.sentBack', { step: plan.sent_back_by }) }}
+      </p>
+      <article
+        v-for="check in checks"
+        :key="check.step_id"
+        class="check stack tight"
+        :class="{ open: openFindings(check) }"
+        :data-test="`plan-check-${check.step_id}`"
+      >
+        <header class="row spread">
+          <strong>{{ check.step_id }}</strong>
+          <div class="row">
+            <span class="muted small">{{ check.blocking ? t('plan.checks.blocking') : t('plan.checks.notes') }}</span>
+            <span class="badge" :class="checkTone(check)">{{ t(checkStates[check.state]) }}</span>
+          </div>
+        </header>
+        <template v-if="check.state === 'done'">
+          <p v-if="openFindings(check)" class="open-findings" role="alert" data-test="plan-check-open">
+            <strong>{{ t('plan.checks.open') }}</strong> {{ t('plan.checks.openHint') }}
+          </p>
+          <p v-if="check.summary" class="prewrap" data-test="plan-check-text">{{ check.summary }}</p>
+          <ul v-if="check.findings.length > 0" class="plain">
+            <li v-for="(finding, at) in check.findings" :key="at" class="prewrap">{{ finding }}</li>
+          </ul>
+          <p v-if="!check.summary && check.findings.length === 0" class="muted small">{{ t('plan.checks.noText') }}</p>
+        </template>
+        <p v-else-if="check.state === 'failed'" class="muted small" data-test="plan-check-failed">
+          {{ t('plan.checks.failedHint') }}
+          <span v-if="check.error" class="prewrap">{{ check.error }}</span>
+        </p>
+      </article>
+    </div>
 
     <div v-if="plan.summary" class="stack tight">
       <h3>{{ t('plan.summary') }}</h3>
@@ -858,6 +921,25 @@ fieldset.slice legend {
 .plain {
   margin: 0;
   padding-left: 1.3em;
+}
+
+.check {
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  min-width: 0;
+}
+
+.check.open {
+  border-color: var(--warn-text);
+}
+
+.open-findings {
+  padding: var(--s3) var(--s4);
+  border-radius: var(--radius-sm);
+  background: var(--warn-bg);
+  color: var(--warn-text);
 }
 
 .concept {

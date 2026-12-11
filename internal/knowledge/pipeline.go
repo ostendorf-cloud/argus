@@ -402,13 +402,8 @@ func checkPipelineOrder(file string, p Pipeline, items []frontmatter.Item) []Pro
 
 	if p.Kind == PipelineRefinement {
 		for i, st := range p.Steps {
-			switch {
-			case st.Kind == KindSession:
-				// The engine runs no session between the plan and the plan gate yet. A definition
-				// that validated and then did not run as written would be worse than a refusal.
-				fail(i, "an own step in a refinement pipeline is not supported yet: the engine runs only the plan step, use a development pipeline for an own step")
-			case st.Kind != KindPlan:
-				fail(i, "a refinement pipeline takes the step kind plan, not %s", st.Kind)
+			if msg := refinementStepProblem(st, pos, i); msg != "" {
+				fail(i, "%s", msg)
 			}
 		}
 		if !hasPos(pos, KindPlan) {

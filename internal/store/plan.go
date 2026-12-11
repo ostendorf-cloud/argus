@@ -56,17 +56,20 @@ type PlanRow struct {
 	ADRStates []api.ADRState
 	// SkillStates holds one state per proposal of Plan.GlobalSkills.
 	SkillStates []api.ADRState
+	// SentBackBy is the id of the own step whose findings sent the round back, empty when the
+	// owner sent it back or the round was not sent back.
+	SentBackBy string
 }
 
 const planColumns = `id, work_item_id, round, run_id, base_sha, summary, text, slices, state, edited, comment,
-	created_at, decided_at, concept_reason, concept_text, concept_base_blob, concept_state, records, skills`
+	created_at, decided_at, concept_reason, concept_text, concept_base_blob, concept_state, records, skills, sent_back_by`
 
 func scanPlan(row pgx.Row) (PlanRow, error) {
 	var p PlanRow
 	var slices, records, skills []byte
 	var reason, text string
 	err := row.Scan(&p.ID, &p.WorkItemID, &p.Round, &p.RunID, &p.BaseSHA, &p.Summary, &p.Plan.Text, &slices,
-		&p.State, &p.Edited, &p.Comment, &p.CreatedAt, &p.DecidedAt, &reason, &text, &p.ConceptBaseBlob, &p.ConceptState, &records, &skills)
+		&p.State, &p.Edited, &p.Comment, &p.CreatedAt, &p.DecidedAt, &reason, &text, &p.ConceptBaseBlob, &p.ConceptState, &records, &skills, &p.SentBackBy)
 	if err != nil {
 		return p, err
 	}
@@ -261,42 +264,60 @@ func (s *Store) RejectPlan(ctx context.Context, itemID string, round int, commen
 		if d, err = s.applyInTx(ctx, tx, itemID, e); err != nil {
 			return err
 		}
-		stored, err := s.lockOpenPlan(ctx, tx, itemID, round)
-		if err != nil {
-			return err
-		}
-		state := stored.ConceptState
-		if state == api.ConceptProposed {
-			state = api.ConceptRejected
-			if err := appendAudit(ctx, tx, s.workspaceID, itemID, "concept_rejected", "",
-				"concept change discarded with the plan sent back", core.NewMsg("audit.conceptDiscarded"), nil); err != nil {
-				return err
-			}
-		}
-		// The record proposals of the round go away with it. They are no record: the next round
-		// may propose them again.
-		slots := make([]recordSlot, 0, len(stored.Plan.ADRs))
-		for _, p := range stored.Plan.ADRs {
-			slots = append(slots, recordSlot{ADRProposal: p, State: recordSlotDiscarded})
-		}
-		records, err := json.Marshal(slots)
-		if err != nil {
-			return err
-		}
-		skillSlots := make([]skillSlot, 0, len(stored.Plan.GlobalSkills))
-		for _, k := range stored.Plan.GlobalSkills {
-			skillSlots = append(skillSlots, skillSlot{SkillProposal: k, State: recordSlotDiscarded})
-		}
-		skills, err := json.Marshal(skillSlots)
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `UPDATE plan SET state = 'rejected', comment = $2, concept_state = $3, records = $4::jsonb,
-				skills = $6::jsonb, decided_at = now()
-			WHERE id = $1 AND workspace_id = $5`, stored.ID, comment, state, string(records), s.workspaceID, string(skills))
-		return err
+		return s.discardPlanRound(ctx, tx, itemID, round, comment, "")
 	})
 	return s.decideResult(d, err, e, itemID)
+}
+
+// maxCheckComment is the longest comment of a round that an own step sent back, in characters.
+const maxCheckComment = 8000
+
+// sendPlanBack closes the round of a plan that an own step of the refinement pipeline found
+// problems in. The comment holds the findings.
+func (s *Store) sendPlanBack(ctx context.Context, tx pgx.Tx, itemID string, round int, stepID, comment string) error {
+	if r := []rune(comment); len(r) > maxCheckComment {
+		comment = string(r[:maxCheckComment])
+	}
+	return s.discardPlanRound(ctx, tx, itemID, round, comment, stepID)
+}
+
+// discardPlanRound closes a round of the plan that was sent back, by the owner or, when sentBackBy
+// names a step, by the findings of that own step. A concept change of the round is discarded.
+func (s *Store) discardPlanRound(ctx context.Context, tx pgx.Tx, itemID string, round int, comment, sentBackBy string) error {
+	stored, err := s.lockOpenPlan(ctx, tx, itemID, round)
+	if err != nil {
+		return err
+	}
+	state := stored.ConceptState
+	if state == api.ConceptProposed {
+		state = api.ConceptRejected
+		if err := appendAudit(ctx, tx, s.workspaceID, itemID, "concept_rejected", "",
+			"concept change discarded with the plan sent back", core.NewMsg("audit.conceptDiscarded"), nil); err != nil {
+			return err
+		}
+	}
+	// The record proposals of the round go away with it. They are no record: the next round
+	// may propose them again.
+	slots := make([]recordSlot, 0, len(stored.Plan.ADRs))
+	for _, p := range stored.Plan.ADRs {
+		slots = append(slots, recordSlot{ADRProposal: p, State: recordSlotDiscarded})
+	}
+	records, err := json.Marshal(slots)
+	if err != nil {
+		return err
+	}
+	skillSlots := make([]skillSlot, 0, len(stored.Plan.GlobalSkills))
+	for _, k := range stored.Plan.GlobalSkills {
+		skillSlots = append(skillSlots, skillSlot{SkillProposal: k, State: recordSlotDiscarded})
+	}
+	skills, err := json.Marshal(skillSlots)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE plan SET state = 'rejected', comment = $2, concept_state = $3, records = $4::jsonb,
+			skills = $6::jsonb, sent_back_by = $7, decided_at = now()
+		WHERE id = $1 AND workspace_id = $5`, stored.ID, comment, state, string(records), s.workspaceID, string(skills), sentBackBy)
+	return err
 }
 
 // lockOpenPlan locks the plan row of a round that still waits for the owner.

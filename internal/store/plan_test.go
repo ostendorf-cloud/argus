@@ -174,6 +174,8 @@ func TestMigrationAppliesOnAStage1Database(t *testing.T) {
 	for _, stmt := range []string{
 		`ALTER TABLE work_item ADD COLUMN stage_id text NOT NULL DEFAULT ''`,
 		`ALTER TABLE work_item ADD COLUMN pipeline jsonb`,
+		`ALTER TABLE work_item ADD COLUMN refinement jsonb`,
+		`ALTER TABLE work_item ADD COLUMN refining boolean NOT NULL DEFAULT false`,
 	} {
 		if _, err := s.pool.Exec(ctx, stmt); err != nil {
 			t.Fatal(err)
