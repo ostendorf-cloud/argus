@@ -652,6 +652,19 @@ func isolationCases() map[string][]isoCase {
 		"ProposeLearnings": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
 			return b.ProposeLearnings(ctx)
 		}), wantOwn}},
+		"PlanReadsEarlierWork": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			return b.PlanReadsEarlierWork(ctx)
+		}), wantOwn}},
+		"SetPlanReadsEarlierWork": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetPlanReadsEarlierWork(ctx, false)
+		}), wantOwn}},
+		"SetPlanReferences": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			return b.SetPlanReferences(ctx, a.item.ID, nil)
+		}), wantEmpty}},
+		"CreatePlannedWorkItemWith": {{val(func(ctx context.Context, b *Store, a *isoWS) (WorkItemInfo, error) {
+			return b.CreatePlannedWorkItemWith(ctx, core.WorkItem{RepositoryID: a.repo, Title: "x", Phase: core.PhaseReady,
+				Next: core.StepPlan}, "body", nil, Naming{}, nil)
+		}), wantRefused}},
 		"RejectedSkillNames": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
 			return b.RejectedSkillNames(ctx, 10)
 		}), wantEmpty}},

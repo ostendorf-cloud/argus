@@ -15,6 +15,7 @@ import type {
   IdentityProfile,
   KnowledgeItem,
   Limits,
+  PlanReference,
   RateLimit,
   SigningKeyStatus,
   RepoKnowledge,
@@ -137,6 +138,8 @@ const settings = {
   owner_locale_set: false,
   // The switch "Propose learnings after a merge". It has its own route.
   propose_learnings: true,
+  // The switch "Let the plan read repositories of earlier work". It has its own route.
+  plan_reads_earlier_work: true,
 }
 // The profile of the mock user. Remove the token in the profile to see the setup flow. The
 // mock takes a token that starts with ghp_ or github_pat_ and refuses every other text, as
@@ -558,6 +561,8 @@ function makeItem(fields: Partial<Stored> & Pick<Stored, 'id' | 'repository_id' 
     generated_paths: [],
     skills: [],
     references: [],
+    plan_references: [],
+    plan_references_editable: false,
     feedback: '',
     limits: { ...defaultLimits },
     runs: [],
@@ -627,6 +632,7 @@ const items: Stored[] = [
     id: 'wi_gate', repository_id: 'repo_argus', title: 'Let the owner decide on a plan before work starts', phase: 'waiting_owner', next_step: 'plan',
     card_reason: 'plan_gate', plan_rounds: 1, attempts: 0, created_at: ago(3 * HOUR), started_at: ago(2.5 * HOUR),
     body: 'Before a session builds anything, a plan should go to the owner. The plan may split the work into slices.',
+    plan_references: [{ repository: 'example-org/website', why: 'earlier work: Add the PostgreSQL store', source: 'earlier' }],
     earlier_work: [
       {
         id: 'wi_done', title: 'Add the PostgreSQL store', summary: 'The store keeps work items, runs and plans in PostgreSQL.',
@@ -1295,10 +1301,25 @@ function cancelItem(item: Stored): void {
   }
 }
 
+/** Checks the references an owner names for a plan like the server does: at most two, registered, not the target, once each. */
+function planReferencesOf(raw: unknown, target: string): { refs: PlanReference[] } | { problem: string } {
+  const list = Array.isArray(raw) ? (raw as Array<{ repository?: string; why?: string }>) : []
+  if (list.length > 2) return { problem: `plan_references names ${list.length} repositories, the limit is 2` }
+  const refs: PlanReference[] = []
+  for (const entry of list) {
+    const found = repositories.find((r) => r.name.toLowerCase() === String(entry.repository ?? '').toLowerCase())
+    if (!found || found.name === target || refs.some((r) => r.repository === found.name)) {
+      return { problem: `plan_references names "${entry.repository}", which is not a repository of this workspace other than the target, or is named twice` }
+    }
+    refs.push({ repository: found.name, why: String(entry.why ?? '').trim() || 'named by the owner', source: 'owner' })
+  }
+  return { refs }
+}
+
 function listView(item: Stored): WorkItem {
   const total = itemRuns(item.id).reduce((sum, run) => addUsage(sum, run.usage), zeroUsage())
   const {
-    body: _b, planned_paths: _p, generated_paths: _g, skills: _s, references: _refs, feedback: _f, limits: _l, runs: _r, cards: _c, audit: _a,
+    body: _b, planned_paths: _p, generated_paths: _g, skills: _s, references: _refs, plan_references: _planRefs, plan_references_editable: _planEditable, feedback: _f, limits: _l, runs: _r, cards: _c, audit: _a,
     plan: _plan, children: _children, parent: _parent, depends_on: _depends, earlier_work: _earlier, learning: _learning, ...rest
   } = item
   const slices = items.filter((other) => other.parent_id === item.id)
@@ -1556,6 +1577,10 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
         settings.propose_learnings = body.propose_learnings === true
         return ok({ propose_learnings: settings.propose_learnings })
       }
+      if (id === 'plan-references') {
+        settings.plan_reads_earlier_work = body.plan_reads_earlier_work === true
+        return ok({ plan_reads_earlier_work: settings.plan_reads_earlier_work })
+      }
       if (id !== 'steps') return fail(404, 'not found')
       const incoming = Array.isArray(body.steps) ? (body.steps as Array<Record<string, string>>) : []
       for (const entry of incoming) {
@@ -1752,8 +1777,12 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       for (const [key, value] of Object.entries((body.limits as Body | undefined) ?? {})) {
         if (key in limits && typeof value === 'number' && value > 0) limits[key as keyof Limits] = value
       }
+      // The references of the plan belong to an idea. A ready slice has no plan step.
+      const named = ready ? { refs: [] } : planReferencesOf(body.plan_references, repository.name)
+      if ('problem' in named) return fail(400, named.problem)
       const item = makeItem({
         id: nextId('wi'), repository_id: repository.id, title: String(body.title), body: String(body.body ?? ''), phase: 'ready',
+        plan_references: named.refs, plan_references_editable: !ready,
         next_step: ready ? 'implement' : 'plan',
         commit_type: ready ? String(body.commit_type) : '', branch_slug: ready ? slug : '',
         priority: typeof body.priority === 'number' ? body.priority : 1, attempts: 0, created_at: new Date().toISOString(),
@@ -1797,6 +1826,18 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
     case 'GET work-items/:id': {
       const item = items.find((i) => i.id === id)
       return item ? ok(detailView(item)) : fail(404, 'work item not found')
+    }
+    case 'PUT work-items/:id/plan-references': {
+      const item = items.find((i) => i.id === id)
+      if (!item) return fail(404, 'work item not found')
+      const target = repositories.find((r) => r.id === item.repository_id)
+      const named = planReferencesOf(body.plan_references, target?.name ?? '')
+      if ('problem' in named) return fail(400, named.problem)
+      if (!item.plan_references_editable) {
+        return fail(409, 'the references of the plan can only change before the first session of the work item started')
+      }
+      item.plan_references = named.refs
+      return ok(detailView(item))
     }
     case 'POST work-items/:id/pause': {
       const item = items.find((i) => i.id === id)

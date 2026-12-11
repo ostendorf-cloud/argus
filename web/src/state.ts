@@ -101,6 +101,25 @@ export async function setProposeLearnings(on: boolean): Promise<boolean> {
   }
 }
 
+/** True while a change of the switch "Let the plan read repositories of earlier work" is on its way. */
+export const savingPlanReferences = ref(false)
+
+/** Switches "Let the plan read repositories of earlier work". Returns false when the server refused, and reports why. */
+export async function setPlanReadsEarlierWork(on: boolean): Promise<boolean> {
+  if (savingPlanReferences.value) return false
+  savingPlanReferences.value = true
+  try {
+    const saved = await api.putPlanReferenceSettings(on)
+    if (settings.value) settings.value = { ...settings.value, plan_reads_earlier_work: saved.plan_reads_earlier_work }
+    return true
+  } catch (cause) {
+    reportError(cause)
+    return false
+  } finally {
+    savingPlanReferences.value = false
+  }
+}
+
 /** True while the language of the texts written to the owner is on its way to the server. */
 export const savingOwnerLocale = ref(false)
 

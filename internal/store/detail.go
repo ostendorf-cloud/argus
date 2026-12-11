@@ -48,6 +48,9 @@ type WorkItemInfo struct {
 	Decisions []string
 	// References are the repositories the plan named for the slice, read by the implementer.
 	References []api.SliceReference
+	// PlanReferences are the repositories the owner named for the plan session of an idea. The
+	// picks from earlier work are not stored, the server makes them when a job starts.
+	PlanReferences []api.SliceReference
 	// PipelineName is the name of the development pipeline the item runs by, empty until the
 	// item has one. The definition is read with Pipeline.
 	PipelineName string
@@ -87,7 +90,7 @@ func (i WorkItemInfo) GitHubTitle() string {
 // The lateral joins expose only columns with new names, so workItemColumns stays unambiguous.
 const workItemInfoHead = `SELECT ` + workItemColumns + `,
 		body, generated_paths, branch, pr_number, feedback, review_notes, ci_wait_since,
-		commit_type, branch_slug, branch_created, summary, change_title, knowledge_skills, knowledge_decisions, knowledge_references,
+		commit_type, branch_slug, branch_created, summary, change_title, knowledge_skills, knowledge_decisions, knowledge_references, plan_references,
 		pipeline_name, rn.repository_name, u.in_tokens, u.out_tokens, u.read_tokens, u.creation_tokens, u.cost, u.wall,
 		u.cost_kind, ch.children_total, ch.children_done, delete_requested,
 			(cleanup_state IN ('pending', 'verify')), (cleanup_state = 'failed'),
@@ -122,7 +125,7 @@ func scanWorkItemInfo(row pgx.Row) (WorkItemInfo, error) {
 	var i WorkItemInfo
 	err := row.Scan(append(x.dest(),
 		&i.Body, &i.GeneratedPaths, &i.Branch, &i.PRNumber, &i.Feedback, &i.ReviewNotes, &i.CIWaitSince,
-		&i.CommitType, &i.BranchSlug, &i.BranchCreated, &i.Summary, &i.ChangeTitle, &i.Skills, &i.Decisions, &i.References, &i.PipelineName, &i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
+		&i.CommitType, &i.BranchSlug, &i.BranchCreated, &i.Summary, &i.ChangeTitle, &i.Skills, &i.Decisions, &i.References, &i.PlanReferences, &i.PipelineName, &i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
 		&i.Usage.CacheCreationTokens, &i.Usage.EstimatedCostUSD, &i.Usage.WallSeconds, &i.Usage.CostKind,
 		&i.ChildrenTotal, &i.ChildrenDone, &i.DeleteRequested, &i.CleanupPending, &i.CleanupFailed, &i.OpenProposals)...)
 	i.WorkItem = x.item()
@@ -140,6 +143,12 @@ type Naming struct {
 // CreatePlannedWorkItem inserts w together with its plan, the declared generated paths and
 // the naming of its change.
 func (s *Store) CreatePlannedWorkItem(ctx context.Context, w core.WorkItem, body string, generated []string, n Naming) (WorkItemInfo, error) {
+	return s.CreatePlannedWorkItemWith(ctx, w, body, generated, n, nil)
+}
+
+// CreatePlannedWorkItemWith is CreatePlannedWorkItem with the references the plan session of
+// the item reads. The caller has checked them.
+func (s *Store) CreatePlannedWorkItemWith(ctx context.Context, w core.WorkItem, body string, generated []string, n Naming, refs []api.SliceReference) (WorkItemInfo, error) {
 	if generated == nil {
 		generated = []string{}
 	}
@@ -150,8 +159,9 @@ func (s *Store) CreatePlannedWorkItem(ctx context.Context, w core.WorkItem, body
 			return err
 		}
 		id = created.ID
-		_, err = tx.Exec(ctx, `UPDATE work_item SET body = $2, generated_paths = $3, commit_type = $4, branch_slug = $5
-			WHERE id = $1 AND workspace_id = $6`, id, body, generated, n.CommitType, n.BranchSlug, s.workspaceID)
+		_, err = tx.Exec(ctx, `UPDATE work_item SET body = $2, generated_paths = $3, commit_type = $4, branch_slug = $5,
+			plan_references = $7
+			WHERE id = $1 AND workspace_id = $6`, id, body, generated, n.CommitType, n.BranchSlug, s.workspaceID, nonNilSliceRefs(refs))
 		return err
 	})
 	if err != nil {
@@ -212,6 +222,20 @@ func (s *Store) workItemUpdate(ctx context.Context, id, set string, args ...any)
 		return fmt.Errorf("update work item %s: %w", id, ErrNotFound)
 	}
 	return nil
+}
+
+// SetPlanReferences replaces the references the owner named for the plan session of an idea.
+// It changes the item only while it awaits its plan step and no session of it ever started,
+// and answers false when it did not.
+func (s *Store) SetPlanReferences(ctx context.Context, id string, refs []api.SliceReference) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE work_item SET plan_references = $3
+		WHERE id = $1 AND workspace_id = $2 AND deleted_at IS NULL AND next_step = 'plan' AND parent_id IS NULL
+			AND NOT EXISTS (SELECT 1 FROM run WHERE run.work_item_id = work_item.id AND run.workspace_id = work_item.workspace_id)`,
+		id, s.workspaceID, nonNilSliceRefs(refs))
+	if err != nil {
+		return false, fmt.Errorf("set the plan references of %s: %w", id, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // SetBranch stores the branch of the pull request.
