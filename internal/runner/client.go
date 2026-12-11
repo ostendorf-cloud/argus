@@ -62,7 +62,7 @@ func newClient(base, deviceID string, key ed25519.PrivateKey) *client {
 		base:     strings.TrimRight(base, "/"),
 		deviceID: deviceID,
 		key:      key,
-		http:     &http.Client{Timeout: httpTimeout},
+		http:     &http.Client{Timeout: httpTimeout, CheckRedirect: refuseRedirect},
 	}
 }
 
@@ -101,6 +101,9 @@ func (c *client) postBytes(ctx context.Context, path string, in any, limit int64
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode <= 399 {
+		return nil, redirectError(resp)
+	}
 	ok := resp.StatusCode >= 200 && resp.StatusCode <= 299
 	read := limit
 	if !ok {
@@ -181,6 +184,9 @@ func (c *client) serverVersion(ctx context.Context) (api.ServerVersion, error) {
 		return v, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode <= 399 {
+		return v, redirectError(resp)
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if err != nil {
 		return v, err

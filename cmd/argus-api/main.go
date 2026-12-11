@@ -309,14 +309,9 @@ func githubHTTPClient() *http.Client {
 	}
 }
 
-// pushHTTPClient bounds every call to a push service. The endpoint comes from a browser,
-// so a redirect is never followed: it could point anywhere, also into the cluster.
-func pushHTTPClient() *http.Client {
-	return &http.Client{
-		Timeout:       10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-}
+// pushHTTPClient bounds every call to a push service. The endpoint comes from a browser, so
+// the client connects to public addresses only and follows no redirect (webpush.NewClient).
+func pushHTTPClient() *http.Client { return webpush.NewClient() }
 
 // pusher sends web push messages with the VAPID keys of the server.
 type pusher struct {
@@ -333,7 +328,7 @@ func (p pusher) Send(ctx context.Context, sub webpush.Subscription, payload []by
 // holds the 32 byte private scalar followed by the 65 byte public point.
 func vapidKeys(ctx context.Context, st *store.DB) (webpush.Keys, error) {
 	const privateSize, publicSize = 32, 65
-	raw, err := st.Secret(ctx, "vapid", func() ([]byte, error) {
+	raw, err := st.SealedSecret(ctx, "vapid", privateSize+publicSize, func() ([]byte, error) {
 		k, err := webpush.GenerateKeys()
 		if err != nil {
 			return nil, err
@@ -375,7 +370,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		log.Info("token vault checked", "sealed_again", rotated, "unreadable", unreadable)
 	}
 
-	cfg.auth.CookieKey, err = st.Secret(ctx, "cookie_key", func() ([]byte, error) {
+	cfg.auth.CookieKey, err = st.SealedSecret(ctx, "cookie_key", 32, func() ([]byte, error) {
 		key := make([]byte, 32)
 		_, err := rand.Read(key)
 		return key, err
