@@ -8,6 +8,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -86,6 +87,8 @@ func ReadTarball(r io.Reader) (Tree, []Problem, error) {
 		dirs:   map[string]bool{},
 		skills: map[string]*dirStat{},
 
+		checkedDirs: map[string]bool{},
+
 		ruleDirs:  map[string]map[string]*dirStat{},
 		ruleTools: map[string]bool{},
 	}
@@ -119,18 +122,20 @@ type dirStat struct {
 }
 
 type tarReader struct {
-	tree      Tree
-	problems  []Problem
-	folded    map[string]string
-	seen      map[string]bool
-	files     map[string]bool
-	dirs      map[string]bool
-	wrapper   string
-	skills    map[string]*dirStat
-	other     int
-	hooks     int
-	records   int
-	pipelines int
+	tree     Tree
+	problems []Problem
+	folded   map[string]string
+	seen     map[string]bool
+	files    map[string]bool
+	dirs     map[string]bool
+	// checkedDirs holds the directories whose case and file conflicts are checked already.
+	checkedDirs map[string]bool
+	wrapper     string
+	skills      map[string]*dirStat
+	other       int
+	hooks       int
+	records     int
+	pipelines   int
 	// skillTotal counts the skill directories of the whole state, global and per repository.
 	skillTotal int
 	// ruleDirs maps the lower case key of a directory below repositories/ to its skills.
@@ -152,6 +157,7 @@ var unsafePathReason = []string{
 	"the path is absolute",
 	"the path holds an empty, . or .. segment",
 	"a path component is longer than 255 bytes",
+	"the path has more than 40 segments",
 }
 
 // splitArchivePath checks a path of the archive and returns its segments, or the index of the
@@ -168,6 +174,9 @@ func splitArchivePath(name string) ([]string, int) {
 	case strings.HasPrefix(name, "/"):
 		return nil, 3
 	}
+	if strings.Count(name, "/") >= MaxPathDepth {
+		return nil, 6
+	}
 	segs := strings.Split(name, "/")
 	for _, s := range segs {
 		if s == "" || s == "." || s == ".." {
@@ -178,6 +187,28 @@ func splitArchivePath(name string) ([]string, int) {
 		}
 	}
 	return segs, -1
+}
+
+// freshAncestors returns the directories above rel that no earlier entry has checked,
+// shallowest first. A directory that passed the checks passed them with all its own parents,
+// so the walk up stops at the first one it knows. This keeps the work per entry in step with
+// the new part of the path and not with its depth squared.
+func (t *tarReader) freshAncestors(rel string) []string {
+	var fresh []string
+	for end := len(rel); ; {
+		j := strings.LastIndexByte(rel[:end], '/')
+		if j < 0 {
+			break
+		}
+		anc := rel[:j]
+		if t.checkedDirs[anc] {
+			break
+		}
+		fresh = append(fresh, anc)
+		end = j
+	}
+	slices.Reverse(fresh)
+	return fresh
 }
 
 func (t *tarReader) entry(tr *tar.Reader, hdr *tar.Header, n int) error {
@@ -207,22 +238,24 @@ func (t *tarReader) entry(tr *tar.Reader, hdr *tar.Header, n int) error {
 	rel := strings.Join(segs[1:], "/")
 	// A case insensitive file system, as on a macOS runner, would merge two paths that
 	// differ only in case. The same goes for the directories above a path.
-	for i := 2; i < len(segs); i++ {
-		anc := strings.Join(segs[1:i], "/")
+	fresh := t.freshAncestors(rel)
+	for _, anc := range fresh {
 		if prev, ok := t.folded[strings.ToLower(anc)]; ok && prev != anc {
 			t.add(rel, false, "the path differs from another path only in case")
 			return nil
 		}
+	}
+	for _, anc := range fresh {
 		t.folded[strings.ToLower(anc)] = anc
 	}
 	// A path must not be a file and the directory of another entry at once.
-	for i := 2; i < len(segs); i++ {
-		anc := strings.Join(segs[1:i], "/")
+	for _, anc := range fresh {
 		if t.files[anc] {
 			t.add(rel, false, "the path lies below a file of the same name")
 			return nil
 		}
 		t.dirs[anc] = true
+		t.checkedDirs[anc] = true
 	}
 	if hdr.Typeflag == tar.TypeDir {
 		if t.files[rel] {

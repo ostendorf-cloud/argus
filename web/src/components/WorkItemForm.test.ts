@@ -78,9 +78,52 @@ describe('WorkItemForm', () => {
       branch: '',
       planned_paths: [],
       generated_paths: [],
+      plan_references: [],
       limits: { ...noLimits },
     })
     expect(form.emitted('created')?.[0]).toEqual([created])
+  })
+
+  it('names up to two reference repositories for the plan, never the target', async () => {
+    const three: Repository[] = [
+      ...repositories,
+      { ...repositories[0]!, id: 'r3', name: 'acme/auth' },
+      { ...repositories[0]!, id: 'r4', name: 'acme/web' },
+    ]
+    wrapper = mount(WorkItemForm, { props: { repositories: three }, attachTo: document.body })
+    const form = wrapper
+    const { requests } = stubFetch(() => ({ body: created }))
+
+    await form.find('#wi-repository').setValue('r1')
+    await form.find('#wi-title').setValue('Add passkeys')
+    const select = form.find('[data-test="plan-reference-select"]')
+    // The target is not offered.
+    expect(select.findAll('option').map((option) => option.text())).toEqual(['Add a repository', 'acme/infra', 'acme/auth', 'acme/web'])
+    await select.setValue('acme/auth')
+    await form.find('[data-test="plan-reference-select"]').setValue('acme/web')
+    expect(form.findAll('[data-test="plan-reference-chip"]')).toHaveLength(2)
+    // At most two: the choice is gone.
+    expect(form.find('[data-test="plan-reference-select"]').exists()).toBe(false)
+    await form.find('[data-test="plan-reference-chip"] button').trigger('click')
+    expect(form.findAll('[data-test="plan-reference-chip"]')).toHaveLength(1)
+
+    await form.find('form').trigger('submit')
+    await flushPromises()
+    expect(requests[0]?.body).toMatchObject({ plan_references: [{ repository: 'acme/web', why: '' }] })
+  })
+
+  it('a ready slice has no reference repositories for the plan', async () => {
+    const { requests } = stubFetch(() => ({ body: created }))
+    const form = mountForm()
+    await form.find('#wi-repository').setValue('r1')
+    await form.find('[data-test="plan-reference-select"]').setValue('acme/infra')
+    await form.find('#wi-ready-slice').setValue(true)
+    expect(form.find('[data-test="plan-references-field"]').exists()).toBe(false)
+    await form.find('#wi-title').setValue('Ready')
+    await form.find('#wi-body').setValue('Plan')
+    await form.find('form').trigger('submit')
+    await flushPromises()
+    expect(requests[0]?.body).toMatchObject({ ready_slice: true, plan_references: [] })
   })
 
   it('takes an idea without any text', async () => {
@@ -235,6 +278,7 @@ describe('WorkItemForm', () => {
       branch: 'bigger-thing',
       planned_paths: ['internal/a/', 'web/src/'],
       generated_paths: ['internal/store/queries.sql.go'],
+      plan_references: [],
       limits: {
         ...noLimits,
         max_changed_lines: 800,

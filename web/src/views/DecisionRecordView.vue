@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { api } from '../api/client'
 import type { ADRProposal, DecisionRecord, DecisionRecordCreated, Repository } from '../api/types'
 import AdrForm from '../components/AdrForm.vue'
+import LoadFailed from '../components/LoadFailed.vue'
 import MarkdownText from '../components/MarkdownText.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
@@ -20,6 +21,7 @@ const props = defineProps<{ id: string }>()
 const record = ref<DecisionRecord | null>(null)
 const repositories = ref<Repository[]>([])
 const replacing = ref(false)
+const failed = ref(false)
 const created = ref<DecisionRecordCreated | null>(null)
 
 async function load(): Promise<void> {
@@ -27,9 +29,16 @@ async function load(): Promise<void> {
     const [found, repos] = await Promise.all([api.decisionRecord(props.id), api.repositories()])
     record.value = found
     repositories.value = repos
+    failed.value = false
   } catch (cause) {
+    failed.value = true
     reportError(cause)
   }
+}
+
+function retry(): void {
+  failed.value = false
+  void load()
 }
 
 usePolling(load)
@@ -76,7 +85,8 @@ function onSaved(result: DecisionRecordCreated): void {
   </PageHeader>
 
   <div class="page narrow">
-    <SkeletonList v-if="record === null" :rows="4" :label="t('decisions.loading')" />
+    <LoadFailed v-if="record === null && failed" @retry="retry" />
+    <SkeletonList v-else-if="record === null" :rows="4" :label="t('decisions.loading')" />
 
     <article v-else class="card stack" data-test="record-detail">
       <div class="row meta">

@@ -637,7 +637,7 @@ func renderSliceBody(p api.Plan, i int, parentTitle, parentBody string) string {
 	}
 	if len(p.Slices) == 1 {
 		if strings.TrimSpace(parentBody) != "" {
-			b.WriteString("\n## Original request\n\n" + strings.TrimSpace(parentBody) + "\n")
+			b.WriteString("\n## Original request\n\n" + ideaBlock(parentBody) + "\n")
 		}
 		return b.String()
 	}

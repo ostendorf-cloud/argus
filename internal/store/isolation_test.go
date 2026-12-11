@@ -17,6 +17,7 @@ import (
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/intake"
 	"github.com/ostendorf-cloud/argus/internal/precheck"
 	"github.com/ostendorf-cloud/argus/internal/scheduler"
 )
@@ -69,9 +70,11 @@ type isoWS struct {
 	branch string
 	// hookKey is the key of the webhook of repo, delivery a remembered delivery id.
 	hookKey, delivery string
-	expiredItem       core.WorkItem
-	expiredRun        Run
-	strandedItem      core.WorkItem
+	// intakeSource is an api source, intakeItem a new item of it.
+	intakeSource, intakeItem string
+	expiredItem              core.WorkItem
+	expiredRun               Run
+	strandedItem             core.WorkItem
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -295,6 +298,14 @@ func newIsoWS(t *testing.T, d *DB, id, tag, locale string) *isoWS {
 	if !fresh {
 		t.Fatalf("workspace %s: the first delivery is a repeat", id)
 	}
+	// An intake source with a new item.
+	src, err := s.CreateIntakeSource(ctx, IntakeSource{Kind: intake.KindAPI, Name: "intake " + tag, RepositoryID: w.repo,
+		Mode: intake.ModeInbox, State: intake.SourceActive}, intake.HashKey("key-"+tag), "hint")
+	must(err)
+	w.intakeSource = src.ID
+	_, in, err := s.ReceiveIntake(ctx, src.ID, w.repo, intake.Incoming{ExternalID: "ext-" + tag, Title: "intake item " + tag}, false)
+	must(err)
+	w.intakeItem = in.ID
 	time.Sleep(20 * time.Millisecond)
 	return w
 }
@@ -305,7 +316,8 @@ func (w *isoWS) markers() []string {
 		w.repo, w.device, w.endpoint, w.plan.ID, w.branch,
 		w.item.ID, w.run.ID, w.planItem.ID, w.planRun.ID, w.card.ID, w.parent.ID, w.child1.ID, w.child2.ID,
 		w.decision.ID, w.repoRecord.ID, w.globalRecord.ID, w.recItem.ID, w.recFile.ID, "record-" + w.tag, "global-" + w.tag, "use-sqlite-" + w.tag, w.cancelled.ID, w.done.ID, w.doneRun.ID, w.earlier.ID,
-		w.expiredItem.ID, w.expiredRun.ID, w.strandedItem.ID, w.hookKey, w.delivery, "rule-" + w.tag}
+		w.expiredItem.ID, w.expiredRun.ID, w.strandedItem.ID, w.hookKey, w.delivery, "rule-" + w.tag,
+		w.intakeSource, w.intakeItem, "ext-" + w.tag, "intake item " + w.tag}
 	if w.locale != "" {
 		out = append(out, w.locale)
 	}
@@ -388,6 +400,8 @@ func (w *isoWS) snapshot(t *testing.T) string {
 		return []any{c, h, n}, err
 	}())
 	add(s.ListWebhooks(ctx))
+	add(s.ListIntakeSources(ctx))
+	add(s.ListIntakeItems(ctx, true))
 	add(s.ListRepoKnowledge(ctx))
 	add(s.RepoSkills(ctx, w.repo))
 	add(s.RepoSkillIndex(ctx, w.repo))
@@ -638,6 +652,19 @@ func isolationCases() map[string][]isoCase {
 		"ProposeLearnings": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
 			return b.ProposeLearnings(ctx)
 		}), wantOwn}},
+		"PlanReadsEarlierWork": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			return b.PlanReadsEarlierWork(ctx)
+		}), wantOwn}},
+		"SetPlanReadsEarlierWork": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetPlanReadsEarlierWork(ctx, false)
+		}), wantOwn}},
+		"SetPlanReferences": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			return b.SetPlanReferences(ctx, a.item.ID, nil)
+		}), wantEmpty}},
+		"CreatePlannedWorkItemWith": {{val(func(ctx context.Context, b *Store, a *isoWS) (WorkItemInfo, error) {
+			return b.CreatePlannedWorkItemWith(ctx, core.WorkItem{RepositoryID: a.repo, Title: "x", Phase: core.PhaseReady,
+				Next: core.StepPlan}, "body", nil, Naming{}, nil)
+		}), wantRefused}},
 		"RejectedSkillNames": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
 			return b.RejectedSkillNames(ctx, 10)
 		}), wantEmpty}},
@@ -785,6 +812,71 @@ func isolationCases() map[string][]isoCase {
 			return b.GetWebhook(ctx, a.repo)
 		}),
 		"ListWebhooks": {{plain((*Store).ListWebhooks), wantOwn}},
+		"CreateIntakeSource": {{val(func(ctx context.Context, b *Store, a *isoWS) (IntakeSource, error) {
+			// The name of A is free in B: names are unique per workspace.
+			return b.CreateIntakeSource(ctx, IntakeSource{Kind: intake.KindAPI, Name: "intake " + a.tag, Mode: intake.ModeInbox,
+				State: intake.SourceActive}, nil, "")
+		}), wantOwn}},
+		"GetIntakeSource": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.GetIntakeSource(ctx, a.intakeSource)
+		}),
+		"GetIntakeItem": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.GetIntakeItem(ctx, a.intakeItem)
+		}),
+		"IntakeItemOfWorkItem": lookup(func(ctx context.Context, b *Store, a *isoWS) (any, error) {
+			return b.IntakeItemOfWorkItem(ctx, a.item.ID)
+		}),
+		"ListIntakeSources": {{plain((*Store).ListIntakeSources), wantOwn}},
+		"ListIntakeItems": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]IntakeItem, error) {
+			return b.ListIntakeItems(ctx, true)
+		}), wantOwn}},
+		"CountNewIntakeItems": {{val(func(ctx context.Context, b *Store, a *isoWS) (int, error) {
+			return b.CountNewIntakeItems(ctx)
+		}), wantOwn}},
+		"IntakeToCheck": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]IntakeItem, error) {
+			return b.IntakeToCheck(ctx, now.Add(time.Hour), 10)
+		}), wantOwn}},
+		"UpdateIntakeSource": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, err := b.UpdateIntakeSource(ctx, a.intakeSource, IntakeSourcePatch{Name: ptr("changed")})
+			return err
+		}),
+		"DeleteIntakeSource": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.DeleteIntakeSource(ctx, a.intakeSource)
+		}),
+		"SetIntakeKey": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, err := b.SetIntakeKey(ctx, a.intakeSource, nil, "")
+			return err
+		}),
+		"ReceiveIntake": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, _, err := b.ReceiveIntake(ctx, a.intakeSource, "", intake.Incoming{ExternalID: "x", Title: "x"}, false)
+			return err
+		}),
+		"AcceptIntakeItem": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, _, err := b.AcceptIntakeItem(ctx, a.intakeItem, core.PriorityNormal, 0)
+			return err
+		}),
+		"RejectIntakeItem": missing(func(ctx context.Context, b *Store, a *isoWS) error {
+			_, err := b.RejectIntakeItem(ctx, a.intakeItem)
+			return err
+		}),
+		"SupersedeIntake": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			return b.SupersedeIntake(ctx, a.intakeSource, "ext-"+a.tag)
+		}), wantEmpty}},
+		"GetIntakePoll": {{val(func(ctx context.Context, b *Store, a *isoWS) (IntakePoll, error) {
+			return b.GetIntakePoll(ctx, a.intakeSource, a.repo)
+		}), wantEmpty}},
+		"SetIntakePoll": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.SetIntakePoll(ctx, a.intakeSource, a.repo, IntakePoll{Cursor: &now, PolledAt: &now})
+		}), wantEmpty}},
+		"AddIntakeSkip": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.AddIntakeSkip(ctx, a.intakeSource, a.repo, 1, "reason", "", now)
+		}), wantEmpty}},
+		"TouchIntakeChecked": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.TouchIntakeChecked(ctx, a.intakeItem, now)
+		}), wantEmpty}},
+		"WebhookIssuesEvent": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
+			return b.WebhookIssuesEvent(ctx, a.repo)
+		}), wantEmpty}},
 		"RecordWebhookDelivery": {{val(func(ctx context.Context, b *Store, a *isoWS) (bool, error) {
 			// The id is known to A. Delivery ids are kept per workspace, so B records it as a
 			// new delivery of its own and A keeps its row.

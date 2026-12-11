@@ -68,6 +68,9 @@ type GitHub interface {
 	Blob(ctx context.Context, repo, sha string, limit int64) ([]byte, error)
 	CreateHook(ctx context.Context, repo, hookURL, secret string) (int64, error)
 	DeleteHook(ctx context.Context, repo string, hookID int64) error
+	// ListIssues and GetIssue read the issues the intake of GitHub issues takes. Both only read.
+	ListIssues(ctx context.Context, repo, label string, since time.Time, page, perPage int) ([]github.Issue, error)
+	GetIssue(ctx context.Context, repo string, number int) (github.Issue, error)
 }
 
 // Pusher sends one web push message. It returns webpush.ErrGone for a dead subscription.
@@ -166,6 +169,10 @@ type Server struct {
 	replays replayGuard
 	// hookRate counts the deliveries per hook key.
 	hookRate hookLimiter
+	// intakeRate counts the requests per api source, with the limit of the hook keys.
+	intakeRate hookLimiter
+	// intakeFails counts the failed key checks per remote address, with its own small limit.
+	intakeFails hookLimiter
 	// background tracks the web push deliveries, which outlive their request.
 	background sync.WaitGroup
 
@@ -196,8 +203,10 @@ type wsMemory struct {
 	// repoBusy holds the repositories whose index is being read now. Both are flags: nothing
 	// waits on them, and nothing holds repoMu while GitHub is called.
 	repoSweeping atomic.Bool
-	repoMu       sync.Mutex
-	repoBusy     map[string]bool
+	// intakePolling is set while the poll of the GitHub issues of the workspace runs.
+	intakePolling atomic.Bool
+	repoMu        sync.Mutex
+	repoBusy      map[string]bool
 	// upstreamAt maps a work item that waits for its branch to land upstream to the time of its
 	// last check. A check runs in the background, so the map has its own lock.
 	upstreamMu sync.Mutex
@@ -315,7 +324,8 @@ func New(cfg Config, d Deps) *Server {
 	return &Server{cfg: cfg, db: d.DB, githubFor: d.GitHubFor, inspect: d.InspectToken,
 		freshen: d.Freshen, checkList: d.CheckAllowlist, emails: d.AccountEmails,
 		signingKeys: d.AccountSigningKeys, addKey: d.AddSigningKey, push: d.Push,
-		auth: d.Auth, now: d.Now, log: d.Log, memories: map[string]*wsMemory{}}
+		auth: d.Auth, now: d.Now, log: d.Log, memories: map[string]*wsMemory{},
+		intakeFails: hookLimiter{perMinute: intakeFailsPerMinute}}
 }
 
 // Handler returns the routes of the server.
@@ -334,6 +344,8 @@ func (s *Server) Handler() http.Handler {
 	// The one route under /api/v1 without a session. Its pattern is more specific than the
 	// prefix above, so it wins for GET.
 	mux.HandleFunc("GET /api/v1/config", s.publicConfig)
+	// The route of an api intake source. The key of the source authenticates it, not a session.
+	mux.HandleFunc("POST /api/v1/intake/{source}/items", s.receiveIntake)
 	mux.HandleFunc("/api/", notFound)
 
 	mux.HandleFunc("GET /runner/v1/version", s.serverVersion)
