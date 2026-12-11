@@ -57,6 +57,9 @@ type briefInput struct {
 	// ReferenceTargets is true when the workspace has a repository besides the target, so a
 	// slice may name a reference. Only the plan step reads it.
 	ReferenceTargets bool
+	// PlanReferences are the repositories the plan session and the read steps of a refinement
+	// pipeline may read. Only those steps read them.
+	PlanReferences []briefReference
 	// Skills are the names the other steps follow, "global:<name>" or "repo:<name>".
 	Skills []string
 	// CommitType is the Conventional Commits type of the change.
@@ -261,6 +264,10 @@ func buildPlanBrief(in briefInput) string {
 
 	if len(in.EarlierWork) > 0 {
 		section(&b, "Earlier work", earlierWorkSection(in.EarlierWork))
+	}
+
+	if len(in.PlanReferences) > 0 {
+		section(&b, "Reference repositories", planReferenceSection(in.PlanReferences, true))
 	}
 
 	previousAttempt(&b, in)

@@ -48,6 +48,7 @@ import type {
   Repository,
   RepositoryPatch,
   Settings,
+  SliceReference,
   StepSettings,
   TokenLogin,
   UsageReport,
@@ -198,6 +199,10 @@ export const api = {
   putLearningSettings: (proposeLearnings: boolean) =>
     request<{ propose_learnings: boolean }>('PUT', `${v1}/settings/learnings`, { propose_learnings: proposeLearnings }),
 
+  /** The switch "Let the plan read repositories of earlier work". */
+  putPlanReferenceSettings: (on: boolean) =>
+    request<{ plan_reads_earlier_work: boolean }>('PUT', `${v1}/settings/plan-references`, { plan_reads_earlier_work: on }),
+
   stepSettings: () => request<StepSettings>('GET', `${v1}/settings/steps`),
   putStepSettings: (body: StepSettings) => request<StepSettings>('PUT', `${v1}/settings/steps`, body),
 
@@ -239,6 +244,9 @@ export const api = {
   addWorkItem: (body: NewWorkItem) => request<WorkItem>('POST', `${v1}/work-items`, body),
   workItem: (workItemId: string) =>
     request<WorkItemDetail>('GET', `${v1}/work-items/${id(workItemId)}`),
+  /** Replaces the references the owner named for the plan. Works until the first session started. */
+  putPlanReferences: (workItemId: string, references: SliceReference[]) =>
+    request<WorkItemDetail>('PUT', `${v1}/work-items/${id(workItemId)}/plan-references`, { plan_references: references }),
   pauseWorkItem: (workItemId: string, body: PauseRequest) =>
     request<WorkItem>('POST', `${v1}/work-items/${id(workItemId)}/pause`, body),
   cancelWorkItem: (workItemId: string) =>
