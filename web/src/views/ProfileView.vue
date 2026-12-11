@@ -8,7 +8,9 @@ import ConfigRepoCard from '../components/ConfigRepoCard.vue'
 import GitHubIdentityForm from '../components/GitHubIdentityForm.vue'
 import IdentityForm from '../components/IdentityForm.vue'
 import IdentityProfiles from '../components/IdentityProfiles.vue'
+import LoadFailed from '../components/LoadFailed.vue'
 import PageHeader from '../components/PageHeader.vue'
+import SkeletonList from '../components/SkeletonList.vue'
 import TokenForm from '../components/TokenForm.vue'
 import TokenHelp from '../components/TokenHelp.vue'
 import { t, tn } from '../i18n'
@@ -21,8 +23,17 @@ const identitySaved = ref(false)
 const tokenSaved = ref(false)
 const removing = ref(false)
 
+const failed = ref(false)
+
 async function load(): Promise<void> {
-  profile.value = (await attempt(() => api.profile())) ?? null
+  const loaded = await attempt(() => api.profile())
+  failed.value = loaded === undefined
+  profile.value = loaded ?? null
+}
+
+function retry(): void {
+  failed.value = false
+  void load()
 }
 onMounted(load)
 
@@ -103,6 +114,10 @@ function signInAgain(): void {
       </dl>
     </section>
 
+    <LoadFailed v-if="failed" @retry="retry" />
+    <SkeletonList v-else-if="profile === null" :rows="3" />
+
+    <template v-else>
     <section class="card stack" aria-labelledby="profile-identity">
       <h2 id="profile-identity">{{ t('profile.identityTitle') }}</h2>
       <template v-if="github">
@@ -185,6 +200,7 @@ function signInAgain(): void {
         </div>
       </template>
     </section>
+    </template>
 
     <ConfigRepoCard />
   </div>
