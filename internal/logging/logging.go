@@ -39,9 +39,9 @@ func New(w io.Writer, getenv func(string) string, defaultFormat string) (*slog.L
 	opts := &slog.HandlerOptions{Level: level}
 	switch format {
 	case JSON:
-		return slog.New(slog.NewJSONHandler(w, opts)), nil
+		return slog.New(contextHandler{slog.NewJSONHandler(w, opts)}), nil
 	case Text:
-		return slog.New(slog.NewTextHandler(w, opts)), nil
+		return slog.New(contextHandler{slog.NewTextHandler(w, opts)}), nil
 	}
 	return nil, fmt.Errorf("%s=%q is not valid, use json or text", FormatEnv, getenv(FormatEnv))
 }
