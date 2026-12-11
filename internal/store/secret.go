@@ -69,7 +69,8 @@ func (d *DB) SealedSecret(ctx context.Context, name string, size int, create fun
 		}
 		plain, err := d.box.Open(serverSecretAAD(name), stored)
 		if err != nil {
-			return nil, fmt.Errorf("open secret %s: %w", name, err)
+			return nil, fmt.Errorf("the stored server secret %q cannot be opened, the token key probably changed. "+
+				"The recovery is in the guide Backup and restore, section The token key: %w", name, err)
 		}
 		if len(plain) != size {
 			return nil, fmt.Errorf("secret %s has the wrong size", name)

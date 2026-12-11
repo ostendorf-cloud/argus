@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
+
+	"github.com/ostendorf-cloud/argus/internal/secretbox"
 )
 
 func storedSecret(t *testing.T, d *DB, name string) []byte {
@@ -58,8 +61,18 @@ func TestSealedSecretSealsAPlainValueOnFirstRead(t *testing.T) {
 	if _, err := d.pool.Exec(ctx, `INSERT INTO server_secret (name, value) SELECT 'other', value FROM server_secret WHERE name = 'vapid'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.SealedSecret(ctx, "other", 97, nil); err == nil {
+	_, err = d.SealedSecret(ctx, "other", 97, nil)
+	if err == nil {
 		t.Fatal("a sealed value opened under another name")
+	}
+	// The error names the secret and the guide, is a secretbox.ErrOpen and holds no key.
+	if !errors.Is(err, secretbox.ErrOpen) || !strings.Contains(err.Error(), `"other"`) || !strings.Contains(err.Error(), "The token key") {
+		t.Fatalf("err = %v", err)
+	}
+	// A changed token key gives the same error.
+	d.SetVault(testBox(t, 9))
+	if _, err := d.SealedSecret(ctx, "vapid", 97, nil); !errors.Is(err, secretbox.ErrOpen) || !strings.Contains(err.Error(), `"vapid"`) {
+		t.Fatalf("err with another key = %v", err)
 	}
 }
 
