@@ -392,6 +392,8 @@ pre,
 
 .stack {
   display: grid;
+  /* A child with a wide minimum content must not widen the column past its parent. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s4);
 }
 
@@ -547,6 +549,42 @@ table.data .sub {
 @container (min-width: 821px) and (max-width: 1100px) {
   table.data .extra {
     display: none;
+  }
+}
+
+/* A table with many columns gives up the extra column earlier and stacks its row actions. */
+@container (min-width: 821px) and (max-width: 1250px) {
+  table.data.tight .extra {
+    display: none;
+  }
+
+  table.data.tight th,
+  table.data.tight td {
+    padding-left: var(--s2);
+    padding-right: var(--s2);
+  }
+
+  table.data.tight thead th {
+    white-space: normal;
+  }
+
+  table.data.tight thead th:first-child {
+    min-width: 150px;
+  }
+
+  table.data.tight tr > :first-child {
+    padding-left: var(--s5);
+  }
+
+  table.data.tight tr > :last-child {
+    padding-right: var(--s5);
+  }
+}
+
+@container (min-width: 821px) {
+  table.data .actions-stack {
+    flex-direction: column;
+    align-items: stretch;
   }
 }
 
@@ -714,6 +752,7 @@ textarea {
 /* Buttons side by side, for example in a table cell. Whitespace between tags is not a gap. */
 .btn-group {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--s2);
 }
@@ -862,6 +901,7 @@ textarea.code {
 
 .segmented {
   display: inline-flex;
+  max-width: 100%;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   overflow: hidden;
@@ -879,7 +919,9 @@ textarea.code {
   cursor: pointer;
   font-weight: 600;
   font-size: 0.92rem;
-  white-space: nowrap;
+  /* On a narrow screen a long label wraps instead of being cut off by the frame. */
+  min-width: 0;
+  text-align: center;
 }
 
 .segmented button + button {
