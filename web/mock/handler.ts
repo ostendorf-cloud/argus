@@ -1711,7 +1711,13 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       if (item) {
         item.phase = 'ready'
         item.card_reason = ''
-        audit(item.id, 0, 'answer', 'the owner answered the card, the step returns to the queue')
+        if (found.reason === 'commit_signature' && answer === 'Sign the commits again') {
+          // The server then starts the re-sign job, which has no session.
+          item.next_step = 'resign'
+          audit(item.id, 0, 'resign_requested', 'the owner asked to sign the commits of the branch again', item.head_sha)
+        } else {
+          audit(item.id, 0, 'answer', 'the owner answered the card, the step returns to the queue')
+        }
       }
       // A fixed option of the server is a routine answer, free text and a chosen option of a session are decisions.
       const fixed = (found.options ?? []).some((option) => option.key !== undefined && option.key !== '' && option.label === answer)

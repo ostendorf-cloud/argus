@@ -924,12 +924,15 @@ type PushMessage struct {
 //	   (Slice.Pipeline), which the agent CLI of a runner of protocol 8 or lower refuses as an
 //	   unknown field. A job may end without a commit (Job.AllowNoChange) and the result of a
 //	   writing step carries its verdict. An older runner would fail such a step.
-const ProtocolVersion = 9
+//	10 a new step "resign" (Job.Step): the runner signs the commits of the branch again
+//	   without a session and force pushes the branch under a lease on Job.HeadSHA. A runner of
+//	   protocol 9 refuses the job as an unknown step.
+const ProtocolVersion = 10
 
 // MinRunnerProtocol is the oldest runner protocol this server still serves. It was raised
-// to 9 with the pipelines, because an older runner would refuse the plan of a slice with a
-// pipeline and fail an own step that changes nothing.
-const MinRunnerProtocol = 9
+// to 10 with the re-sign job, because an older runner would refuse the step as unknown and
+// the scheduler hands it to every device that offers the key.
+const MinRunnerProtocol = 10
 
 // Reasons of a protocol mismatch, as ProtocolRefusal.Reason and Device.Protocol.State say them.
 const (
@@ -1071,12 +1074,14 @@ type Job struct {
 	// SigningKey is the public key line ("<type> <base64>") the runner signs with: the key of
 	// the identity profile of the repository. Empty means the first key of the device. The
 	// runner signs with exactly this key and fails the job before the session when it cannot
-	// offer it. Only a step that pushes (implement, rework) carries a key.
+	// offer it. Only a step that pushes (implement, rework) or re-signs carries a key.
 	SigningKey string `json:"signing_key,omitempty"`
 	RunID      string `json:"run_id"`
 	WorkItemID string `json:"work_item_id"`
 	Title      string `json:"title"`
-	// Step is plan, implement, rework, review or learnings.
+	// Step is plan, implement, rework, review, learnings or resign. A resign job has no
+	// session: Branch and HeadSHA name the branch and the head to replace, and Prompt is a
+	// short note the runner does not use.
 	Step string `json:"step"`
 	// Repository is "owner/repo". CloneURL is its https URL without a credential.
 	Repository string `json:"repository"`

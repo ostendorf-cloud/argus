@@ -147,6 +147,7 @@ export default {
   'step.sessionRead': 'own step (reads)',
   'step.sessionWrite': 'own step (writes)',
   'step.learnings': 'learnings',
+  'step.resign': 'sign again',
   'reason.question': 'Question',
   'reason.budget': 'Budget',
   'reason.attempts': 'Attempts',
@@ -202,6 +203,7 @@ export default {
   'inbox.option.recheck': 'I registered the key, check again',
   'inbox.option.rewrote': 'I rewrote the history, check again',
   'inbox.option.drop': 'Drop the concept change and continue',
+  'inbox.option.resign': 'Sign the commits again',
   'inbox.answeredAt': 'Answered {time}',
   'inbox.withdrawnAt': 'Withdrawn {time}. No answer is needed any more.',
   'inbox.reviewPlan': 'Review the plan',
@@ -805,6 +807,7 @@ export default {
   'srv.step.session_read': 'own step (reads)',
   'srv.step.session_write': 'own step (writes)',
   'srv.step.learnings': 'learnings',
+  'srv.step.resign': 'sign again',
   'srv.action.name.merge': 'merge',
   'srv.action.name.mark_ready': 'mark ready',
   'srv.action.name.run_prechecks': 'pre-checks',
@@ -820,6 +823,9 @@ export default {
   'srv.audit.ownerCalled': 'Owner called: {card}',
   'srv.audit.stepStarted': 'Step {step} started.',
   'srv.audit.pushed': 'Change pushed, waiting for CI.',
+  'srv.audit.resignChosen': 'The owner asked to sign the commits again. A device with the key does it.',
+  'srv.audit.resignRequested': '{user} asked to sign the commits of the branch again. Head {sha}.',
+  'srv.audit.resigned': 'Commits signed again. The head {old} is now {new}. The checks run again.',
   'srv.card.pipelineInvalid': 'The pipeline of this slice cannot run: {reason}. Cancel the work item and plan it again.',
   'srv.audit.pushedStage': 'Change pushed, own step {step} follows.',
   'srv.audit.prechecksGreenStage': 'Pre-checks green, own step {step} follows.',
@@ -932,7 +938,7 @@ export default {
   'srv.card.reworkCap': 'Rework cap of {max} rounds reached, last reason: {why}',
   'srv.card.overBudget': 'Step {step} exceeded its budget: {reason}',
   'srv.card.signature':
-    'GitHub does not verify the signature of a commit of the pull request. The merge needs verified commits. A session cannot fix this, so no session was started.\n{commits}{more}{signingKey}\n\nWhen you fixed it, choose the check again option. Argus then checks the pull request once more. It checks only when you ask, so it does not poll GitHub. | GitHub does not verify the signature of {count} commits of the pull request. The merge needs verified commits. A session cannot fix this, so no session was started.\n{commits}{more}{signingKey}\n\nWhen you fixed it, choose the check again option. Argus then checks the pull request once more. It checks only when you ask, so it does not poll GitHub.',
+    'GitHub does not verify the signature of a commit of the pull request. The merge needs verified commits. A session cannot fix this, so no session was started.\n{commits}{more}{signingKey}{resign}\n\nWhen you fixed it, choose the check again option. Argus then checks the pull request once more. It checks only when you ask, so it does not poll GitHub. | GitHub does not verify the signature of {count} commits of the pull request. The merge needs verified commits. A session cannot fix this, so no session was started.\n{commits}{more}{signingKey}{resign}\n\nWhen you fixed it, choose the check again option. Argus then checks the pull request once more. It checks only when you ask, so it does not poll GitHub.',
   'srv.card.subject':
     'A commit of the pull request has a subject that breaks the Conventional Commits rule:\n{commits}\n\nNo session can rewrite a pushed commit. Rewrite the history of the branch so every subject follows `type(scope): subject` and push it, then choose "I rewrote the history, check again". Or cancel the work item.',
   'srv.card.conceptStale':
@@ -963,6 +969,24 @@ export default {
     'GitHub cannot verify the signature. The runner may sign wrongly. Run `argus-runner doctor` on the device.',
   'srv.sig.advice.none': 'GitHub gave no reason. {register}',
   'srv.sig.advice.other': 'GitHub reports the reason {reason}. {register}',
+  'srv.sig.resign.offered':
+    '\n\nArgus can sign the commits of the branch again with the key of the profile, without a session. A device replays the commits with the same files, authors, author dates and messages, adds a missing sign-off, and force pushes the branch under a lease on the head Argus knows. Choose "Sign the commits again" only when nobody else works on the branch.',
+  'srv.sig.resign.noBranch': '\n\nThe work item has no pushed branch, so there is nothing to sign again.',
+  'srv.sig.resign.partial':
+    '\n\nArgus could not list all commits of the branch, so it does not offer to sign them again.',
+  'srv.sig.resign.used':
+    '\n\nThe commits were signed again and GitHub still does not verify them. Signing them once more would not change that, so the option is gone. Fix the cause named above.',
+  'srv.sig.resign.merge':
+    '\n\nThe branch has the merge commit {sha}. Only a linear branch is signed again, so the option is not offered.',
+  'srv.sig.resign.author':
+    '\n\nThe commit {sha} was made by {name} <{email}>, not by the identity of the profile. Only commits of the profile identity are signed again, so the option is not offered.',
+  'srv.sig.resign.noDevice':
+    '\n\nNo device offers the signing key {fingerprint} of the profile, so the commits cannot be signed again. Connect a device that holds the key, then check again.',
+  'srv.card.resignFailed':
+    'Signing the commits again did not work: {reason}\n\nThe branch is as it was. GitHub does not verify the signature of some of its commits. Fix the cause, for example by registering the signing key of the profile at GitHub, then choose the check again option. Or cancel the work item.',
+  'srv.err.resignNotOffered': 'This card does not offer to sign the commits again.',
+  'srv.event.resign_failed': 'Signing again failed',
+  'srv.event.resign_requested': 'Signing again asked for',
 
   // Answers to a request that cannot be done
   'srv.err.noPlan': 'The work item has no plan.',

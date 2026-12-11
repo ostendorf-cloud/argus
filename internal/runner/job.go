@@ -34,6 +34,9 @@ const (
 	// stepLearnings is the short read only session after a merge. Like a plan it reads the
 	// default branch and has no branch of its own.
 	stepLearnings = "learnings"
+	// stepResign signs the commits of the branch again. It has no session, no clone and no
+	// agent CLI, see resign.go.
+	stepResign = "resign"
 
 	maxErrorChars    = 2000
 	defaultHeartbeat = 20 * time.Second
@@ -92,6 +95,10 @@ func validateJob(job api.Job) error {
 	case stepReview:
 		if !shaRE.MatchString(job.HeadSHA) {
 			return fmt.Errorf("review job has an invalid head commit %q", job.HeadSHA)
+		}
+	case stepResign:
+		if err := validateResign(job); err != nil {
+			return err
 		}
 	case stepPlan, stepLearnings:
 		// A plan and a learnings step read the default branch. They have no branch and no
@@ -376,6 +383,10 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	}
 	if err := validateJob(job); err != nil {
 		return fail("%v", err)
+	}
+	// The re-sign job has no session, no configuration bundle and no clone.
+	if job.Step == stepResign {
+		return r.resign(ctx, job, fin, fail)
 	}
 	// A device that cannot sign fails before a session spends anything. Only a step that
 	// pushes signs.
