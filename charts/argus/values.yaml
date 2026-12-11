@@ -53,7 +53,8 @@ webhook:
     tlsSecretName: ""
 
 # Optional settings, passed as ARGUS_<NAME>. Example: MODEL_IMPLEMENT, MODEL_REVIEW, TICK,
-# LEASE, MAX_WALL_TIME, CI_GRACE, PUSH_SUBJECT.
+# LEASE, MAX_WALL_TIME, CI_GRACE, PUSH_SUBJECT, SHUTDOWN_DELAY, SHUTDOWN_TIMEOUT.
+# Raise api.terminationGracePeriodSeconds with the two shutdown settings.
 settings: {}
 
 # The name of an existing Secret. The chart creates none.
@@ -67,7 +68,47 @@ settings: {}
 #   ARGUS_OWNER_TOKEN             the owner token login, used only without GitHub and OIDC
 existingSecret: ""
 
+# Log level of the API: debug, info, warn or error. Empty means info.
+logLevel: ""
+
+# Send Strict-Transport-Security on every answer of the API. The API sits behind an ingress
+# and never sees TLS itself, so this is the only way to turn the header on. Turn it on only
+# when every client reaches Argus over https.
+hsts: false
+
+# Metrics in the Prometheus text format. Off by default. When on, the API listens on a second
+# port that only a separate Service exposes, never the Service of the Ingress. Protect that
+# port with networkPolicy.metricsFrom.
+metrics:
+  enabled: false
+  port: 9090
+  # A ServiceMonitor of the Prometheus operator. The CRD must exist in the cluster.
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    # Labels the operator selects on, for example release: kube-prometheus-stack.
+    labels: {}
+
+# NetworkPolicy for both pods. Off by default. It limits ingress only. The API needs egress to
+# the database, to GitHub and to the OIDC provider, so egress stays open.
+networkPolicy:
+  enabled: false
+  # Peers (the "from" entries of a NetworkPolicy) that may reach the HTTP port of both pods:
+  # your ingress controller and, for the API, nothing else of the cluster. Empty means any
+  # source may reach it. Example:
+  #   - namespaceSelector:
+  #       matchLabels:
+  #         kubernetes.io/metadata.name: ingress-nginx
+  ingressFrom: []
+  # Peers that may reach the metrics port, for example your Prometheus. Empty means no rule,
+  # so the port is closed for every pod while the policy is on.
+  metricsFrom: []
+
 # The Argus API: one replica, the owner API, the runner protocol and the scheduler.
+# The API must not run twice: the scheduler pass takes no lock in the database, and the
+# assignment of work, the replay guard of the signatures and the rate limits live in the memory
+# of the process. There is no replicas value on purpose, setting api.replicas fails the render.
 api:
   image:
     repository: ghcr.io/ostendorf-cloud/argus/api
@@ -76,7 +117,38 @@ api:
   service:
     type: ClusterIP
     port: 80
-  resources: {}
+  # Starting values, not measured. Memory is limited, the CPU is not, so a busy scheduler pass
+  # is never throttled. Raise the memory limit when the pod is killed for it.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  # A shutdown waits ARGUS_SHUTDOWN_DELAY (3s) and then up to ARGUS_SHUTDOWN_TIMEOUT (20s).
+  # The grace period of the pod must be longer than both together. Raise it with them.
+  terminationGracePeriodSeconds: 45
+  # The probes. Liveness asks /healthz and never touches the database. Readiness asks /readyz,
+  # which checks the database. The startup probe asks /readyz too and allows the migrations
+  # failureThreshold times periodSeconds (5 minutes) before the kubelet gives up.
+  probes:
+    startup:
+      periodSeconds: 5
+      failureThreshold: 60
+      timeoutSeconds: 3
+    readiness:
+      periodSeconds: 10
+      failureThreshold: 3
+      timeoutSeconds: 3
+    liveness:
+      periodSeconds: 10
+      failureThreshold: 3
+      timeoutSeconds: 2
+  # A budget for the API. Off by default: with one replica a budget of minAvailable 1 would block
+  # the drain of a node. maxUnavailable 1 lets the drain evict the pod, which only documents it.
+  podDisruptionBudget:
+    enabled: false
+    maxUnavailable: 1
   nodeSelector: {}
   tolerations: []
   affinity: {}
@@ -90,6 +162,7 @@ api:
 
 # The Argus frontend: static files behind nginx.
 frontend:
+  # The frontend holds no state, so any number of replicas works.
   replicas: 1
   image:
     repository: ghcr.io/ostendorf-cloud/argus/frontend
@@ -98,7 +171,18 @@ frontend:
   service:
     type: ClusterIP
     port: 80
-  resources: {}
+  # Starting values, not measured.
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+  # A budget that keeps one replica up during a drain. It renders only with two or more
+  # replicas: with one, a budget would block the drain of a node.
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
   nodeSelector: {}
   tolerations: []
   affinity: {}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/auth"
 	"github.com/ostendorf-cloud/argus/internal/ghoauth"
 	"github.com/ostendorf-cloud/argus/internal/github"
+	"github.com/ostendorf-cloud/argus/internal/logging"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
@@ -27,6 +29,9 @@ type wsCtx struct {
 	*wsMemory
 	id    string
 	store *store.Store
+	// log shadows the log of the server. In a request it carries the request id, so every
+	// line of a handler of the workspace names its request.
+	log *slog.Logger
 	// gh is the GitHub client of the user of the workspace. Every call that GitHub answers
 	// with 401 moves the workspace to the state reauth, see guardedGitHub.
 	gh    GitHub
@@ -91,7 +96,10 @@ func (s *Server) bind(ctx context.Context, w store.Workspace) (*wsCtx, error) {
 	default:
 		inner = gh
 	}
-	c := &wsCtx{Server: s, wsMemory: s.memoryOf(w.ID), id: w.ID, store: s.db.Workspace(w.ID), state: w.State}
+	c := &wsCtx{Server: s, wsMemory: s.memoryOf(w.ID), id: w.ID, store: s.db.Workspace(w.ID), state: w.State, log: s.log}
+	if id := logging.RequestID(ctx); id != "" {
+		c.log = s.log.With("request_id", id)
+	}
 	c.tokenVersion = version
 	c.expired = expired
 	c.guard = &guardedGitHub{GitHub: inner, onRejected: c.tokenRejected}

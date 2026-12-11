@@ -19,6 +19,15 @@ tasks:
       - shellcheck scripts/*.sh web/nginx/*.sh
       - actionlint
       - helm lint charts/argus --set publicURL=https://argus.example --set existingSecret=argus
+      # Every optional part on, so a template that only renders with a value is checked too.
+      - >-
+        helm lint charts/argus --set publicURL=https://argus.example --set existingSecret=argus
+        --set metrics.enabled=true --set metrics.serviceMonitor.enabled=true
+        --set networkPolicy.enabled=true --set api.podDisruptionBudget.enabled=true
+        --set frontend.replicas=2 --set ingress.enabled=true --set ingress.host=argus.example
+        --set webhook.url=https://hooks.example --set webhook.ingress.enabled=true
+        --set webhook.ingress.host=hooks.example --set oidc.issuer=https://idp.example
+        --set oidc.clientID=argus --set logLevel=debug --set hsts=true
 
   web:install:
     desc: Install the web app dependencies
