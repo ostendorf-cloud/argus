@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -534,17 +535,13 @@ func msgHasKey(v any, key string) bool {
 
 // withCompareURL sets the link that compares the branch of the work item of an open
 // branch_ready card with the default branch of the repository.
-func (s *wsCtx) withCompareURL(r *http.Request, c *api.Card) error {
-	item, err := s.store.GetWorkItemInfo(r.Context(), c.WorkItemID)
-	if err != nil {
-		return err
+func withCompareURL(targets map[string]store.CompareTarget, c *api.Card) error {
+	t, ok := targets[c.WorkItemID]
+	if !ok {
+		return fmt.Errorf("compare target of %s: %w", c.WorkItemID, store.ErrNotFound)
 	}
-	repo, err := s.store.GetRepository(r.Context(), item.RepositoryID)
-	if err != nil {
-		return err
-	}
-	if item.Branch != "" {
-		c.CompareURL = compareURL(repo.Name, repo.DefaultBranch, repo.Policy.Fork, item.Branch)
+	if t.Branch != "" {
+		c.CompareURL = compareURL(t.Repository.Name, t.Repository.DefaultBranch, t.Repository.Policy.Fork, t.Branch)
 	}
 	return nil
 }
@@ -553,10 +550,21 @@ func (s *wsCtx) withCompareURL(r *http.Request, c *api.Card) error {
 // whose key belongs to an identity profile of a user who signed in with GitHub.
 func (s *wsCtx) withCardKeys(r *http.Request, cards []api.Card) error {
 	var access *keyAccess
+	// The branches and repositories of all open branch cards come in one query.
+	var branchItems []string
+	for _, c := range cards {
+		if c.Reason == string(core.CardBranchReady) && c.AnsweredAt == nil && c.WithdrawnAt == nil {
+			branchItems = append(branchItems, c.WorkItemID)
+		}
+	}
+	targets, err := s.store.CompareTargets(r.Context(), branchItems)
+	if err != nil {
+		return err
+	}
 	for i := range cards {
 		c := &cards[i]
 		if c.Reason == string(core.CardBranchReady) && c.AnsweredAt == nil && c.WithdrawnAt == nil {
-			if err := s.withCompareURL(r, c); err != nil {
+			if err := withCompareURL(targets, c); err != nil {
 				return err
 			}
 			continue
