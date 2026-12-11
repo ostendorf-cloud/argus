@@ -31,7 +31,7 @@ func TestHomeDenyGroupsAreDocumentedAndWithoutDuplicates(t *testing.T) {
 	}
 	for _, want := range []string{
 		".ssh", ".gnupg", ".aws", ".kube", ".docker", ".netrc", ".git-credentials", ".config/gh", ".config/gcloud", "Library/Keychains",
-		".npmrc", ".pypirc", ".azure", ".vault-token", ".terraform.d", ".config/op", ".bash_history", ".zsh_history", ".config/git/credentials",
+		".npmrc", ".pypirc", ".azure", ".vault-token", ".terraform.d/credentials.tfrc.json", ".config/op", ".bash_history", ".zsh_history", ".config/git/credentials",
 	} {
 		if !seen[want] {
 			t.Errorf("%s is not denied", want)
@@ -119,7 +119,7 @@ func TestSessionSettingsDenyTheCredentialAndHistoryFilesOfTheHome(t *testing.T) 
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatal(err)
 	}
-	for _, rel := range []string{".npmrc", ".pypirc", ".azure", ".vault-token", ".terraform.d", ".config/op", ".zsh_history", ".config/git/credentials"} {
+	for _, rel := range []string{".npmrc", ".pypirc", ".azure", ".vault-token", ".terraform.d/credentials.tfrc.json", ".config/op", ".zsh_history", ".config/git/credentials"} {
 		for _, p := range resolved(filepath.Join(home, rel)) {
 			if !slices.Contains(got.Sandbox.Filesystem.DenyRead, p) || !slices.Contains(got.Permissions.Deny, "Read(/"+p+"/**)") {
 				t.Errorf("%s is not denied for reading", p)

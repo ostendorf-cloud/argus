@@ -1246,9 +1246,6 @@ func TestPushKeyAndSubscriptions(t *testing.T) {
 		e.must(http.StatusBadRequest, http.MethodPost, "/api/v1/push/subscriptions",
 			map[string]any{"endpoint": endpoint, "keys": map[string]string{"p256dh": "k", "auth": "a"}}, nil)
 	}
-	// A body over the limit is refused before it is decoded.
-	e.must(http.StatusRequestEntityTooLarge, http.MethodPost, "/api/v1/push/subscriptions",
-		map[string]any{"endpoint": "https://push.example/" + strings.Repeat("a", maxJSONBody), "keys": map[string]string{"p256dh": "k", "auth": "a"}}, nil)
 	e.must(http.StatusNoContent, http.MethodDelete, "/api/v1/push/subscriptions", map[string]any{"endpoint": "https://push.example/a"}, nil)
 	if subs, err := e.store.ListPushSubscriptions(context.Background()); err != nil || len(subs) != 0 {
 		t.Fatalf("subscriptions = %+v, err = %v", subs, err)

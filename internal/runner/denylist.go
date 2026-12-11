@@ -19,7 +19,7 @@ var homeDenyGroups = []struct {
 	}},
 	{"container registry logins", []string{".docker", ".config/containers/auth.json"}},
 	{"infrastructure tool logins", []string{
-		".terraform.d", ".terraformrc", ".vault-token", ".pulumi", ".config/pulumi", ".config/op", ".op", ".config/rclone",
+		".terraform.d/credentials.tfrc.json", ".terraformrc", ".vault-token", ".pulumi", ".config/pulumi", ".config/op", ".op", ".config/rclone",
 	}},
 	{"package registry tokens", []string{
 		".npmrc", ".yarnrc.yml", ".pypirc", ".gem/credentials", ".cargo/credentials", ".cargo/credentials.toml",

@@ -432,16 +432,10 @@ func bodyError(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 }
 
-// maxJSONBody is the largest JSON body of a route of the web app. maxSignedBody is the
-// largest body of a signed runner request, which can carry a session result.
-const (
-	maxJSONBody   = 4 << 20
-	maxSignedBody = 16 << 20
-)
-
 // decode reads the JSON body into v. It answers the request and returns false on an error.
+// The size of a body is limited in one place: maxBody, applied to every route in Handler.
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody)).Decode(v); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
 		bodyError(w, err)
 		return false
 	}

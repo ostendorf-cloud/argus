@@ -73,7 +73,7 @@ type signedHandler func(s *wsCtx, w http.ResponseWriter, r *http.Request, dev st
 // A bad or repeated signature answers 401, a revoked device 403.
 func (s *Server) signed(next signedHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSignedBody))
+		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			bodyError(w, err)
 			return
