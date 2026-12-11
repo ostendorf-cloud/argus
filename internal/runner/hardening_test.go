@@ -41,16 +41,29 @@ func TestHomeDenyGroupsAreDocumentedAndWithoutDuplicates(t *testing.T) {
 
 // A session reads its own work tree and nothing else of the state directory.
 func TestSessionReadsOnlyItsOwnPartOfTheStateDirectory(t *testing.T) {
-	e := newEnv(t, "")
 	t.Setenv("HOME", t.TempDir())
-	own := filepath.Join(e.state, "work", "run-own")
-	other := filepath.Join(e.state, "work", "run-other")
-	for _, d := range []string{own, other, filepath.Join(e.state, "tmp")} {
+	// A state directory with odd characters, reached through a symbolic link.
+	base := t.TempDir()
+	realState := filepath.Join(base, "real state 'q' é")
+	if err := os.MkdirAll(realState, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(base, "link")
+	if err := os.Symlink(realState, state); err != nil {
+		t.Fatal(err)
+	}
+	own := filepath.Join(state, "work", "run-own")
+	other := filepath.Join(state, "work", "run-other")
+	cache := filepath.Join(state, "cache", "acme+widget")
+	bin := filepath.Join(state, "bin")
+	for _, d := range []string{own, other, cache, bin, filepath.Join(state, "tmp"), filepath.Join(state, "logs"),
+		filepath.Join(state, "repos"), filepath.Join(state, "knowledge"), filepath.Join(state, "reference"), filepath.Join(state, "claude")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	out, err := e.runner.sessionSettings(nil, own, "")
+	r := &Runner{opts: Options{Dir: state}, binDir: bin, configDir: filepath.Join(state, "claude")}
+	out, err := r.sessionSettings(nil, own, cache)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,42 +71,39 @@ func TestSessionReadsOnlyItsOwnPartOfTheStateDirectory(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatal(err)
 	}
-	fs := got.Sandbox.Filesystem
-	for _, p := range resolved(e.state) {
-		if !slices.Contains(fs.DenyRead, p) {
-			t.Errorf("denyRead lacks the state directory %s", p)
+	denied := slices.Clone(got.Sandbox.Filesystem.DenyRead)
+	for _, rule := range got.Permissions.Deny {
+		if p, ok := strings.CutPrefix(rule, "Read(/"); ok {
+			denied = append(denied, strings.TrimSuffix(strings.TrimSuffix(p, ")"), "/**"))
 		}
 	}
-	for _, p := range resolved(own) {
-		if !slices.Contains(fs.AllowRead, p) {
-			t.Errorf("allowRead lacks the own work tree %s", p)
+	// No deny entry may name the state directory, work, or anything on the way to what the
+	// session needs. The cache root is denied as before and the own cache is given back.
+	cacheRoot := resolved(filepath.Join(state, "cache"))
+	for _, p := range denied {
+		for _, need := range [][]string{resolved(own), resolved(bin)} {
+			for _, n := range need {
+				if within(n, p) {
+					t.Errorf("deny entry %s covers %s", p, n)
+				}
+			}
 		}
-		if slices.Contains(got.Permissions.Deny, "Read(/"+p+"/**)") {
-			t.Errorf("the own work tree %s is denied to the Read tool", p)
-		}
-	}
-	for _, p := range resolved(e.runner.binDir) {
-		if !slices.Contains(fs.AllowRead, p) {
-			t.Errorf("allowRead lacks the bin directory %s", p)
-		}
-	}
-	for _, dir := range []string{other, filepath.Join(e.state, "tmp")} {
-		for _, p := range resolved(dir) {
-			if !slices.Contains(got.Permissions.Deny, "Read(/"+p+"/**)") {
-				t.Errorf("the Read tool may read %s", p)
+		for _, n := range resolved(cache) {
+			if within(n, p) && !slices.Contains(cacheRoot, p) {
+				t.Errorf("deny entry %s covers the own cache %s", p, n)
 			}
 		}
 	}
-	// Nothing else is given back: the clones, the key and the caches of other repositories
-	// stay under the denied state directory.
-	for _, p := range fs.AllowRead {
-		inside := false
-		for _, ok := range append(resolved(own), append(resolved(e.runner.binDir), resolved(e.state+"/none")...)...) {
-			inside = inside || p == ok
+	// The other parts are denied one by one, for the sandbox and for the Read tool.
+	for _, dir := range []string{other, filepath.Join(state, "tmp"), filepath.Join(state, "logs"), filepath.Join(state, "repos")} {
+		for _, p := range resolved(dir) {
+			if !slices.Contains(got.Sandbox.Filesystem.DenyRead, p) || !slices.Contains(got.Permissions.Deny, "Read(/"+p+"/**)") {
+				t.Errorf("%s is not denied for both the sandbox and the Read tool", p)
+			}
 		}
-		if !inside {
-			t.Errorf("unexpected allowRead entry %s", p)
-		}
+	}
+	if len(got.Sandbox.Filesystem.AllowRead) != len(resolved(cache)) {
+		t.Errorf("allowRead = %v, want the cache only", got.Sandbox.Filesystem.AllowRead)
 	}
 }
 

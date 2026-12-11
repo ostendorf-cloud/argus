@@ -727,10 +727,6 @@ func TestF10TheRunnerAllowsExactlyTheCacheOfTheRepository(t *testing.T) {
 	}
 	for _, list := range [][]string{fs.AllowWrite, fs.AllowRead} {
 		for _, p := range list {
-			// The work tree of the run is readable, see restrictState.
-			if slices.Contains(resolved(f.work), p) {
-				continue
-			}
 			if within(theirs, p) || within(p, f.state) && !within(p, mine) {
 				t.Fatalf("entry %s reaches beyond the cache of the repository", p)
 			}
@@ -751,8 +747,7 @@ func TestF10TheRunnerAllowsExactlyTheCacheOfTheRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Only the work tree of the run is given back for reading.
-	if len(got.Sandbox.Filesystem.AllowWrite) != 0 || !slices.Equal(got.Sandbox.Filesystem.AllowRead, resolved(f.work)) {
+	if len(got.Sandbox.Filesystem.AllowWrite) != 0 || len(got.Sandbox.Filesystem.AllowRead) != 0 {
 		t.Fatalf("filesystem = %+v", got.Sandbox.Filesystem)
 	}
 }
