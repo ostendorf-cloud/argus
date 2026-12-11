@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -85,6 +86,8 @@ const hookRatePerMinute = 600
 type hookLimiter struct {
 	mu      sync.Mutex
 	windows map[string]hookWindow
+	// perMinute is the limit of a key. Zero means hookRatePerMinute.
+	perMinute int
 }
 
 type hookWindow struct {
@@ -113,7 +116,7 @@ func (l *hookLimiter) allow(key string, now time.Time) bool {
 	}
 	w.count++
 	l.windows[key] = w
-	return w.count <= hookRatePerMinute
+	return w.count <= cmp.Or(l.perMinute, hookRatePerMinute)
 }
 
 // receiveWebhook takes a delivery of GitHub. It checks the signature over the raw body before it
@@ -169,6 +172,9 @@ func (s *Server) receiveWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := st.TouchWebhook(ctx, route.RepositoryID, now); err != nil {
 		s.log.Error("webhook: note the delivery", "workspace", route.WorkspaceID, "error", err)
+	}
+	if r.Header.Get("X-GitHub-Event") == "issues" {
+		s.intakeIssueEvent(ctx, route, body)
 	}
 	hint, known := parseHint(r.Header.Get("X-GitHub-Event"), body)
 	if known {

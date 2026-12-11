@@ -132,6 +132,7 @@ func (s *Server) ownerRoutes(mux *http.ServeMux) {
 	route(mux, "POST /api/v1/work-items/{id}/plan/approve", (*wsCtx).approvePlan)
 	route(mux, "POST /api/v1/work-items/{id}/plan/reject", (*wsCtx).rejectPlan)
 	route(mux, "POST /api/v1/work-items/{id}/learnings/decide", (*wsCtx).decideLearning)
+	s.intakeRoutes(mux)
 	route(mux, "GET /api/v1/cards", (*wsCtx).listCards)
 	route(mux, "POST /api/v1/cards/{id}/answer", (*wsCtx).answerCard)
 	route(mux, "GET /api/v1/decisions", (*wsCtx).listDecisions)
@@ -873,6 +874,10 @@ func (s *wsCtx) getWorkItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.learningDetail(ctx, item, &detail); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.intakeDetail(ctx, item.ID, &detail); err != nil {
 		s.fail(w, r, err)
 		return
 	}

@@ -49,6 +49,11 @@
 //	    ETag of the last answer costs no rate limit when the tree did not change.
 //	Blob(ctx, repo, sha, limit) ([]byte, error)
 //	    The content of one blob. ErrTooLarge for a blob over the limit.
+//	ListIssues(ctx, repo, label, since, page, perPage) ([]Issue, error)
+//	    One page of the open issues with a label that changed since a time, oldest change
+//	    first, at most 100 per page. Pull requests come with IsPull set. It only reads.
+//	GetIssue(ctx, repo, number) (Issue, error)
+//	    One issue. ErrNotFound when it does not exist or the token cannot see it.
 package github
 
 import (
