@@ -90,6 +90,9 @@ type Problem struct {
 	Message string `json:"message"`
 	// Warning marks a problem that does not invalidate the state.
 	Warning bool `json:"warning,omitempty"`
+	// Field names the field of a pipeline definition that the problem belongs to, for example
+	// "steps[1].model". It is set by the pipeline parser only and never stored or sent.
+	Field string `json:"-"`
 }
 
 func (p Problem) String() string {

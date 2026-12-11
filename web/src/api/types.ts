@@ -1288,3 +1288,37 @@ export interface PipelineChoice {
 export interface PipelineChangeCreated {
   work_item_id: string
 }
+
+/** What the editor starts from. */
+export interface PipelineSource {
+  /** The definition as the active file holds it, or the built-in pipeline. */
+  pipeline: Pipeline
+  /** The file of the active version. Empty for a built-in pipeline. */
+  text: string
+  /** The version of the file the editor started from. A save sends it back. Empty without a file. */
+  base: string
+  commit: string
+  config_repository: string
+  /** The open work item that changes this file. Empty when there is none. */
+  open_work_item_id: string
+}
+
+/** The structured definition from the editor. */
+export interface PipelineEdit {
+  name: string
+  kind: string
+  description: string
+  steps: PipelineStep[]
+  base: string
+}
+
+/** A problem of a definition. The field is a path such as "steps[1].model", empty for the whole definition. */
+export interface PipelineProblem {
+  field: string
+  message: string
+}
+
+export interface PipelinePreview {
+  text: string
+  problems: PipelineProblem[] | null
+}

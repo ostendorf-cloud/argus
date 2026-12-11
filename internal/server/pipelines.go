@@ -178,33 +178,11 @@ func (s *wsCtx) postPipelineChange(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "instruction holds a control or invisible character")
 		return
 	}
-	ctx := r.Context()
-	cfg, err := s.store.GetConfigRepo(ctx)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && cfg.RepositoryID == "") {
-		writeErrorMsg(w, http.StatusConflict, "no configuration repository is set, so there is no place to change the pipelines",
-			core.NewMsg("err.pipelineNoConfigRepo"))
+	cfg, ok := s.pipelineConfigRepo(w, r)
+	if !ok {
 		return
 	}
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	repo, err := s.store.GetRepository(ctx, cfg.RepositoryID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErrorMsg(w, http.StatusConflict, "the configuration repository is not a repository of the workspace, name it again in the profile",
-			core.NewMsg("err.pipelineNoConfigRepo"))
-		return
-	}
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	if repo.Paused {
-		writeErrorMsg(w, http.StatusConflict, "the configuration repository is paused, resume it first",
-			core.NewMsg("err.pipelineConfigPaused"))
-		return
-	}
-	item, err := s.store.CreateOriginWorkItem(ctx, core.WorkItem{
+	item, err := s.store.CreateOriginWorkItem(r.Context(), core.WorkItem{
 		RepositoryID: cfg.RepositoryID, Title: "Change the pipelines", Priority: core.PriorityNormal,
 		Phase: core.PhaseReady, Next: core.StepImplement, PlannedPaths: []string{knowledge.PipelineDir}, Limits: core.DefaultLimits(),
 	}, pipelineChangeBody(instruction), store.Naming{CommitType: "feat", BranchSlug: "change-pipelines"}, pipelineChangeOrigin)

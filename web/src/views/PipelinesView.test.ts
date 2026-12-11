@@ -169,3 +169,60 @@ describe('PipelineView', () => {
     expect(errors).toHaveLength(0)
   })
 })
+
+describe('the actions of the pipeline pages', () => {
+  const sourceOf = (open = ''): unknown => ({
+    pipeline: docs, text: 'x', base: 'base-1', commit: 'c', config_repository: 'acme/config', open_work_item_id: open,
+  })
+
+  async function mountWith(pipeline: Pipeline, open = '', removal?: { status: number; body: unknown }): Promise<VueWrapper> {
+    const stub = stubFetch((request) => {
+      if (request.url.endsWith('/source')) return { body: sourceOf(open) }
+      if (request.url.endsWith('/remove')) return removal ?? { status: 201, body: { work_item_id: 'wi-5' } }
+      return { body: pipeline }
+    })
+    requests = stub.requests
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
+    await router.push(`/en-US/pipelines/${pipeline.name}`)
+    wrapper = mount(PipelineView, { props: { name: pipeline.name }, attachTo: document.body, global: { plugins: [router] } })
+    await flushPromises()
+    return wrapper
+  }
+
+  it('offers New pipeline on the list when a configuration repository is set', async () => {
+    const view = await mountList(list())
+    expect(view.find('[data-test="pipeline-new"]').attributes('href')).toBe('/en-US/pipelines/new')
+    expect(view.find('[data-test="pipelines-takes-effect"]').text()).toContain('activate')
+    view.unmount()
+    const without = await mountList(list({ config_repository: '', pipelines: [builtIn], built_in: true }))
+    expect(without.find('[data-test="pipeline-new"]').exists()).toBe(false)
+  })
+
+  it('offers Edit and Delete for a file and Edit as a starting point for a built-in pipeline', async () => {
+    const view = await mountWith(docs)
+    expect(view.find('[data-test="pipeline-edit"]').attributes('href')).toBe('/en-US/pipelines/docs/edit')
+    expect(view.find('[data-test="pipeline-edit"]').text()).toBe('Edit')
+    expect(view.find('[data-test="pipeline-delete"]').exists()).toBe(true)
+    view.unmount()
+    const built = await mountWith(builtIn)
+    expect(built.find('[data-test="pipeline-edit"]').text()).toBe('Use as a starting point')
+    expect(built.find('[data-test="pipeline-delete"]').exists()).toBe(false)
+  })
+
+  it('links the open work item that changes the file', async () => {
+    const view = await mountWith(docs, 'wi-3')
+    expect(view.find('[data-test="pipeline-open-change-link"]').attributes('href')).toBe('/en-US/work/wi-3')
+  })
+
+  it('deletes through a work item and says that slices in flight are not affected', async () => {
+    const view = await mountWith(docs)
+    await view.find('[data-test="pipeline-delete"]').trigger('click')
+    expect(view.find('[data-test="pipeline-delete-dialog"]').text()).toContain('not affected')
+    await view.find('[data-test="pipeline-delete-confirm"]').trigger('click')
+    await flushPromises()
+    const post = requests.find((r) => r.method === 'POST')
+    expect(post?.url).toBe('/api/v1/pipelines/docs/remove')
+    expect(post?.body).toEqual({ base: 'base-1' })
+    expect(view.find('[data-test="pipeline-removed-link"]').attributes('href')).toBe('/en-US/work/wi-5')
+  })
+})
