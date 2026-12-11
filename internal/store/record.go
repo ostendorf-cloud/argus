@@ -342,6 +342,10 @@ const (
 	// FileKindSkill is the SKILL.md of a global skill. Its target is the full path
 	// skills/<name>/SKILL.md and its slug is the name.
 	FileKindSkill = "skill"
+	// FileKindPipeline is a pipeline file of the configuration repository. Its target is the
+	// full path pipeline/<name>.yaml and its slug is the name. The file may be new or a change
+	// of an existing file.
+	FileKindPipeline = "pipeline"
 )
 
 // NewWorkItemFile is a file to attach.
@@ -382,7 +386,7 @@ func (s *Store) AddWorkItemFile(ctx context.Context, workItemID string, n NewWor
 }
 
 func (s *Store) addWorkItemFile(ctx context.Context, tx pgx.Tx, workItemID string, n NewWorkItemFile) (WorkItemFile, error) {
-	if n.Kind != FileKindDecision && n.Kind != FileKindConcept && n.Kind != FileKindSkill {
+	if n.Kind != FileKindDecision && n.Kind != FileKindConcept && n.Kind != FileKindSkill && n.Kind != FileKindPipeline {
 		return WorkItemFile{}, fmt.Errorf("attach a file: unknown kind %q", n.Kind)
 	}
 	var locked string
@@ -575,6 +579,11 @@ type RecordWorkItem struct {
 	Target     string
 	BranchSlug string
 	File       NewWorkItemFile
+	// CommitType is the type of the commit, docs when empty.
+	CommitType string
+	// Origin marks a work item that Argus makes by itself. At most one open item per repository
+	// holds an origin: a second one fails with ErrOriginOpen.
+	Origin string
 }
 
 // CreateRecordWorkItem creates a ready work item of type docs that adds one record file, with
@@ -587,6 +596,9 @@ func (s *Store) CreateRecordWorkItem(ctx context.Context, w RecordWorkItem) (Wor
 		id = created
 		return err
 	})
+	if isConstraint(err, "work_item_open_origin_idx") {
+		return WorkItemInfo{}, ErrOriginOpen
+	}
 	if err != nil {
 		return WorkItemInfo{}, fmt.Errorf("create the work item of a record: %w", err)
 	}
@@ -620,8 +632,12 @@ func (s *Store) createRecordWorkItemTx(ctx context.Context, tx pgx.Tx, w RecordW
 	if err != nil {
 		return "", WorkItemFile{}, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE work_item SET body = $2, commit_type = 'docs', branch_slug = $3, change_title = $4
-		WHERE id = $1 AND workspace_id = $5`, created.ID, w.Body, w.BranchSlug, w.ChangeTitle, s.workspaceID); err != nil {
+	commitType := w.CommitType
+	if commitType == "" {
+		commitType = "docs"
+	}
+	if _, err := tx.Exec(ctx, `UPDATE work_item SET body = $2, commit_type = $6, branch_slug = $3, change_title = $4, origin = $7
+		WHERE id = $1 AND workspace_id = $5`, created.ID, w.Body, w.BranchSlug, w.ChangeTitle, s.workspaceID, commitType, w.Origin); err != nil {
 		return "", WorkItemFile{}, err
 	}
 	file, err := s.addWorkItemFile(ctx, tx, created.ID, w.File)

@@ -469,6 +469,22 @@ func (s *Store) ConfigFiles(ctx context.Context, stateID string) ([]ConfigFileRo
 	return out, nil
 }
 
+// ActiveConfigFile returns one file of the active state. found is false when no state is
+// active or the state holds no such file.
+func (s *Store) ActiveConfigFile(ctx context.Context, path string) (f ConfigFileRow, found bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT f.path, f.sha256, f.size, f.is_binary, f.content
+		FROM config_file f JOIN config_repo r ON r.active_state_id = f.state_id AND r.workspace_id = f.workspace_id
+		WHERE r.workspace_id = $1 AND f.path = $2`, s.workspaceID, path).
+		Scan(&f.Path, &f.SHA256, &f.Size, &f.Binary, &f.Content)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ConfigFileRow{}, false, nil
+	}
+	if err != nil {
+		return ConfigFileRow{}, false, fmt.Errorf("read the file %s of the active configuration state: %w", path, err)
+	}
+	return f, true, nil
+}
+
 // ConfigSkills returns the skills of a state by name. The state must exist in the workspace.
 func (s *Store) ConfigSkills(ctx context.Context, stateID string) ([]ConfigSkill, error) {
 	if _, err := s.GetConfigState(ctx, stateID); err != nil {
@@ -618,11 +634,11 @@ func (s *Store) ActivateConfigState(ctx context.Context, p ConfigActivateParams)
 		if err := s.replaceRecordsTx(ctx, tx, "", commit, p.Records); err != nil {
 			return err
 		}
-		// A skill file of an accepted skill turns written when the active state holds the file
-		// unchanged, like a global record.
+		// A skill file of an accepted skill and a pipeline file of the editor turn written when
+		// the active state holds the file unchanged, like a global record.
 		_, err = tx.Exec(ctx, `UPDATE work_item_file f SET state = 'written'
 			FROM work_item w, config_file c
-			WHERE f.workspace_id = $1 AND f.state = 'pending' AND f.kind = 'skill'
+			WHERE f.workspace_id = $1 AND f.state = 'pending' AND f.kind IN ('skill', 'pipeline')
 				AND c.workspace_id = $1 AND c.state_id = $2 AND c.path = f.target AND c.sha256 = f.sha256
 				AND w.id = f.work_item_id AND w.workspace_id = f.workspace_id
 				AND w.repository_id = (SELECT repository_id FROM config_repo WHERE workspace_id = $1)`,

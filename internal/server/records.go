@@ -289,17 +289,17 @@ func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, r
 	return append(out, concept...), nil
 }
 
-// conceptFindings compares the concept file of the branch with the attached text. The diff
+// conceptFindings compares the concept file and the pipeline file of the branch with the attached text. The diff
 // shows only the changed lines of a replaced file, so the file is read from the tree of the head
 // commit and its blob is compared with the blob of the attached text.
 func (s *wsCtx) conceptFindings(ctx context.Context, item store.WorkItemInfo, repo store.Repository, d precheck.Diff, files []store.WorkItemFile) ([]precheck.Finding, error) {
 	var out []precheck.Finding
 	for _, f := range files {
-		if f.Kind != store.FileKindConcept {
+		if f.Kind != store.FileKindConcept && f.Kind != store.FileKindPipeline {
 			continue
 		}
 		if item.HeadSHA == "" {
-			return nil, errors.New("the work item has no head commit to read the concept file from")
+			return nil, errors.New("the work item has no head commit to read the attached file from")
 		}
 		tree, err := s.gh.Tree(ctx, repo.Name, item.HeadSHA, "")
 		if err != nil {
@@ -307,7 +307,7 @@ func (s *wsCtx) conceptFindings(ctx context.Context, item store.WorkItemInfo, re
 		}
 		if tree.Truncated {
 			out = append(out, precheck.Finding{Check: precheck.CheckAttachedFile, Severity: precheck.SeverityRed, File: f.Target,
-				Message: "the tree of the branch is too large to check the concept file"})
+				Message: "the tree of the branch is too large to check the attached file"})
 			continue
 		}
 		var head precheck.ConceptFile
@@ -324,6 +324,10 @@ func (s *wsCtx) conceptFindings(ctx context.Context, item store.WorkItemInfo, re
 		}
 		if pr.HeadSHA != item.HeadSHA {
 			return nil, fmt.Errorf("the head of the pull request moved from %s to %s during the check", item.HeadSHA, pr.HeadSHA)
+		}
+		if f.Kind == store.FileKindPipeline {
+			out = append(out, precheck.CheckPipelineFile(d, f.Target, f.Content, head)...)
+			continue
 		}
 		out = append(out, precheck.CheckConceptFile(d, f.Target, f.Content, head)...)
 	}

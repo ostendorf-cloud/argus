@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { api } from '../api/client'
 import type { PipelineList } from '../api/types'
+import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PipelineChangeForm from '../components/PipelineChangeForm.vue'
@@ -33,7 +34,14 @@ const example = 'pipeline/docs.yaml'
 </script>
 
 <template>
-  <PageHeader :title="t('nav.pipelines')" :description="t('pipelines.description')" width="narrow" />
+  <PageHeader :title="t('nav.pipelines')" :description="t('pipelines.description')" width="narrow">
+    <template v-if="hasRepository" #actions>
+      <RouterLink class="btn primary" :to="lp('/pipelines/new')" data-test="pipeline-new">
+        <AppIcon name="plus" :size="16" />
+        {{ t('pipelines.new') }}
+      </RouterLink>
+    </template>
+  </PageHeader>
 
   <div class="page narrow stack">
     <SkeletonList v-if="list === null" :rows="2" :label="t('pipelines.loading')" />
@@ -77,6 +85,8 @@ const example = 'pipeline/docs.yaml'
           <p class="muted small">{{ tn('count.pipelineSteps', pipeline.steps.length) }}</p>
         </li>
       </ul>
+
+      <p v-if="hasRepository" class="muted small" data-test="pipelines-takes-effect">{{ t('pipelines.takesEffect') }}</p>
 
       <PipelineChangeForm :has-repository="hasRepository" />
     </template>

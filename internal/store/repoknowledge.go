@@ -416,6 +416,22 @@ func (s *Store) OpenOriginRepositories(ctx context.Context, origin string) (map[
 	return out, nil
 }
 
+// OpenOriginWorkItemID returns the id of the open work item with the origin in the repository,
+// or "" when there is none.
+func (s *Store) OpenOriginWorkItemID(ctx context.Context, repositoryID, origin string) (string, error) {
+	var id string
+	err := s.pool.QueryRow(ctx, `SELECT id FROM work_item
+		WHERE workspace_id = $1 AND repository_id = $2 AND origin = $3 AND deleted_at IS NULL
+			AND phase NOT IN ('done', 'cancelled') LIMIT 1`, s.workspaceID, repositoryID, origin).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("find open work item with origin %s: %w", origin, err)
+	}
+	return id, nil
+}
+
 // OpenOriginWorkItem reports whether an open work item with the origin exists in the repository.
 func (s *Store) OpenOriginWorkItem(ctx context.Context, repositoryID, origin string) (bool, error) {
 	var open bool
