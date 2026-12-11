@@ -423,6 +423,7 @@ function kindLabel(kind: string): string {
 
 .editor {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s5);
   align-items: start;
 }
