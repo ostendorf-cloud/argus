@@ -1,7 +1,7 @@
 import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Card } from '../api/types'
-import { clearErrors, errors, openCardCount } from '../state'
+import { clearErrors, errors, intakeNewCount, openCardCount } from '../state'
 import { stubFetch, type Recorded, type Reply } from '../test/fetch'
 import InboxView from './InboxView.vue'
 
@@ -58,6 +58,7 @@ function server(initial: Card[], onAnswer?: (request: Recorded) => Reply | undef
 beforeEach(() => {
   clearErrors()
   openCardCount.value = null
+  intakeNewCount.value = null
 })
 
 afterEach(() => {
@@ -185,5 +186,19 @@ describe('InboxView', () => {
     expect(articles[1]!.text()).toContain('Done that way.')
     expect(articles[1]!.find('textarea').exists()).toBe(false)
     expect(openCardCount.value).toBe(1)
+  })
+
+  it('points to the intake while items wait there, and not otherwise', async () => {
+    server([card('c1', 'question')])
+    intakeNewCount.value = 2
+    const view = mountInbox()
+    await flushPromises()
+    const note = view.find('[data-test="intake-note"]')
+    expect(note.text()).toContain('2 intake items wait for your decision.')
+    expect(note.findComponent(RouterLinkStub).props('to')).toBe('/en-US/intake')
+
+    intakeNewCount.value = 0
+    await flushPromises()
+    expect(view.find('[data-test="intake-note"]').exists()).toBe(false)
   })
 })

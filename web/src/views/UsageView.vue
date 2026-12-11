@@ -5,6 +5,7 @@ import type { CostKind, RateLimit, Usage, UsageBucket, UsageReport } from '../ap
 import BarChart, { type BarItem, type BarSeries } from '../components/charts/BarChart.vue'
 import HBarList, { type HBarItem } from '../components/charts/HBarList.vue'
 import EmptyState from '../components/EmptyState.vue'
+import LoadFailed from '../components/LoadFailed.vue'
 import PageHeader from '../components/PageHeader.vue'
 import RateLimitList from '../components/RateLimitList.vue'
 import SkeletonList from '../components/SkeletonList.vue'
@@ -32,6 +33,7 @@ const ranges = [7, 14, 30, 90]
 const days = ref(14)
 const metric = ref<'cost' | 'tokens'>('cost')
 const report = ref<UsageReport | null>(null)
+const failed = ref(false)
 const limits = ref<RateLimit[]>([])
 
 async function load(): Promise<void> {
@@ -41,9 +43,16 @@ async function load(): Promise<void> {
     if (wanted !== days.value) return
     report.value = result
     limits.value = list
+    failed.value = false
   } catch (cause) {
+    failed.value = true
     reportError(cause)
   }
+}
+
+function retry(): void {
+  failed.value = false
+  void load()
 }
 
 usePolling(load)
@@ -222,7 +231,8 @@ const byWorkItem = computed(() =>
       <RateLimitList v-else :limits="limits" />
     </section>
 
-    <SkeletonList v-if="report === null" :rows="4" tall :label="t('usage.loading')" />
+    <LoadFailed v-if="report === null && failed" @retry="retry" />
+    <SkeletonList v-else-if="report === null" :rows="4" tall :label="t('usage.loading')" />
 
     <EmptyState
       v-else-if="totals.runs === 0 && contextRuns.length === 0"

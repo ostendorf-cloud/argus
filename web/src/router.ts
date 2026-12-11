@@ -15,6 +15,7 @@ import DecisionRecordView from './views/DecisionRecordView.vue'
 import DecisionsView from './views/DecisionsView.vue'
 import DevicesView from './views/DevicesView.vue'
 import InboxView from './views/InboxView.vue'
+import IntakeView from './views/IntakeView.vue'
 import KnowledgeView from './views/KnowledgeView.vue'
 import LoginView from './views/LoginView.vue'
 import PipelineEditView from './views/PipelineEditView.vue'
@@ -40,6 +41,7 @@ const pages: RouteRecordRaw[] = [
   { path: '', redirect: (to) => `/${String(to.params.locale)}/inbox` },
   { path: 'login', name: 'login', component: LoginView, meta: { titleKey: 'nav.login' } },
   { path: 'inbox', name: 'inbox', component: InboxView, meta: { titleKey: 'nav.inbox' } },
+  { path: 'intake', name: 'intake', component: IntakeView, meta: { titleKey: 'nav.intake' } },
   { path: 'work', name: 'work', component: WorkView, meta: { titleKey: 'nav.work' } },
   {
     path: 'work/:id',

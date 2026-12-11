@@ -9,7 +9,16 @@ import { NARROW_QUERY, useMediaQuery } from '../lib/media'
 import { navigate, signInAgainPath } from '../lib/navigate'
 import { usePolling } from '../lib/poll'
 import { readPref, writePref } from '../lib/prefs'
-import { attempt, ensureOwnerLocale, me, openCardCount, savingPause, setGlobalPause, settings } from '../state'
+import {
+  attempt,
+  ensureOwnerLocale,
+  intakeNewCount,
+  me,
+  openCardCount,
+  savingPause,
+  setGlobalPause,
+  settings,
+} from '../state'
 import AppIcon from './AppIcon.vue'
 import ErrorBanner from './ErrorBanner.vue'
 import ModalDialog from './ModalDialog.vue'
@@ -47,6 +56,12 @@ usePolling(async () => {
   if (cards) openCardCount.value = cards.length
   if (current && !savingPause.value) settings.value = current
   if (who) me.value = who
+  // The badge of the intake is a hint. A server without the route or a failed call shows none.
+  try {
+    intakeNewCount.value = (await api.intakeSummary()).new
+  } catch {
+    intakeNewCount.value = null
+  }
   await ensureOwnerLocale(locale.value)
 })
 
@@ -117,7 +132,7 @@ watch(narrow, (isNarrow) => {
           @click="drawerOpen = true"
         >
           <AppIcon name="menu" />
-          <span v-if="openCardCount" class="menu-dot" aria-hidden="true"></span>
+          <span v-if="openCardCount || intakeNewCount" class="menu-dot" aria-hidden="true"></span>
         </button>
         <p class="topbar-title">{{ title }}</p>
       </header>

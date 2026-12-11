@@ -3,7 +3,7 @@
 // into the drawer on a narrow one.
 import { useRoute } from 'vue-router'
 import { lp, t, tn, type MessageKey } from '../i18n'
-import { openCardCount } from '../state'
+import { intakeNewCount, openCardCount } from '../state'
 import AccountMenu from './AccountMenu.vue'
 import AppIcon, { type IconName } from './AppIcon.vue'
 import LogoMark from './LogoMark.vue'
@@ -15,6 +15,7 @@ const route = useRoute()
 
 const links: { to: string; label: MessageKey; icon: IconName }[] = [
   { to: '/inbox', label: 'nav.inbox', icon: 'inbox' },
+  { to: '/intake', label: 'nav.intake', icon: 'intake' },
   { to: '/work', label: 'nav.work', icon: 'work' },
   { to: '/repositories', label: 'nav.repositories', icon: 'repositories' },
   { to: '/devices', label: 'nav.devices', icon: 'devices' },
@@ -81,6 +82,15 @@ function isActive(to: string): boolean {
             >
               <span aria-hidden="true">{{ openCardCount }}</span>
               <span class="sr-only">, {{ tn('count.openCards', openCardCount) }}</span>
+            </span>
+            <span
+              v-if="link.to === '/intake' && intakeNewCount"
+              class="count num"
+              :class="{ dot: props.collapsed }"
+              data-test="intake-badge"
+            >
+              <span aria-hidden="true">{{ intakeNewCount }}</span>
+              <span class="sr-only">, {{ tn('count.intakeNew', intakeNewCount) }}</span>
             </span>
           </RouterLink>
         </li>
