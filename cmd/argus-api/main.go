@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -34,12 +36,27 @@ var version = "dev"
 // pushTTL is how long a push service keeps a message for a browser that is offline.
 const pushTTL = 12 * time.Hour
 
+// Defaults of the shutdown. The delay gives the load balancer time to see /readyz fail. The
+// timeout bounds the wait for running requests and for the pass of the loop.
+const (
+	defaultShutdownDelay   = 3 * time.Second
+	defaultShutdownTimeout = 20 * time.Second
+	// maxHeaderBytes bounds the header of a request. The default of net/http is 1 MiB.
+	maxHeaderBytes = 64 << 10
+)
+
 // config is the environment of the server.
 type config struct {
 	databaseURL string
 	listen      string
 	pushSubject string
-	auth        auth.Config
+	// metricsListen is the address of the metrics listener. Empty turns the metrics off.
+	metricsListen string
+	// shutdownDelay is how long the server stays ready-but-draining after SIGTERM before it
+	// stops accepting. shutdownTimeout bounds the wait for requests and the running pass.
+	shutdownDelay   time.Duration
+	shutdownTimeout time.Duration
+	auth            auth.Config
 	// vault seals the GitHub tokens of the users in the database.
 	vault  *secretbox.Box
 	server server.Config
@@ -117,6 +134,10 @@ const tokenKeyHelp = "create one with: openssl rand -base64 32"
 //	ARGUS_DEFAULT_LOCALE               fallback locale of the web app, language and region, default "en-US"
 //	ARGUS_LOG_FORMAT                   json (default) or text, read by main with ARGUS_LOG_LEVEL
 //	ARGUS_LOG_LEVEL                    debug, info (default), warn or error
+//	ARGUS_METRICS_LISTEN               address of the metrics listener, for example ":9090". Empty (default) turns the metrics off
+//	ARGUS_HSTS                         true sends Strict-Transport-Security on every answer, default false
+//	ARGUS_SHUTDOWN_DELAY               pause between the start of a shutdown and the stop of accepting, default 3s, 0s allowed
+//	ARGUS_SHUTDOWN_TIMEOUT             bound for running requests and the running pass after that, default 20s
 func loadConfig(getenv func(string) string) (config, error) {
 	var errs []error
 	for name, hint := range removedVariables {
@@ -144,11 +165,35 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return d
 	}
 
+	delay := func(name string, def time.Duration) time.Duration {
+		v := getenv(name)
+		if v == "" {
+			return def
+		}
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 {
+			errs = append(errs, fmt.Errorf("%s is not a duration of zero or more", name))
+			return def
+		}
+		return d
+	}
+	hsts := false
+	if v := getenv("ARGUS_HSTS"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			errs = append(errs, errors.New("ARGUS_HSTS is not true or false"))
+		}
+		hsts = b
+	}
+
 	publicURL := strings.TrimRight(required("ARGUS_PUBLIC_URL"), "/")
 	c := config{
-		databaseURL: required("ARGUS_DATABASE_URL"),
-		listen:      getenv("ARGUS_LISTEN"),
-		pushSubject: getenv("ARGUS_PUSH_SUBJECT"),
+		databaseURL:     required("ARGUS_DATABASE_URL"),
+		listen:          getenv("ARGUS_LISTEN"),
+		pushSubject:     getenv("ARGUS_PUSH_SUBJECT"),
+		metricsListen:   getenv("ARGUS_METRICS_LISTEN"),
+		shutdownDelay:   delay("ARGUS_SHUTDOWN_DELAY", defaultShutdownDelay),
+		shutdownTimeout: duration("ARGUS_SHUTDOWN_TIMEOUT", defaultShutdownTimeout),
 		auth: auth.Config{
 			PublicURL:        publicURL,
 			OIDCIssuer:       getenv("ARGUS_OIDC_ISSUER"),
@@ -168,6 +213,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 			CIGrace:     duration("ARGUS_CI_GRACE", 10*time.Minute),
 			HookedPoll:  duration("ARGUS_WEBHOOK_POLL", server.DefaultHookedPoll),
 			WebhookURL:  strings.TrimRight(getenv("ARGUS_WEBHOOK_URL"), "/"),
+			HSTS:        hsts,
 		},
 	}
 	if u := c.server.WebhookURL; u != "" {
@@ -206,6 +252,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 	}
 	if c.listen == "" {
 		c.listen = ":8080"
+	}
+	if c.metricsListen != "" && c.metricsListen == c.listen {
+		errs = append(errs, errors.New("ARGUS_METRICS_LISTEN must differ from ARGUS_LISTEN, the metrics never go on the public listener"))
 	}
 	if c.pushSubject == "" {
 		c.pushSubject = publicURL
@@ -357,6 +406,49 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+
+	// The listener starts before the database is opened. The migrations run in store.Open, and
+	// during that time /healthz answers 200 and /readyz answers 503.
+	metrics := server.NewMetrics(version)
+	gate := server.NewGate(metrics)
+	ln, err := net.Listen("tcp", cfg.listen)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	httpServer := &http.Server{
+		Addr:              cfg.listen,
+		Handler:           gate,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		// The runners poll with short requests and never hold one open, so one minute covers the
+		// slowest answer, the read of a knowledge bundle.
+		WriteTimeout:   60 * time.Second,
+		IdleTimeout:    2 * time.Minute,
+		MaxHeaderBytes: maxHeaderBytes,
+	}
+	serveErr := make(chan error, 2)
+	go func() { serveErr <- httpServer.Serve(ln) }()
+	defer func() { _ = httpServer.Close() }()
+	var metricsServer *http.Server
+	if cfg.metricsListen != "" {
+		mln, err := net.Listen("tcp", cfg.metricsListen)
+		if err != nil {
+			return fmt.Errorf("listen for the metrics: %w", err)
+		}
+		metricsServer = &http.Server{
+			Handler:           metrics.MetricsMux(),
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       10 * time.Second,
+			WriteTimeout:      15 * time.Second,
+			IdleTimeout:       time.Minute,
+			MaxHeaderBytes:    maxHeaderBytes,
+		}
+		go func() { serveErr <- metricsServer.Serve(mln) }()
+		defer func() { _ = metricsServer.Close() }()
+		log.Info("metrics listener started", "listen", cfg.metricsListen)
+	}
+	log.Info("listening", "listen", cfg.listen, "ready", false)
+
 	st, err := store.Open(ctx, cfg.databaseURL)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
@@ -433,55 +525,77 @@ func run(ctx context.Context, log *slog.Logger) error {
 		AccountSigningKeys: accountKeys, AddSigningKey: addKey,
 		// Every call to GitHub runs in the name of a user, with the token of that user.
 		NewGitHub: func(token string) (server.GitHub, error) {
-			c, err := github.New(github.Config{Token: token}, githubHTTPClient())
+			c, err := github.New(github.Config{Token: token}, meteredGitHubClient(metrics))
 			if err != nil {
 				return nil, err
 			}
 			return c, nil
 		},
 		InspectToken: func(ctx context.Context, token string) (github.TokenInfo, error) {
-			c, err := github.New(github.Config{Token: token}, githubHTTPClient())
+			c, err := github.New(github.Config{Token: token}, meteredGitHubClient(metrics))
 			if err != nil {
 				return github.TokenInfo{}, err
 			}
 			return c.Inspect(ctx)
 		},
-		Push: pusher{http: pushHTTPClient(), keys: keys, subject: cfg.pushSubject},
+		Push:    pusher{http: pushHTTPClient(), keys: keys, subject: cfg.pushSubject},
+		Metrics: metrics,
 	})
 
-	httpServer := &http.Server{
-		Addr:              cfg.listen,
-		Handler:           srv.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       2 * time.Minute,
-	}
+	stopLoop := make(chan struct{})
 	loopDone := make(chan struct{})
 	go func() {
 		defer close(loopDone)
-		srv.Run(ctx)
+		srv.RunUntil(stopLoop, cfg.shutdownTimeout)
 	}()
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- httpServer.ListenAndServe() }()
-	log.Info("server started", "listen", cfg.listen, "public_url", cfg.server.PublicURL)
+	gate.Serve(srv.Handler(), st.Ping)
+	log.Info("server started", "listen", cfg.listen, "public_url", cfg.server.PublicURL, "ready", true)
 
 	select {
 	case err := <-serveErr:
+		close(stopLoop)
+		<-loopDone
 		return fmt.Errorf("serve: %w", err)
 	case <-ctx.Done():
 	}
-	log.Info("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	return shutdown(log, cfg, gate, httpServer, metricsServer, stopLoop, loopDone, srv.Wait)
+}
+
+// shutdown is the end of the process after SIGTERM or SIGINT. First /readyz fails and the
+// server keeps serving for the shutdown delay, so the load balancer drops the pod. Then it
+// stops accepting and waits for the running requests. The loop finishes its pass in the same
+// time. Both are bound by the shutdown timeout. The server holds no lease: the lease of a run
+// is a row that the runner renews, so there is nothing to release.
+func shutdown(log *slog.Logger, cfg config, gate *server.Gate, httpServer, metricsServer *http.Server,
+	stopLoop chan struct{}, loopDone <-chan struct{}, wait func()) error {
+	log.Info("shutting down", "delay", cfg.shutdownDelay, "timeout", cfg.shutdownTimeout)
+	gate.Drain()
+	time.Sleep(cfg.shutdownDelay)
+	close(stopLoop)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.shutdownTimeout)
 	defer cancel()
-	err = httpServer.Shutdown(shutdownCtx)
+	err := httpServer.Shutdown(shutdownCtx)
+	if metricsServer != nil {
+		_ = metricsServer.Shutdown(shutdownCtx)
+	}
 	<-loopDone
 	// Web push deliveries end by their own deadline.
-	srv.Wait()
-	return err
+	wait()
+	if err != nil {
+		return fmt.Errorf("shutdown: %w", err)
+	}
+	log.Info("shutdown complete")
+	return nil
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		if err := healthcheck(os.Getenv); err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, "argus-api:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	log, err := logging.New(os.Stdout, os.Getenv, logging.JSON)
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "argus-api:", err)
@@ -491,6 +605,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, log); err != nil {
+		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+			// A signal arrived while the server started, for example during a migration.
+			log.Info("stopped while starting")
+			return
+		}
 		log.Error("server stopped", "error", err)
 		os.Exit(1)
 	}

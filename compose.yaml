@@ -24,6 +24,16 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # The image has no shell and no curl, so the check is the binary itself. It asks /readyz,
+    # which is not ready while the migrations run. start_period covers a long migration.
+    healthcheck:
+      test: ["CMD", "/argus-api", "healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    # A stop waits ARGUS_SHUTDOWN_DELAY (3s) and up to ARGUS_SHUTDOWN_TIMEOUT (20s).
+    stop_grace_period: 30s
     # .env also carries the login: ARGUS_GITHUB_CLIENT_ID, ARGUS_GITHUB_CLIENT_SECRET and the
     # allowlists for Sign in with GitHub, or the OIDC settings, or ARGUS_OWNER_TOKEN.
     # The callback URL of an OAuth app for this trial is http://localhost:8080/auth/github/callback.
@@ -39,8 +49,16 @@ services:
     build:
       context: ./web
       dockerfile: Containerfile
+    # Starts when the API is ready, so the first request of the browser does not meet a 502.
     depends_on:
-      - api
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     environment:
       ARGUS_API_UPSTREAM: http://api:8080
     read_only: true
