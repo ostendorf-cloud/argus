@@ -2,6 +2,12 @@
 {{- if and (or .Values.oidc.requiredGroup .Values.oidc.groupsClaim) (not .Values.oidc.issuer) }}
 {{- fail "oidc.issuer is required with oidc.requiredGroup and oidc.groupsClaim" }}
 {{- end }}
+{{- if hasKey .Values.api "replicas" }}
+{{- fail "api.replicas is not a value: the API must run as one replica, see the Kubernetes guide" }}
+{{- end }}
+{{- if and .Values.metrics.serviceMonitor.enabled (not .Values.metrics.enabled) }}
+{{- fail "metrics.serviceMonitor.enabled needs metrics.enabled" }}
+{{- end }}
 {{- if and .Values.github.clientID .Values.oidc.issuer }}
 {{- fail "github.clientID and oidc.issuer are both set: an installation has exactly one way to sign in" }}
 {{- end }}
@@ -34,6 +40,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
+      terminationGracePeriodSeconds: {{ .Values.api.terminationGracePeriodSeconds }}
       {{- with .Values.api.serviceAccountName }}
       serviceAccountName: {{ . }}
       {{- end }}
@@ -59,9 +66,25 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            {{- if .Values.metrics.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+            {{- end }}
           env:
             - name: ARGUS_LISTEN
               value: ":8080"
+            {{- if .Values.metrics.enabled }}
+            - name: ARGUS_METRICS_LISTEN
+              value: {{ printf ":%v" .Values.metrics.port | quote }}
+            {{- end }}
+            {{- with .Values.logLevel }}
+            - name: ARGUS_LOG_LEVEL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.hsts }}
+            - name: ARGUS_HSTS
+              value: "true"
+            {{- end }}
             - name: ARGUS_PUBLIC_URL
               value: {{ required "publicURL is required" .Values.publicURL | quote }}
             {{- with .Values.defaultLocale }}
@@ -115,15 +138,21 @@ spec:
                   key: {{ . }}
                   optional: {{ not (has . (list "ARGUS_DATABASE_URL" "ARGUS_TOKEN_KEY")) }}
             {{- end }}
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            {{- toYaml .Values.api.probes.startup | nindent 12 }}
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: http
+            {{- toYaml .Values.api.probes.readiness | nindent 12 }}
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
-            initialDelaySeconds: 10
+            {{- toYaml .Values.api.probes.liveness | nindent 12 }}
           {{- with .Values.api.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
