@@ -146,6 +146,9 @@ func CutSlug(slug string, n int) string {
 // first letter in lower case unless the first word is an acronym or a name with a capital
 // inside, no trailing period, at most max characters, cut at a word end where it can.
 func SubjectText(title string, max int) string {
+	if max < 1 {
+		return ""
+	}
 	line, _, _ := strings.Cut(strings.TrimSpace(title), "\n")
 	line = strings.Join(strings.Fields(line), " ")
 	// A title that carries a type of its own keeps the text only: the type comes from the plan.
