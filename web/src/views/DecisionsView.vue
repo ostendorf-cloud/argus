@@ -6,6 +6,7 @@ import type { ADRProposal, Decision, DecisionRecordCreated, Repository } from '.
 import AdrForm from '../components/AdrForm.vue'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
+import LoadFailed from '../components/LoadFailed.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import TabBar from '../components/TabBar.vue'
@@ -74,6 +75,7 @@ const tabs = computed(() => [
 ])
 
 const decisions = ref<Decision[] | null>(null)
+const failed = ref(false)
 const repositories = ref<Repository[]>([])
 
 async function load(): Promise<void> {
@@ -88,9 +90,16 @@ async function load(): Promise<void> {
       decisions.value = found
     }
     repositories.value = repos
+    failed.value = false
   } catch (cause) {
+    failed.value = true
     reportError(cause)
   }
+}
+
+function retry(): void {
+  failed.value = false
+  void load()
 }
 
 usePolling(load)
@@ -219,7 +228,8 @@ const descriptions: Record<DecisionTab, 'decisions.description.adrs' | 'decision
           </button>
         </div>
 
-        <SkeletonList v-if="loaded === null" :rows="4" :label="t('decisions.loading')" />
+        <LoadFailed v-if="loaded === null && failed" @retry="retry" />
+        <SkeletonList v-else-if="loaded === null" :rows="4" :label="t('decisions.loading')" />
 
         <EmptyState
           v-else-if="loaded.length === 0 && filtered"

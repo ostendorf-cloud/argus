@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import type { Card } from '../api/types'
 import EmptyState from '../components/EmptyState.vue'
 import InboxCard from '../components/InboxCard.vue'
+import LoadFailed from '../components/LoadFailed.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import { lp, t, tn } from '../i18n'
@@ -12,6 +13,7 @@ import { intakeNewCount, openCardCount, reportError } from '../state'
 
 const cards = ref<Card[] | null>(null)
 const showAnswered = ref(false)
+const failed = ref(false)
 
 const isOpen = (card: Card): boolean => card.answered_at === null && card.withdrawn_at === null
 
@@ -31,13 +33,20 @@ async function load(): Promise<void> {
     // The toggle may have changed while the request was on its way.
     if (state !== (showAnswered.value ? 'all' : 'open')) return
     cards.value = result
+    failed.value = false
     openCardCount.value = result.filter(isOpen).length
   } catch (cause) {
+    failed.value = true
     reportError(cause)
   }
 }
 
 const refresh = usePolling(load)
+
+function retry(): void {
+  failed.value = false
+  void load()
+}
 watch(showAnswered, () => void load())
 
 function onAnswered(updated: Card): void {
@@ -61,7 +70,8 @@ function onAnswered(updated: Card): void {
   </PageHeader>
 
   <div class="page narrow">
-    <SkeletonList v-if="cards === null" :rows="3" tall :label="t('inbox.loading')" />
+    <LoadFailed v-if="cards === null && failed" @retry="retry" />
+    <SkeletonList v-else-if="cards === null" :rows="3" tall :label="t('inbox.loading')" />
 
     <template v-else>
       <div v-if="intakeNewCount" class="card row spread" data-test="intake-note">

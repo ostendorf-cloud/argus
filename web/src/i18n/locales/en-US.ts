@@ -1666,4 +1666,6 @@ export default {
   'intake.form.authorsLabel': 'Also take issues of other authors',
   'intake.form.authorsHelp':
     'Off by default. The text of an issue reaches a session, so the text of a stranger could steer it. Turn this on only for repositories where you trust everyone who may open an issue.',
+  'state.failedTitle': 'This page could not be loaded',
+  'state.failedHint': 'The server did not answer as expected. Check the connection, then try again.',
 }

@@ -1682,4 +1682,6 @@ export default {
     'intake.form.authorsLabel': 'Auch Issues anderer Autoren übernehmen',
     'intake.form.authorsHelp':
         'Standardmäßig aus. Der Text eines Issues erreicht eine Sitzung, daher könnte der Text eines Fremden sie lenken. Schalte das nur für Repositories ein, in denen du jedem traust, der ein Issue öffnen darf.',
+    'state.failedTitle': 'Diese Seite konnte nicht geladen werden',
+    'state.failedHint': 'Der Server hat nicht wie erwartet geantwortet. Prüfe die Verbindung und versuche es erneut.',
 } satisfies MessageSchema
