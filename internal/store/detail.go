@@ -85,15 +85,21 @@ func (i WorkItemInfo) GitHubTitle() string {
 }
 
 // The lateral joins expose only columns with new names, so workItemColumns stays unambiguous.
-const workItemInfoSelect = `SELECT ` + workItemColumns + `,
+const workItemInfoHead = `SELECT ` + workItemColumns + `,
 		body, generated_paths, branch, pr_number, feedback, review_notes, ci_wait_since,
 		commit_type, branch_slug, branch_created, summary, change_title, knowledge_skills, knowledge_decisions, knowledge_references,
 		pipeline_name, rn.repository_name, u.in_tokens, u.out_tokens, u.read_tokens, u.creation_tokens, u.cost, u.wall,
 		u.cost_kind, ch.children_total, ch.children_done, delete_requested,
 			(cleanup_state IN ('pending', 'verify')), (cleanup_state = 'failed'),
 		COALESCE((SELECT jsonb_array_length(lp.records) + jsonb_array_length(lp.skills) FROM learning lp
-			WHERE lp.work_item_id = work_item.id AND lp.state = 'proposed'), 0)::int
-	FROM work_item
+			WHERE lp.work_item_id = work_item.id AND lp.state = 'proposed'), 0)::int`
+
+const workItemInfoSelect = workItemInfoHead + `
+	FROM work_item` + workItemInfoJoins
+
+// workItemInfoJoins is the rest of workItemInfoSelect after the table. A caller that limits the
+// rows puts a subquery named work_item in front of it, so the joins run for the rows that stay.
+const workItemInfoJoins = `
 	JOIN LATERAL (SELECT count(*)::int AS children_total,
 			(count(*) FILTER (WHERE c.phase = 'done'))::int AS children_done
 		FROM work_item c WHERE c.parent_id = work_item.id) ch ON true
@@ -181,11 +187,14 @@ func (s *Store) listWorkItemInfos(ctx context.Context, all, withProposals bool) 
 	if withProposals {
 		open = `(` + open + ` OR EXISTS (SELECT 1 FROM learning lo WHERE lo.work_item_id = work_item.id AND lo.state = 'proposed'))`
 	}
-	where := ` WHERE workspace_id = $1 AND deleted_at IS NULL AND ` + open + ` ORDER BY created_at DESC, id`
+	query := workItemInfoSelect + ` WHERE workspace_id = $1 AND deleted_at IS NULL AND ` + open + ` ORDER BY created_at DESC, id`
 	if all {
-		where = ` WHERE workspace_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC, id LIMIT 200`
+		// The newest 200 are cut first, so the joins run for 200 rows and not for every item.
+		query = workItemInfoHead + `
+	FROM (SELECT * FROM work_item WHERE workspace_id = $1 AND deleted_at IS NULL
+		ORDER BY created_at DESC, id LIMIT 200) work_item` + workItemInfoJoins + ` ORDER BY created_at DESC, id`
 	}
-	rows, err := s.pool.Query(ctx, workItemInfoSelect+where, s.workspaceID)
+	rows, err := s.pool.Query(ctx, query, s.workspaceID)
 	out, err := collect(rows, err, scanWorkItemInfo)
 	if err != nil {
 		return nil, fmt.Errorf("list work items: %w", err)
@@ -590,6 +599,43 @@ func (s *Store) ListCards(ctx context.Context, all bool) ([]CardInfo, error) {
 		return nil, fmt.Errorf("list cards: %w", err)
 	}
 	return out, nil
+}
+
+// CompareTarget is the branch of a work item and the repository it lives in. It holds what the
+// compare link of a card needs.
+type CompareTarget struct {
+	Branch     string
+	Repository Repository
+}
+
+// CompareTargets reads the branch and the repository of each of the work items in one query. An
+// item that is deleted, missing or in a removed repository is not in the result.
+func (s *Store) CompareTargets(ctx context.Context, workItemIDs []string) (map[string]CompareTarget, error) {
+	out := make(map[string]CompareTarget, len(workItemIDs))
+	if len(workItemIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT w.id, w.branch, rr.* FROM work_item w
+		JOIN LATERAL (SELECT `+repositoryColumns+` FROM repository
+			WHERE repository.id = w.repository_id AND repository.workspace_id = w.workspace_id AND removed_at IS NULL) rr ON true
+		WHERE w.workspace_id = $1 AND w.id = ANY($2) AND w.deleted_at IS NULL`, s.workspaceID, workItemIDs)
+	if err != nil {
+		return nil, fmt.Errorf("compare targets: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var t CompareTarget
+		var p policyScan
+		r := &t.Repository
+		if err := rows.Scan(append([]any{&id, &t.Branch, &r.ID, &r.Name, &r.DefaultBranch, &r.Paused, &r.CreatedAt, &r.ProfileID}, p.dest()...)...); err != nil {
+			return nil, fmt.Errorf("compare targets: %w", err)
+		}
+		r.CreatedAt = r.CreatedAt.UTC()
+		r.Policy = p.policy()
+		out[id] = t
+	}
+	return out, rows.Err()
 }
 
 // ListCardsOf returns every card of a work item, oldest first.
