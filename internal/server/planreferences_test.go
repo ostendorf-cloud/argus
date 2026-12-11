@@ -245,3 +245,65 @@ func TestTheReadStepsOfARefinementPipelineGetThePlanReferences(t *testing.T) {
 	}
 	requireAll(t, arch.Prompt, []string{"## Reference repositories", "- `acme/auth` (named by the owner): did it first"}, nil)
 }
+
+func TestAPausedRepositoryIsNeverPickedFromEarlierWork(t *testing.T) {
+	repos := []store.Repository{
+		{Name: "acme/app", Policy: core.DefaultPolicy()},
+		{Name: "acme/auth", Paused: true, Policy: core.DefaultPolicy()},
+		{Name: "acme/web", Policy: core.DefaultPolicy()},
+	}
+	list := []briefEarlier{{Title: "Passkeys", Repository: "acme/auth"}, {Title: "Web", Repository: "acme/web"}, {Title: "Gone", Repository: "acme/removed"}}
+	got := earlierReferences(list, repos, "acme/app")
+	if len(got) != 1 || got[0].Repository != "acme/web" {
+		t.Fatalf("picks = %+v", got)
+	}
+}
+
+func TestANamedRepositoryThatIsPausedOrRemovedIsDroppedWithANote(t *testing.T) {
+	repos := []store.Repository{
+		{Name: "acme/app"},
+		{Name: "acme/auth", Paused: true},
+		{Name: "acme/web"},
+	}
+	stored := []api.SliceReference{ref("acme/auth", ""), ref("acme/web", "why"), ref("acme/removed", "")}
+	got, notes := ownerPlanReferencesNoted(stored, repos, "acme/app")
+	if len(got) != 1 || got[0].Repository != "acme/web" {
+		t.Fatalf("references = %+v", got)
+	}
+	text := strings.Join(notes, "\n")
+	if len(notes) != 2 || !strings.Contains(text, "`acme/auth` is paused") || !strings.Contains(text, "`acme/removed` is no longer registered") {
+		t.Fatalf("notes = %q", notes)
+	}
+	in := briefInputFor(core.StepPlan)
+	in.PlanReferences = append(briefReferences(got), briefReference{Note: notes[0]}, briefReference{Note: notes[1]})
+	requireAll(t, buildBrief(in), []string{"- `acme/web` (named by the owner): why", "- Not available: `acme/auth` is paused", "- Not available: `acme/removed` is no longer registered"}, nil)
+}
+
+func TestPlanReferencesForAReadySliceAreRefused(t *testing.T) {
+	e := newEnv(t)
+	e.secondRepo("acme/auth")
+	repo := e.repo()
+	refs := []api.SliceReference{ref("acme/auth", "")}
+	e.must(http.StatusBadRequest, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: repo.ID, Title: "Fix it", Body: "b",
+		ReadySlice: true, CommitType: "fix", PlannedPaths: []string{"a"}, PlanReferences: refs}, nil)
+	var slice api.WorkItem
+	e.must(http.StatusOK, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: repo.ID, Title: "Fix it", Body: "b",
+		ReadySlice: true, CommitType: "fix", PlannedPaths: []string{"a"}}, &slice)
+	e.must(http.StatusBadRequest, http.MethodPut, "/api/v1/work-items/"+slice.ID+"/plan-references", api.PlanReferenceUpdate{PlanReferences: refs}, nil)
+}
+
+func TestAPlanReferenceListThatCannotBeReadIsNamedAsMissingInTheBrief(t *testing.T) {
+	e := newEnv(t)
+	s := &wsCtx{Server: e.srv, store: e.store}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	item := store.WorkItemInfo{PlanReferences: []api.SliceReference{ref("acme/auth", "")}}
+	refs, jobRefs := s.planBriefReferences(ctx, item, "acme/app")
+	if len(jobRefs) != 0 || len(refs) != 1 || !strings.Contains(refs[0].Note, "`acme/auth` is missing") {
+		t.Fatalf("refs = %+v, job references = %+v", refs, jobRefs)
+	}
+	refs, _ = s.planBriefReferences(ctx, store.WorkItemInfo{}, "acme/app")
+	if len(refs) != 1 || !strings.Contains(refs[0].Note, "could not be read") {
+		t.Fatalf("refs = %+v", refs)
+	}
+}

@@ -773,6 +773,9 @@ func isolationCases() map[string][]isoCase {
 			// The same as above: for B the repository of A does not exist.
 			return b.OpenOriginWorkItemID(ctx, a.repo, "prepare")
 		}), wantEmpty}},
+		"OpenOriginsWithPrefix": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
+			return b.OpenOriginsWithPrefix(ctx, a.repo, "prepare")
+		}), wantEmpty}},
 		"RecordRepoCheck": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.RecordRepoCheck(ctx, a.repo, RepoCheck{At: now, Err: "x"})
 		}),

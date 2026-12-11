@@ -605,7 +605,7 @@ type NewWorkItem struct {
 	Limits         Limits   `json:"limits"`
 	// PlanReferences are up to MaxSliceReferences repositories of the workspace, other than
 	// the target, that the plan session reads. The reason is optional. They apply to an idea
-	// and are ignored for a ready slice.
+	// and are refused with 400 for a ready slice, which has no plan step.
 	PlanReferences []SliceReference `json:"plan_references"`
 }
 

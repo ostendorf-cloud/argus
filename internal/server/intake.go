@@ -243,6 +243,10 @@ func (s *wsCtx) createIntakeSource(w http.ResponseWriter, r *http.Request) {
 		x.Settings, _ = json.Marshal(g)
 	}
 	created, err := s.store.CreateIntakeSource(ctx, x, keyHash, intake.KeyHint(key))
+	if errors.Is(err, store.ErrIntakeAutoOtherAuthors) {
+		autoOtherAuthors(w)
+		return
+	}
 	if errors.Is(err, store.ErrExists) {
 		writeError(w, http.StatusConflict, "a source with this name exists")
 		return
@@ -338,6 +342,10 @@ func (s *wsCtx) patchIntakeSource(w http.ResponseWriter, r *http.Request) {
 		p.Settings, _ = json.Marshal(g)
 	}
 	updated, err := s.store.UpdateIntakeSource(ctx, id, p)
+	if errors.Is(err, store.ErrIntakeAutoOtherAuthors) {
+		autoOtherAuthors(w)
+		return
+	}
 	if errors.Is(err, store.ErrExists) {
 		writeError(w, http.StatusConflict, "a source with this name exists")
 		return

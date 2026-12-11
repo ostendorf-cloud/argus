@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/knowledge"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
@@ -86,6 +87,18 @@ func TestSavingAPipelineAttachesTheRenderedFileToAWorkItem(t *testing.T) {
 		t.Fatalf("second edit: status = %d, out = %v", status, out)
 	}
 	e.must(http.StatusCreated, http.MethodPost, "/api/v1/pipelines/edit", editDefinition("infra"), &created)
+}
+
+func TestTheLimitOfPipelinesCountsOpenNewPipelinesToo(t *testing.T) {
+	e := editEnv(t)
+	for i := range knowledge.MaxPipelines {
+		var created api.PipelineChangeCreated
+		e.must(http.StatusCreated, http.MethodPost, "/api/v1/pipelines/edit", editDefinition("p"+strings.Repeat("x", i+1)), &created)
+	}
+	status, out := e.post("/api/v1/pipelines/edit", editDefinition("one-more"))
+	if status != http.StatusConflict || errKey(out) != "err.pipelineTooMany" {
+		t.Fatalf("over the limit: status = %d, out = %v", status, out)
+	}
 }
 
 func TestSavingAnInvalidPipelineAnswersTheProblemsWithTheirFields(t *testing.T) {

@@ -810,7 +810,11 @@ func (s *wsCtx) createWorkItem(w http.ResponseWriter, r *http.Request) {
 	}
 	// The references of the plan belong to an idea. A ready slice has no plan step.
 	var planRefs []api.SliceReference
-	if !req.ReadySlice && len(req.PlanReferences) > 0 {
+	if req.ReadySlice && len(req.PlanReferences) > 0 {
+		writeErrorMsg(w, http.StatusBadRequest, errPlanReferencesNoPlan, core.NewMsg("err.planReferencesNoPlan"))
+		return
+	}
+	if len(req.PlanReferences) > 0 {
 		repos, err := s.store.ListRepositories(r.Context())
 		if err != nil {
 			s.fail(w, r, err)

@@ -22,7 +22,19 @@ var (
 	// ErrIntakeRepository means the repository of the item or the source is not registered
 	// any more.
 	ErrIntakeRepository = errors.New("the repository of the intake is not registered")
+	// ErrIntakeAutoOtherAuthors means a github_issues source would take issues of other
+	// authors in the mode auto. Only the mode inbox may take them.
+	ErrIntakeAutoOtherAuthors = errors.New("the mode auto cannot take issues of other authors")
 )
+
+// otherAuthorsOf reads the switch for other authors from the settings of a source. Settings
+// that do not parse count as off, as the poll reads them.
+func otherAuthorsOf(settings json.RawMessage) bool {
+	var g struct {
+		OtherAuthors bool `json:"other_authors"`
+	}
+	return json.Unmarshal(settings, &g) == nil && g.OtherAuthors
+}
 
 // IntakeOrigin is the origin a work item made from the intake item carries. It is unique per
 // item, so the guard of the open origin of a repository never refuses a second item.
@@ -81,6 +93,9 @@ func (s *Store) CreateIntakeSource(ctx context.Context, x IntakeSource, keyHash 
 	if len(x.Settings) == 0 {
 		x.Settings = json.RawMessage(`{}`)
 	}
+	if x.Kind == intake.KindGitHubIssues && x.Mode != intake.ModeInbox && otherAuthorsOf(x.Settings) {
+		return IntakeSource{}, ErrIntakeAutoOtherAuthors
+	}
 	var keyAt any
 	if keyHash != nil {
 		keyAt = s.now()
@@ -133,6 +148,24 @@ func (s *Store) UpdateIntakeSource(ctx context.Context, id string, p IntakeSourc
 	var settings any
 	if len(p.Settings) > 0 {
 		settings = []byte(p.Settings)
+	}
+	// The mode and the settings that would stand after the change must not take other authors
+	// in any mode but inbox. The route checks this too.
+	if p.Mode != nil || len(p.Settings) > 0 {
+		cur, err := s.GetIntakeSource(ctx, id)
+		if err != nil {
+			return IntakeSource{}, err
+		}
+		mode, raw := cur.Mode, cur.Settings
+		if p.Mode != nil {
+			mode = *p.Mode
+		}
+		if len(p.Settings) > 0 {
+			raw = p.Settings
+		}
+		if cur.Kind == intake.KindGitHubIssues && mode != intake.ModeInbox && otherAuthorsOf(raw) {
+			return IntakeSource{}, ErrIntakeAutoOtherAuthors
+		}
 	}
 	tag, err := s.pool.Exec(ctx, `UPDATE intake_source SET name = COALESCE($3, name), repository_id = COALESCE($4, repository_id),
 		mode = COALESCE($5, mode), state = COALESCE($6, state), settings = COALESCE($7::jsonb, settings)

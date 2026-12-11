@@ -1411,7 +1411,8 @@ export default {
     'srv.err.pipelineBaseChanged':
       'Die Pipeline-Datei hat sich in der aktiven Version geändert, seit du den Editor geöffnet hast. Lade sie neu.',
     'srv.err.pipelineUnchanged': 'Die Datei der aktiven Version enthält diesen Text schon. Es gibt nichts zu ändern.',
-    'srv.err.pipelineTooMany': 'Die aktive Version hat schon {max} Pipelines. Mehr sind nicht erlaubt.',
+    'srv.err.pipelineTooMany': 'Die aktive Version und die offenen neuen Pipelines ergeben schon {max} Pipelines. Mehr sind nicht erlaubt.',
+    'srv.err.planReferencesNoPlan': 'Dieser Eintrag hat nie einen Plan-Schritt, daher kann er keine Referenz-Repositories für den Plan aufnehmen.',
     'srv.err.pipelineNoFile': 'Die aktive Version hat keine Datei für diese Pipeline.',
     'nav.pipelines': 'Pipelines',
     'nav.pipeline': 'Pipeline',
