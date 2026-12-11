@@ -325,6 +325,12 @@ function onCreated(): void {
   flex: 1 1 240px;
 }
 
+/* The search box is as tall as the selects beside it, so the labels line up. */
+.filters input[type='search'] {
+  box-sizing: border-box;
+  height: var(--target);
+}
+
 .filters .check-label {
   align-self: end;
 }

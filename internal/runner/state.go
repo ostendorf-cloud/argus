@@ -56,6 +56,9 @@ func LoadState(dir string) (Config, ed25519.PrivateKey, error) {
 	if cfg.ServerURL == "" || cfg.DeviceID == "" {
 		return cfg, nil, fmt.Errorf("%s: server_url or device_id is missing", configFile)
 	}
+	if err := CheckServerURL(cfg.ServerURL); err != nil {
+		return cfg, nil, fmt.Errorf("%s: %w", configFile, err)
+	}
 	if cfg.Slots < 1 {
 		cfg.Slots = core.DefaultSlots(runtime.NumCPU())
 	}
@@ -148,6 +151,9 @@ func Enrol(ctx context.Context, o EnrolOptions) (Config, error) {
 	}
 	if o.Server == "" || o.Token == "" {
 		return Config{}, errors.New("server and token are required")
+	}
+	if err := CheckServerURL(o.Server); err != nil {
+		return Config{}, err
 	}
 	if o.Name == "" {
 		host, err := os.Hostname()

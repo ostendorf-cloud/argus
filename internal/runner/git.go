@@ -105,7 +105,7 @@ func (r *Runner) git(ctx context.Context, c gitCall, args ...string) (string, er
 	if c.local || r.opts.CloneBase != "" {
 		protocols = "file"
 	}
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(gitBaseEnv(os.Environ()),
 		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_ATTR_NOSYSTEM=1",

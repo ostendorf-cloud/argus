@@ -37,8 +37,6 @@ const (
 	maxPayload = recordSize - headerSize - 1 - 16
 	// vapidLifetime is how long a VAPID token is valid. RFC 8292 allows at most 24 hours.
 	vapidLifetime = 12 * time.Hour
-	// errorBodyBytes is how much of an error response ends up in the error text.
-	errorBodyBytes = 200
 )
 
 // Keys is the VAPID key pair of the server, an ECDSA P-256 key.
@@ -74,10 +72,11 @@ func GenerateKeys() (Keys, error) {
 }
 
 // Send encrypts payload for the subscription and posts it to the push service.
-// subject is the VAPID contact, a mailto: or https: URL. hc nil means http.DefaultClient.
+// subject is the VAPID contact, a mailto: or https: URL. hc nil means NewClient(). The
+// endpoint is checked again here, so a row stored by an earlier version is not trusted.
 func Send(ctx context.Context, hc *http.Client, sub Subscription, keys Keys, subject string, payload []byte, ttl time.Duration) error {
 	if hc == nil {
-		hc = http.DefaultClient
+		hc = NewClient()
 	}
 	endpoint, err := parseEndpoint(sub.Endpoint)
 	if err != nil {
@@ -129,29 +128,23 @@ func Send(ctx context.Context, hc *http.Client, sub Subscription, keys Keys, sub
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	// The body of an answer is never used: it is not read into an error text or a log.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, drainBytes))
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated, http.StatusAccepted, http.StatusNoContent:
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil
 	case http.StatusNotFound, http.StatusGone:
 		return ErrGone
 	}
-	text, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyBytes))
-	return fmt.Errorf("webpush: push service answered %d: %s", resp.StatusCode, bytes.TrimSpace(text))
+	return fmt.Errorf("webpush: push service answered %d", resp.StatusCode)
 }
 
-// parseEndpoint accepts an https URL. Plain http passes only for 127.0.0.1 and localhost,
-// which tests use.
+// parseEndpoint checks the endpoint with CheckEndpoint and returns it as a URL.
 func parseEndpoint(raw string) (*url.URL, error) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return nil, errors.New("webpush: the endpoint is not a URL")
+	if err := CheckEndpoint(raw); err != nil {
+		return nil, fmt.Errorf("webpush: %w", err)
 	}
-	local := u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost"
-	if u.Scheme != "https" && (u.Scheme != "http" || !local) {
-		return nil, errors.New("webpush: the endpoint is not https")
-	}
-	return u, nil
+	return url.Parse(raw)
 }
 
 // decodeBase64URL decodes base64url with or without padding.

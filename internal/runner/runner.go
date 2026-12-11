@@ -56,13 +56,14 @@ func (r *Runner) sessionSettingsWith(l *loadedBundle, workDir, cacheDir string, 
 		}
 	}
 	base := r.baseSettings(home)
+	r.restrictState(&base, workDir)
 	// The one write path outside the work tree. It comes from the runner, never from the
 	// bundle, and it names the directory of this repository only (F10). The sandbox may match
 	// the resolved path, so both forms are named. The narrower allowRead beats the denyRead of
 	// the cache root, so the caches of other repositories stay unreadable.
 	if cacheDir != "" {
 		base.AllowWrite = resolved(cacheDir)
-		base.AllowRead = resolved(cacheDir)
+		base.AllowRead = append(base.AllowRead, resolved(cacheDir)...)
 	}
 	// The reference checkouts: the sandbox and the file tools may read exactly these
 	// directories. The reference root stays unreadable for the sandbox and unwritable for
@@ -275,6 +276,9 @@ type Runner struct {
 func New(o Options) (*Runner, error) {
 	if o.Dir == "" || o.Config.ServerURL == "" || o.Config.DeviceID == "" || len(o.Key) != ed25519.PrivateKeySize {
 		return nil, errors.New("runner: state directory, server, device id and key are required")
+	}
+	if err := CheckServerURL(o.Config.ServerURL); err != nil {
+		return nil, err
 	}
 	// Git and the session settings need absolute paths.
 	dir, err := filepath.Abs(o.Dir)

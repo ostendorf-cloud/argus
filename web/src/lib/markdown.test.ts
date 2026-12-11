@@ -127,6 +127,15 @@ describe('renderMarkdown', () => {
     expect(html).toContain('ok')
   })
 
+  it('strips media elements that would load a remote file', () => {
+    const html = renderMarkdown(
+      '<video src="https://example.org/a.mp4" poster="https://example.org/p.png"><source src="https://example.org/a.webm"></video>' +
+        '<audio src="https://example.org/a.mp3"></audio><picture><source srcset="https://example.org/a.png"></picture><p>ok</p>',
+    )
+    expect(html).not.toMatch(/<video|<audio|<source|<track|<picture|poster=|srcset=|https:\/\/example\.org\/[ap]\./)
+    expect(html).toContain('ok')
+  })
+
   it('opens links in a new tab without a handle on the app', () => {
     const link = parse(renderMarkdown('[x](https://example.org)')).querySelector('a')
     expect(link?.getAttribute('target')).toBe('_blank')
