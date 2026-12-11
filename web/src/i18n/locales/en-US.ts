@@ -1576,4 +1576,6 @@ export default {
   'repo.settings.careful': 'Careful',
   'repo.settings.fork': 'Fork {name}',
   'repo.settings.discard': 'The fork is not saved. Close the settings and discard it?',
+  'state.failedTitle': 'This page could not be loaded',
+  'state.failedHint': 'The server did not answer as expected. Check the connection, then try again.',
 }

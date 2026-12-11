@@ -5,6 +5,7 @@ import { api, type ListState } from '../api/client'
 import type { Repository, WorkItem } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
+import LoadFailed from '../components/LoadFailed.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PipelineLine from '../components/PipelineLine.vue'
@@ -55,6 +56,7 @@ watch(
 )
 
 const items = ref<WorkItem[] | null>(null)
+const failed = ref(false)
 const repositories = ref<Repository[]>([])
 const formOpen = ref(false)
 
@@ -75,12 +77,19 @@ async function load(): Promise<void> {
     if (wanted !== state.value) return
     items.value = list
     repositories.value = repos
+    failed.value = false
   } catch (cause) {
+    failed.value = true
     reportError(cause)
   }
 }
 
 const refresh = usePolling(load)
+
+function retry(): void {
+  failed.value = false
+  void load()
+}
 watch(state, () => void load())
 
 const shown = computed(() => (items.value ? applyFilters(items.value, filters.value) : []))
@@ -198,7 +207,8 @@ function onCreated(): void {
       </button>
     </div>
 
-    <SkeletonList v-if="items === null" :rows="6" :label="t('work.loading')" />
+    <LoadFailed v-if="items === null && failed" @retry="retry" />
+    <SkeletonList v-else-if="items === null" :rows="6" :label="t('work.loading')" />
 
     <EmptyState
       v-else-if="items.length === 0"

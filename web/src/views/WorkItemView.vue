@@ -6,6 +6,7 @@ import type { Card, WorkItemDetail } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import InboxCard from '../components/InboxCard.vue'
+import LoadFailed from '../components/LoadFailed.vue'
 import MarkdownText from '../components/MarkdownText.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -46,6 +47,7 @@ const route = useRoute()
 
 const item = ref<WorkItemDetail | null>(null)
 const missing = ref(false)
+const failed = ref(false)
 const busy = ref(false)
 
 async function load(): Promise<void> {
@@ -55,10 +57,19 @@ async function load(): Promise<void> {
     if (wanted !== props.id) return
     item.value = detail
     missing.value = false
+    failed.value = false
   } catch (cause) {
     if (cause instanceof ApiError && cause.status === 404) missing.value = true
-    else reportError(cause)
+    else {
+      failed.value = true
+      reportError(cause)
+    }
   }
+}
+
+function retry(): void {
+  failed.value = false
+  void load()
 }
 
 const refresh = usePolling(load)
@@ -279,6 +290,7 @@ async function retryCleanup(): Promise<void> {
     <EmptyState v-if="missing" icon="work" :title="t('workItem.missingTitle')" :hint="t('workItem.missingHint')">
       <RouterLink class="btn" :to="lp('/work')">{{ t('workItem.backToWork') }}</RouterLink>
     </EmptyState>
+    <LoadFailed v-else-if="item === null && failed" @retry="retry" />
     <SkeletonList v-else-if="item === null" :rows="5" :label="t('workItem.loading')" />
 
     <template v-else>

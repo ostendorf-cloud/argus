@@ -1592,4 +1592,6 @@ export default {
     'repo.settings.careful': 'Vorsichtig',
     'repo.settings.fork': 'Fork {name}',
     'repo.settings.discard': 'Der Fork ist nicht gespeichert. Einstellungen schließen und den Fork verwerfen?',
+    'state.failedTitle': 'Diese Seite konnte nicht geladen werden',
+    'state.failedHint': 'Der Server hat nicht wie erwartet geantwortet. Prüfe die Verbindung und versuche es erneut.',
 } satisfies MessageSchema
