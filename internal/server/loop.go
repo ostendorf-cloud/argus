@@ -118,6 +118,8 @@ func (s *wsCtx) tick(ctx context.Context) {
 	s.startConfigSync(ctx)
 	// So does the read of the agent files of the repositories.
 	s.startRepoKnowledgeSweep(ctx)
+	// The poll of the GitHub issues of the intake sources, also during a pause.
+	s.startIntakePoll(ctx)
 
 	pauses, err := s.store.Pauses(ctx)
 	if err != nil {

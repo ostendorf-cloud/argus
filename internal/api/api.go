@@ -44,6 +44,17 @@
 //	POST   /api/v1/work-items/{id}/plan/approve  PlanApproval -> WorkItem
 //	POST   /api/v1/work-items/{id}/plan/reject   PlanRejection -> WorkItem
 //	POST   /api/v1/work-items/{id}/learnings/decide  LearningDecision -> WorkItem (409 while no proposals wait or without a configuration repository)
+//	GET    /api/v1/intake/sources              -> []IntakeSource
+//	POST   /api/v1/intake/sources              NewIntakeSource -> IntakeSourceCreated (the key of an api source is in the answer once; 400 for a bad name, mode, repository or label, 409 for a name in use)
+//	PATCH  /api/v1/intake/sources/{id}         IntakeSourcePatch -> IntakeSource
+//	DELETE /api/v1/intake/sources/{id}         -> 204 (the items of the source go, work items made from them stay)
+//	POST   /api/v1/intake/sources/{id}/key     -> IntakeKey (a new key for an api source, the old one stops working, the key is shown once)
+//	DELETE /api/v1/intake/sources/{id}/key     -> IntakeSource (revokes the key)
+//	GET    /api/v1/intake/items?state=new|all  -> []IntakeItem (default new, oldest first, all is capped at 200, bodies are cut to 600 characters)
+//	GET    /api/v1/intake/items/{id}           -> IntakeItem (with the whole body)
+//	POST   /api/v1/intake/items/{id}/accept    IntakeAccept -> IntakeAccepted (409 when the item is decided, changed since the owner saw its version, or while the setup is incomplete)
+//	POST   /api/v1/intake/items/{id}/reject    -> IntakeItem (409 when the item is decided)
+//	GET    /api/v1/intake/summary              -> IntakeSummary
 //	GET    /api/v1/cards?state=open|all        -> []Card       (default open, oldest first)
 //	POST   /api/v1/cards/{id}/answer           Answer -> Card
 //	GET    /api/v1/decisions?kind=&q=&repo=    -> []Decision   (newest first, capped at 100; kind is decision (default), routine or all)
@@ -61,7 +72,8 @@
 //
 // # Login, no prefix
 //
-//	GET  /api/v1/config  -> PublicConfig, public: the one route under /api/v1 without a session
+//	GET  /api/v1/config  -> PublicConfig, public: no session
+//	POST /api/v1/intake/{source}/items  IntakeIncoming -> IntakeReceipt, no session: the key of the source in the header "Authorization: Bearer <key>" (201 for a new item, 200 for a known one, 400, 401, 404, 409 for a paused source, 413, 429)
 //	GET  /auth/config    -> AuthConfig, public
 //	GET  /auth/login     redirects to the OIDC provider, then back to /auth/callback, then to /. Only with OIDC.
 //	GET  /auth/github/login      redirects to GitHub, then back to /auth/github/callback, then to a local path (?next=, default /). Only with Sign in with GitHub.
@@ -643,6 +655,8 @@ type WorkItemDetail struct {
 	// Learning is the learnings step of a finished work item. Nil for a work item that never
 	// reached done, and for a slice.
 	Learning *LearningInfo `json:"learning"`
+	// Intake says where the work came from when it was made from an intake item. Nil otherwise.
+	Intake *IntakeOrigin `json:"intake,omitempty"`
 }
 
 // EarlierWork is one finished work item that resembles another one. The texts are data.

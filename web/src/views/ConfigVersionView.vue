@@ -8,6 +8,7 @@ import type { ConfigOverview } from '../api/types'
 import ConfigChange from '../components/ConfigChange.vue'
 import ConfigStateSummary from '../components/ConfigStateSummary.vue'
 import EmptyState from '../components/EmptyState.vue'
+import LoadFailed from '../components/LoadFailed.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import { lp, t } from '../i18n'
@@ -16,10 +17,17 @@ import { attempt, reportError } from '../state'
 
 const overview = ref<ConfigOverview | null>(null)
 const checking = ref(false)
+const failed = ref(false)
+
+function retry(): void {
+  failed.value = false
+  void load()
+}
 let timer: ReturnType<typeof setTimeout> | undefined
 
 async function load(): Promise<void> {
   const next = await attempt(() => api.config())
+  failed.value = next === undefined && overview.value === null
   if (next) overview.value = next
   // A check that runs on the server is read again until it ends.
   clearTimeout(timer)
@@ -73,7 +81,8 @@ const errorText = computed(() => {
   </PageHeader>
 
   <div class="page">
-    <SkeletonList v-if="overview === null" :rows="4" tall :label="t('state.loading')" />
+    <LoadFailed v-if="overview === null && failed" @retry="retry" />
+    <SkeletonList v-else-if="overview === null" :rows="4" tall :label="t('state.loading')" />
 
     <EmptyState
       v-else-if="!hasRepository"

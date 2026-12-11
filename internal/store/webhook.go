@@ -47,13 +47,16 @@ type Webhook struct {
 	CreatedAt      time.Time
 	VerifiedAt     *time.Time
 	LastDeliveryAt *time.Time
+	// IssuesEvent is true when the hook subscribes to issue events. Hooks made before the
+	// intake do not.
+	IssuesEvent bool
 }
 
-const webhookColumns = `repository_id, hook_key, github_hook_id, state, reason_code, reason, created_at, verified_at, last_delivery_at`
+const webhookColumns = `repository_id, hook_key, github_hook_id, state, reason_code, reason, created_at, verified_at, last_delivery_at, issues_event`
 
 func scanWebhook(row pgx.Row) (Webhook, error) {
 	var w Webhook
-	err := row.Scan(&w.RepositoryID, &w.Key, &w.GitHubHookID, &w.State, &w.ReasonCode, &w.Reason, &w.CreatedAt, &w.VerifiedAt, &w.LastDeliveryAt)
+	err := row.Scan(&w.RepositoryID, &w.Key, &w.GitHubHookID, &w.State, &w.ReasonCode, &w.Reason, &w.CreatedAt, &w.VerifiedAt, &w.LastDeliveryAt, &w.IssuesEvent)
 	w.CreatedAt = w.CreatedAt.UTC()
 	w.VerifiedAt, w.LastDeliveryAt = utcPtr(w.VerifiedAt), utcPtr(w.LastDeliveryAt)
 	return w, err
@@ -85,7 +88,7 @@ func (s *Store) CreateWebhook(ctx context.Context, repositoryID string) (Webhook
 		SELECT id, workspace_id, $3, $4, 'pending' FROM repository
 		WHERE id = $1 AND workspace_id = $2 AND removed_at IS NULL
 		ON CONFLICT (repository_id) DO UPDATE SET hook_key = EXCLUDED.hook_key, sealed_secret = EXCLUDED.sealed_secret,
-			github_hook_id = NULL, state = 'pending', reason_code = '', reason = '', created_at = now(),
+			github_hook_id = NULL, issues_event = false, state = 'pending', reason_code = '', reason = '', created_at = now(),
 			verified_at = NULL, last_delivery_at = NULL
 		RETURNING `+webhookColumns, repositoryID, s.workspaceID, key, sealed))
 	if err != nil {
@@ -130,8 +133,9 @@ func (s *Store) webhookUpdate(ctx context.Context, repositoryID, set string, arg
 // SetWebhookCreated stores the id GitHub gave the hook. The state stays pending until a signed
 // delivery comes.
 func (s *Store) SetWebhookCreated(ctx context.Context, repositoryID string, githubHookID int64) error {
-	return s.webhookUpdate(ctx, repositoryID, `github_hook_id = $3, reason_code = '', reason = '',
-		state = CASE WHEN state = 'verified' THEN 'verified' ELSE 'pending' END`, githubHookID)
+	// A hook made now subscribes to every event of github.HookEvents, the issues included.
+	return s.webhookUpdate(ctx, repositoryID, `github_hook_id = $3, reason_code = '', reason = '', issues_event = true,
+		state =CASE WHEN state = 'verified' THEN 'verified' ELSE 'pending' END`, githubHookID)
 }
 
 // SetWebhookFailed records that GitHub refused the hook. code is one of the WebhookReason

@@ -61,6 +61,8 @@ export async function refreshMe(): Promise<void> {
 }
 export const settings = ref<Settings | null>(null)
 export const openCardCount = ref<number | null>(null)
+/** How many intake items wait for the owner. */
+export const intakeNewCount = ref<number | null>(null)
 
 /** True while a change of the global pause is on its way. Polling then keeps its hands off. */
 export const savingPause = ref(false)
@@ -164,5 +166,6 @@ export function resetSession(): void {
   me.value = null
   settings.value = null
   openCardCount.value = null
+  intakeNewCount.value = null
   clearErrors()
 }
