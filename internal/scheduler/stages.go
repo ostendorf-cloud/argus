@@ -30,7 +30,9 @@ func StageProblem(w core.WorkItem) string {
 	}
 	for _, o := range w.Own {
 		switch {
-		case o.After != core.StepImplement && o.After != core.StepPrecheck && o.After != core.StepReview:
+		case o.After == core.StepPlan && o.Write:
+			return fmt.Sprintf("the own step %s writes before a plan is approved, and there is no branch to write to", o.ID)
+		case o.After != core.StepPlan && o.After != core.StepImplement && o.After != core.StepPrecheck && o.After != core.StepReview:
 			return fmt.Sprintf("the own step %s stands at a place that does not exist", o.ID)
 		case o.Write && o.After != core.StepImplement:
 			return fmt.Sprintf("the own step %s writes to the branch after the pre-checks, which would void the checks and the review", o.ID)
@@ -50,10 +52,11 @@ func stagesAfter(w core.WorkItem, after core.StepType) []core.OwnStage {
 	return out
 }
 
-// stageByID returns the stage with the id.
+// stageByID returns the stage of the development pipeline with the id. A step of the refinement
+// pipeline may have the same id, it is found by PlanStage.
 func stageByID(w core.WorkItem, id string) (core.OwnStage, bool) {
 	for _, o := range w.Own {
-		if o.ID == id {
+		if o.ID == id && o.After != core.StepPlan {
 			return o, true
 		}
 	}
@@ -118,6 +121,9 @@ func completeStage(w core.WorkItem, st core.OwnStage) Decision {
 func applyStage(w core.WorkItem, e Event) (Decision, error) {
 	if w.Phase != core.PhaseRunning || !w.Next.IsOwn() {
 		return invalid(w, e)
+	}
+	if ps, ok := w.PlanStage(); ok {
+		return applyPlanStage(w, ps, e)
 	}
 	st, ok := stageByID(w, w.StageID)
 	if !ok || e.StageID != st.ID {

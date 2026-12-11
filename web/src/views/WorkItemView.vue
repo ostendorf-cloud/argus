@@ -318,7 +318,7 @@ async function retryCleanup(): Promise<void> {
         <p v-if="item.pipeline" class="muted small" data-test="item-pipeline" :title="item.pipeline_description">
           {{ t('workItem.pipelineName', { name: item.pipeline }) }}
         </p>
-        <PipelineLine :item="item" :runs="runs" :steps="item.pipeline_steps" />
+        <PipelineLine :item="item" :runs="runs" :steps="item.pipeline_steps" :checks="item.refinement_steps" />
         <div v-if="gateOpen && item.plan" class="row call" data-test="plan-call">
           <strong>{{ t('workItem.waitingForYou') }}</strong>
           <button type="button" class="btn primary small" data-test="open-plan" @click="selectTab('plan')">

@@ -319,6 +319,15 @@ func (s *wsCtx) assignOne(ctx context.Context, deviceID string) (*api.Job, error
 	token, err := s.gh.RepoToken(tokenCtx, repo.Name, a.Step.Signs())
 	cancel()
 	if err != nil {
+		// A check of a plan never holds the plan gate closed: without a token it counts as failed,
+		// and the gate opens or the next check follows.
+		if _, ok := item.PlanStage(); ok {
+			reason := "no git token for " + repo.Name + ": " + err.Error()
+			if _, aerr := s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: reason}); aerr != nil {
+				return nil, aerr
+			}
+			return nil, errItemSkipped
+		}
 		return nil, fmt.Errorf("no git token for %s: %w", repo.Name, err)
 	}
 
@@ -542,9 +551,15 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 			return nil, err
 		}
 	}
+	// An own step of a refinement pipeline checks a plan. It has no branch and no fork, and it reads
+	// the default branch at the commit the plan was made on, like a review job reads a commit.
+	planStage := false
+	if run.Step.IsOwn() {
+		_, planStage = item.PlanStage()
+	}
 	// A fork that is gone, or no longer a fork of the repository, fails the step: nothing is
 	// fetched from it and nothing is pushed to it.
-	if run.Step != core.StepPlan {
+	if run.Step != core.StepPlan && !planStage {
 		if err := s.checkFork(ctx, repo); err != nil {
 			return nil, err
 		}
@@ -566,7 +581,7 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 		}
 	}
 	// A plan step changes nothing, so it has no branch.
-	if item.Branch == "" && run.Step != core.StepPlan {
+	if item.Branch == "" && run.Step != core.StepPlan && !planStage {
 		branch, err := s.pickBranch(ctx, item, repo)
 		if err != nil {
 			return nil, err
@@ -585,12 +600,14 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 	// step runs by the refinement pipeline of the active state, every other step by the
 	// pipeline stored with the slice.
 	var step stepPlan
-	if run.Step == core.StepPlan {
-		ps, err := s.loadPipelines(ctx)
+	if run.Step == core.StepPlan || planStage {
+		// The refinement pipeline is stored with the work item when its first plan session
+		// starts, so a state activated later changes nothing for a plan in flight.
+		pl, err := s.planPipeline(ctx, item.ID, run.ID)
 		if err != nil {
 			return nil, err
 		}
-		step = resolveStep(ps.refinement(), core.StepPlan, "", settings)
+		step = resolveStep(pl, run.Step, item.StageID, settings)
 	} else {
 		pl, err := s.runPipeline(ctx, item.ID, run.ID)
 		if err != nil {
@@ -602,7 +619,13 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 	if err := s.store.SetRunModel(ctx, run.ID, set.Model, set.Effort); err != nil {
 		return nil, err
 	}
-	if err := s.store.SetRunStepID(ctx, run.ID, step.ID); err != nil {
+	// The id of a step of the refinement pipeline carries a prefix: a development pipeline may use
+	// the same id, and the usage and the views must not mix the two.
+	stepID := step.ID
+	if planStage {
+		stepID = refineIDPrefix + stepID
+	}
+	if err := s.store.SetRunStepID(ctx, run.ID, stepID); err != nil {
 		return nil, err
 	}
 	// The run records the configuration state that is active now, and the job names it. The
@@ -641,7 +664,7 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 		if in.RejectedRecords, err = s.store.RejectedTitles(ctx, item.RepositoryID); err != nil {
 			return nil, err
 		}
-	} else {
+	} else if !planStage {
 		in.StepRecords = stepRecords(records, item.Decisions)
 	}
 	// The files of the plan belong to the implement and rework steps, not to an own step.
@@ -661,8 +684,21 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 	}
 	if run.Step == core.StepPlan {
 		in.SkillIndex = index
-	} else {
+	} else if !planStage {
 		in.Skills = skillsForStep(index, item.Skills, item.PlannedPaths)
+	}
+	// The plan under check, and the commit it was made on, which the job reads.
+	headSHA := item.HeadSHA
+	if planStage {
+		row, err := s.store.LatestPlan(ctx, item.ID)
+		if err != nil {
+			return nil, fmt.Errorf("read the plan to check: %w", err)
+		}
+		if row.State != "proposed" || row.BaseSHA == "" {
+			return nil, errors.New("the plan to check is not open or has no base commit")
+		}
+		in.PlanCheck = &planCheck{Round: row.Round, Max: item.Limits.MaxPlanRounds, Text: renderPlanForCheck(row.Plan)}
+		headSHA = row.BaseSHA
 	}
 	if item.Attempts > 0 {
 		runs, err := s.store.ListRuns(ctx, item.ID)
@@ -701,7 +737,7 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 		Identity: api.GitIdentity{Name: profile.GitName, Email: profile.GitEmail},
 		RunID:    run.ID, WorkItemID: item.ID, Title: item.Title, Step: runnerStep(run.Step),
 		Repository: repo.Name, CloneURL: "https://github.com/" + repo.Name + ".git",
-		BaseBranch: repo.DefaultBranch, Branch: item.Branch, HeadSHA: item.HeadSHA,
+		BaseBranch: repo.DefaultBranch, Branch: item.Branch, HeadSHA: headSHA,
 		// The branch must not exist at the remote until a push of ours creates it.
 		CreateBranch:     run.Step.Pushes() && !run.Step.IsOwn() && !item.BranchCreated,
 		AllowNoChange:    run.Step == core.StepSessionWrite,
@@ -716,7 +752,7 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 		Knowledge:        ref,
 		Files:            jobFiles,
 	}
-	if run.Step != core.StepPlan {
+	if run.Step != core.StepPlan && !planStage {
 		job.CommitType = commitType(item.CommitType)
 		// The runner fetches the branch from the fork and pushes it there. The base stays upstream.
 		job.PushRepository = repo.Policy.Fork
@@ -1003,7 +1039,7 @@ func (s *wsCtx) finish(w http.ResponseWriter, r *http.Request, dev store.DeviceI
 		return
 	}
 	if e.Kind == scheduler.EventStageDone {
-		e.StageID = run.StepID
+		e.StageID = strings.TrimPrefix(run.StepID, refineIDPrefix)
 	}
 	// The record comes before the end of the run. While the run is open the cleanup of a
 	// cancel waits, so it never misses a branch this push created.

@@ -579,6 +579,9 @@ type WorkItemDetail struct {
 	// PipelineSteps are the steps of the pipeline the item runs by, as stored with it, in
 	// order. Empty while the item has no pipeline. The texts are plain text.
 	PipelineSteps []PipelineStep `json:"pipeline_steps"`
+	// RefinementSteps are the own steps of the refinement pipeline the item plans by, as stored
+	// with it, in order. Empty when it has none.
+	RefinementSteps []PipelineStep `json:"refinement_steps"`
 	// PipelineDescription is the description of that pipeline.
 	PipelineDescription string       `json:"pipeline_description"`
 	Runs                []Run        `json:"runs"`

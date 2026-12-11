@@ -169,6 +169,40 @@ type PlanInfo struct {
 	// Pipelines are the development pipelines of the active state that a slice may run by. It
 	// is empty when the state defines at most one: there is nothing to choose then.
 	Pipelines []PipelineChoice `json:"pipelines"`
+	// Checks are the own steps of the refinement pipeline for this round, in order. Empty when
+	// the pipeline of the work item has none. All text is plain text.
+	Checks []PlanCheck `json:"checks"`
+	// SentBackBy is the id of the own step whose findings sent this round back. Empty when the
+	// owner sent it back or the round was not sent back.
+	SentBackBy string `json:"sent_back_by"`
+}
+
+// States of a PlanCheck.
+const (
+	CheckPending = "pending"
+	CheckRunning = "running"
+	CheckDone    = "done"
+	CheckFailed  = "failed"
+	// CheckSkipped is a step that did not run in a round that is decided, because an earlier
+	// step sent the plan back.
+	CheckSkipped = "skipped"
+)
+
+// PlanCheck is one own step of the refinement pipeline, for one round of the plan.
+type PlanCheck struct {
+	StepID string `json:"step_id"`
+	// State is pending, running, done, failed or skipped. A failed step blocked nothing.
+	State string `json:"state"`
+	// Blocking is true when findings of the step send the plan back. A step with notes is not.
+	Blocking bool `json:"blocking"`
+	// Verdict is approve or rework, set by a blocking step that is done.
+	Verdict string `json:"verdict"`
+	// Summary is the notes of the step, and Findings its findings.
+	Summary  string   `json:"summary"`
+	Findings []string `json:"findings"`
+	// Error is why the step failed.
+	Error string `json:"error"`
+	RunID string `json:"run_id"`
 }
 
 // PlanApproval is the body of POST /work-items/{id}/plan/approve.

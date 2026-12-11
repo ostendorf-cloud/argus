@@ -129,6 +129,10 @@ type Event struct {
 	Msg core.Msg
 	// Slices is the number of slices of a plan. Only the plan events read it.
 	Slices int
+	// PlanSummary is the summary of the plan session, for the card of the plan gate. The caller
+	// sets it on the events of an own step that checks a plan: the gate opens when the last one
+	// ended, and Slices then holds the number of slices of the plan.
+	PlanSummary string
 	// Edited is true when the owner changed what an EventPlanApproved approves: the plan, the
 	// concept change or an ADR proposal. Apply ignores it. The store reads it to tell a routine
 	// approval from a decision.
@@ -331,6 +335,17 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		return invalid(w, e)
 	}
 
+	// A check of the plan never holds the plan gate closed: a step that failed, ran out of budget,
+	// lost its device or asked a question counts as failed, and the work item goes on.
+	// A step that could not even start, because no run was made, counts as failed too.
+	if st, ok := w.PlanStage(); ok {
+		switch {
+		case w.Phase == core.PhaseRunning && (e.Kind == EventStepFailed || e.Kind == EventLeaseExpired || e.Kind == EventOverBudget || e.Kind == EventAsked),
+			w.Phase == core.PhaseReady && e.Kind == EventStepFailed:
+			return failPlanStage(w, st, e), nil
+		}
+	}
+
 	switch e.Kind {
 	case EventPlanned:
 		if w.Phase != core.PhaseRunning || w.Next != core.StepPlan || e.Slices < 1 {
@@ -338,9 +353,14 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		}
 		w.PlanRounds++
 		w.Attempts = 0
-		return card(w, core.CardPlanGate, fmt.Sprintf("plan round %d of %d, %d slices: %s",
-			w.PlanRounds, w.Limits.MaxPlanRounds, e.Slices, e.Reason),
-			msg("card.planRound", "round", w.PlanRounds, "max", w.Limits.MaxPlanRounds, "slices", e.Slices, "summary", reasonOf(e))), nil
+		// The own steps of the refinement pipeline check the plan before the gate opens.
+		if first := stagesAfter(w, core.StepPlan); len(first) > 0 {
+			w = enterStage(w, first[0])
+			w.Refining = true
+			return Decision{Item: w, Reason: fmt.Sprintf("plan round %d proposed, own step %s checks it", w.PlanRounds, first[0].ID),
+				Msg: msg("audit.planChecked", "round", w.PlanRounds, "step", first[0].ID)}, nil
+		}
+		return planGate(w, e.Slices, e.Reason, reasonOf(e)), nil
 
 	case EventStepStarted:
 		if w.Phase != core.PhaseReady || !w.Next.OnDevice() {
@@ -352,7 +372,7 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		w.Phase = core.PhaseRunning
 		// A plan step changes no file, so it gives the item no start position. The start
 		// orders the items that hold paths, and it begins with the first step that changes files.
-		if w.StartedAt == nil && w.Next != core.StepPlan {
+		if w.StartedAt == nil && !w.Planning() {
 			t := e.Time
 			w.StartedAt = &t
 		}
@@ -721,7 +741,7 @@ func newHead(w core.WorkItem, sha string) core.WorkItem {
 // headMoved handles a push by someone else. While a session step runs, the session owns
 // the branch and reports its own head, so the event is an error then.
 func headMoved(w core.WorkItem, e Event) (Decision, error) {
-	if w.Phase == core.PhaseTriage || w.Phase == core.PhaseWaitingChildren || w.Next == core.StepPlan ||
+	if w.Phase == core.PhaseTriage || w.Phase == core.PhaseWaitingChildren || w.Planning() ||
 		(w.Phase == core.PhaseRunning && w.Next.OnDevice()) {
 		return invalid(w, e)
 	}

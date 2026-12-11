@@ -41,6 +41,7 @@ func (s *wsCtx) planBriefInput(ctx context.Context, in *briefInput, item store.W
 	case prev.State == "rejected":
 		in.PreviousPlan = renderPlanText(prev.Plan)
 		in.PreviousComment = prev.Comment
+		in.PreviousBy = prev.SentBackBy
 	}
 	return nil
 }
