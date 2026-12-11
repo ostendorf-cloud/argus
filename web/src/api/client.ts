@@ -13,10 +13,18 @@ import type {
   DevicePatch,
   EnrolmentToken,
   GitHubRepositories,
+  IntakeAccepted,
+  IntakeItem,
+  IntakeKey,
+  IntakeSource,
+  IntakeSourceCreated,
+  IntakeSourcePatch,
+  IntakeSummary,
   KnowledgeList,
   Me,
   Msg,
   NewDecisionRecord,
+  NewIntakeSource,
   NewRepository,
   NewWorkItem,
   PauseRequest,
@@ -304,6 +312,25 @@ export const api = {
   /** Makes the work item in the configuration repository that carries out the change. */
   changePipelines: (instruction: string) =>
     request<PipelineChangeCreated>('POST', `${v1}/pipelines/change`, { instruction }),
+
+  intakeSources: () => list<IntakeSource>(`${v1}/intake/sources`),
+  /** Makes a source. For an api source the answer holds the key, this once. */
+  addIntakeSource: (body: NewIntakeSource) => request<IntakeSourceCreated>('POST', `${v1}/intake/sources`, body),
+  patchIntakeSource: (sourceId: string, body: IntakeSourcePatch) =>
+    request<IntakeSource>('PATCH', `${v1}/intake/sources/${id(sourceId)}`, body),
+  /** Removes the source and its items. Work items made from them stay. */
+  removeIntakeSource: (sourceId: string) => request<void>('DELETE', `${v1}/intake/sources/${id(sourceId)}`),
+  /** Makes a new key of an api source. The old one stops working. */
+  rotateIntakeKey: (sourceId: string) => request<IntakeKey>('POST', `${v1}/intake/sources/${id(sourceId)}/key`),
+  revokeIntakeKey: (sourceId: string) => request<IntakeSource>('DELETE', `${v1}/intake/sources/${id(sourceId)}/key`),
+  /** The items that wait, or with all the newest 200 of every state. */
+  intakeItems: (state: 'new' | 'all' = 'new') => list<IntakeItem>(`${v1}/intake/items?state=${state}`),
+  intakeItem: (itemId: string) => request<IntakeItem>('GET', `${v1}/intake/items/${id(itemId)}`),
+  /** Accepts the item as the owner saw it. The server answers 409 when the item changed since that version. */
+  acceptIntakeItem: (itemId: string, version: number) =>
+    request<IntakeAccepted>('POST', `${v1}/intake/items/${id(itemId)}/accept`, { version }),
+  rejectIntakeItem: (itemId: string) => request<IntakeItem>('POST', `${v1}/intake/items/${id(itemId)}/reject`),
+  intakeSummary: () => request<IntakeSummary>('GET', `${v1}/intake/summary`),
 
   usage: (days: number) => request<UsageReport>('GET', `${v1}/usage?days=${days}`),
 

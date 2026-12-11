@@ -327,6 +327,16 @@ async function retryCleanup(): Promise<void> {
             >#{{ item.pr_number }}</a
           >
         </div>
+        <p v-if="item.intake" class="muted small" data-test="item-intake">
+          {{ t('workItem.intakeOrigin', { source: item.intake.source_name, id: item.intake.external_id }) }}
+          <a
+            v-if="/^https?:\/\//i.test(item.intake.link)"
+            :href="item.intake.link"
+            target="_blank"
+            rel="noopener noreferrer"
+            >{{ t('intake.openOriginal') }}</a
+          >
+        </p>
         <p v-if="item.pipeline" class="muted small" data-test="item-pipeline" :title="item.pipeline_description">
           {{ t('workItem.pipelineName', { name: item.pipeline }) }}
         </p>

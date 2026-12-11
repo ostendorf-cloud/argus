@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"sync/atomic"
+	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/auth"
 	"github.com/ostendorf-cloud/argus/internal/ghoauth"
@@ -261,6 +262,16 @@ func (g *guardedGitHub) DeleteHook(ctx context.Context, repo string, hookID int6
 	return g.check(g.GitHub.DeleteHook(ctx, repo, hookID))
 }
 
+func (g *guardedGitHub) ListIssues(ctx context.Context, repo, label string, since time.Time, page, perPage int) ([]github.Issue, error) {
+	list, err := g.GitHub.ListIssues(ctx, repo, label, since, page, perPage)
+	return list, g.check(err)
+}
+
+func (g *guardedGitHub) GetIssue(ctx context.Context, repo string, number int) (github.Issue, error) {
+	i, err := g.GitHub.GetIssue(ctx, repo, number)
+	return i, g.check(err)
+}
+
 // missingGitHub is the GitHub client of a workspace without a token.
 type missingGitHub struct{}
 
@@ -335,6 +346,12 @@ func (missingGitHub) CreateHook(context.Context, string, string, string) (int64,
 	return 0, ErrNoGitHubToken
 }
 func (missingGitHub) DeleteHook(context.Context, string, int64) error { return ErrNoGitHubToken }
+func (missingGitHub) ListIssues(context.Context, string, string, time.Time, int, int) ([]github.Issue, error) {
+	return nil, ErrNoGitHubToken
+}
+func (missingGitHub) GetIssue(context.Context, string, int) (github.Issue, error) {
+	return github.Issue{}, ErrNoGitHubToken
+}
 
 // unavailableGitHub is the GitHub client of a workspace whose access token is expired and could
 // not be refreshed. Every call fails with the temporary error, and no call reaches GitHub. The
@@ -412,6 +429,12 @@ func (u unavailableGitHub) CreateHook(context.Context, string, string, string) (
 	return 0, u.err
 }
 func (u unavailableGitHub) DeleteHook(context.Context, string, int64) error { return u.err }
+func (u unavailableGitHub) ListIssues(context.Context, string, string, time.Time, int, int) ([]github.Issue, error) {
+	return nil, u.err
+}
+func (u unavailableGitHub) GetIssue(context.Context, string, int) (github.Issue, error) {
+	return github.Issue{}, u.err
+}
 
 // wsOf loads the workspace and makes its context. An unknown workspace gets store.ErrNotFound.
 func (s *Server) wsOf(ctx context.Context, workspaceID string) (*wsCtx, error) {

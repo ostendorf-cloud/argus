@@ -79,6 +79,7 @@ That GitHub shows the signed commits of the runner as verified is not verified y
 - [Decision records](docs/user/2.guides/6.decision-records.md): records as files, how they get into a repository, what Argus checks.
 - [Foreign repositories](docs/user/2.guides/7.foreign-repositories.md): advanced settings, pull request modes, forks.
 - [Pipelines](docs/user/2.guides/8.pipelines.md): definitions in the configuration repository and how the engine runs them.
+- [Intake](docs/user/2.guides/9.intake.md): take work from a script, a tracker or GitHub issues.
 - [Configuration](docs/user/3.reference/1.configuration.md): every environment variable of the server.
 - [Runner CLI](docs/user/3.reference/2.runner-cli.md): every command of `argus-runner` and `argus`.
 - [Security](docs/user/3.reference/3.security.md): what a session can reach and what is verified.
