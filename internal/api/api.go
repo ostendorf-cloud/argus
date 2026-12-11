@@ -44,6 +44,17 @@
 //	POST   /api/v1/work-items/{id}/plan/approve  PlanApproval -> WorkItem
 //	POST   /api/v1/work-items/{id}/plan/reject   PlanRejection -> WorkItem
 //	POST   /api/v1/work-items/{id}/learnings/decide  LearningDecision -> WorkItem (409 while no proposals wait or without a configuration repository)
+//	GET    /api/v1/intake/sources              -> []IntakeSource
+//	POST   /api/v1/intake/sources              NewIntakeSource -> IntakeSourceCreated (the key of an api source is in the answer once; 400 for a bad name, mode, repository or label, 409 for a name in use)
+//	PATCH  /api/v1/intake/sources/{id}         IntakeSourcePatch -> IntakeSource
+//	DELETE /api/v1/intake/sources/{id}         -> 204 (the items of the source go, work items made from them stay)
+//	POST   /api/v1/intake/sources/{id}/key     -> IntakeKey (a new key for an api source, the old one stops working, the key is shown once)
+//	DELETE /api/v1/intake/sources/{id}/key     -> IntakeSource (revokes the key)
+//	GET    /api/v1/intake/items?state=new|all  -> []IntakeItem (default new, oldest first, all is capped at 200, bodies are cut to 600 characters)
+//	GET    /api/v1/intake/items/{id}           -> IntakeItem (with the whole body)
+//	POST   /api/v1/intake/items/{id}/accept    IntakeAccept -> IntakeAccepted (409 when the item is decided, changed since the owner saw its version, or while the setup is incomplete)
+//	POST   /api/v1/intake/items/{id}/reject    -> IntakeItem (409 when the item is decided)
+//	GET    /api/v1/intake/summary              -> IntakeSummary
 //	GET    /api/v1/cards?state=open|all        -> []Card       (default open, oldest first)
 //	POST   /api/v1/cards/{id}/answer           Answer -> Card
 //	GET    /api/v1/decisions?kind=&q=&repo=    -> []Decision   (newest first, capped at 100; kind is decision (default), routine or all)
@@ -61,7 +72,8 @@
 //
 // # Login, no prefix
 //
-//	GET  /api/v1/config  -> PublicConfig, public: the one route under /api/v1 without a session
+//	GET  /api/v1/config  -> PublicConfig, public: no session
+//	POST /api/v1/intake/{source}/items  IntakeIncoming -> IntakeReceipt, no session: the key of the source in the header "Authorization: Bearer <key>" (201 for a new item, 200 for a known one, 400, 401, 404, 409 for a paused source, 413, 429)
 //	GET  /auth/config    -> AuthConfig, public
 //	GET  /auth/login     redirects to the OIDC provider, then back to /auth/callback, then to /. Only with OIDC.
 //	GET  /auth/github/login      redirects to GitHub, then back to /auth/github/callback, then to a local path (?next=, default /). Only with Sign in with GitHub.
@@ -293,6 +305,38 @@ type Settings struct {
 	// ProposeLearnings is the switch "Propose learnings after a merge". It has its own route.
 	// What a PUT of the settings says about it is ignored.
 	ProposeLearnings bool `json:"propose_learnings"`
+	// PlanReadsEarlierWork is the switch "Let the plan read repositories of earlier work". It
+	// has its own route. What a PUT of the settings says about it is ignored.
+	PlanReadsEarlierWork bool `json:"plan_reads_earlier_work"`
+}
+
+// PlanReferenceSettings is the body of PUT /settings/plan-references and its answer.
+type PlanReferenceSettings struct {
+	// PlanReadsEarlierWork lets the server pick the repositories of the best earlier work as
+	// references of a plan when the owner named none. It is on by default.
+	PlanReadsEarlierWork bool `json:"plan_reads_earlier_work"`
+}
+
+// Sources of a plan reference.
+const (
+	// PlanReferenceOwner marks a reference the owner named.
+	PlanReferenceOwner = "owner"
+	// PlanReferenceEarlier marks a reference the server picked from the earlier work.
+	PlanReferenceEarlier = "earlier"
+)
+
+// PlanReference is one repository the plan session of an idea reads. Why is one line.
+type PlanReference struct {
+	Repository string `json:"repository"`
+	Why        string `json:"why"`
+	// Source is PlanReferenceOwner or PlanReferenceEarlier.
+	Source string `json:"source"`
+}
+
+// PlanReferenceUpdate is the body of PUT /work-items/{id}/plan-references. It replaces the
+// references the owner named. It works until the first session of the item started.
+type PlanReferenceUpdate struct {
+	PlanReferences []SliceReference `json:"plan_references"`
 }
 
 // OwnerLocale is the body of PUT /settings/owner-locale and its answer.
@@ -559,6 +603,10 @@ type NewWorkItem struct {
 	PlannedPaths   []string `json:"planned_paths"`
 	GeneratedPaths []string `json:"generated_paths"`
 	Limits         Limits   `json:"limits"`
+	// PlanReferences are up to MaxSliceReferences repositories of the workspace, other than
+	// the target, that the plan session reads. The reason is optional. They apply to an idea
+	// and are ignored for a ready slice.
+	PlanReferences []SliceReference `json:"plan_references"`
 }
 
 // WorkItemDetail is one work item with its history.
@@ -574,8 +622,14 @@ type WorkItemDetail struct {
 	Skills []string `json:"skills"`
 	// References are the repositories the implementer of this slice may read.
 	References []SliceReference `json:"references"`
-	Feedback   string           `json:"feedback"`
-	Limits     Limits           `json:"limits"`
+	// PlanReferences are the repositories the plan session of this idea reads, named by the
+	// owner or picked from earlier work. Empty for an item without a plan step.
+	PlanReferences []PlanReference `json:"plan_references"`
+	// PlanReferencesEditable says that the owner may still change PlanReferences, because no
+	// session of the item has started.
+	PlanReferencesEditable bool   `json:"plan_references_editable"`
+	Feedback               string `json:"feedback"`
+	Limits                 Limits `json:"limits"`
 	// PipelineSteps are the steps of the pipeline the item runs by, as stored with it, in
 	// order. Empty while the item has no pipeline. The texts are plain text.
 	PipelineSteps []PipelineStep `json:"pipeline_steps"`
@@ -601,6 +655,8 @@ type WorkItemDetail struct {
 	// Learning is the learnings step of a finished work item. Nil for a work item that never
 	// reached done, and for a slice.
 	Learning *LearningInfo `json:"learning"`
+	// Intake says where the work came from when it was made from an intake item. Nil otherwise.
+	Intake *IntakeOrigin `json:"intake,omitempty"`
 }
 
 // EarlierWork is one finished work item that resembles another one. The texts are data.
@@ -930,12 +986,15 @@ type PushMessage struct {
 //	10 a new step "resign" (Job.Step): the runner signs the commits of the branch again
 //	   without a session and force pushes the branch under a lease on Job.HeadSHA. A runner of
 //	   protocol 9 refuses the job as an unknown step.
-const ProtocolVersion = 10
+//	11 a plan job and the read steps of a refinement pipeline carry reference repositories
+//	   (Job.References). A runner of protocol 10 refuses such a job, because it accepts
+//	   references on implement and rework jobs only.
+const ProtocolVersion = 11
 
 // MinRunnerProtocol is the oldest runner protocol this server still serves. It was raised
-// to 10 with the re-sign job, because an older runner would refuse the step as unknown and
-// the scheduler hands it to every device that offers the key.
-const MinRunnerProtocol = 10
+// to 11 with the references of a plan job, because an older runner fails the job that
+// carries them and the scheduler hands plan jobs to every device.
+const MinRunnerProtocol = 11
 
 // Reasons of a protocol mismatch, as ProtocolRefusal.Reason and Device.Protocol.State say them.
 const (
@@ -1135,7 +1194,8 @@ type Job struct {
 	// them into the work tree unchanged.
 	Files []JobFile `json:"files,omitempty"`
 	// References are repositories of the workspace that the session may read, at most
-	// MaxSliceReferences. Only implement and rework carry them. The runner checks each one out
+	// MaxSliceReferences. Implement, rework, plan and the read steps of a refinement pipeline
+	// carry them. The runner checks each one out
 	// below its state directory, read only, with Git.Token. A reference that cannot be fetched
 	// does not fail the job.
 	References []JobReference `json:"references,omitempty"`

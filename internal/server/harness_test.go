@@ -14,6 +14,8 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -147,6 +149,12 @@ type fakeGitHub struct {
 	// deleteHookDeadline is true when the last DeleteHook got a context with a deadline.
 	deleteHookDeadline bool
 	getPRCalls         int
+
+	// issues are the issues of each repository, see intake_test.go. issueErr fails the reads,
+	// issueCalls counts the calls of ListIssues.
+	issues     map[string][]github.Issue
+	issueErr   error
+	issueCalls int
 }
 
 // fakeHook is a webhook the fake made.
@@ -176,6 +184,40 @@ func (f *fakeGitHub) DeleteHook(ctx context.Context, _ string, hookID int64) err
 	}
 	f.deletedHooks = append(f.deletedHooks, hookID)
 	return nil
+}
+
+// ListIssues answers like GitHub: the open issues with the label that changed at or after since,
+// the oldest change first, at most limit of them.
+func (f *fakeGitHub) ListIssues(_ context.Context, repo, label string, since time.Time, page, perPage int) ([]github.Issue, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.issueCalls++
+	if f.issueErr != nil {
+		return nil, f.issueErr
+	}
+	var out []github.Issue
+	for _, i := range f.issues[repo] {
+		if i.State == "open" && i.UpdatedAt.Compare(since) >= 0 && slices.Contains(i.Labels, label) {
+			out = append(out, i)
+		}
+	}
+	sort.SliceStable(out, func(a, b int) bool { return out[a].UpdatedAt.Before(out[b].UpdatedAt) })
+	from := min((page-1)*perPage, len(out))
+	return out[from:min(from+perPage, len(out))], nil
+}
+
+func (f *fakeGitHub) GetIssue(_ context.Context, repo string, number int) (github.Issue, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.issueErr != nil {
+		return github.Issue{}, f.issueErr
+	}
+	for _, i := range f.issues[repo] {
+		if i.Number == number {
+			return i, nil
+		}
+	}
+	return github.Issue{}, github.ErrNotFound
 }
 
 func (f *fakeGitHub) ListRepositories(context.Context) (github.RepoList, error) {

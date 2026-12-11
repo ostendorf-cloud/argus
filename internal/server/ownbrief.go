@@ -159,6 +159,10 @@ func buildPlanCheckBrief(in briefInput) string {
 		section(&b, "Decisions of the owner", strings.Join(d, "\n\n"))
 	}
 
+	if len(in.PlanReferences) > 0 {
+		section(&b, "Reference repositories", planReferenceSection(in.PlanReferences, false))
+	}
+
 	rules := []string{
 		"Read the code the plan names, and what it needs, in the worktree.",
 		"Do not change, create or delete any file. Do not commit.",

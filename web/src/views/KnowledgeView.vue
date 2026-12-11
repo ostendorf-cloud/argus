@@ -8,6 +8,7 @@ import { api } from '../api/client'
 import type { KnowledgeItem, KnowledgeList, Repository } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
+import LoadFailed from '../components/LoadFailed.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import { lp, t, tn } from '../i18n'
@@ -49,6 +50,7 @@ watch(
 )
 
 const list = ref<KnowledgeList | null>(null)
+const failed = ref(false)
 const repositories = ref<Repository[]>([])
 
 // An answer that arrives after a newer request was sent is dropped.
@@ -62,9 +64,18 @@ async function load(): Promise<void> {
     if (mine !== latest) return
     list.value = found
     repositories.value = repos
+    failed.value = false
   } catch (cause) {
-    if (mine === latest) reportError(cause)
+    if (mine === latest) {
+      failed.value = true
+      reportError(cause)
+    }
   }
+}
+
+function retry(): void {
+  failed.value = false
+  void load()
 }
 
 onMounted(load)
@@ -190,7 +201,8 @@ function rowKey(item: KnowledgeItem): string {
       </button>
     </div>
 
-    <SkeletonList v-if="list === null" :rows="5" :label="t('knowledge.loading')" />
+    <LoadFailed v-if="list === null && failed" @retry="retry" />
+    <SkeletonList v-else-if="list === null" :rows="5" :label="t('knowledge.loading')" />
 
     <EmptyState
       v-else-if="list.items.length === 0"

@@ -15,10 +15,12 @@ import type {
   IdentityProfile,
   KnowledgeItem,
   Limits,
+  PlanReference,
   RateLimit,
   SigningKeyStatus,
   RepoKnowledge,
   Repository,
+  PipelineEdit,
   PipelineStep,
   RepositoryPolicy,
   Run,
@@ -32,7 +34,8 @@ import type {
   WorkItemRef,
 } from '../src/api/types'
 import { configActiveCommit, configHandle, configRepositoryName } from './config.ts'
-import { mockPipelineList } from './pipelines.ts'
+import { intakeHandle, intakeOriginOf, type IntakeContext } from './intake.ts'
+import { checkPipeline, mockBase, mockPipelineList, renderPipeline } from './pipelines.ts'
 
 export interface MockResponse {
   status: number
@@ -136,6 +139,8 @@ const settings = {
   owner_locale_set: false,
   // The switch "Propose learnings after a merge". It has its own route.
   propose_learnings: true,
+  // The switch "Let the plan read repositories of earlier work". It has its own route.
+  plan_reads_earlier_work: true,
 }
 // The profile of the mock user. Remove the token in the profile to see the setup flow. The
 // mock takes a token that starts with ghp_ or github_pat_ and refuses every other text, as
@@ -266,6 +271,21 @@ const repositories: Repository[] = [
   { id: 'repo_site', name: 'example-org/website', default_branch: 'trunk', paused: false, created_at: ago(5 * DAY),
     profile_id: 'prof_default', profile_label: '', webhook: noHook(),
     knowledge: knowledgeOf({ agents: false, claude: false, link: false, skills: 0 }), policy: defaultPolicy() },
+  // A repository of other people: the careful preset, and the branches go to a fork.
+  { id: 'repo_widget', name: 'widgets/widget', default_branch: 'main', paused: false, created_at: ago(4 * DAY),
+    profile_id: 'prof_work', profile_label: '',
+    webhook: noHook(),
+    knowledge: knowledgeOf({ agents: true, claude: false, link: false, skills: 1 }),
+    policy: {
+      ...defaultPolicy(), write_agent_files: false, change_instruction_files: false, write_skills: false, write_decisions: false,
+      write_concept: false, argus_merges: false, pull_request_mode: 'none', branch_done: 'upstream', fork: `${mockOwner}/widget`,
+    } },
+  // A repository without pull requests: Argus pushes the branch and the owner takes it from there.
+  { id: 'repo_notes', name: 'acme/notes', default_branch: 'main', paused: false, created_at: ago(6 * DAY),
+    profile_id: 'prof_default', profile_label: '',
+    webhook: noHook(),
+    knowledge: knowledgeOf({ agents: true, claude: true, link: true, skills: 0 }),
+    policy: { ...defaultPolicy(), argus_merges: false, pull_request_mode: 'none', branch_done: 'owner' } },
 ]
 const mockSkill = (repo: Repository, name: string, fields: Partial<KnowledgeItem>): KnowledgeItem => ({
   kind: 'skill', scope: 'repository', repository_id: repo.id, repository_name: repo.name, name, description: '', tags: [], paths: [],
@@ -542,6 +562,8 @@ function makeItem(fields: Partial<Stored> & Pick<Stored, 'id' | 'repository_id' 
     generated_paths: [],
     skills: [],
     references: [],
+    plan_references: [],
+    plan_references_editable: false,
     feedback: '',
     limits: { ...defaultLimits },
     runs: [],
@@ -611,6 +633,7 @@ const items: Stored[] = [
     id: 'wi_gate', repository_id: 'repo_argus', title: 'Let the owner decide on a plan before work starts', phase: 'waiting_owner', next_step: 'plan',
     card_reason: 'plan_gate', plan_rounds: 1, attempts: 0, created_at: ago(3 * HOUR), started_at: ago(2.5 * HOUR),
     body: 'Before a session builds anything, a plan should go to the owner. The plan may split the work into slices.',
+    plan_references: [{ repository: 'example-org/website', why: 'earlier work: Add the PostgreSQL store', source: 'earlier' }],
     earlier_work: [
       {
         id: 'wi_done', title: 'Add the PostgreSQL store', summary: 'The store keeps work items, runs and plans in PostgreSQL.',
@@ -741,6 +764,18 @@ const mockPipelineSteps: PipelineStep[] = [
   { id: 'review', kind: 'review', provider: 'claude', model: 'claude-opus-5-5', effort: 'high' },
   { id: 'merge', kind: 'merge' },
 ]
+
+/** A pipeline with three own steps: two read the change, one writes the docs. Items of the mock use it to show each state of an own step. */
+const careSteps: PipelineStep[] = [
+  { id: 'implement', kind: 'implement', provider: 'claude', model: 'claude-sonnet-5-5', effort: 'medium' },
+  { id: 'lint', kind: 'session', provider: 'claude', model: 'claude-sonnet-5-5', effort: 'low', brief: 'Check the style of the change.', access: 'read', result: 'notes' },
+  { id: 'security', kind: 'session', provider: 'claude', model: 'claude-sonnet-5-5', effort: 'medium', brief: 'Look for leaked secrets.', access: 'read', result: 'blocking' },
+  { id: 'docs-check', kind: 'session', provider: 'claude', model: 'claude-sonnet-5-5', effort: 'low', brief: 'Update the docs the change touches.', access: 'write', result: 'notes' },
+  { id: 'precheck', kind: 'precheck' },
+  { id: 'review', kind: 'review', provider: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+  { id: 'merge', kind: 'merge' },
+]
+const stepsOfPipeline = (name: string): PipelineStep[] => (name === 'careful' ? careSteps : mockPipelineSteps)
 
 // The finished work item has learnings that wait for the owner: one global skill and one record.
 {
@@ -916,6 +951,226 @@ choices('card_2', [{ label: 'Example Org GmbH' }, { label: 'Example Org Services
 choices('card_3', continueOrCancel)
 choices('card_4', continueOrCancel)
 
+// ---- more states, so that every page and every card can be seen -----------------------------------
+
+const cancelOption: CardOption = { key: 'cancel', label: 'Cancel the work item' }
+const newBranch = (slug: string, type = 'feat'): Partial<Stored> => ({
+  branch: `${type}/${slug}`, commit_type: type, branch_slug: slug, head_sha: sha(),
+})
+
+// An idea that a plan session reads right now.
+{
+  const planning = makeItem({
+    id: 'wi_planning', repository_id: 'repo_argus', title: 'Mail a weekly summary to the owner', phase: 'running', next_step: 'plan',
+    attempts: 0, created_at: ago(15 * MINUTE), started_at: ago(10 * MINUTE),
+    body: 'Once a week the owner gets one mail with what was merged, what waits and what it cost.',
+  })
+  items.push(planning)
+  audit(planning.id, 10 * MINUTE, 'step_started', 'step plan started')
+  makeRun(planning, 'plan', 10 * MINUTE, 'running', { context_tokens: 22_000 })
+}
+
+// A plan at the gate whose checks of the refinement pipeline left notes and open findings.
+{
+  const gate = makeItem({
+    id: 'wi_gate_checks', repository_id: 'repo_argus', title: 'Let a session take over a stuck work item', phase: 'waiting_owner', next_step: 'plan',
+    card_reason: 'plan_gate', plan_rounds: 2, attempts: 0, created_at: ago(5 * HOUR), started_at: ago(4.5 * HOUR),
+    body: 'When a work item is stuck, the owner should be able to hand it to a fresh session with the findings so far.',
+  })
+  items.push(gate)
+  audit(gate.id, 4.5 * HOUR, 'step_started', 'step plan started')
+  makeRun(gate, 'plan', 4.5 * HOUR - 3000, 'succeeded', { result: { summary: 'Round 1: two slices.' } })
+  audit(gate.id, 4 * HOUR, 'plan_rejected', 'plan sent back, round 2 follows: Split the store change from the web change.')
+  makeRun(gate, 'plan', 3 * HOUR, 'succeeded', { result: { summary: 'Round 2: the store and the web app are apart.' } })
+  audit(gate.id, 2.4 * HOUR, 'planned', 'owner called: plan round 2 of 3, 2 slices: Round 2: the store and the web app are apart.')
+  proposePlan(gate)
+  if (gate.plan) {
+    gate.plan.round = 2
+    gate.plan.concept_change = undefined
+    gate.plan.concept_state = 'none'
+    gate.plan.checks = [
+      {
+        step_id: 'architecture', state: 'done', blocking: true, verdict: 'rework', error: '', run_id: '',
+        summary: 'The web slice reads the store directly. It should go through the API.',
+        findings: ['Slice "web" imports the store package. Use the HTTP client instead.', 'The plan names no migration for the new column.'],
+      },
+      {
+        step_id: 'sizes', state: 'done', blocking: false, verdict: 'approve', error: '', run_id: '',
+        summary: 'Slice "web" is close to the limit of changed lines. Consider a split.', findings: ['Slice "web": about 4,700 of 5,000 lines.'],
+      },
+      { step_id: 'tests', state: 'failed', blocking: false, verdict: '', error: 'The session ended without a result.', run_id: '', summary: '', findings: [] },
+      { step_id: 'docs', state: 'running', blocking: false, verdict: '', error: '', run_id: '', summary: '', findings: [] },
+      { step_id: 'naming', state: 'pending', blocking: false, verdict: '', error: '', run_id: '', summary: '', findings: [] },
+      { step_id: 'legal', state: 'skipped', blocking: false, verdict: '', error: '', run_id: '', summary: '', findings: [] },
+    ]
+    gate.plan.adrs = []
+    gate.plan.adr_states = []
+    gate.plan.global_skills = []
+    gate.plan.skill_states = []
+    gate.plan.sent_back_by = 'owner'
+  }
+  card('card_gate_checks', gate, 'plan_gate', 'plan round 2 of 3, 2 slices: Round 2: the store and the web app are apart.', 2.4 * HOUR)
+}
+
+// A rework that runs: the review found something, a session fixes it.
+{
+  const reworking = makeItem({
+    id: 'wi_reworking', repository_id: 'repo_argus', title: 'Show the age of a device heartbeat', phase: 'running', next_step: 'rework',
+    rework_rounds: 2, ...newBranch('device-heartbeat-age'), pr_number: 15, pr_url: 'https://github.com/acme/argus/pull/15',
+    created_at: ago(7 * HOUR), started_at: ago(6.5 * HOUR), feedback: 'The age is computed in the browser clock. Use the server time.',
+  })
+  items.push(reworking)
+  makeRun(reworking, 'implement', 6.5 * HOUR, 'succeeded', { result: { summary: 'Added the age to the device card.' } })
+  makeRun(reworking, 'review', 5 * HOUR, 'succeeded', { result: { summary: 'Round 1: one finding.', verdict: 'rework', findings: ['The age uses the clock of the browser.'] } })
+  makeRun(reworking, 'rework', 4.5 * HOUR, 'succeeded', { result: { summary: 'Moved the age to the server.' } })
+  makeRun(reworking, 'review', 3 * HOUR, 'succeeded', { result: { summary: 'Round 2: the age is not rounded.', verdict: 'rework', findings: ['The age shows seconds for a device that is days old.'] } })
+  makeRun(reworking, 'rework', 10 * MINUTE, 'running', { context_tokens: 48_000 })
+  audit(reworking.id, 3 * HOUR, 'rework', 'review verdict is rework with 1 finding, round 2 of 5')
+}
+
+// A signature card that offers to sign the commits again, and one that does not and says why.
+{
+  const resign = makeItem({
+    id: 'wi_sig_resign', repository_id: 'repo_argus', title: 'Retry a failed webhook delivery', phase: 'waiting_owner', next_step: 'merge',
+    card_reason: 'commit_signature', ...newBranch('retry-webhook-delivery'), pr_number: 16, pr_url: 'https://github.com/acme/argus/pull/16',
+    created_at: ago(9 * HOUR), started_at: ago(8 * HOUR),
+  })
+  const plain = makeItem({
+    id: 'wi_sig_plain', repository_id: 'repo_infra', title: 'Rotate the state bucket key', phase: 'waiting_owner', next_step: 'merge',
+    card_reason: 'commit_signature', ...newBranch('rotate-state-bucket-key', 'ci'), pr_number: 7, pr_url: 'https://github.com/acme/infrastructure/pull/7',
+    created_at: ago(11 * HOUR), started_at: ago(10 * HOUR),
+  })
+  items.push(resign, plain)
+  for (const target of [resign, plain]) {
+    audit(target.id, 3 * HOUR, 'escalate', 'GitHub does not verify the signature of a commit of the pull request, a card opens', target.head_sha)
+    makeRun(target, 'implement', 8 * HOUR, 'succeeded', { result: { summary: 'Opened the pull request.' } })
+    makeRun(target, 'review', 7 * HOUR, 'succeeded', { result: { summary: 'The change matches the plan.', verdict: 'approve' } })
+  }
+  card('card_sig_resign', resign, 'commit_signature',
+    `GitHub does not verify the signature of a commit of the pull request. The merge needs verified commits.\n\nCommit ${resign.head_sha.slice(0, 7)}, reason unknown_key. GitHub does not know the key that signed the commit.\n\nArgus can sign the commits of the branch again with the key of the profile, without a session. Choose "Sign the commits again" only when nobody else works on the branch.`,
+    3 * HOUR)
+  choices('card_sig_resign', [
+    { key: 'resign', label: 'Sign the commits again' },
+    { key: 'recheck', label: 'I registered the key, check again' },
+    cancelOption,
+  ])
+  const found = cards.find((c) => c.id === 'card_sig_resign')
+  if (found) found.register_key = { key: miniKey, fingerprint: fingerprintOf(miniKey), profile_id: 'prof_default', profile_label: 'Personal', can_register: true }
+  card('card_sig_plain', plain, 'commit_signature',
+    `GitHub does not verify the signature of a commit of the pull request. The merge needs verified commits.\n\nCommit ${plain.head_sha.slice(0, 7)}, reason bad_email. The committer email is not an identity of the signing key.\n\nThe commit ${plain.head_sha.slice(0, 7)} was made by Someone Else <someone@example.org>, not by the identity of the profile. Only commits of the profile identity are signed again, so the option is not offered.`,
+    3 * HOUR)
+  choices('card_sig_plain', [{ key: 'recheck', label: 'I registered the key, check again' }, cancelOption])
+}
+
+// A subject that breaks the Conventional Commits rule, and a concept that changed under the plan.
+{
+  const subject = makeItem({
+    id: 'wi_subject', repository_id: 'repo_argus', title: 'Cache the rendered concept page', phase: 'waiting_owner', next_step: 'merge',
+    card_reason: 'commit_subject', ...newBranch('cache-concept-page', 'perf'), pr_number: 17, pr_url: 'https://github.com/acme/argus/pull/17',
+    created_at: ago(13 * HOUR), started_at: ago(12 * HOUR),
+  })
+  const stale = makeItem({
+    id: 'wi_stale', repository_id: 'repo_argus', title: 'Name the plan step in the concept', phase: 'waiting_owner', next_step: 'implement',
+    card_reason: 'concept_stale', created_at: ago(2 * DAY), started_at: ago(2 * DAY - HOUR), planned_paths: ['docs/concept.md'],
+  })
+  items.push(subject, stale)
+  card('card_subject', subject, 'commit_subject',
+    `A commit of the pull request has a subject that breaks the Conventional Commits rule:\n- Commit ${subject.head_sha.slice(0, 7)} has a subject that is no Conventional Commit: Fixed stuff\n\nNo session can rewrite a pushed commit. Rewrite the history of the branch so every subject follows \`type(scope): subject\` and push it, then choose "I rewrote the history, check again". Or cancel the work item.`,
+    12 * HOUR)
+  choices('card_subject', [{ key: 'rewrote', label: 'I rewrote the history, check again' }, cancelOption])
+  card('card_stale', stale, 'concept_stale',
+    'The file docs/concept.md changed in the repository after you accepted the change of the concept. Writing the accepted text now would undo the other edit without a conflict, so no session was started. Drop the concept change and the work item goes on without it, or cancel the work item.',
+    DAY)
+  choices('card_stale', [{ key: 'drop', label: 'Drop the concept change and continue' }, cancelOption])
+}
+
+// A repository without pull requests: the branch is ready, the owner takes it from there.
+{
+  const ready = makeItem({
+    id: 'wi_branch_ready', repository_id: 'repo_notes', title: 'Add a search box to the notes list', phase: 'waiting_owner', next_step: 'merge',
+    card_reason: 'branch_ready', ...newBranch('notes-search-box'), created_at: ago(6 * HOUR), started_at: ago(5 * HOUR),
+  })
+  items.push(ready)
+  makeRun(ready, 'implement', 5 * HOUR, 'succeeded', { result: { summary: 'Pushed the branch with the search box.' } })
+  makeRun(ready, 'review', 4 * HOUR, 'succeeded', { result: { summary: 'The change matches the plan.', verdict: 'approve' } })
+  audit(ready.id, 3 * HOUR, 'escalate', 'the branch is pushed, checked and reviewed, no pull request is made', ready.head_sha)
+  card('card_branch_ready', ready, 'branch_ready',
+    'The branch is pushed, checked and reviewed. No pull request exists. Use the branch, then mark the work done.', 3 * HOUR)
+  choices('card_branch_ready', [{ key: 'done', label: 'The work is done' }, cancelOption])
+  const found = cards.find((c) => c.id === 'card_branch_ready')
+  if (found) found.compare_url = `https://github.com/acme/notes/compare/main...${ready.branch}`
+
+  // The same in a repository of other people: the branch lives in the fork.
+  const widget = makeItem({
+    id: 'wi_widget', repository_id: 'repo_widget', title: 'Fix the focus ring of the widget button', phase: 'running', next_step: 'implement',
+    ...newBranch('widget-focus-ring', 'fix'), created_at: ago(2 * HOUR), started_at: ago(HOUR),
+  })
+  items.push(widget)
+  makeRun(widget, 'implement', 50 * MINUTE, 'running', { context_tokens: 31_000 })
+}
+
+// Own steps of a development pipeline, each in one state: running, failed, waiting for the owner.
+{
+  const own = (id: string, title: string, fields: Partial<Stored>): Stored => {
+    const item = makeItem({
+      id, repository_id: 'repo_argus', title, phase: 'running', next_step: 'implement', pipeline: 'careful', commit_type: 'fix', branch_slug: id.slice(3),
+      branch: `fix/${id.slice(3)}`, head_sha: sha(), created_at: ago(4 * HOUR), started_at: ago(3.5 * HOUR),
+      body: 'A ready slice that runs by the pipeline "careful", which has three own steps.', ...fields,
+    })
+    items.push(item)
+    makeRun(item, 'implement', 3.4 * HOUR, 'succeeded', { result: { summary: 'Implemented the change.' } })
+    makeRun(item, 'session_read', 3 * HOUR, 'succeeded', {
+      step_id: 'lint', result: { summary: 'Two style notes.', findings: ['The error text starts with a capital letter.', 'One import is unused.'] },
+    })
+    return item
+  }
+  const current = own('wi_own_current', 'Validate the hook secret length', { phase: 'running', next_step: 'session_read', stage: 'security', pr_number: 18, pr_url: 'https://github.com/acme/argus/pull/18' })
+  makeRun(current, 'session_read', 8 * MINUTE, 'running', { step_id: 'security', context_tokens: 27_000 })
+  const failed = own('wi_own_failed', 'Trim the log lines of the runner', { phase: 'waiting_owner', next_step: 'session_read', stage: 'security', card_reason: 'attempts', attempts: 3 })
+  makeRun(failed, 'session_read', 2.5 * HOUR, 'failed', { step_id: 'security', error: 'the session ended without a verdict' })
+  makeRun(failed, 'session_read', 2 * HOUR, 'failed', { step_id: 'security', error: 'the session ended without a verdict' })
+  card('card_own_failed', failed, 'attempts', 'The step "security" failed 3 times: the session ended without a verdict.', 90 * MINUTE)
+  choices('card_own_failed', continueOrCancel)
+  const waiting = own('wi_own_waiting', 'Rename the audit column', { phase: 'waiting_owner', next_step: 'session_write', stage: 'docs-check', card_reason: 'question' })
+  makeRun(waiting, 'session_read', 2.8 * HOUR, 'succeeded', { step_id: 'security', result: { summary: 'No secret found.', verdict: 'approve' } })
+  makeRun(waiting, 'session_write', 2 * HOUR, 'succeeded', {
+    step_id: 'docs-check', result: { summary: 'Stopped to ask the owner.', question: 'The docs name the column in two places. Which name is the final one?' },
+  })
+  card('card_own_waiting', waiting, 'question', 'The docs name the column in two places. Which name is the final one?', 100 * MINUTE)
+}
+
+// Finished items with the other states of the learnings.
+{
+  const learned = [
+    { id: 'wi_done_nothing', title: 'Fix the typo in the empty text of the inbox', learning: { state: 'nothing', reason: '', summary: 'Nothing in this change is worth keeping.' } },
+    { id: 'wi_done_skipped', title: 'Bump the lock file of the web app', learning: { state: 'skipped', reason: 'switch_off', summary: '' } },
+    { id: 'wi_done_failed', title: 'Add the CODEOWNERS file', learning: { state: 'failed', reason: 'the learnings session ended without a result', summary: '' } },
+    { id: 'wi_done_decided', title: 'Show the device key in the card', learning: { state: 'done', reason: '', summary: 'The key line is shown as it is.' } },
+  ] as const
+  for (const [index, entry] of learned.entries()) {
+    const done = makeItem({
+      id: entry.id, repository_id: 'repo_argus', title: entry.title, phase: 'done', next_step: 'merge', ...newBranch(entry.id.slice(8)),
+      pr_number: 20 + index, pr_url: `https://github.com/acme/argus/pull/${20 + index}`, created_at: ago((5 + index) * DAY), started_at: ago((5 + index) * DAY - HOUR),
+      learning: {
+        ...entry.learning, adrs: [], adr_states: [], global_skills: [], skill_states: [],
+        created_at: ago((5 + index) * DAY), updated_at: ago((5 + index) * DAY), decided_at: entry.learning.state === 'done' ? ago(4 * DAY) : null,
+      },
+    })
+    items.push(done)
+    makeRun(done, 'implement', (5 + index) * DAY, 'succeeded', { result: { summary: 'Done.' } })
+    makeRun(done, 'review', (5 + index) * DAY - HOUR, 'succeeded', { result: { summary: 'Fine.', verdict: 'approve' } })
+  }
+  // A development pipeline of the owner shows up in the usage next to the default one.
+  const docs = makeItem({
+    id: 'wi_done_docs', repository_id: 'repo_argus', title: 'Document the pipeline files', phase: 'done', next_step: 'merge', pipeline: 'docs',
+    ...newBranch('document-pipeline-files', 'docs'), pr_number: 25, pr_url: 'https://github.com/acme/argus/pull/25', created_at: ago(3 * DAY), started_at: ago(3 * DAY - HOUR),
+  })
+  items.push(docs)
+  makeRun(docs, 'implement', 3 * DAY - 1000, 'succeeded', { step_id: 'write', result: { summary: 'Wrote the page.' } })
+  makeRun(docs, 'session_read', 3 * DAY - HOUR, 'succeeded', { step_id: 'secrets', result: { summary: 'No secret found.', verdict: 'approve' } })
+  makeRun(docs, 'review', 3 * DAY - 2 * HOUR, 'succeeded', { step_id: 'review', result: { summary: 'Reads well.', verdict: 'approve' } })
+}
+
 const repositoryIdOf = (name: string): string => repositories.find((r) => r.name === name)?.id ?? ''
 
 function decisionRow(row: Omit<Decision, 'repository_id' | 'card_reason'> & { card_reason?: string }): Decision {
@@ -1047,10 +1302,25 @@ function cancelItem(item: Stored): void {
   }
 }
 
+/** Checks the references an owner names for a plan like the server does: at most two, registered, not the target, once each. */
+function planReferencesOf(raw: unknown, target: string): { refs: PlanReference[] } | { problem: string } {
+  const list = Array.isArray(raw) ? (raw as Array<{ repository?: string; why?: string }>) : []
+  if (list.length > 2) return { problem: `plan_references names ${list.length} repositories, the limit is 2` }
+  const refs: PlanReference[] = []
+  for (const entry of list) {
+    const found = repositories.find((r) => r.name.toLowerCase() === String(entry.repository ?? '').toLowerCase())
+    if (!found || found.name === target || refs.some((r) => r.repository === found.name)) {
+      return { problem: `plan_references names "${entry.repository}", which is not a repository of this workspace other than the target, or is named twice` }
+    }
+    refs.push({ repository: found.name, why: String(entry.why ?? '').trim() || 'named by the owner', source: 'owner' })
+  }
+  return { refs }
+}
+
 function listView(item: Stored): WorkItem {
   const total = itemRuns(item.id).reduce((sum, run) => addUsage(sum, run.usage), zeroUsage())
   const {
-    body: _b, planned_paths: _p, generated_paths: _g, skills: _s, references: _refs, feedback: _f, limits: _l, runs: _r, cards: _c, audit: _a,
+    body: _b, planned_paths: _p, generated_paths: _g, skills: _s, references: _refs, plan_references: _planRefs, plan_references_editable: _planEditable, feedback: _f, limits: _l, runs: _r, cards: _c, audit: _a,
     plan: _plan, children: _children, parent: _parent, depends_on: _depends, earlier_work: _earlier, learning: _learning, ...rest
   } = item
   const slices = items.filter((other) => other.parent_id === item.id)
@@ -1080,7 +1350,7 @@ function detailView(item: Stored): WorkItemDetail {
     runs: itemRuns(item.id),
     cards: cards.filter((c) => c.work_item_id === item.id),
     audit: audits[item.id] ?? [],
-    pipeline_steps: item.pipeline ? mockPipelineSteps : [],
+    pipeline_steps: item.pipeline ? stepsOfPipeline(item.pipeline) : [],
     refinement_steps: refinementSteps(item),
     pipeline_description: item.pipeline ? 'Turns one planned slice into a merged pull request.' : '',
     children: items.filter((other) => other.parent_id === item.id).map(listView),
@@ -1089,7 +1359,23 @@ function detailView(item: Stored): WorkItemDetail {
       const current = items.find((other) => other.id === dependency.id)
       return current ? ref(current) : dependency
     }) ?? [],
+    intake: intakeOriginOf(item.id),
   }
+}
+
+/** What the mock intake needs from the rest of the mock. */
+const intakeContext: IntakeContext = {
+  repositories: () => repositories.map((r) => ({ id: r.id, name: r.name })),
+  makeWork: (repositoryId, title, text, itemId) => {
+    if (!setupComplete()) return 'finish the setup first'
+    const item = makeItem({
+      id: nextId('wi'), repository_id: repositoryId, title, body: text, phase: 'ready', next_step: 'plan', priority: 1, attempts: 0,
+      created_at: new Date().toISOString(), planned_paths: [], generated_paths: [], limits: { ...defaultLimits },
+    })
+    items.push(item)
+    audit(item.id, 0, 'create', `the owner accepted the intake item ${itemId}`)
+    return listView(item)
+  },
 }
 
 function bucket(key: string, label: string, list: Run[]): UsageBucket {
@@ -1153,6 +1439,35 @@ function usageReport(days: number): UsageReport {
 const ok = (body?: unknown): MockResponse => (body === undefined ? { status: 204 } : { status: 200, body })
 const fail = (status: number, error: string): MockResponse => ({ status, body: { error } })
 
+/** The open work item that changes the file of a pipeline, by pipeline name. At most one per file. */
+const pipelineOpenChanges = new Map<string, string>()
+
+const mockPipelineNoRepository = (): MockResponse => ({
+  status: 409,
+  body: { error: 'no configuration repository is set', msg: { key: 'err.pipelineNoConfigRepo' } },
+})
+const mockPipelineBaseChanged = (): MockResponse => ({
+  status: 409,
+  body: { error: 'the pipeline file changed', msg: { key: 'err.pipelineBaseChanged' } },
+})
+const mockPipelineFileOpen = (): MockResponse => ({
+  status: 409,
+  body: { error: 'a work item that changes this pipeline file is open', msg: { key: 'err.pipelineFileOpen' } },
+})
+
+/** The work item of a pipeline file in the configuration repository, for the mock. */
+function makePipelineItem(repositoryId: string, title: string, text: string, name: string): Stored {
+  const item = makeItem({
+    id: nextId('wi'), repository_id: repositoryId, title, body: text,
+    phase: 'ready', next_step: 'implement', commit_type: 'feat', branch_slug: `pipeline-${name}`, priority: 1, attempts: 0,
+    created_at: new Date().toISOString(), planned_paths: [`pipeline/${name}.yaml`], generated_paths: [], limits: { ...defaultLimits },
+  })
+  items.push(item)
+  audit(item.id, 0, 'create', 'the owner added the work item')
+  pipelineOpenChanges.set(name, item.id)
+  return item
+}
+
 type Body = Record<string, unknown>
 
 export function handle(method: string, url: string, raw: unknown, csrf: boolean): MockResponse {
@@ -1190,6 +1505,8 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
   const [resource, id, action, sub] = parts
   const configAnswer = configHandle(method, parts, body)
   if (configAnswer) return configAnswer
+  const intakeAnswer = intakeHandle(method, parts, body, query, intakeContext)
+  if (intakeAnswer) return intakeAnswer
   const route =
     resource === 'push'
       ? `${method} push/${id ?? ''}`
@@ -1289,6 +1606,10 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       if (id === 'learnings') {
         settings.propose_learnings = body.propose_learnings === true
         return ok({ propose_learnings: settings.propose_learnings })
+      }
+      if (id === 'plan-references') {
+        settings.plan_reads_earlier_work = body.plan_reads_earlier_work === true
+        return ok({ plan_reads_earlier_work: settings.plan_reads_earlier_work })
       }
       if (id !== 'steps') return fail(404, 'not found')
       const incoming = Array.isArray(body.steps) ? (body.steps as Array<Record<string, string>>) : []
@@ -1486,8 +1807,12 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       for (const [key, value] of Object.entries((body.limits as Body | undefined) ?? {})) {
         if (key in limits && typeof value === 'number' && value > 0) limits[key as keyof Limits] = value
       }
+      // The references of the plan belong to an idea. A ready slice has no plan step.
+      const named = ready ? { refs: [] } : planReferencesOf(body.plan_references, repository.name)
+      if ('problem' in named) return fail(400, named.problem)
       const item = makeItem({
         id: nextId('wi'), repository_id: repository.id, title: String(body.title), body: String(body.body ?? ''), phase: 'ready',
+        plan_references: named.refs, plan_references_editable: !ready,
         next_step: ready ? 'implement' : 'plan',
         commit_type: ready ? String(body.commit_type) : '', branch_slug: ready ? slug : '',
         priority: typeof body.priority === 'number' ? body.priority : 1, attempts: 0, created_at: new Date().toISOString(),
@@ -1505,7 +1830,54 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       const found = mockPipelineList(stepSettings, configRepositoryName(), configActiveCommit()).pipelines.find((p) => p.name === id)
       return found ? ok(found) : fail(404, 'no pipeline of that name')
     }
+    case 'GET pipelines/:id/source': {
+      const list = mockPipelineList(stepSettings, configRepositoryName(), configActiveCommit())
+      const found = list.pipelines.find((p) => p.name === id)
+      if (!found) return fail(404, 'no pipeline of that name')
+      const text = found.built_in ? '' : renderPipeline({ ...found, base: '' })
+      return ok({
+        pipeline: found,
+        text,
+        base: text === '' ? '' : mockBase(text),
+        commit: list.commit,
+        config_repository: list.config_repository,
+        open_work_item_id: pipelineOpenChanges.get(String(id)) ?? '',
+      })
+    }
+    case 'POST pipelines/:id/remove': {
+      if (!setupComplete()) return { status: 409, body: { error: 'finish the setup first', msg: { key: 'err.setupIncomplete' } } }
+      const target = repositories.find((r) => r.name === configRepositoryName())
+      if (configRepositoryName() === '' || !target) return mockPipelineNoRepository()
+      const found = mockPipelineList(stepSettings, configRepositoryName(), configActiveCommit()).pipelines.find((p) => p.name === id)
+      if (!found || found.built_in) return { status: 404, body: { error: 'no file', msg: { key: 'err.pipelineNoFile' } } }
+      if (body.base !== mockBase(renderPipeline({ ...found, base: '' }))) return mockPipelineBaseChanged()
+      if (pipelineOpenChanges.has(found.name)) return mockPipelineFileOpen()
+      const item = makePipelineItem(target.id, `Remove pipeline: ${found.name}`, `Delete the file \`pipeline/${found.name}.yaml\` from this configuration repository with \`git rm\`.\n\nChange no other file.\n`, found.name)
+      return { status: 201, body: { work_item_id: item.id } }
+    }
     case 'POST pipelines/:id': {
+      if (id === 'preview') {
+        const edit = body as unknown as PipelineEdit
+        return ok({ text: renderPipeline(edit), problems: checkPipeline(edit) })
+      }
+      if (id === 'edit') {
+        if (!setupComplete()) return { status: 409, body: { error: 'finish the setup first', msg: { key: 'err.setupIncomplete' } } }
+        const edit = body as unknown as PipelineEdit
+        const problems = checkPipeline(edit)
+        if (problems.length > 0) return { status: 422, body: { error: 'the definition is not a valid pipeline', problems } }
+        const target = repositories.find((r) => r.name === configRepositoryName())
+        if (configRepositoryName() === '' || !target) return mockPipelineNoRepository()
+        const current = mockPipelineList(stepSettings, configRepositoryName(), configActiveCommit()).pipelines.find((p) => p.name === edit.name)
+        const activeText = current && !current.built_in ? renderPipeline({ ...current, base: '' }) : ''
+        if ((edit.base ?? '') !== (activeText === '' ? '' : mockBase(activeText))) return mockPipelineBaseChanged()
+        if (activeText !== '' && activeText === renderPipeline(edit)) {
+          return { status: 409, body: { error: 'nothing to change', msg: { key: 'err.pipelineUnchanged' } } }
+        }
+        if (pipelineOpenChanges.has(edit.name)) return mockPipelineFileOpen()
+        const verb = activeText === '' ? 'Add' : 'Change'
+        const item = makePipelineItem(target.id, `${verb} pipeline: ${edit.name}`, `Add or change one pipeline file of this configuration repository: \`pipeline/${edit.name}.yaml\`. The file is attached to this job and holds the exact text.\n\nChange no other file.\n`, edit.name)
+        return { status: 201, body: { work_item_id: item.id } }
+      }
       if (id !== 'change') return fail(404, `no route ${method} ${path}`)
       if (!setupComplete()) return { status: 409, body: { error: 'finish the setup first', msg: { key: 'err.setupIncomplete' } } }
       const instruction = String(body.instruction ?? '').trim()
@@ -1531,6 +1903,18 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
     case 'GET work-items/:id': {
       const item = items.find((i) => i.id === id)
       return item ? ok(detailView(item)) : fail(404, 'work item not found')
+    }
+    case 'PUT work-items/:id/plan-references': {
+      const item = items.find((i) => i.id === id)
+      if (!item) return fail(404, 'work item not found')
+      const target = repositories.find((r) => r.id === item.repository_id)
+      const named = planReferencesOf(body.plan_references, target?.name ?? '')
+      if ('problem' in named) return fail(400, named.problem)
+      if (!item.plan_references_editable) {
+        return fail(409, 'the references of the plan can only change before the first session of the work item started')
+      }
+      item.plan_references = named.refs
+      return ok(detailView(item))
     }
     case 'POST work-items/:id/pause': {
       const item = items.find((i) => i.id === id)
@@ -1733,7 +2117,16 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       found.answer = answer
       found.answered_at = new Date().toISOString()
       const item = items.find((i) => i.id === found.work_item_id)
-      if (item) {
+      const chosen = (found.options ?? []).find((option) => option.label === answer)?.key ?? ''
+      if (item && chosen === 'cancel') {
+        // The server cancels the item, which also closes the card.
+        cancelItem(item)
+        found.withdrawn_at = null
+      } else if (item && chosen === 'done' && found.reason === 'branch_ready') {
+        item.phase = 'done'
+        item.card_reason = ''
+        audit(item.id, 0, 'answer', 'the owner marked the branch as used, the work is done')
+      } else if (item) {
         item.phase = 'ready'
         item.card_reason = ''
         if (found.reason === 'commit_signature' && answer === 'Sign the commits again') {

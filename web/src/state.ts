@@ -61,6 +61,8 @@ export async function refreshMe(): Promise<void> {
 }
 export const settings = ref<Settings | null>(null)
 export const openCardCount = ref<number | null>(null)
+/** How many intake items wait for the owner. */
+export const intakeNewCount = ref<number | null>(null)
 
 /** True while a change of the global pause is on its way. Polling then keeps its hands off. */
 export const savingPause = ref(false)
@@ -96,6 +98,25 @@ export async function setProposeLearnings(on: boolean): Promise<boolean> {
     return false
   } finally {
     savingLearnings.value = false
+  }
+}
+
+/** True while a change of the switch "Let the plan read repositories of earlier work" is on its way. */
+export const savingPlanReferences = ref(false)
+
+/** Switches "Let the plan read repositories of earlier work". Returns false when the server refused, and reports why. */
+export async function setPlanReadsEarlierWork(on: boolean): Promise<boolean> {
+  if (savingPlanReferences.value) return false
+  savingPlanReferences.value = true
+  try {
+    const saved = await api.putPlanReferenceSettings(on)
+    if (settings.value) settings.value = { ...settings.value, plan_reads_earlier_work: saved.plan_reads_earlier_work }
+    return true
+  } catch (cause) {
+    reportError(cause)
+    return false
+  } finally {
+    savingPlanReferences.value = false
   }
 }
 
@@ -145,5 +166,6 @@ export function resetSession(): void {
   me.value = null
   settings.value = null
   openCardCount.value = null
+  intakeNewCount.value = null
   clearErrors()
 }

@@ -13,8 +13,10 @@ import (
 // permission "Webhooks" with read and write.
 var ErrHookPermission = errors.New("the token may not manage webhooks of the repository")
 
-// HookEvents are the events Argus asks GitHub to send. The payloads are hints only.
-var HookEvents = []string{"check_run", "check_suite", "status", "pull_request", "push"}
+// HookEvents are the events Argus asks GitHub to send. The payloads of the first five are hints
+// only. The event issues feeds the intake of GitHub issues. A hook made before that event was
+// added lacks it and is made again by the owner, until then the poll of the intake covers it.
+var HookEvents = []string{"check_run", "check_suite", "status", "pull_request", "push", "issues"}
 
 // CreateHook creates a webhook on the repository: JSON bodies, signed with secret, for the
 // events in HookEvents. It returns the id GitHub gave the hook. A refusal for a missing

@@ -15,8 +15,10 @@ import DecisionRecordView from './views/DecisionRecordView.vue'
 import DecisionsView from './views/DecisionsView.vue'
 import DevicesView from './views/DevicesView.vue'
 import InboxView from './views/InboxView.vue'
+import IntakeView from './views/IntakeView.vue'
 import KnowledgeView from './views/KnowledgeView.vue'
 import LoginView from './views/LoginView.vue'
+import PipelineEditView from './views/PipelineEditView.vue'
 import PipelinesView from './views/PipelinesView.vue'
 import PipelineView from './views/PipelineView.vue'
 import ProfileView from './views/ProfileView.vue'
@@ -39,6 +41,7 @@ const pages: RouteRecordRaw[] = [
   { path: '', redirect: (to) => `/${String(to.params.locale)}/inbox` },
   { path: 'login', name: 'login', component: LoginView, meta: { titleKey: 'nav.login' } },
   { path: 'inbox', name: 'inbox', component: InboxView, meta: { titleKey: 'nav.inbox' } },
+  { path: 'intake', name: 'intake', component: IntakeView, meta: { titleKey: 'nav.intake' } },
   { path: 'work', name: 'work', component: WorkView, meta: { titleKey: 'nav.work' } },
   {
     path: 'work/:id',
@@ -89,6 +92,20 @@ const pages: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.configVersions' },
   },
   { path: 'pipelines', name: 'pipelines', component: PipelinesView, meta: { titleKey: 'nav.pipelines' } },
+  {
+    path: 'pipelines/new',
+    name: 'pipeline-new',
+    component: PipelineEditView,
+    props: () => ({ name: undefined }),
+    meta: { titleKey: 'pipelines.new' },
+  },
+  {
+    path: 'pipelines/:name/edit',
+    name: 'pipeline-edit',
+    component: PipelineEditView,
+    props: (route) => ({ name: String(route.params.name) }),
+    meta: { titleKey: 'pipelines.edit' },
+  },
   {
     path: 'pipelines/:name',
     name: 'pipeline',

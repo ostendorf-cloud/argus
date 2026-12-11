@@ -57,3 +57,52 @@ type PipelineChange struct {
 type PipelineChangeCreated struct {
 	WorkItemID string `json:"work_item_id"`
 }
+
+// PipelineSource is the answer of GET /api/v1/pipelines/{name}/source: what the editor
+// starts from.
+type PipelineSource struct {
+	Pipeline Pipeline `json:"pipeline"`
+	// Text is the file of the active state, empty for a built-in pipeline or a name without
+	// a file.
+	Text string `json:"text"`
+	// Base names the version of the file the editor started from: the SHA-256 of the file of
+	// the active state, empty when the state has no such file. A save sends it back.
+	Base string `json:"base"`
+	// Commit is the commit of the active state, empty when none is active.
+	Commit string `json:"commit"`
+	// ConfigRepository is the owner/name of the configuration repository, empty when none is set.
+	ConfigRepository string `json:"config_repository"`
+	// OpenWorkItemID is the open work item that changes this file, empty when there is none.
+	OpenWorkItemID string `json:"open_work_item_id"`
+}
+
+// PipelineEdit is the structured definition of a pipeline from the editor. Base is the Base of
+// the PipelineSource the editor started from.
+type PipelineEdit struct {
+	Name        string         `json:"name"`
+	Kind        string         `json:"kind"`
+	Description string         `json:"description"`
+	Steps       []PipelineStep `json:"steps"`
+	Base        string         `json:"base"`
+}
+
+// PipelineProblem is a problem of a definition. Field is a path such as "description" or
+// "steps[1].model" and empty for a problem of the whole definition.
+type PipelineProblem struct {
+	Field   string `json:"field"`
+	Message string `json:"message"`
+}
+
+// PipelinePreview is the answer of POST /api/v1/pipelines/preview: the file that the
+// definition produces, and the problems the validation found. Text is empty when there are
+// problems that stop the rendering.
+type PipelinePreview struct {
+	Text     string            `json:"text"`
+	Problems []PipelineProblem `json:"problems"`
+}
+
+// PipelineRemove is the request to delete the file of a pipeline. Base is the Base of the
+// PipelineSource of that pipeline.
+type PipelineRemove struct {
+	Base string `json:"base"`
+}

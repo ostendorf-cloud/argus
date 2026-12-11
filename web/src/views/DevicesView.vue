@@ -6,6 +6,7 @@ import type { Device, EnrolmentToken, SigningKeyStatus } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
 import DeviceCard from '../components/DeviceCard.vue'
 import EmptyState from '../components/EmptyState.vue'
+import LoadFailed from '../components/LoadFailed.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
@@ -22,11 +23,14 @@ const enrolment = ref<EnrolmentToken | null>(null)
 const deviceName = ref('')
 const copied = ref<'install' | 'manual' | null>(null)
 const busy = ref(false)
+const failed = ref(false)
 
 async function load(): Promise<void> {
   try {
     devices.value = await api.devices()
+    failed.value = false
   } catch (cause) {
+    failed.value = true
     reportError(cause)
     return
   }
@@ -39,6 +43,11 @@ async function load(): Promise<void> {
 }
 
 const refresh = usePolling(load)
+
+function retry(): void {
+  failed.value = false
+  void load()
+}
 
 // The switch lives in the URL query, so a link and a reload keep it. Revoked devices are
 // hidden by default.
@@ -94,7 +103,8 @@ async function copy(which: 'install' | 'manual'): Promise<void> {
   </PageHeader>
 
   <div class="page wide">
-    <SkeletonList v-if="devices === null" :rows="3" tall :label="t('device.loading')" />
+    <LoadFailed v-if="devices === null && failed" @retry="retry" />
+    <SkeletonList v-else-if="devices === null" :rows="3" tall :label="t('device.loading')" />
 
     <template v-else>
       <label v-if="hasRevoked" class="check-label show-revoked">

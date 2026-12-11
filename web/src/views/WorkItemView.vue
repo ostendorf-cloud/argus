@@ -6,6 +6,7 @@ import type { Card, WorkItemDetail } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import InboxCard from '../components/InboxCard.vue'
+import LoadFailed from '../components/LoadFailed.vue'
 import MarkdownText from '../components/MarkdownText.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -46,6 +47,7 @@ const route = useRoute()
 
 const item = ref<WorkItemDetail | null>(null)
 const missing = ref(false)
+const failed = ref(false)
 const busy = ref(false)
 
 async function load(): Promise<void> {
@@ -55,10 +57,19 @@ async function load(): Promise<void> {
     if (wanted !== props.id) return
     item.value = detail
     missing.value = false
+    failed.value = false
   } catch (cause) {
     if (cause instanceof ApiError && cause.status === 404) missing.value = true
-    else reportError(cause)
+    else {
+      failed.value = true
+      reportError(cause)
+    }
   }
+}
+
+function retry(): void {
+  failed.value = false
+  void load()
 }
 
 const refresh = usePolling(load)
@@ -160,6 +171,23 @@ async function setPaused(paused: boolean): Promise<void> {
   try {
     await api.pauseWorkItem(props.id, { paused })
     await refresh()
+  } catch (cause) {
+    reportError(cause)
+  } finally {
+    busy.value = false
+  }
+}
+
+/** Takes one repository out of the references the owner named for the plan. */
+async function removePlanReference(repository: string): Promise<void> {
+  const current = item.value
+  if (!current) return
+  const keep = (current.plan_references ?? [])
+    .filter((reference) => reference.source === 'owner' && reference.repository !== repository)
+    .map((reference) => ({ repository: reference.repository, why: reference.why }))
+  busy.value = true
+  try {
+    item.value = await api.putPlanReferences(props.id, keep)
   } catch (cause) {
     reportError(cause)
   } finally {
@@ -279,6 +307,7 @@ async function retryCleanup(): Promise<void> {
     <EmptyState v-if="missing" icon="work" :title="t('workItem.missingTitle')" :hint="t('workItem.missingHint')">
       <RouterLink class="btn" :to="lp('/work')">{{ t('workItem.backToWork') }}</RouterLink>
     </EmptyState>
+    <LoadFailed v-else-if="item === null && failed" @retry="retry" />
     <SkeletonList v-else-if="item === null" :rows="5" :label="t('workItem.loading')" />
 
     <template v-else>
@@ -315,6 +344,16 @@ async function retryCleanup(): Promise<void> {
             >#{{ item.pr_number }}</a
           >
         </div>
+        <p v-if="item.intake" class="muted small" data-test="item-intake">
+          {{ t('workItem.intakeOrigin', { source: item.intake.source_name, id: item.intake.external_id }) }}
+          <a
+            v-if="/^https?:\/\//i.test(item.intake.link)"
+            :href="item.intake.link"
+            target="_blank"
+            rel="noopener noreferrer"
+            >{{ t('intake.openOriginal') }}</a
+          >
+        </p>
         <p v-if="item.pipeline" class="muted small" data-test="item-pipeline" :title="item.pipeline_description">
           {{ t('workItem.pipelineName', { name: item.pipeline }) }}
         </p>
@@ -477,6 +516,28 @@ async function retryCleanup(): Promise<void> {
           <p v-for="reference in item.references" :key="reference.repository">
             <code>{{ reference.repository }}</code>
             <span class="muted small"> · {{ reference.why }}</span>
+          </p>
+        </div>
+        <!-- The repositories the plan session reads, named by the owner or picked from earlier work. -->
+        <div v-if="(item.plan_references?.length ?? 0) > 0" class="stack tight" data-test="plan-references">
+          <h3>{{ t('workItem.planReferences') }}</h3>
+          <p class="muted small">{{ t('workItem.planReferencesHint') }}</p>
+          <p v-for="reference in item.plan_references" :key="reference.repository" class="row">
+            <code>{{ reference.repository }}</code>
+            <span class="badge neutral" data-test="plan-reference-source">
+              {{ reference.source === 'earlier' ? t('workItem.planReferenceEarlier') : t('workItem.planReferenceOwner') }}
+            </span>
+            <span class="muted small">{{ reference.why }}</span>
+            <button
+              v-if="item.plan_references_editable && reference.source === 'owner'"
+              type="button"
+              class="btn small"
+              data-test="plan-reference-remove"
+              :disabled="busy"
+              @click="removePlanReference(reference.repository)"
+            >
+              {{ t('workItem.planReferenceRemove') }}
+            </button>
           </p>
         </div>
         <details v-if="(item.planned_paths?.length ?? 0) + (item.generated_paths?.length ?? 0) > 0">

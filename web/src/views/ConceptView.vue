@@ -8,6 +8,7 @@ import { api, ApiError } from '../api/client'
 import type { Concept, Repository } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
+import LoadFailed from '../components/LoadFailed.vue'
 import MarkdownText from '../components/MarkdownText.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
@@ -26,6 +27,7 @@ const router = useRouter()
 const repository = ref<Repository | null>(null)
 const concept = ref<Concept | null>(null)
 const missing = ref(false)
+const failed = ref(false)
 const generating = ref(false)
 
 async function load(): Promise<void> {
@@ -36,12 +38,21 @@ async function load(): Promise<void> {
     repository.value = repositories.find((entry) => entry.id === wanted) ?? null
     concept.value = loaded
     missing.value = false
+    failed.value = false
     await nextTick()
     scrollToHash()
   } catch (cause) {
     if (cause instanceof ApiError && cause.status === 404) missing.value = true
-    else reportError(cause)
+    else {
+      failed.value = true
+      reportError(cause)
+    }
   }
+}
+
+function retry(): void {
+  failed.value = false
+  void load()
 }
 
 // No polling here: a refresh under the reader would only disturb.
@@ -138,6 +149,7 @@ async function generate(): Promise<void> {
       <RouterLink class="btn" :to="lp('/repositories')">{{ t('concept.backToRepositories') }}</RouterLink>
     </EmptyState>
 
+    <LoadFailed v-else-if="concept === null && failed" @retry="retry" />
     <SkeletonList v-else-if="concept === null" :rows="5" tall :label="t('concept.loading')" />
 
     <EmptyState v-else-if="!concept.exists" icon="book" :title="t('concept.missing')" :hint="t('concept.generateHelp')" data-test="concept-empty">

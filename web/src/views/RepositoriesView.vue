@@ -5,6 +5,7 @@ import { api } from '../api/client'
 import type { GitHubRepository, IdentityProfile, Repository, Webhook } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
+import LoadFailed from '../components/LoadFailed.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
 import RepositoryAdvanced from '../components/RepositoryAdvanced.vue'
@@ -22,6 +23,7 @@ import { reportError } from '../state'
 const HOOK_SCOPE = 'admin:repo_hook'
 
 const repositories = ref<Repository[] | null>(null)
+const failed = ref(false)
 const profiles = ref<IdentityProfile[]>([])
 const form = reactive({ name: '', default_branch: '', profile_id: '', webhook: false })
 const formOpen = ref(false)
@@ -33,9 +35,16 @@ async function load(): Promise<void> {
     const [list, profile] = await Promise.all([api.repositories(), api.profile()])
     repositories.value = list
     profiles.value = profile.profiles
+    failed.value = false
   } catch (cause) {
+    failed.value = true
     reportError(cause)
   }
+}
+
+function retry(): void {
+  failed.value = false
+  void load()
 }
 
 /** The form starts with the default profile, as often as it opens. */
@@ -319,7 +328,8 @@ async function remove(repository: Repository): Promise<void> {
   </PageHeader>
 
   <div class="page wide">
-    <SkeletonList v-if="repositories === null" :rows="3" :label="t('repo.loading')" />
+    <LoadFailed v-if="repositories === null && failed" @retry="retry" />
+    <SkeletonList v-else-if="repositories === null" :rows="3" :label="t('repo.loading')" />
 
     <EmptyState
       v-else-if="repositories.length === 0"
