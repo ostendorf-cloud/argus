@@ -213,7 +213,7 @@ func (s *wsCtx) planBriefReferences(ctx context.Context, item store.WorkItemInfo
 		refs, notes, err = s.planReferencesNoted(ctx, item, target, repos)
 	}
 	if err != nil {
-		s.log.Warn("read the plan references", "work_item", item.ID, "error", err)
+		s.logger().Warn("read the plan references", "work_item", item.ID, "error", err)
 		var out []briefReference
 		for _, ref := range item.PlanReferences {
 			out = append(out, briefReference{Note: fmt.Sprintf("`%s` is missing: the references could not be read.", oneLine(ref.Repository))})
