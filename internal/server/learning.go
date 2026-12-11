@@ -197,9 +197,9 @@ func (s *wsCtx) assignLearning(ctx context.Context, deviceID string) (*api.Job, 
 	if err != nil {
 		return nil, err
 	}
-	tokenCtx, cancel := context.WithTimeout(ctx, tokenTimeout)
-	token, err := s.gh.RepoToken(tokenCtx, repo.Name, false)
-	cancel()
+	// The database refuses a second run for the item and a slot that is taken, so the lock of the
+	// assignment is free while GitHub answers.
+	token, err := s.repoTokenUnlocked(ctx, repo.Name, false)
 	if err != nil {
 		// One attempt only, and the oldest step must not block the others on every poll.
 		reason := "no git token for " + repo.Name + ": " + err.Error()

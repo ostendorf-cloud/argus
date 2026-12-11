@@ -193,7 +193,10 @@ func (s *wsCtx) poll(w http.ResponseWriter, r *http.Request, dev store.DeviceInf
 	}
 	resp := api.PollResponse{Job: job}
 	if job == nil {
-		resp.WaitSeconds = pollWaitSeconds
+		// Short while a decision made work due, the normal wait otherwise, see handoff.go.
+		resp.WaitSeconds = s.pollWait(dev.ID)
+	} else {
+		s.gotJob(dev.ID)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -315,9 +318,21 @@ func (s *wsCtx) assignOne(ctx context.Context, deviceID string) (*api.Job, error
 	}
 	// The token comes before the run: while GitHub is down no step starts, and no item
 	// burns an attempt. Only a session that pushes gets a token that can write.
-	tokenCtx, cancel := context.WithTimeout(ctx, tokenTimeout)
-	token, err := s.gh.RepoToken(tokenCtx, repo.Name, a.Step.Signs())
-	cancel()
+	// The lock is free while GitHub answers, so a slow token holds up this poll only. The item
+	// stays reserved for the device meanwhile, and the lock is held again when the token is back.
+	s.reserved[item.ID] = deviceID
+	token, err := s.repoTokenUnlocked(ctx, repo.Name, a.Step.Signs())
+	delete(s.reserved, item.ID)
+	// Whatever happened meanwhile decides before the token does: an item that is no longer due
+	// for this step gets no run and no failure, and the next poll decides again.
+	if ok, cerr := s.stillAssigned(ctx, item, a.Step); cerr != nil || !ok {
+		return nil, cerr
+	}
+	if a.Step.Signs() {
+		if now, perr := s.store.RepositoryProfile(ctx, repo.ID); perr != nil || now.SigningKey != profile.SigningKey {
+			return nil, perr
+		}
+	}
 	if err != nil {
 		// A check of a plan never holds the plan gate closed: without a token it counts as failed,
 		// and the gate opens or the next check follows.
@@ -332,6 +347,10 @@ func (s *wsCtx) assignOne(ctx context.Context, deviceID string) (*api.Job, error
 	}
 
 	run, err := s.store.CreateRun(ctx, item.ID, a.Step, deviceID, "", s.cfg.Lease)
+	if errors.Is(err, store.ErrNoFreeSlot) || errors.Is(err, store.ErrRunExists) {
+		// Another step took the slot or the item while the token was fetched.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -448,6 +467,8 @@ func (s *wsCtx) assignment(ctx context.Context, deviceID string) (*scheduler.Ass
 	if err != nil {
 		return nil, err
 	}
+	// An assignment that waits for its token is as good as started.
+	s.overlayReserved(items, devices)
 	pauses, err := s.store.Pauses(ctx)
 	if err != nil {
 		return nil, err

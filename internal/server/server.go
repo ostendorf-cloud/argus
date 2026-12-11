@@ -183,12 +183,20 @@ type Server struct {
 	// memories holds what the server keeps in memory for each workspace.
 	memoriesMu sync.Mutex
 	memories   map[string]*wsMemory
+
+	// runCtx is the context of Run while it runs, and wakers tracks the goroutines that serve
+	// the wakes of the workspaces, see handoff.go.
+	runMu  sync.Mutex
+	runCtx context.Context
+	wakers sync.WaitGroup
 }
 
 // wsMemory is what the server keeps in memory for one workspace. A restart that empties it
 // costs one more pass of the loop and one more call to GitHub. The locks are per workspace,
 // as the devices, the work items and the GitHub client of two workspaces never meet.
 type wsMemory struct {
+	// handoff holds the wake of the loop, the reservations of an assignment and the poll hint.
+	handoff
 	// assignMu serialises the assignment of work items to the devices of the workspace.
 	assignMu sync.Mutex
 	// afterAssign runs between the decision of the scheduler and the read of the profile. Tests
@@ -265,7 +273,7 @@ func (s *Server) memoryOf(workspaceID string) *wsMemory {
 	defer s.memoriesMu.Unlock()
 	m, ok := s.memories[workspaceID]
 	if !ok {
-		m = &wsMemory{repoBusy: map[string]bool{}, upstreamAt: map[string]time.Time{}, greenSeen: map[string]string{}, failingSince: map[string]time.Time{},
+		m = &wsMemory{handoff: newHandoff(), repoBusy: map[string]bool{}, upstreamAt: map[string]time.Time{}, greenSeen: map[string]string{}, failingSince: map[string]time.Time{},
 			lastObserved: map[string]time.Time{}, pokes: map[string]bool{}}
 		s.memories[workspaceID] = m
 	}
