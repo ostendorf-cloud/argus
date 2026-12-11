@@ -26,6 +26,7 @@ import (
 const (
 	targetRepo = "acme/app"
 	configRepo = "acme/config"
+	libRepo    = "acme/lib"
 )
 
 // gitEnv keeps every git call of the test away from the configuration of the machine.
@@ -59,8 +60,9 @@ func runGitWith(dir string, env []string, args ...string) (string, error) {
 type fakeGitHub struct {
 	t    *testing.T
 	root string
-	// bare is the bare repository that plays acme/app.
-	bare string
+	// bare is the bare repository that plays acme/app, libBare the one of acme/lib.
+	bare    string
+	libBare string
 
 	mu   sync.Mutex
 	prs  map[int]*github.PR
@@ -399,10 +401,62 @@ func (f *fakeGitHub) BranchExists(_ context.Context, _, branch string) (bool, er
 }
 
 func (f *fakeGitHub) Repo(_ context.Context, repo string) (github.RepoInfo, error) {
-	if repo != targetRepo && repo != configRepo {
+	if repo != targetRepo && repo != configRepo && repo != libRepo {
 		return github.RepoInfo{}, github.ErrNotFound
 	}
 	return github.RepoInfo{FullName: repo, DefaultBranch: "main", CanPush: true}, nil
+}
+
+// bareOf returns the bare repository of a repository of the fake.
+func (f *fakeGitHub) bareOf(repo string) (string, bool) {
+	switch repo {
+	case targetRepo:
+		return f.bare, true
+	case libRepo:
+		return f.libBare, f.libBare != ""
+	}
+	return "", false
+}
+
+func (f *fakeGitHub) ListIssues(context.Context, string, string, time.Time, int, int) ([]github.Issue, error) {
+	return nil, nil
+}
+
+func (f *fakeGitHub) GetIssue(context.Context, string, int) (github.Issue, error) {
+	return github.Issue{}, github.ErrNotFound
+}
+
+// addLib makes the second repository acme/lib with one commit on main, for a reference.
+func (f *fakeGitHub) addLib(files map[string]string) {
+	f.t.Helper()
+	f.libBare = filepath.Join(f.root, "github", "acme", "lib.git")
+	if _, err := runGit(f.root, "init", "--quiet", "--bare", "--initial-branch=main", f.libBare); err != nil {
+		f.t.Fatal(err)
+	}
+	dir := filepath.Join(f.root, "seed-lib")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	steps := [][]string{{"init", "--quiet", "--initial-branch=main"}}
+	for _, a := range steps {
+		if _, err := runGit(dir, a...); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			f.t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	for _, a := range [][]string{{"add", "-A"}, {"-c", "user.name=Seed", "-c", "user.email=seed@example.com", "commit", "--quiet", "-m", "chore: seed"}, {"push", "--quiet", f.libBare, "main"}} {
+		if _, err := runGit(dir, a...); err != nil {
+			f.t.Fatal(err)
+		}
+	}
 }
 
 func (f *fakeGitHub) Tags(_ context.Context, repo, _ string) (github.TagList, error) {
@@ -416,6 +470,11 @@ func (f *fakeGitHub) BranchHead(_ context.Context, repo, branch string) (string,
 	switch repo {
 	case targetRepo:
 		return f.head(branch)
+	case libRepo:
+		if out, err := runGit(f.libBare, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+			return out, nil
+		}
+		return "", github.ErrNotFound
 	case configRepo:
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -469,10 +528,11 @@ func buildTarball(sha string, files map[string]string) []byte {
 
 // Tree lists the default branch of the target.
 func (f *fakeGitHub) Tree(_ context.Context, repo, ref, etag string) (github.TreeResult, error) {
-	if repo != targetRepo {
+	bare, ok := f.bareOf(repo)
+	if !ok {
 		return github.TreeResult{}, github.ErrNotFound
 	}
-	head, err := f.head("main")
+	head, err := runGit(bare, "rev-parse", "--verify", "--quiet", "refs/heads/main")
 	if err != nil {
 		// A repository without a commit has an empty tree.
 		return github.TreeResult{SHA: strings.Repeat("0", 40), ETag: `"empty"`}, nil
@@ -481,7 +541,7 @@ func (f *fakeGitHub) Tree(_ context.Context, repo, ref, etag string) (github.Tre
 	if etag == tag {
 		return github.TreeResult{ETag: tag, NotModified: true}, nil
 	}
-	list, err := runGit(f.bare, "ls-tree", "-r", "-l", head)
+	list, err := runGit(bare, "ls-tree", "-r", "-l", head)
 	if err != nil {
 		return github.TreeResult{}, err
 	}
@@ -508,10 +568,11 @@ func (f *fakeGitHub) Tree(_ context.Context, repo, ref, etag string) (github.Tre
 }
 
 func (f *fakeGitHub) Blob(_ context.Context, repo, sha string, _ int64) ([]byte, error) {
-	if repo != targetRepo {
+	bare, ok := f.bareOf(repo)
+	if !ok {
 		return nil, github.ErrNotFound
 	}
-	out, err := runGit(f.bare, "cat-file", "blob", sha)
+	out, err := runGit(bare, "cat-file", "blob", sha)
 	if err != nil {
 		return nil, errors.Join(github.ErrNotFound, err)
 	}

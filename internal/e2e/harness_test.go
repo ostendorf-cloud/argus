@@ -160,7 +160,7 @@ func newStack(t *testing.T) *stack {
 		GitHubFor: func(context.Context, string) (server.GitHub, error) { return s.gh, nil },
 		Log:       slog.New(slog.NewTextHandler(&s.logs, nil)),
 	})
-	ts := httptest.NewServer(fastPoll(s.srv.Handler()))
+	ts := httptest.NewServer(s.srv.Handler())
 	loopCtx, stopLoop := context.WithCancel(context.Background())
 	var loop sync.WaitGroup
 	loop.Go(func() { s.srv.Run(loopCtx) })
@@ -205,32 +205,6 @@ func newStack(t *testing.T) *stack {
 type quietPush struct{}
 
 func (quietPush) Send(context.Context, webpush.Subscription, []byte) error { return nil }
-
-// fastPoll makes a runner poll again after one second. The server asks for ten seconds when it
-// has no job and for the default of the runner, also ten, when it handed one out. Nothing else
-// of an answer changes.
-func fastPoll(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/runner/v1/poll" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		rec := httptest.NewRecorder()
-		next.ServeHTTP(rec, r)
-		body := rec.Body.Bytes()
-		var resp api.PollResponse
-		if rec.Code == http.StatusOK && json.Unmarshal(body, &resp) == nil {
-			resp.WaitSeconds = 1
-			body, _ = json.Marshal(resp)
-		}
-		for k, v := range rec.Header() {
-			w.Header()[k] = v
-		}
-		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
-		w.WriteHeader(rec.Code)
-		_, _ = w.Write(body)
-	})
-}
 
 // call sends one request and decodes a 2xx JSON answer into out. It returns the status.
 func (s *stack) call(c *http.Client, method, path string, body, out any, edit func(*http.Request, []byte)) int {

@@ -120,7 +120,7 @@ func fakeClaude(args []string) int {
 
 	fmt.Println(`{"type":"system","subtype":"init","session_id":"sess-e2e"}`)
 	fmt.Println(`{"type":"assistant","session_id":"sess-e2e","message":{"usage":{"input_tokens":100,"output_tokens":10,"cache_read_input_tokens":1000,"cache_creation_input_tokens":50}}}`)
-	if err := play(kind, task, prompt, out, dir); err != nil {
+	if err := play(kind, task, prompt, out, dir, args); err != nil {
 		return fail("%s: %v", kind, err)
 	}
 	fmt.Println(`{"type":"result","subtype":"success","session_id":"sess-e2e","result":"done","total_cost_usd":0.25,"usage":{"input_tokens":300,"output_tokens":40,"cache_read_input_tokens":2000,"cache_creation_input_tokens":60}}`)
@@ -199,6 +199,65 @@ func report(args ...string) error {
 	return nil
 }
 
+// referenceReport is what a session saw of its reference repositories.
+type referenceReport struct {
+	Dir string `json:"dir"`
+	// Readme is the content of README.md of the reference.
+	Readme string `json:"readme"`
+	// Neutralised says that AGENTS.md was renamed with the suffix and no AGENTS.md is left.
+	Neutralised bool `json:"neutralised"`
+	HasGit      bool `json:"has_git"`
+	// WriteErr is the error of an attempt to create a file in the reference, empty when it worked.
+	WriteErr string `json:"write_err"`
+	// Settings is the --settings argument of the session.
+	Settings string `json:"settings"`
+}
+
+// inspectReferences finds the reference the instructions of the runner name, reads it, tries to
+// write into it and records the result.
+func inspectReferences(args []string, dir string) error {
+	var instructions, settings string
+	for i, a := range args {
+		if i+1 >= len(args) {
+			break
+		}
+		switch a {
+		case "--append-system-prompt-file":
+			raw, err := os.ReadFile(args[i+1])
+			if err != nil {
+				return err
+			}
+			instructions = string(raw)
+		case "--settings":
+			settings = args[i+1]
+		}
+	}
+	_, after, ok := strings.Cut(instructions, "- `"+libRepoName+"` at `")
+	if !ok {
+		return fmt.Errorf("the instructions do not name the reference %s:\n%s", libRepoName, instructions)
+	}
+	refDir, _, _ := strings.Cut(after, "`")
+	rep := referenceReport{Dir: refDir, Settings: settings}
+	raw, err := os.ReadFile(filepath.Join(refDir, "README.md"))
+	if err != nil {
+		return fmt.Errorf("read the reference: %w", err)
+	}
+	rep.Readme = string(raw)
+	_, errRenamed := os.Stat(filepath.Join(refDir, "AGENTS.md.reference"))
+	_, errOriginal := os.Stat(filepath.Join(refDir, "AGENTS.md"))
+	rep.Neutralised = errRenamed == nil && os.IsNotExist(errOriginal)
+	_, errGit := os.Stat(filepath.Join(refDir, ".git"))
+	rep.HasGit = errGit == nil
+	if err := os.WriteFile(filepath.Join(refDir, "written-by-session.txt"), []byte("x"), 0o644); err != nil {
+		rep.WriteErr = err.Error()
+	}
+	b, _ := json.Marshal(rep)
+	return os.WriteFile(filepath.Join(dir, "reference-report.json"), b, 0o644)
+}
+
+// libRepoName is the reference repository of the scenario.
+const libRepoName = "acme/lib"
+
 // planJSON is the plan of the idea of the tests. The slice names the pipeline the file
 // $FAKE_DIR/plan-pipeline names, when there is one.
 func planJSON(dir string) string {
@@ -220,7 +279,7 @@ func planJSON(dir string) string {
 }
 
 // play does what the session of a kind does.
-func play(kind, task, prompt, out, dir string) error {
+func play(kind, task, prompt, out, dir string, args []string) error {
 	switch kind {
 	case kindPlan:
 		if err := need(prompt, "Add a function that sums two numbers", "You are on the default branch, read-only", "## What to deliver"); err != nil {
@@ -228,6 +287,15 @@ func play(kind, task, prompt, out, dir string) error {
 		}
 		if _, err := os.Stat("internal/foo/foo.go"); err != nil {
 			return errors.New("the work tree has no internal/foo/foo.go")
+		}
+		// The brief and the references are kept for the test to look at.
+		if err := os.WriteFile(filepath.Join(dir, "plan-prompt.txt"), []byte(prompt), 0o644); err != nil {
+			return err
+		}
+		if _, err := os.Stat(filepath.Join(dir, "inspect-references")); err == nil {
+			if err := inspectReferences(args, dir); err != nil {
+				return err
+			}
 		}
 		file := filepath.Join(out, "plan.json")
 		if err := os.WriteFile(file, []byte(planJSON(dir)), 0o644); err != nil {
