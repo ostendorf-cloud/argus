@@ -72,6 +72,18 @@ func (s *DB) applyMigrations(ctx context.Context, migs []migration) error {
 	}
 	defer conn.Release()
 
+	// The wait for the lock of another process and the build of an index on a large table may
+	// take longer than the statement timeout of the pool. The connection gets its setting back
+	// before it returns to the pool, or it is closed.
+	if _, err := conn.Exec(ctx, `SET statement_timeout = 0`); err != nil {
+		return fmt.Errorf("lift the statement timeout: %w", err)
+	}
+	defer func() {
+		if _, err := conn.Exec(context.WithoutCancel(ctx), `RESET statement_timeout`); err != nil {
+			_ = conn.Hijack().Close(context.WithoutCancel(ctx))
+		}
+	}()
+
 	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrationLockID); err != nil {
 		return fmt.Errorf("lock migrations: %w", err)
 	}

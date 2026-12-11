@@ -981,6 +981,9 @@ func isolationCases() map[string][]isoCase {
 		"ListCardsOf": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]CardInfo, error) {
 			return b.ListCardsOf(ctx, a.planItem.ID)
 		}), wantEmpty}},
+		"CompareTargets": {{val(func(ctx context.Context, b *Store, a *isoWS) (map[string]CompareTarget, error) {
+			return b.CompareTargets(ctx, []string{a.item.ID})
+		}), wantEmpty}},
 		"ListChildren": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]WorkItemInfo, error) {
 			return b.ListChildren(ctx, a.parent.ID)
 		}), wantEmpty}},

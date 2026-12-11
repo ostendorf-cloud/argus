@@ -110,6 +110,9 @@ type Config struct {
 	// HookedPoll is how often a waiting item of a repository with a working webhook is polled
 	// when no event pokes it. Zero means DefaultHookedPoll.
 	HookedPoll time.Duration
+	// HSTS sends Strict-Transport-Security on every answer. Without it the header goes only on a
+	// request that came over TLS, which a server behind an ingress never sees.
+	HSTS bool
 }
 
 // Deps are the collaborators of the server.
@@ -147,6 +150,9 @@ type Deps struct {
 	Now func() time.Time
 	// Log nil means slog.Default.
 	Log *slog.Logger
+	// Metrics collects the counters. Nil means a new set. The caller passes one to count the
+	// calls to GitHub, which happen in its HTTP client.
+	Metrics *Metrics
 }
 
 // Server holds the HTTP handlers and the reconcile loop. It keeps no store: the work of one
@@ -165,6 +171,7 @@ type Server struct {
 	auth        Auth
 	now         func() time.Time
 	log         *slog.Logger
+	metrics     *Metrics
 	// replays remembers the signatures of the runner requests the server accepted.
 	replays replayGuard
 	// hookRate counts the deliveries per hook key.
@@ -321,10 +328,18 @@ func New(cfg Config, d Deps) *Server {
 			return newGitHub(token)
 		}
 	}
+	if d.Metrics == nil {
+		d.Metrics = NewMetrics(cfg.Version)
+	}
+	d.Metrics.db = d.DB
+	d.Metrics.window = store.DefaultOnlineWindow
+	if d.DB != nil && d.DB.OnlineWindow > 0 {
+		d.Metrics.window = d.DB.OnlineWindow
+	}
 	return &Server{cfg: cfg, db: d.DB, githubFor: d.GitHubFor, inspect: d.InspectToken,
 		freshen: d.Freshen, checkList: d.CheckAllowlist, emails: d.AccountEmails,
 		signingKeys: d.AccountSigningKeys, addKey: d.AddSigningKey, push: d.Push,
-		auth: d.Auth, now: d.Now, log: d.Log, memories: map[string]*wsMemory{},
+		auth: d.Auth, now: d.Now, log: d.Log, metrics: d.Metrics, memories: map[string]*wsMemory{},
 		intakeFails: hookLimiter{perMinute: intakeFailsPerMinute}}
 }
 
@@ -340,7 +355,12 @@ func (s *Server) Handler() http.Handler {
 	owner := http.NewServeMux()
 	s.ownerRoutes(owner)
 	owner.HandleFunc("/", notFound)
-	mux.Handle("/api/v1/", s.auth.Require(s.inWorkspace(owner)))
+	// The owner mux sets the pattern on a copy of the request, so it reports the route for the metrics.
+	ownerRoutes := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		owner.ServeHTTP(w, r)
+		reportRoute(r)
+	})
+	mux.Handle("/api/v1/", s.auth.Require(s.inWorkspace(ownerRoutes)))
 	// The one route under /api/v1 without a session. Its pattern is more specific than the
 	// prefix above, so it wins for GET.
 	mux.HandleFunc("GET /api/v1/config", s.publicConfig)
@@ -368,13 +388,13 @@ func (s *Server) Handler() http.Handler {
 	// The web app is its own image. The server answers nothing else.
 	mux.HandleFunc("/", notFound)
 	limited := http.MaxBytesHandler(mux, maxBody)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/webhooks/") {
 			mux.ServeHTTP(w, r)
 			return
 		}
 		limited.ServeHTTP(w, r)
-	})
+	}))
 }
 
 // localeTag is a language and a region in canonical case, such as "en-US".
@@ -449,7 +469,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrExists):
 		writeError(w, http.StatusConflict, "already exists")
 	default:
-		s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		// The route pattern, never the path: a path can hold the key of a webhook.
+		s.log.ErrorContext(r.Context(), "request failed", "method", r.Method, "route", r.Pattern, "error", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -52,9 +53,45 @@ type DB struct {
 // before the first Workspace.
 func (d *DB) SetVault(b *secretbox.Box) { d.box = b }
 
+// Limits of the connection pool. A name the URL sets itself keeps the value of the URL.
+const (
+	// DefaultMaxConns is the size of the pool. The pgx default is the number of CPUs, at least
+	// four, which a few devices that poll, the pass of every workspace and the web app outgrow.
+	DefaultMaxConns = 12
+	// DefaultStatementTimeout ends a statement that runs longer, so one slow query cannot hold a
+	// connection and a worker for ever. The migrations run without it.
+	DefaultStatementTimeout = "30s"
+	// DefaultIdleInTransactionTimeout ends a session that left a transaction open.
+	DefaultIdleInTransactionTimeout = "60s"
+)
+
+// poolConfig parses the URL and fills the limits it does not set.
+func poolConfig(url string) (*pgxpool.Config, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.Contains(url, "pool_max_conns") {
+		cfg.MaxConns = DefaultMaxConns
+	}
+	for name, value := range map[string]string{
+		"statement_timeout":                   DefaultStatementTimeout,
+		"idle_in_transaction_session_timeout": DefaultIdleInTransactionTimeout,
+	} {
+		if _, ok := cfg.ConnConfig.RuntimeParams[name]; !ok {
+			cfg.ConnConfig.RuntimeParams[name] = value
+		}
+	}
+	return cfg, nil
+}
+
 // Open connects to PostgreSQL and applies the migrations.
 func Open(ctx context.Context, url string) (*DB, error) {
-	pool, err := pgxpool.New(ctx, url)
+	cfg, err := poolConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("connect: %w", err)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
