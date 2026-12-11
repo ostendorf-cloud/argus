@@ -612,7 +612,9 @@ func TestIssuesWithTheSameChangeTimeAreAllReadAcrossPages(t *testing.T) {
 func TestAnIssueWithBadTextIsSkippedWithAReasonAndNeverPinsTheCursor(t *testing.T) {
 	e := newEnv(t)
 	src := e.issueSource(intake.ModeInbox, api.IntakeGitHubSettings{Label: "ready"})
-	base := e.clock.Now().UTC().Add(-3 * time.Hour)
+	// GitHub gives change times to the second. The database keeps microseconds and the Linux clock
+	// has nanoseconds, so a time with a fraction would not equal what is stored.
+	base := e.clock.Now().UTC().Truncate(time.Second).Add(-3 * time.Hour)
 	bad := issue(1, "octocat", base, "ready")
 	bad.Body = "text with a nul \x00 inside"
 	e.setIssues(bad, issue(2, "octocat", base.Add(time.Minute), "ready"), issue(3, "octocat", base.Add(2*time.Minute), "ready"))
