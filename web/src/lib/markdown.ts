@@ -10,8 +10,10 @@ export function renderMarkdown(source: string): string {
   const html = marked.parse(source, { async: false, gfm: true, breaks: false })
   return DOMPurify.sanitize(html, {
     USE_PROFILES: { html: true },
-    FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'img'],
-    FORBID_ATTR: ['style', 'id', 'name', 'class'],
+    // Elements that load a remote file when the page shows them are out, so a text cannot
+    // make the browser fetch an address.
+    FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'img', 'audio', 'video', 'source', 'track', 'picture'],
+    FORBID_ATTR: ['style', 'id', 'name', 'class', 'poster', 'srcset'],
   })
 }
 

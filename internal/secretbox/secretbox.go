@@ -31,6 +31,9 @@ const (
 	headerSize = 1 + keyIDSize + nonceSize
 )
 
+// Overhead is the number of bytes a sealed value is longer than the plain value.
+const Overhead = headerSize + 16
+
 // ErrOpen means a sealed value could not be opened: no key fits, the additional data differs,
 // or the value was changed. The text never says which, and never holds key material.
 var ErrOpen = errors.New("secretbox: the value does not open")
