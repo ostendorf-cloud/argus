@@ -193,9 +193,12 @@ type Server struct {
 
 	// runCtx is the context of Run while it runs, and wakers tracks the goroutines that serve
 	// the wakes of the workspaces, see handoff.go.
-	runMu  sync.Mutex
-	runCtx context.Context
-	wakers sync.WaitGroup
+	runMu    sync.Mutex
+	runCtx   context.Context
+	wakeStop chan struct{}
+	wakers   sync.WaitGroup
+	// wokenPasses counts the passes a wake started.
+	wokenPasses atomic.Int64
 }
 
 // wsMemory is what the server keeps in memory for one workspace. A restart that empties it

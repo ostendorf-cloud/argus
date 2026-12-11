@@ -174,6 +174,8 @@ func (s *wsCtx) assignLearning(ctx context.Context, deviceID string) (*api.Job, 
 	if err != nil {
 		return nil, err
 	}
+	// A step that waits for its token holds a slot already.
+	s.overlayReserved(nil, devices)
 	free := slices.ContainsFunc(devices, func(d core.Device) bool { return d.ID == deviceID && d.Free() > 0 })
 	if !free {
 		return nil, nil
@@ -184,6 +186,10 @@ func (s *wsCtx) assignLearning(ctx context.Context, deviceID string) (*api.Job, 
 	}
 	if err != nil {
 		return nil, err
+	}
+	// Another device is fetching the token of this step. It takes the step, or the next poll does.
+	if s.isReserved(id) {
+		return nil, nil
 	}
 	item, err := s.store.GetWorkItemInfo(ctx, id)
 	if err != nil {
@@ -197,9 +203,23 @@ func (s *wsCtx) assignLearning(ctx context.Context, deviceID string) (*api.Job, 
 	if err != nil {
 		return nil, err
 	}
-	// The database refuses a second run for the item and a slot that is taken, so the lock of the
-	// assignment is free while GitHub answers.
+	// The lock of the assignment is free while GitHub answers. The step is reserved for the device
+	// meanwhile, and the database still refuses a second run for the item and a taken slot.
+	release := s.reserve(id, deviceID)
+	defer release()
 	token, err := s.repoTokenUnlocked(ctx, repo.Name, false)
+	release()
+	// The step may have been taken, the device revoked or the work paused while GitHub answered.
+	// Then nothing is handed out and the step is not failed.
+	if again, aerr := s.store.NextPendingLearning(ctx); aerr != nil || again != id {
+		return nil, nil
+	}
+	if pauses, perr := s.store.Pauses(ctx); perr != nil || pauses.Global {
+		return nil, nil
+	}
+	if dev, derr := s.store.GetDeviceInfo(ctx, deviceID); derr != nil || dev.Revoked {
+		return nil, nil
+	}
 	if err != nil {
 		// One attempt only, and the oldest step must not block the others on every poll.
 		reason := "no git token for " + repo.Name + ": " + err.Error()

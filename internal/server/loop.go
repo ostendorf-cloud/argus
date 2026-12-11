@@ -24,14 +24,10 @@ func (s *Server) Run(ctx context.Context) {
 	t := time.NewTicker(s.cfg.Tick)
 	defer t.Stop()
 	// From here on a decision that makes work due wakes the pass of its workspace.
-	s.runMu.Lock()
-	s.runCtx = ctx
-	s.runMu.Unlock()
+	s.openWakes(ctx)
 	defer func() {
-		s.runMu.Lock()
-		s.runCtx = nil
-		s.runMu.Unlock()
-		s.wakers.Wait()
+		s.closeWakes()
+		<-s.waitWakers()
 	}()
 	for {
 		select {
@@ -200,6 +196,11 @@ func (s *wsCtx) tick(ctx context.Context) {
 	for id := range s.greenSeen {
 		if !waiting[id] {
 			delete(s.greenSeen, id)
+		}
+	}
+	for id := range s.greenAt {
+		if !waiting[id] {
+			delete(s.greenAt, id)
 		}
 	}
 	for id := range s.failingSince {
@@ -373,13 +374,20 @@ func (s *wsCtx) waitCI(ctx context.Context, item store.WorkItemInfo, repo store.
 	switch {
 	case !green:
 		delete(s.greenSeen, item.ID)
+		delete(s.greenAt, item.ID)
 	case s.greenSeen[item.ID] != item.HeadSHA:
 		s.greenSeen[item.ID] = item.HeadSHA
+		s.greenAt[item.ID] = time.Now()
 		// The second look comes after a short pause, not with the next pass of the timer.
 		s.recheckSoon(item.ID)
 		return nil
+	case s.woken && time.Since(s.greenAt[item.ID]) < greenRecheck:
+		// An event woke the pass too early for the second look. The timer of the first look
+		// comes back at the end of the pause. The pass of the timer is a tick apart anyway.
+		return nil
 	default:
 		delete(s.greenSeen, item.ID)
+		delete(s.greenAt, item.ID)
 	}
 	if e == nil {
 		return nil

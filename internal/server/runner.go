@@ -320,12 +320,13 @@ func (s *wsCtx) assignOne(ctx context.Context, deviceID string) (*api.Job, error
 	// burns an attempt. Only a session that pushes gets a token that can write.
 	// The lock is free while GitHub answers, so a slow token holds up this poll only. The item
 	// stays reserved for the device meanwhile, and the lock is held again when the token is back.
-	s.reserved[item.ID] = deviceID
+	release := s.reserve(item.ID, deviceID)
+	defer release()
 	token, err := s.repoTokenUnlocked(ctx, repo.Name, a.Step.Signs())
-	delete(s.reserved, item.ID)
+	release()
 	// Whatever happened meanwhile decides before the token does: an item that is no longer due
 	// for this step gets no run and no failure, and the next poll decides again.
-	if ok, cerr := s.stillAssigned(ctx, item, a.Step); cerr != nil || !ok {
+	if ok, cerr := s.stillAssigned(ctx, item, repo, a.Step, deviceID, profile.SigningKey); cerr != nil || !ok {
 		return nil, cerr
 	}
 	if a.Step.Signs() {

@@ -2,12 +2,14 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
+	"github.com/ostendorf-cloud/argus/internal/scheduler"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
@@ -41,7 +43,11 @@ type handoff struct {
 
 	// reserved maps a work item that is about to get a run to the device that takes it. It is
 	// guarded by assignMu and makes the scheduler skip the item while the token is fetched.
-	reserved map[string]string
+	reserved map[string]reservation
+
+	// greenAt maps a work item to the time of its first green result for the head commit. Only
+	// the passes of the workspace touch it, one at a time.
+	greenAt map[string]time.Time
 
 	// hotUntil is the end of the window with the short poll wait. hotPolls counts the short
 	// answers each device got in this window.
@@ -50,8 +56,19 @@ type handoff struct {
 	hotPolls map[string]int
 }
 
+// reservation is the claim of a device on a work item while its token is fetched.
+type reservation struct {
+	deviceID string
+	at       time.Time
+}
+
+// reservationMaxAge bounds a reservation. A token mint ends after tokenTimeout, so an older
+// reservation belongs to a poll that died without releasing it and counts as gone.
+const reservationMaxAge = tokenTimeout + 10*time.Second
+
 func newHandoff() handoff {
-	return handoff{wakeCh: make(chan struct{}, 1), reserved: map[string]string{}, hotPolls: map[string]int{}}
+	return handoff{wakeCh: make(chan struct{}, 1), reserved: map[string]reservation{}, greenAt: map[string]time.Time{},
+		hotPolls: map[string]int{}}
 }
 
 // markDue records that work is expected: the next polls of the devices get the short wait.
@@ -93,6 +110,45 @@ func (s *Server) wake(workspaceID string) {
 	s.startWaker(workspaceID, m)
 }
 
+// openWakes lets the server serve wakes under ctx. Run and RunUntil both call it first, so the
+// two loops cannot differ. A pass that a wake started ends with ctx.
+func (s *Server) openWakes(ctx context.Context) {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	s.runCtx = ctx
+	s.wakeStop = make(chan struct{})
+}
+
+// closeWakes stops new woken passes and lets the idle servers of the wakes return. A pass that
+// runs now goes on until it ends or its context does. The caller waits for it with waitWakers.
+// It is safe to call twice.
+func (s *Server) closeWakes() {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	s.runCtx = nil
+	if s.wakeStop != nil {
+		close(s.wakeStop)
+		s.wakeStop = nil
+	}
+}
+
+// waitWakers returns a channel that closes when every woken pass has ended. Call closeWakes first.
+func (s *Server) waitWakers() <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.wakers.Wait()
+	}()
+	return done
+}
+
+// wakesOpen reports whether a woken pass may start now.
+func (s *Server) wakesOpen() bool {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	return s.runCtx != nil && s.runCtx.Err() == nil
+}
+
 // startWaker starts the goroutine that serves the wakes of a workspace, once.
 func (s *Server) startWaker(workspaceID string, m *wsMemory) {
 	s.runMu.Lock()
@@ -100,14 +156,20 @@ func (s *Server) startWaker(workspaceID string, m *wsMemory) {
 	if s.runCtx == nil || s.runCtx.Err() != nil || !m.waker.CompareAndSwap(false, true) {
 		return
 	}
-	ctx := s.runCtx
+	ctx, stop := s.runCtx, s.wakeStop
 	s.wakers.Go(func() {
 		defer m.waker.Store(false)
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-stop:
+				return
 			case <-m.wakeCh:
+				// No pass starts after the loop closed, whatever woke it.
+				if !s.wakesOpen() {
+					return
+				}
 				s.wokenPass(ctx, workspaceID)
 			}
 		}
@@ -119,6 +181,12 @@ func (s *Server) startWaker(workspaceID string, m *wsMemory) {
 // side steps, the end of a wait for children and the observation of poked items. The upkeep of
 // the tick stays with the tick.
 func (s *Server) wokenPass(ctx context.Context, workspaceID string) {
+	// A panic anywhere in the body ends this wake only. The goroutine goes on serving.
+	defer func() {
+		if r := recover(); r != nil {
+			s.log.Error("wake: the pass of a workspace panicked", "workspace", workspaceID, "panic", fmt.Sprint(r))
+		}
+	}()
 	w, err := s.db.GetWorkspace(ctx, workspaceID)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -135,6 +203,7 @@ func (s *Server) wokenPass(ctx context.Context, workspaceID string) {
 		return
 	}
 	ws.woken = true
+	s.wokenPasses.Add(1)
 	s.safeTick(ctx, ws)
 }
 
@@ -154,43 +223,87 @@ func (s *wsCtx) repoTokenUnlocked(ctx context.Context, repo string, write bool) 
 // assignMu. Without it a second poll would hand the same item out again, or give an item that
 // overlaps its paths to another device.
 func (h *handoff) overlayReserved(items []core.WorkItem, devices []core.Device) {
-	if len(h.reserved) == 0 {
-		return
-	}
 	now := time.Now()
-	for i := range items {
-		deviceID, ok := h.reserved[items[i].ID]
-		if !ok {
+	for id, r := range h.reserved {
+		if now.Sub(r.at) > reservationMaxAge {
+			delete(h.reserved, id)
 			continue
 		}
-		items[i].Phase = core.PhaseRunning
-		if items[i].StartedAt == nil {
-			items[i].StartedAt = &now
-		}
 		for j := range devices {
-			if devices[j].ID == deviceID {
+			if devices[j].ID == r.deviceID {
 				devices[j].Busy++
+			}
+		}
+		for i := range items {
+			if items[i].ID != id {
+				continue
+			}
+			items[i].Phase = core.PhaseRunning
+			if items[i].StartedAt == nil {
+				items[i].StartedAt = &now
 			}
 		}
 	}
 }
 
+// reserve claims a work item for a device. The caller holds assignMu. It returns the release,
+// which is safe to call twice and belongs in a defer, so a panic leaks nothing.
+func (h *handoff) reserve(itemID, deviceID string) (release func()) {
+	h.reserved[itemID] = reservation{deviceID: deviceID, at: time.Now()}
+	return func() { delete(h.reserved, itemID) }
+}
+
+// isReserved reports whether a live reservation holds the item. The caller holds assignMu.
+func (h *handoff) isReserved(itemID string) bool {
+	r, ok := h.reserved[itemID]
+	return ok && time.Since(r.at) <= reservationMaxAge
+}
+
 // stillAssigned reports whether the work item is still due for the step of the assignment. The
 // caller holds assignMu again after the token came. A change of the item or a pause in between
 // ends the assignment without a run. The item stays in the queue and the next poll decides again.
-func (s *wsCtx) stillAssigned(ctx context.Context, item store.WorkItemInfo, step core.StepType) (bool, error) {
+//
+// It repeats what the first decision looked at: the item and its pipeline, the pauses, the
+// device and its key, and the concept file. A concept that went stale in between ends in
+// errItemSkipped, as in the first decision.
+func (s *wsCtx) stillAssigned(ctx context.Context, item store.WorkItemInfo, repo store.Repository, step core.StepType, deviceID, key string) (bool, error) {
 	cur, err := s.store.GetWorkItemInfo(ctx, item.ID)
 	if err != nil {
 		return false, err
 	}
-	if cur.Phase != core.PhaseReady || cur.Next != step || cur.StageID != item.StageID || cur.Paused {
+	if cur.Phase != core.PhaseReady || cur.Next != step || cur.StageID != item.StageID || cur.Paused ||
+		scheduler.StageProblem(cur.WorkItem) != "" {
 		return false, nil
 	}
 	pauses, err := s.store.Pauses(ctx)
 	if err != nil {
 		return false, err
 	}
-	return !pauses.Global && !pauses.Repositories[cur.RepositoryID], nil
+	if pauses.Global || pauses.Repositories[cur.RepositoryID] {
+		return false, nil
+	}
+	dev, err := s.store.GetDeviceInfo(ctx, deviceID)
+	if err != nil {
+		return false, err
+	}
+	if dev.Revoked {
+		return false, nil
+	}
+	if step.Signs() {
+		if err := s.deviceOffers(ctx, deviceID, key); err != nil {
+			return false, nil
+		}
+	}
+	if step.Pushes() && !cur.BranchCreated {
+		stale, err := s.conceptStale(ctx, cur, repo)
+		if err != nil {
+			return false, err
+		}
+		if stale {
+			return false, errItemSkipped
+		}
+	}
+	return true, nil
 }
 
 // handoffAfter looks at a stored decision and wakes whatever the new state of the item needs.
