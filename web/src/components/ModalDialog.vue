@@ -96,7 +96,7 @@ function onNativeClose(): void {
     <div class="modal-box">
       <header v-if="titled" class="modal-head">
         <h2>{{ label }}</h2>
-        <button type="button" class="icon-btn" :aria-label="t('action.close')" @click="emit('close')">
+        <button type="button" class="icon-btn" :aria-label="t('action.close')" :title="t('action.close')" @click="emit('close')">
           <AppIcon name="close" />
         </button>
       </header>
@@ -195,6 +195,12 @@ function onNativeClose(): void {
     margin: 0;
     border: 0;
     border-radius: 0;
+  }
+
+  /* The wide variant must not keep its own width: it has the same weight as this rule. */
+  .modal.center,
+  .modal.center.wide {
+    width: 100vw;
   }
 
   .modal.center .modal-box {

@@ -28,6 +28,14 @@ describe('ModalDialog', () => {
     expect(scrollLockHolders()).toBe(0)
   })
 
+  it('names the close button for assistive technology and as a tooltip', () => {
+    const w = dialog(true)
+    const close = w.get('header button')
+    expect(close.attributes('aria-label')).toBe('Close')
+    expect(close.attributes('title')).toBe('Close')
+    w.unmount()
+  })
+
   it('releases the lock when an open dialog is removed', () => {
     const a = dialog(true)
     expect(scrollLockHolders()).toBe(1)

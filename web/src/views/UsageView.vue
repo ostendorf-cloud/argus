@@ -272,7 +272,7 @@ const byWorkItem = computed(() =>
           />
           <details>
             <summary class="small">{{ t('usage.showTable') }}</summary>
-            <div class="table-wrap">
+            <div class="table-wrap scroll-hint">
               <table>
                 <thead>
                   <tr>

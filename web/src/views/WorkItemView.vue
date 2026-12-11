@@ -587,7 +587,7 @@ async function retryCleanup(): Promise<void> {
 
       <section v-if="activeTab === 'runs'" class="card stack" aria-labelledby="runs-heading" data-test="runs">
         <h2 id="runs-heading">{{ t('workItem.tabRuns') }}</h2>
-        <div class="scroll">
+        <div class="scroll scroll-hint">
           <table class="data">
             <thead>
               <tr>

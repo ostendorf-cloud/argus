@@ -35,7 +35,7 @@ function isActive(to: string): boolean {
 <template>
   <div class="side" :class="{ collapsed: props.collapsed }">
     <div class="side-head">
-      <RouterLink :to="lp('/inbox')" class="brand" :aria-label="t('shell.brandLink')">
+      <RouterLink :to="lp('/inbox')" class="brand" :aria-label="t('shell.brandLink')" :title="t('shell.brandLink')">
         <LogoMark :size="26" />
         <span v-if="!props.collapsed" class="brand-name">Argus</span>
       </RouterLink>
@@ -44,6 +44,7 @@ function isActive(to: string): boolean {
         type="button"
         class="icon-btn"
         :aria-label="t('shell.closeNavigation')"
+        :title="t('shell.closeNavigation')"
         data-test="drawer-close"
         @click="emit('closeDrawer')"
       >

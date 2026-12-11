@@ -122,6 +122,19 @@ describe('DevicesView enrol command', () => {
     await flushPromises()
   }
 
+  it('gives the focus back to the button that opened the dialog', async () => {
+    const view = await mountView('/en-US/devices', [device('active')])
+    const button = view.get('[data-test="add-device"]').element as HTMLButtonElement
+    button.focus()
+    await openDialog(view)
+    // The browser drops the focus of a control that is disabled while the token loads.
+    button.blur()
+    const done = [...document.body.querySelectorAll('dialog button')].find((el) => el.textContent?.trim() === 'Done')
+    ;(done as HTMLButtonElement).click()
+    await flushPromises()
+    expect(document.activeElement).toBe(button)
+  })
+
   it('has no --force without a revoked device', async () => {
     const view = await mountView('/en-US/devices', [device('active')])
     await openDialog(view)

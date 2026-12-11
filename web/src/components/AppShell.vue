@@ -126,6 +126,7 @@ watch(narrow, (isNarrow) => {
           type="button"
           class="icon-btn"
           :aria-label="t('shell.openNavigation')"
+          :title="t('shell.openNavigation')"
           aria-haspopup="dialog"
           :aria-expanded="drawerOpen"
           data-test="menu"

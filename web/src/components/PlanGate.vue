@@ -665,6 +665,7 @@ function checkTone(check: PlanCheck): string {
                   class="btn small"
                   data-test="plan-remove-skill"
                   :aria-label="t('plan.slice.removeSkill', { name })"
+                  :title="t('plan.slice.removeSkill', { name })"
                   @click="removeSkill(slice, name)"
                 >
                   ×
@@ -683,6 +684,7 @@ function checkTone(check: PlanCheck): string {
                   class="btn small"
                   data-test="plan-remove-reference"
                   :aria-label="t('plan.slice.removeReference', { name: reference.repository })"
+                  :title="t('plan.slice.removeReference', { name: reference.repository })"
                   @click="removeReference(slice, reference.repository)"
                 >
                   ×
