@@ -267,6 +267,8 @@ type fakeServer struct {
 	finishStatus    []int // one status per finish call, then 204
 	// refusal makes every poll answer 426 with this body.
 	refusal *api.ProtocolRefusal
+	// pollWait is the wait_seconds of a poll answer. Negative means zero.
+	pollWait int
 	// revoked makes every poll answer 403 as the server does for a revoked device.
 	revoked bool
 	// version is the answer to GET /runner/v1/version. Nil answers 404.
@@ -280,7 +282,7 @@ type fakeServer struct {
 }
 
 func newFakeServer(t *testing.T) *fakeServer {
-	f := &fakeServer{t: t, finished: make(chan api.FinishRequest, 16)}
+	f := &fakeServer{t: t, finished: make(chan api.FinishRequest, 16), pollWait: 1}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -331,7 +333,10 @@ func (f *fakeServer) handle(w http.ResponseWriter, req *http.Request) {
 			reply(http.StatusForbidden, map[string]string{"error": "device is revoked"})
 			return
 		}
-		resp := api.PollResponse{WaitSeconds: 1}
+		resp := api.PollResponse{WaitSeconds: f.pollWait}
+		if f.pollWait < 0 {
+			resp.WaitSeconds = 0
+		}
 		if len(f.jobs) > 0 {
 			resp.Job, f.jobs = &f.jobs[0], f.jobs[1:]
 		}
@@ -1663,6 +1668,29 @@ func TestRunLoopShutdownCancelsSessions(t *testing.T) {
 		t.Fatal("the cancelled run was not reported")
 	}
 	e.checkClean()
+}
+
+// A server that asks for no pause when it hands out a job does not make the runner wait the
+// default ten seconds before it polls again.
+func TestPollsAgainSoonAfterAJobWasHandedOut(t *testing.T) {
+	e := newEnv(t, "commit")
+	e.server.pollWait = -1
+	e.server.jobs = []api.Job{e.job(stepImplement)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- e.runner.Run(ctx) }()
+	deadline := time.Now().Add(6 * time.Second)
+	for len(e.server.snapshot().polls) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("polls after 6 seconds = %d, want at least 2", len(e.server.snapshot().polls))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestPollsOnlyWhileASlotIsFree(t *testing.T) {

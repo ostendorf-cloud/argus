@@ -17,7 +17,9 @@ import (
 )
 
 const (
-	defaultPollWait   = 10 * time.Second
+	defaultPollWait = 10 * time.Second
+	// minJobPollWait is the least pause after a poll that handed out a job.
+	minJobPollWait    = time.Second
 	maxPollBackoff    = 60 * time.Second
 	inventoryInterval = 10 * time.Minute
 	// protocolRefusedWait is how long the runner waits after the server refused its protocol.
@@ -391,7 +393,13 @@ func (r *Runner) Run(ctx context.Context) error {
 				r.runJob(ctx, job)
 			})
 		}
-		if wait <= 0 {
+		switch {
+		case err == nil && resp.Job != nil:
+			// A job was handed out. The server asks for no pause then, and the next poll waits for
+			// a free slot anyway, so poll again soon. The floor keeps a server that always answers
+			// zero from making the runner spin.
+			wait = max(wait, minJobPollWait)
+		case wait <= 0:
 			wait = defaultPollWait
 		}
 		select {
