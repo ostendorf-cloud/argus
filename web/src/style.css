@@ -672,6 +672,80 @@ table.data .sub {
   }
 }
 
+/*
+ * A table with many columns (the repositories) stacks into cards as soon as its columns no
+ * longer fit, at 1130px, not only at 820px. It would otherwise scroll sideways inside its card.
+ * The cards are the ones above: the same facts, the same actions. The columns that stepped
+ * aside for the wide table come back as lines of the card.
+ */
+@container (max-width: 1130px) {
+  table.data.tight,
+  table.data.tight tbody,
+  table.data.tight tr,
+  table.data.tight th,
+  table.data.tight td {
+    display: block;
+  }
+
+  table.data.tight thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+
+  table.data.tight tbody tr {
+    padding: var(--s5);
+    display: grid;
+    gap: var(--s2);
+  }
+
+  table.data.tight tbody tr + tr {
+    border-top: 1px solid var(--border);
+  }
+
+  table.data.tight tbody tr + tr > * {
+    border-top: 0;
+  }
+
+  table.data.tight th,
+  table.data.tight td,
+  table.data.tight tr > :first-child,
+  table.data.tight tr > :last-child {
+    padding: 0;
+  }
+
+  table.data.tight tbody tr > th {
+    padding-bottom: var(--s1);
+  }
+
+  table.data.tight .right {
+    text-align: left;
+  }
+
+  table.data.tight td[data-label],
+  table.data.tight td.extra[data-label] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s1) var(--s3);
+  }
+
+  table.data.tight td[data-label]::before {
+    content: attr(data-label);
+    flex: none;
+    width: 132px;
+    color: var(--muted);
+    font-size: 0.85rem;
+  }
+
+  table.data.tight .actions-stack {
+    flex-direction: row;
+    align-items: center;
+  }
+}
+
 /* Status badge: one colour system for phases, run states, devices and card reasons. */
 
 .badge {
@@ -795,6 +869,27 @@ textarea {
   color: var(--on-accent);
 }
 
+/*
+ * A faded primary or danger button falls under a contrast of 3 for its label: 2.41 in the light
+ * theme and 3.18 in the dark one for the primary, 2.74 and 2.83 for the danger button. They get
+ * a flat, grey look from the existing tokens instead of a fade. The label is --muted on
+ * --surface-3: 5.25 in the light theme, 5.69 in the dark one. A grey fill reads as off next to
+ * the accent colour of an enabled button.
+ */
+.btn.primary:disabled {
+  opacity: 1;
+  background: var(--surface-3);
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.btn.danger:disabled {
+  opacity: 1;
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--muted);
+}
+
 .btn.primary:hover:not(:disabled) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
@@ -853,8 +948,13 @@ textarea {
   font-weight: 600;
 }
 
-/* A required field says so before the submit. The mark has no spoken text: the field itself is required. */
-.field:has(> :is(input, select, textarea)[required]) > label::after {
+/*
+ * One rule for the app: a form that also has optional fields marks its required fields with an
+ * asterisk and explains it once under the form title. A form whose fields are all required draws
+ * no asterisk, because the mark would sit at every field and tell nothing. The mark has no
+ * spoken text: the field itself is required.
+ */
+form:has(.field > :is(input, select, textarea):not([required])) .field:has(> :is(input, select, textarea)[required]) > label::after {
   content: ' *' / '';
   color: var(--danger);
 }

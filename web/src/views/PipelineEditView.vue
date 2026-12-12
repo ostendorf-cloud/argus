@@ -274,6 +274,7 @@ function kindLabel(kind: string): string {
         {{ t('pipelines.editor.builtIn', { path: `pipeline/${source.pipeline.name}.yaml` }) }}
       </p>
       <p v-if="noRepository" class="notice" role="alert" data-test="editor-no-repository">{{ t('pipelines.editor.noRepository') }}</p>
+      <p v-if="source?.newer_than_active" class="notice" data-test="editor-newer-version">{{ t('pipelines.editor.newerVersion') }}</p>
       <p v-if="source?.open_work_item_id && created === ''" class="notice" data-test="editor-open-change">
         {{ t('pipelines.openChange') }}
         <RouterLink :to="lp(`/work/${source.open_work_item_id}`)">{{ t('pipelines.change.open') }}</RouterLink>

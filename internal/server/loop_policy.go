@@ -124,7 +124,7 @@ func (s *wsCtx) maybeCheckUpstream(ctx context.Context, item store.WorkItemInfo,
 	go func() {
 		defer s.background.Done()
 		if err := s.checkUpstream(bg, item, repo); err != nil {
-			s.log.Warn("check whether the branch landed upstream", "work_item", item.ID, "error", err)
+			s.logger().Warn("check whether the branch landed upstream", "work_item", item.ID, "error", err)
 			// A failed call is tried again after the back-off, not on every pass: an error that
 			// lasts, such as a fork that is gone, must not call GitHub all the time.
 			s.upstreamMu.Lock()

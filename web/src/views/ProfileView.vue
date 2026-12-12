@@ -14,6 +14,7 @@ import SkeletonList from '../components/SkeletonList.vue'
 import TokenForm from '../components/TokenForm.vue'
 import TokenHelp from '../components/TokenHelp.vue'
 import { t, tn } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { formatDateTime } from '../lib/format'
 import { navigate, signInAgainPath } from '../lib/navigate'
 import { attempt, me, refreshMe, reportError } from '../state'
@@ -66,7 +67,14 @@ async function onToken(saved: Profile): Promise<void> {
 }
 
 async function removeToken(): Promise<void> {
-  if (removing.value || !window.confirm(t('token.removeConfirm'))) return
+  if (removing.value) return
+  const sure = await confirmation.ask({
+    title: t('confirm.tokenRemove.title'),
+    message: t('confirm.tokenRemove.text'),
+    confirmLabel: t('confirm.tokenRemove.action'),
+    destructive: true,
+  })
+  if (!sure) return
   removing.value = true
   try {
     profile.value = await api.deleteToken()

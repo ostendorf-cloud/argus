@@ -80,13 +80,37 @@ func (s *Server) safeTick(ctx context.Context, ws *wsCtx) {
 	defer ws.tickMu.Unlock()
 	// A pass may have made a step of a device due, by a decision or by the end of a wait. The
 	// polls that wait try again once it ends, never before: until then the item may not be due.
-	defer ws.notifyPolls()
+	defer ws.notifyPollsAfterPass(ctx)
 	defer func() {
 		if r := recover(); r != nil {
 			s.log.Error("tick: the pass of a workspace panicked", "workspace", ws.id, "panic", fmt.Sprint(r))
 		}
 	}()
 	ws.tick(ctx)
+}
+
+// notifyPollsAfterPass wakes the waiting polls when a step for a device is ready, and in
+// batches. A pass that leaves no such step wakes nobody. The direct hint after a decision, see
+// handoffAfter, stays as it is.
+func (s *wsCtx) notifyPollsAfterPass(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	s.waitMu.Lock()
+	n := len(s.waiting)
+	s.waitMu.Unlock()
+	if n == 0 {
+		return
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	items, err := s.store.ListOpenWorkItems(readCtx)
+	if err == nil && !slices.ContainsFunc(items, func(it core.WorkItem) bool {
+		return it.Phase == core.PhaseReady && it.Next.OnDevice()
+	}) {
+		return
+	}
+	s.notifyPollsStaggered()
 }
 
 // sessionPurgeEvery is how often the loop deletes the login sessions that have expired.
@@ -138,7 +162,7 @@ func (s *wsCtx) tick(ctx context.Context) {
 
 	pauses, err := s.store.Pauses(ctx)
 	if err != nil {
-		s.log.Error("tick: read pauses", "workspace", s.id, "error", err)
+		s.logger().Error("tick: read pauses", "workspace", s.id, "error", err)
 		return
 	}
 	if pauses.Global {
@@ -146,7 +170,7 @@ func (s *wsCtx) tick(ctx context.Context) {
 	}
 	repos, err := s.store.ListRepositories(ctx)
 	if err != nil {
-		s.log.Error("tick: list repositories", "workspace", s.id, "error", err)
+		s.logger().Error("tick: list repositories", "workspace", s.id, "error", err)
 		return
 	}
 	byID := make(map[string]store.Repository, len(repos))
@@ -155,7 +179,7 @@ func (s *wsCtx) tick(ctx context.Context) {
 	}
 	items, err := s.store.ListWorkItemInfos(ctx, false)
 	if err != nil {
-		s.log.Error("tick: list work items", "workspace", s.id, "error", err)
+		s.logger().Error("tick: list work items", "workspace", s.id, "error", err)
 		return
 	}
 	live := s.liveHooks(ctx)
@@ -191,7 +215,7 @@ func (s *wsCtx) tick(ctx context.Context) {
 		err := s.reconcile(itemCtx, item, byID[item.RepositoryID])
 		cancel()
 		if err != nil {
-			s.log.Warn("tick: work item skipped", "work_item", item.ID, "phase", item.Phase, "step", item.Next, "error", err)
+			s.logger().Warn("tick: work item skipped", "work_item", item.ID, "phase", item.Phase, "step", item.Next, "error", err)
 		}
 	}
 	// What the loop remembers about an item of this workspace ends with its wait for CI. The
@@ -234,21 +258,21 @@ func (s *wsCtx) expireRuns(ctx context.Context) {
 	s.sweepLearnings(ctx)
 	runs, err := s.store.ExpiredRuns(ctx)
 	if err != nil {
-		s.log.Error("tick: expired runs", "error", err)
+		s.logger().Error("tick: expired runs", "error", err)
 		return
 	}
 	for _, run := range runs {
 		reason := "the device went silent, the lease expired"
 		if err := s.store.MarkRunLost(ctx, run.ID, reason); err != nil {
 			if !errors.Is(err, store.ErrNotRunning) {
-				s.log.Error("tick: mark run lost", "run", run.ID, "error", err)
+				s.logger().Error("tick: mark run lost", "run", run.ID, "error", err)
 			}
 			continue
 		}
 		// The learnings step has one attempt and belongs to no work item state.
 		if run.Step == core.StepLearnings {
 			if err := s.store.FailLearningOfRun(ctx, run.ID, reason); err != nil {
-				s.log.Error("tick: fail the learnings of a lost run", "run", run.ID, "error", err)
+				s.logger().Error("tick: fail the learnings of a lost run", "run", run.ID, "error", err)
 			}
 			continue
 		}
@@ -258,7 +282,7 @@ func (s *wsCtx) expireRuns(ctx context.Context) {
 
 	stranded, err := s.store.StrandedWorkItems(ctx, s.cfg.Lease)
 	if err != nil {
-		s.log.Error("tick: stranded work items", "error", err)
+		s.logger().Error("tick: stranded work items", "error", err)
 		return
 	}
 	for _, id := range stranded {
@@ -271,7 +295,7 @@ func (s *wsCtx) expireRuns(ctx context.Context) {
 // the event, which is fine.
 func (s *wsCtx) stepLost(ctx context.Context, itemID string, e scheduler.Event) {
 	if _, err := s.apply(ctx, itemID, e); err != nil {
-		s.log.Info("tick: event ignored", "work_item", itemID, "event", e.Kind, "error", err)
+		s.logger().Info("tick: event ignored", "work_item", itemID, "event", e.Kind, "error", err)
 	}
 }
 
@@ -451,7 +475,7 @@ func (s *wsCtx) observe(ctx context.Context, item *store.WorkItemInfo, repo stor
 		}
 		if !found {
 			if pr, err = s.gh.CreateDraftPR(ctx, repo.Name, pullHead(fork, item.Branch), repo.DefaultBranch,
-				prTitle(item.CommitType, item.GitHubTitle()), prBody(item.Body, item.GitHubTitle())); err != nil {
+				prTitle(item.CommitType, item.GitHubTitle()), prBodyFor(item.Body, item.GitHubTitle(), item.PlannedPaths)); err != nil {
 				return nil, fmt.Errorf("create pull request: %w", err)
 			}
 		}
@@ -530,10 +554,10 @@ func (s *wsCtx) observe(ctx context.Context, item *store.WorkItemInfo, repo stor
 
 // actionFailed tells the scheduler that an action on GitHub failed.
 func (s *wsCtx) actionFailed(ctx context.Context, itemID string, a scheduler.Action, cause error) {
-	s.log.Warn("action failed", "work_item", itemID, "action", a.Kind, "error", cause)
+	s.logger().Warn("action failed", "work_item", itemID, "action", a.Kind, "error", cause)
 	e := scheduler.Event{Kind: scheduler.EventActionFailed, Action: a.Kind, SHA: a.SHA, Reason: cause.Error()}
 	if _, err := s.apply(ctx, itemID, e); err != nil {
-		s.log.Error("apply action_failed", "work_item", itemID, "action", a.Kind, "error", err)
+		s.logger().Error("apply action_failed", "work_item", itemID, "action", a.Kind, "error", err)
 	}
 }
 
@@ -776,6 +800,40 @@ func (s *wsCtx) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo 
 	return err
 }
 
+// numberClashAtMerge reads the pending record files of the work item and the diff of the pull
+// request and checks the numbers of the records against the default branch as it is now. It
+// returns the findings as text, or "" when no number is taken.
+func (s *wsCtx) numberClashAtMerge(ctx context.Context, item store.WorkItemInfo, repo store.Repository) (string, error) {
+	files, err := s.store.PendingWorkItemFiles(ctx, item.ID)
+	if err != nil {
+		return "", err
+	}
+	hasRecord := false
+	for _, f := range files {
+		hasRecord = hasRecord || f.Kind == store.FileKindDecision
+	}
+	if !hasRecord {
+		return "", nil
+	}
+	raw, err := s.changeDiff(ctx, item, repo)
+	if err != nil {
+		return "", err
+	}
+	d, err := precheck.Parse(raw)
+	if err != nil {
+		return "", nil
+	}
+	found, err := s.recordNumberFindings(ctx, repo, d, files)
+	if err != nil || len(found) == 0 {
+		return "", err
+	}
+	lines := make([]string, 0, len(found))
+	for _, f := range found {
+		lines = append(lines, "- "+finding(f))
+	}
+	return "a decision record takes a number that is used on the default branch now:\n" + strings.Join(lines, "\n"), nil
+}
+
 // merge merges the pull request. The scheduler asked for it: approve and green CI on the head.
 func (s *wsCtx) merge(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
 	// The scheduler does not ask for a merge when the settings forbid it. This is the second
@@ -797,6 +855,17 @@ func (s *wsCtx) merge(ctx context.Context, item store.WorkItemInfo, repo store.R
 		// as long as it is a Conventional Commit.
 		identity, err := s.identityOf(ctx, repo.ID)
 		if err != nil {
+			return err
+		}
+		// The default branch may have moved since the pre-check of this head. A record that takes
+		// a number which another record uses now goes back to a round of rework.
+		taken, err := s.numberClashAtMerge(ctx, item, repo)
+		if err != nil {
+			s.actionFailed(ctx, item.ID, action, err)
+			return nil
+		}
+		if taken != "" {
+			_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventMergeBlocked, SHA: item.HeadSHA, Reason: taken})
 			return err
 		}
 		title, message := squashCommit(pr.Title, item.CommitType, item.GitHubTitle(), item.Body, item.PRNumber, identity)

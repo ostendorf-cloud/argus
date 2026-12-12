@@ -1,7 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { scrollLockHolders } from '../lib/scrollLock'
-import { clearErrors, reportError } from '../state'
+import { clearErrors, errors, reportError } from '../state'
 import ModalDialog from './ModalDialog.vue'
 
 function dialog(open: boolean) {
@@ -66,6 +66,45 @@ describe('ModalDialog', () => {
     expect(w.get('[data-test="modal-errors"]').text()).toContain('a source with this name exists')
     clearErrors()
     w.unmount()
+  })
+
+  it('does not show an error that was reported before the dialog opened', async () => {
+    clearErrors()
+    reportError(new Error('a background poll failed'))
+    const w = dialog(false)
+    await w.setProps({ open: true })
+    expect(w.find('[data-test="modal-errors"]').exists()).toBe(false)
+    reportError(new Error('the save failed'))
+    await w.vm.$nextTick()
+    const text = w.get('[data-test="modal-errors"]').text()
+    expect(text).toContain('the save failed')
+    expect(text).not.toContain('a background poll failed')
+    w.unmount()
+    clearErrors()
+  })
+
+  it('shows an old error again when it is reported once more while open', async () => {
+    clearErrors()
+    reportError(new Error('same text'))
+    const w = dialog(true)
+    reportError(new Error('same text'))
+    await w.vm.$nextTick()
+    expect(w.get('[data-test="modal-errors"]').text()).toContain('same text')
+    w.unmount()
+    clearErrors()
+  })
+
+  it('clears the errors raised inside when it closes, and keeps the older ones', async () => {
+    clearErrors()
+    reportError(new Error('older error'))
+    const w = dialog(true)
+    reportError(new Error('raised inside'))
+    await w.setProps({ open: false })
+    expect(errors.map((notice) => notice.message)).toEqual(['older error'])
+    await w.setProps({ open: true })
+    expect(w.find('[data-test="modal-errors"]').exists()).toBe(false)
+    w.unmount()
+    clearErrors()
   })
 
   it('closes once when the cancel event comes alone', async () => {

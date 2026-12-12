@@ -83,8 +83,22 @@ func (f *fakeGitHub) Tree(ctx context.Context, repo, ref, etag string) (github.T
 	f.mu.Lock()
 	t, ok := f.repoTrees[repo]
 	if !ok {
+		// A configuration repository shows the files of the commit.
+		cfg, isConfig := f.configs[repo]
+		if !isConfig || cfg.hidden {
+			f.mu.Unlock()
+			return github.TreeResult{}, github.ErrNotFound
+		}
+		files, ok := cfg.trees[ref]
 		f.mu.Unlock()
-		return github.TreeResult{}, github.ErrNotFound
+		if !ok {
+			return github.TreeResult{}, github.ErrNotFound
+		}
+		out := github.TreeResult{SHA: ref}
+		for p, content := range files {
+			out.Entries = append(out.Entries, github.TreeEntry{Path: p, Mode: github.ModeFile, Type: "blob", SHA: blobSHAOf(content), Size: int64(len(content))})
+		}
+		return out, nil
 	}
 	t.treeCalls++
 	t.treeETagsSeen = append(t.treeETagsSeen, etag)
@@ -149,6 +163,15 @@ func (f *fakeGitHub) Blob(_ context.Context, repo, sha string, limit int64) ([]b
 	defer f.mu.Unlock()
 	t, ok := f.repoTrees[repo]
 	if !ok {
+		if cfg, isConfig := f.configs[repo]; isConfig && !cfg.hidden {
+			for _, files := range cfg.trees {
+				for _, content := range files {
+					if blobSHAOf(content) == sha && int64(len(content)) <= limit {
+						return []byte(content), nil
+					}
+				}
+			}
+		}
 		return nil, github.ErrNotFound
 	}
 	t.blobCalls = append(t.blobCalls, sha)

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { ConfigOverview } from '../api/types'
 import { setLocale } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { clearErrors } from '../state'
 import { stubFetch, type Recorded } from '../test/fetch'
 import ConfigRepoCard from './ConfigRepoCard.vue'
@@ -95,7 +96,7 @@ describe('ConfigRepoCard', () => {
   })
 
   it('asks before another repository replaces the named one', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = vi.spyOn(confirmation, 'ask').mockResolvedValue(false)
     const view = await mountCard(named, () => ({ body: { ...named, repository: 'acme/other' } }))
     await view.get('[data-test="config-repo-change"]').trigger('click')
     await view.get('[data-test="config-repo-name"]').setValue('acme/other')
@@ -104,14 +105,14 @@ describe('ConfigRepoCard', () => {
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(seen.some((r) => r.method === 'PUT')).toBe(false)
 
-    confirm.mockReturnValue(true)
+    confirm.mockResolvedValue(true)
     await view.get('[data-test="config-repo-form"]').trigger('submit')
     await flushPromises()
     expect(seen.find((r) => r.method === 'PUT')?.body).toEqual({ repository: 'acme/other' })
   })
 
   it('removes the repository after a confirmation', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.spyOn(confirmation, 'ask').mockResolvedValue(true)
     const view = await mountCard(named, () => ({ body: named }))
     await view.get('[data-test="config-repo-remove"]').trigger('click')
     await flushPromises()

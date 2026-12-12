@@ -29,6 +29,7 @@ function source(fields: Partial<PipelineSource> = {}): PipelineSource {
     commit: '9a8b7c6d5e4f30211203948576a6b5c4d3e2f101',
     config_repository: 'acme/config',
     open_work_item_id: '',
+    newer_than_active: false,
     ...fields,
   }
 }
@@ -216,10 +217,31 @@ describe('the pipeline editor', () => {
     expect(w.find('[data-test="editor-saved"]').exists()).toBe(true)
   })
 
+  it('refuses the name new, because the address pipelines/new is the editor itself', async () => {
+    const w = await mountEditor(undefined)
+    await w.get('[data-test="editor-name"]').setValue('new')
+    await w.get('[data-test="editor-description"]').setValue('Docs.')
+    await settle()
+    expect(w.get('[data-test="editor-name"]').element.closest('.field')?.textContent).toContain('The name new is reserved for this page.')
+    await w.get('form').trigger('submit')
+    await settle()
+    expect(requests.some((r) => r.url === '/api/v1/pipelines/edit')).toBe(false)
+    await w.get('[data-test="editor-name"]').setValue('news')
+    await settle()
+    expect(w.get('[data-test="editor-name"]').element.closest('.field')?.textContent).not.toContain('reserved')
+  })
+
   it('cannot save without a configuration repository', async () => {
     const w = await mountEditor('docs', source({ config_repository: '' }))
     expect(w.find('[data-test="editor-no-repository"]').exists()).toBe(true)
     expect((w.get('[data-test="editor-save"]').element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('says when the form shows a version that is not active yet', async () => {
+    const plain = await mountEditor('docs', source())
+    expect(plain.find('[data-test="editor-newer-version"]').exists()).toBe(false)
+    const w = await mountEditor('docs', source({ newer_than_active: true }))
+    expect(w.find('[data-test="editor-newer-version"]').exists()).toBe(true)
   })
 
   it('links the open work item that changes the file', async () => {

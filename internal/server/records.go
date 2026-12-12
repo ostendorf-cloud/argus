@@ -289,7 +289,61 @@ func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, r
 	if err != nil {
 		return nil, err
 	}
-	return append(out, concept...), nil
+	out = append(out, concept...)
+	// The default branch may hold a record of the same number that the cache does not know yet.
+	numbers, err := s.recordNumberFindings(ctx, repo, d, files)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, numbers...), nil
+}
+
+// recordNumberFindings checks the number of every attached decision record in the diff against
+// the files of the directory at the head of the default branch as it is now, read from GitHub.
+// The pre-check of a pull request is bound to its head, so a record that another pull request
+// merged since then is not seen by the cache. A record that takes a number which a file of the
+// default branch uses is a finding. It returns nothing for a work item without a decision record.
+func (s *wsCtx) recordNumberFindings(ctx context.Context, repo store.Repository, d precheck.Diff, files []store.WorkItemFile) ([]precheck.Finding, error) {
+	var records []store.WorkItemFile
+	for _, f := range files {
+		if f.Kind == store.FileKindDecision {
+			records = append(records, f)
+		}
+	}
+	if len(records) == 0 {
+		return nil, nil
+	}
+	head, err := s.gh.BranchHead(ctx, repo.Name, repo.DefaultBranch)
+	if err != nil {
+		return nil, fmt.Errorf("read the head of the default branch of %s: %w", repo.Name, err)
+	}
+	tree, err := s.gh.Tree(ctx, repo.Name, head, "")
+	if err != nil {
+		return nil, fmt.Errorf("read the tree of the default branch of %s: %w", repo.Name, err)
+	}
+	if tree.Truncated {
+		return nil, fmt.Errorf("the tree of %s is too large to check the numbers of the records", repo.Name)
+	}
+	var out []precheck.Finding
+	for _, f := range records {
+		re := regexp.MustCompile(`^` + regexp.QuoteMeta(f.Target) + `/(\d{4})-` + regexp.QuoteMeta(f.Slug) + `\.md$`)
+		for _, df := range d.Files {
+			m := re.FindStringSubmatch(df.Path())
+			if m == nil || df.Status != precheck.StatusAdded {
+				continue
+			}
+			for _, e := range tree.Entries {
+				if e.Type != "blob" || e.Path == df.Path() || path.Dir(e.Path) != f.Target {
+					continue
+				}
+				if len(e.Path) > len(f.Target)+5 && e.Path[len(f.Target)+1:len(f.Target)+5] == m[1] {
+					out = append(out, precheck.Finding{Check: precheck.CheckAttachedFile, Severity: precheck.SeverityRed, File: df.Path(),
+						Message: fmt.Sprintf("the number %s is taken on the default branch by %s, use the next free number", m[1], e.Path)})
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 // pipelineDeleteFindings checks the pull request of a work item that removes one pipeline

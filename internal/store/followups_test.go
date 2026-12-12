@@ -39,6 +39,33 @@ func TestARepeatedSkillRejectionKeepsOneRow(t *testing.T) {
 	}
 }
 
+func TestTheReaderOfRejectedSkillsListsADuplicatedNameOnce(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	repo, err := s.CreateRepository(ctx, "acme/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := s.CreatePlannedWorkItem(ctx, core.WorkItem{RepositoryID: repo, Title: "t", Phase: core.PhaseDone, Next: core.StepImplement}, "b", nil, Naming{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two requests at once can both pass the check of the write. Two equal rows are the result.
+	for _, name := range []string{"passkey-login", "passkey-login", "other"} {
+		if _, err := s.pool.Exec(ctx, `INSERT INTO skill_proposal (workspace_id, repository_id, work_item_id, name) VALUES ($1, $2, $3, $4)`,
+			s.workspaceID, repo, item.ID, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.RejectedSkillNamesOf(ctx, repo, item.ID, 10)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("names = %v, %v", got, err)
+	}
+	if one, err := s.RejectedSkillNamesOf(ctx, repo, item.ID, 1); err != nil || len(one) != 1 {
+		t.Fatalf("limit 1 gave %v, %v", one, err)
+	}
+}
+
 func TestAnIntakeSourceNeverTakesOtherAuthorsOutsideTheModeInbox(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()

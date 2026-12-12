@@ -81,6 +81,10 @@ type ConfigOverview struct {
 	TagsTruncated bool `json:"tags_truncated"`
 	// Syncing is true while a check runs.
 	Syncing bool `json:"syncing"`
+	// SyncStartedAt is the start of the check that runs now, null while none runs. A client
+	// compares it with its own clock to tell a stuck check from a running one. The loop gives
+	// up a check after 15 minutes and stores the reason in CheckError.
+	SyncStartedAt *time.Time `json:"sync_started_at"`
 }
 
 // ConfigRepositoryUpdate is the body of PUT /knowledge/config/repository.

@@ -133,6 +133,16 @@ func cutWords(s string, max int) string {
 // criteriaHeading starts the acceptance criteria in the body of a work item.
 const criteriaHeading = "## Acceptance criteria"
 
+// prBodyFor is the body of the pull request of a work item. A slice that may change any path
+// says so at the end, so the reviewer sees that the scope check did not limit it.
+func prBodyFor(itemBody, itemTitle string, paths []string) string {
+	body := prBody(itemBody, itemTitle)
+	if onlyAnyPath(paths) {
+		body += "\n\nThis change may touch any path of the repository."
+	}
+	return body
+}
+
 // prBody is the body of the pull request of a work item: the description and the first
 // acceptance criteria of its plan, bounded. The description keeps at most
 // maxPRDescriptionLines lines and maxPRDescription characters, cut at a sentence end. A

@@ -143,7 +143,7 @@ func (s *Server) applyIssue(ctx context.Context, st *store.Store, src store.Inta
 func (s *wsCtx) startIntakePoll(ctx context.Context) {
 	sources, err := s.store.ListIntakeSources(ctx)
 	if err != nil {
-		s.log.Error("tick: list the intake sources", "workspace", s.id, "error", err)
+		s.logger().Error("tick: list the intake sources", "workspace", s.id, "error", err)
 		return
 	}
 	var active bool
@@ -167,7 +167,7 @@ func (s *wsCtx) pollIntake(ctx context.Context, sources []store.IntakeSource) {
 	owner := s.ownerOf(ctx, s.store)
 	repos, err := s.store.ListRepositories(ctx)
 	if err != nil {
-		s.log.Error("intake: list the repositories", "workspace", s.id, "error", err)
+		s.logger().Error("intake: list the repositories", "workspace", s.id, "error", err)
 		return
 	}
 	live := s.liveHooks(ctx)
@@ -219,7 +219,7 @@ func (s *wsCtx) readIssues(ctx context.Context, repo, label string, since time.T
 func (s *wsCtx) pollRepository(ctx context.Context, src store.IntakeSource, g intake.GitHubSettings, owner intake.Owner, repo store.Repository, hooked bool) bool {
 	state, err := s.store.GetIntakePoll(ctx, src.ID, repo.ID)
 	if err != nil {
-		s.log.Error("intake: read the poll state", "workspace", s.id, "error", err)
+		s.logger().Error("intake: read the poll state", "workspace", s.id, "error", err)
 		return false
 	}
 	every := intakePollEvery
@@ -237,7 +237,7 @@ func (s *wsCtx) pollRepository(ctx context.Context, src store.IntakeSource, g in
 	issues, err := s.readIssues(ctx, repo.Name, g.Label, since)
 	if err != nil {
 		if !s.guard.rejected.Load() {
-			s.log.Warn("intake: read the issues of a repository failed", "workspace", s.id, "repository", repo.Name, "error", err)
+			s.logger().Warn("intake: read the issues of a repository failed", "workspace", s.id, "repository", repo.Name, "error", err)
 		}
 		// The next try comes after the usual pause, so a failing repository is not hammered.
 		_ = s.store.SetIntakePoll(ctx, src.ID, repo.ID, store.IntakePoll{Cursor: state.Cursor, PolledAt: &now,
@@ -260,7 +260,7 @@ func (s *wsCtx) pollRepository(ctx context.Context, src store.IntakeSource, g in
 		case errors.As(err, &skip):
 			// A bad issue: its text breaks a rule. It is skipped and recorded at once.
 			skips.add(skip.reason, gi.URL)
-			s.log.Warn("intake: an issue was skipped", "workspace", s.id, "repository", repo.Name, "issue", gi.Number, "reason", skip.reason)
+			s.logger().Warn("intake: an issue was skipped", "workspace", s.id, "repository", repo.Name, "issue", gi.Number, "reason", skip.reason)
 		case err != nil:
 			// A failure of the store, maybe a passing one. The cursor stays before the issue and
 			// the next pass tries it again. After intakeRetryPasses passes it is skipped and
@@ -269,7 +269,7 @@ func (s *wsCtx) pollRepository(ctx context.Context, src store.IntakeSource, g in
 			if state.RetryIssue == gi.Number {
 				retry = state.RetryCount + 1
 			}
-			s.log.Error("intake: take an issue failed", "workspace", s.id, "repository", repo.Name, "issue", gi.Number, "pass", retry, "error", err)
+			s.logger().Error("intake: take an issue failed", "workspace", s.id, "repository", repo.Name, "issue", gi.Number, "pass", retry, "error", err)
 			if retry >= intakeRetryPasses {
 				skips.add("the store failed on the issue in "+strconv.Itoa(intakeRetryPasses)+" passes in a row", gi.URL)
 			} else {
@@ -292,18 +292,18 @@ func (s *wsCtx) pollRepository(ctx context.Context, src store.IntakeSource, g in
 			t := last.Add(time.Second)
 			next.Cursor = &t
 			skips.add("more issues than one pass reads changed in the same second", "")
-			s.log.Warn("intake: too many issues share one change time", "workspace", s.id, "repository", repo.Name)
+			s.logger().Warn("intake: too many issues share one change time", "workspace", s.id, "repository", repo.Name)
 		}
 		// More may wait, or an issue waits for its retry: leave the repository due.
 		next.PolledAt = nil
 	}
 	if skips.count > 0 {
 		if err := s.store.AddIntakeSkip(ctx, src.ID, repo.ID, skips.count, skips.reason, skips.link, now); err != nil {
-			s.log.Error("intake: record the skipped issues", "workspace", s.id, "error", err)
+			s.logger().Error("intake: record the skipped issues", "workspace", s.id, "error", err)
 		}
 	}
 	if err := s.store.SetIntakePoll(ctx, src.ID, repo.ID, next); err != nil {
-		s.log.Error("intake: store the poll state", "workspace", s.id, "error", err)
+		s.logger().Error("intake: store the poll state", "workspace", s.id, "error", err)
 	}
 	return true
 }
@@ -335,13 +335,13 @@ func (k *skipLog) add(reason, link string) {
 func (s *wsCtx) checkIntakeItems(ctx context.Context) {
 	items, err := s.store.IntakeToCheck(ctx, s.now().Add(-intakePollEvery), intakeCheckBound)
 	if err != nil {
-		s.log.Error("intake: list the items to check", "workspace", s.id, "error", err)
+		s.logger().Error("intake: list the items to check", "workspace", s.id, "error", err)
 		return
 	}
 	owner := s.ownerOf(ctx, s.store)
 	sources, err := s.store.ListIntakeSources(ctx)
 	if err != nil {
-		s.log.Error("intake: list the sources", "workspace", s.id, "error", err)
+		s.logger().Error("intake: list the sources", "workspace", s.id, "error", err)
 		return
 	}
 	bySource := map[string]store.IntakeSource{}
@@ -370,12 +370,12 @@ func (s *wsCtx) checkIntakeItems(ctx context.Context) {
 		}
 		if err != nil {
 			if !s.guard.rejected.Load() {
-				s.log.Warn("intake: check an issue failed", "workspace", s.id, "error", err)
+				s.logger().Warn("intake: check an issue failed", "workspace", s.id, "error", err)
 			}
 			continue
 		}
 		if err := s.store.TouchIntakeChecked(ctx, item.ID, s.now()); err != nil {
-			s.log.Error("intake: note the check", "workspace", s.id, "error", err)
+			s.logger().Error("intake: note the check", "workspace", s.id, "error", err)
 		}
 	}
 }

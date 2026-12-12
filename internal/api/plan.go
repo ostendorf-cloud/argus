@@ -83,6 +83,9 @@ type Slice struct {
 	EstimatedLines int      `json:"estimated_lines"`
 	PlannedPaths   []string `json:"planned_paths"`
 	GeneratedPaths []string `json:"generated_paths"`
+	// AnyPath is set by the server and true when PlannedPaths is exactly ".", a slice that may
+	// change any path of the repository. A value from a client is ignored.
+	AnyPath bool `json:"any_path,omitempty"`
 	// Skills names the skills the implementer must follow: "global:<name>" or "repo:<name>".
 	// At most MaxSliceSkills. The server drops names that its index does not hold.
 	Skills []string `json:"skills,omitempty"`
@@ -99,6 +102,15 @@ type Slice struct {
 	// most MaxSliceReferences. The server drops names that are not registered in the workspace
 	// and the target repository itself.
 	References []SliceReference `json:"references,omitempty"`
+}
+
+// AnyPathMarker is the planned path that stands for the whole repository.
+const AnyPathMarker = "."
+
+// MayChangeAnyPath reports whether the slice names "." as its only planned path. The scope
+// check of the pre-checks then accepts every path of the diff.
+func (s Slice) MayChangeAnyPath() bool {
+	return len(s.PlannedPaths) == 1 && s.PlannedPaths[0] == AnyPathMarker
 }
 
 // SliceReference is one repository a slice may read: "owner/name" and one line why.
@@ -371,6 +383,9 @@ func (s Slice) validate(n, maxChangedLines int, keys map[string]bool) error {
 				return err
 			}
 		}
+	}
+	if len(s.PlannedPaths) > 1 && slices.Contains(s.PlannedPaths, AnyPathMarker) {
+		return fmt.Errorf("%s names %q together with other planned paths, %q may only be the single planned path of a slice", where, AnyPathMarker, AnyPathMarker)
 	}
 	if s.Pipeline != "" && !PipelineNameRE.MatchString(s.Pipeline) {
 		return fmt.Errorf("%s names the pipeline %q, which is not 1 to 40 characters of a-z, 0-9 and \"-\"", where, s.Pipeline)

@@ -122,7 +122,7 @@ func hotQueries() []hotQuery {
 			_, err := s.ListAudit(ctx, seed.OpenItem)
 			return err
 		}},
-		{"usage page 90 days", 80 * time.Millisecond,func(ctx context.Context, s *Store, _ perfSeed) error {
+		{"usage page 90 days", 80 * time.Millisecond, func(ctx context.Context, s *Store, _ perfSeed) error {
 			if _, err := s.UsageSince(ctx, time.Now().AddDate(0, 0, -90)); err != nil {
 				return err
 			}

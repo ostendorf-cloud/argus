@@ -4,6 +4,7 @@
 // a full screen sheet at phone width. "left" is the navigation drawer.
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../i18n'
+import { clearErrorsSince, errorMark } from '../state'
 import { lockScroll, unlockScroll } from '../lib/scrollLock'
 import AppIcon from './AppIcon.vue'
 import ErrorBanner from './ErrorBanner.vue'
@@ -51,9 +52,33 @@ function sync(): void {
   else hide(dialog.value)
 }
 
-onMounted(sync)
-watch(() => props.open, sync, { flush: 'post' })
+// The dialog shows only the errors reported while it is open, and forgets them when it closes.
+const errorSince = ref(errorMark())
+
+function takeMark(): void {
+  errorSince.value = errorMark()
+}
+
+function dropErrors(): void {
+  clearErrorsSince(errorSince.value)
+  takeMark()
+}
+
+onMounted(() => {
+  if (props.open) takeMark()
+  sync()
+})
+watch(
+  () => props.open,
+  (open) => {
+    if (open) takeMark()
+    else if (props.placement === 'center') dropErrors()
+    sync()
+  },
+  { flush: 'post' },
+)
 onBeforeUnmount(() => {
+  if (props.open && props.placement === 'center') clearErrorsSince(errorSince.value)
   if (dialog.value) hide(dialog.value)
 })
 
@@ -102,7 +127,7 @@ function onNativeClose(): void {
         </button>
       </header>
       <!-- The banner of the page sits behind the backdrop. A failed action of the form says why here. -->
-      <ErrorBanner v-if="open && placement === 'center'" data-test="modal-errors" />
+      <ErrorBanner v-if="open && placement === 'center'" :since="errorSince" data-test="modal-errors" />
       <div class="modal-body" :class="{ padded: titled }">
         <slot />
       </div>

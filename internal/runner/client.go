@@ -20,8 +20,9 @@ import (
 const (
 	httpTimeout = 30 * time.Second
 	// longPollTimeout is the client timeout of a poll. The server holds a long poll for 25
-	// seconds at most, so this leaves a margin of 15 seconds for the answer and the network.
-	longPollTimeout = 40 * time.Second
+	// seconds and ends the whole request after 35 seconds at the latest, so this leaves a
+	// margin of 5 seconds for the answer and the network. The value lives in api.
+	longPollTimeout = api.PollClientTimeout
 	// maxResponseBytes bounds one response. A poll response carries a whole brief.
 	maxResponseBytes = 16 << 20
 )

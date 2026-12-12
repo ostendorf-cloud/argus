@@ -415,9 +415,10 @@ func run(ctx context.Context, log *slog.Logger) error {
 		Handler:           gate,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		// A long poll of a runner waits 25 seconds at most, and the read of a knowledge bundle is
-		// the slowest answer otherwise, so one minute covers both.
-		WriteTimeout:   60 * time.Second,
+		// A poll of a runner ends after 35 seconds at most, and the read of a knowledge bundle is
+		// the slowest answer otherwise, so one minute covers both. The server package orders the
+		// limits of a poll below this value.
+		WriteTimeout:   server.HTTPWriteTimeout,
 		IdleTimeout:    2 * time.Minute,
 		MaxHeaderBytes: maxHeaderBytes,
 	}

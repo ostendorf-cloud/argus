@@ -197,7 +197,7 @@ func writeJobFiles(out string, files []api.JobFile) error {
 // sign-off line. Every commit of a job carries it, so a job without one is refused.
 func validateIdentity(id api.GitIdentity) error {
 	if strings.TrimSpace(id.Name) == "" || strings.TrimSpace(id.Email) == "" {
-		return errors.New("job has no git identity: set the name and the email of the commits in the configuration of the server")
+		return errors.New("job has no git identity: give the identity profile of the repository a name and an email in the profile of the user")
 	}
 	// The same rules as the server applies to the configured identity.
 	if err := commitrules.ValidIdentity(id.Name, id.Email); err != nil {
@@ -566,7 +566,8 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		}
 		return fin
 	}
-	// The push is never forced, so a rewritten history could not land anyway.
+	// The push is a plain push without a force option, so a rewritten history could not land
+	// anyway. This check gives the session a clear message.
 	if ok, err := r.descends(ctx, job, start, head); err != nil {
 		return fail("%v", err)
 	} else if !ok {

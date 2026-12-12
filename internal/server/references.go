@@ -63,15 +63,21 @@ func nonNilReferences(in []api.SliceReference) []api.SliceReference {
 }
 
 // jobReferences turns the references stored for a work item into those a job carries. A
-// repository that was removed since the plan is left out, and so is the target itself.
+// repository that was removed since the plan is left out, and so is the target itself. A paused
+// repository is left out too: the pause keeps it untouched, so no job fetches it.
 func jobReferences(stored []api.SliceReference, repos []store.Repository, target string) []api.JobReference {
 	kept, _ := cleanReferences(stored, repos, target)
 	branches := make(map[string]string, len(repos))
+	paused := make(map[string]bool, len(repos))
 	for _, r := range repos {
 		branches[r.Name] = r.DefaultBranch
+		paused[r.Name] = r.Paused
 	}
 	out := make([]api.JobReference, 0, len(kept))
 	for _, ref := range kept {
+		if paused[ref.Repository] {
+			continue
+		}
 		out = append(out, api.JobReference{Repository: ref.Repository, DefaultBranch: branches[ref.Repository], Why: ref.Why})
 	}
 	return out

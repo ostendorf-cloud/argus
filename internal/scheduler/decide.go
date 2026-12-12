@@ -26,6 +26,9 @@ const (
 	EventStepFailed EventKind = "step_failed"
 	// EventLeaseExpired: the device went silent while it held the run.
 	EventLeaseExpired EventKind = "lease_expired"
+	// EventStepReleased: the server took a job back that it could not hand to the device. The
+	// step goes back to ready and no attempt is counted.
+	EventStepReleased EventKind = "step_released"
 	// EventOverBudget: the runner stopped a session at its token or time limit.
 	EventOverBudget EventKind = "over_budget"
 	// EventAsked: the agent asked the owner a question.
@@ -437,6 +440,13 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		}
 		return card(w, core.CardBudget, "step "+string(w.Next)+" exceeded its budget: "+e.Reason,
 			msg("card.overBudget", "step", stepMsg(w.Next), "reason", reasonOf(e))), nil
+
+	case EventStepReleased:
+		if w.Phase != core.PhaseRunning || !w.Next.OnDevice() {
+			return invalid(w, e)
+		}
+		w.Phase = core.PhaseReady
+		return Decision{Item: w, Reason: "step " + string(w.Next) + " released: " + e.Reason}, nil
 
 	case EventStepFailed, EventLeaseExpired:
 		if w.Phase != core.PhaseRunning {

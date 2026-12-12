@@ -319,13 +319,38 @@ func TestADoneWorkItemWithoutAStepGetsOneFromTheSweepOnlyWhenItFinishedRecently(
 	}
 }
 
-func TestATokenErrorFailsTheOldestStepAndDoesNotBlockTheNext(t *testing.T) {
+func TestAShortOutageOfGitHubDoesNotFailTheStart(t *testing.T) {
+	old := learningStartPause
+	learningStartPause = 0
+	t.Cleanup(func() { learningStartPause = old })
+	e := globalEnv(t, true)
+	dev := e.enrol("mac")
+	item := e.mergedItem(dev, "Passkey login", sha1)
+	e.gh.set(func(f *fakeGitHub) { f.tokenErr = errBoom })
+	for range learningStartTries - 1 {
+		e.noJob(dev)
+		if l := e.detail(item.ID).Learning; l.State != api.LearningPending {
+			t.Fatalf("learning = %+v, want pending while the tries last", l)
+		}
+	}
+	e.gh.set(func(f *fakeGitHub) { f.tokenErr = nil })
+	if job := e.learningsJob(dev); job.WorkItemID != item.ID {
+		t.Fatalf("job for %s, want %s", job.WorkItemID, item.ID)
+	}
+}
+
+func TestATokenErrorFailsTheOldestStepAfterThreeTriesAndDoesNotBlockTheNext(t *testing.T) {
+	old := learningStartPause
+	learningStartPause = 0
+	t.Cleanup(func() { learningStartPause = old })
 	e := globalEnv(t, true)
 	dev := e.enrol("mac")
 	first := e.mergedItem(dev, "Passkey login", sha1)
 	second := e.mergedItem(dev, "Passkey recovery", sha2)
 	e.gh.set(func(f *fakeGitHub) { f.tokenErr = errBoom })
-	e.noJob(dev)
+	for range learningStartTries {
+		e.noJob(dev)
+	}
 	e.gh.set(func(f *fakeGitHub) { f.tokenErr = nil })
 	if l := e.detail(first.ID).Learning; l.State != api.LearningFailed || !strings.Contains(l.Reason, "no git token") {
 		t.Fatalf("first = %+v", l)

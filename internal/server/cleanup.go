@@ -69,7 +69,7 @@ func ownsBranch(job store.CleanupJob) bool {
 func (s *wsCtx) cleanup(ctx context.Context) {
 	jobs, err := s.store.ListCleanups(ctx, s.now())
 	if err != nil {
-		s.log.Error("tick: list cleanups", "error", err)
+		s.logger().Error("tick: list cleanups", "error", err)
 		return
 	}
 	for _, job := range jobs {
@@ -91,26 +91,26 @@ func (s *wsCtx) cleanup(ctx context.Context) {
 	}
 	ids, err := s.store.ListDeleteRequests(ctx)
 	if err != nil {
-		s.log.Error("tick: list delete requests", "error", err)
+		s.logger().Error("tick: list delete requests", "error", err)
 		return
 	}
 	for _, id := range ids {
 		switch err := s.store.DeleteWorkItem(ctx, id, false); {
 		case err == nil:
-			s.log.Info("work item deleted", "work_item", id)
+			s.logger().Info("work item deleted", "work_item", id)
 		case errors.Is(err, store.ErrDeleteBusy):
 			// A slice or a run is not finished yet.
 		case errors.Is(err, store.ErrCleanupFailed):
 			// The cleanup gave up. The item stays, so the owner sees what is left and decides.
 			if err := s.store.ClearDeleteRequest(ctx, id); err != nil {
-				s.log.Error("tick: clear delete request", "work_item", id, "error", err)
+				s.logger().Error("tick: clear delete request", "work_item", id, "error", err)
 				continue
 			}
 			s.audit(ctx, id, "delete_stopped", "the cleanup at GitHub failed, the work item is not deleted: retry the cleanup or delete it anyway",
 				core.NewMsg("audit.deleteStopped"))
 		default:
 			// The request cannot be met, for example because an open item waits for this one.
-			s.log.Warn("tick: delete skipped", "work_item", id, "error", err)
+			s.logger().Warn("tick: delete skipped", "work_item", id, "error", err)
 		}
 	}
 }
@@ -126,7 +126,7 @@ func (s *wsCtx) cleanupItem(ctx context.Context, job store.CleanupJob) {
 			finish = s.store.FinishVerify
 		}
 		if err := finish(ctx, job.ID); err != nil {
-			s.log.Error("tick: finish cleanup", "work_item", job.ID, "error", err)
+			s.logger().Error("tick: finish cleanup", "work_item", job.ID, "error", err)
 			return
 		}
 		if len(done) > 0 {
@@ -134,7 +134,7 @@ func (s *wsCtx) cleanupItem(ctx context.Context, job store.CleanupJob) {
 		}
 		return
 	}
-	s.log.Warn("tick: cleanup failed", "work_item", job.ID, "attempt", job.Attempts+1, "error", err)
+	s.logger().Warn("tick: cleanup failed", "work_item", job.ID, "attempt", job.Attempts+1, "error", err)
 	reason := fmt.Sprintf("try %d of %d: %v", job.Attempts+1, maxCleanupAttempts, err)
 	wait := cleanupBackoff[min(job.Attempts, len(cleanupBackoff)-1)]
 	m := core.NewMsg("audit.cleanupFailed", "try", job.Attempts+1, "max", maxCleanupAttempts, "error", err.Error())
@@ -151,7 +151,7 @@ func (s *wsCtx) cleanupItem(ctx context.Context, job store.CleanupJob) {
 	next := s.now().Add(cleanupBackoff[min(job.Attempts, len(cleanupBackoff)-1)])
 	gaveUp, ferr := s.store.FailCleanup(ctx, job.ID, maxCleanupAttempts, next)
 	if ferr != nil {
-		s.log.Error("tick: count failed cleanup", "work_item", job.ID, "error", ferr)
+		s.logger().Error("tick: count failed cleanup", "work_item", job.ID, "error", ferr)
 		return
 	}
 	if gaveUp {
@@ -166,13 +166,13 @@ func (s *wsCtx) cleanupItem(ctx context.Context, job store.CleanupJob) {
 func (s *wsCtx) verifyCleanup(ctx context.Context, job store.CleanupJob) {
 	if !ownsBranch(job) {
 		if err := s.store.FinishVerify(ctx, job.ID); err != nil {
-			s.log.Error("tick: finish verify", "work_item", job.ID, "error", err)
+			s.logger().Error("tick: finish verify", "work_item", job.ID, "error", err)
 		}
 		return
 	}
 	policy, err := s.store.RepositoryPolicy(ctx, job.RepositoryID)
 	if err != nil {
-		s.log.Warn("tick: verify cleanup failed", "work_item", job.ID, "error", err)
+		s.logger().Warn("tick: verify cleanup failed", "work_item", job.ID, "error", err)
 		return
 	}
 	pushRepo := policy.PushRepository(job.RepositoryName)
@@ -193,13 +193,13 @@ func (s *wsCtx) verifyCleanup(ctx context.Context, job store.CleanupJob) {
 		}
 	}
 	if err != nil {
-		s.log.Warn("tick: verify cleanup failed", "work_item", job.ID, "error", err)
+		s.logger().Warn("tick: verify cleanup failed", "work_item", job.ID, "error", err)
 		s.audit(ctx, job.ID, "cleanup_verify_failed", fmt.Sprintf("branch %s: %v", job.Branch, err),
 			core.NewMsg("audit.cleanupVerifyFailed", "branch", job.Branch, "error", err.Error()))
 	}
 	// One extra pass only, whatever it found.
 	if err := s.store.FinishVerify(ctx, job.ID); err != nil {
-		s.log.Error("tick: finish verify", "work_item", job.ID, "error", err)
+		s.logger().Error("tick: finish verify", "work_item", job.ID, "error", err)
 	}
 }
 
@@ -207,7 +207,7 @@ func (s *wsCtx) verifyCleanup(ctx context.Context, job store.CleanupJob) {
 // m is the reason as a message for the web app. The English reason stays the fallback.
 func (s *wsCtx) audit(ctx context.Context, id, event, reason string, m core.Msg) {
 	if err := s.store.AppendAudit(ctx, id, event, "", reason, m); err != nil {
-		s.log.Error("tick: append audit", "work_item", id, "event", event, "error", err)
+		s.logger().Error("tick: append audit", "work_item", id, "event", event, "error", err)
 	}
 }
 
@@ -301,7 +301,7 @@ func (s *wsCtx) cleanupGitHub(ctx context.Context, job store.CleanupJob) (done [
 				core.NewMsg("cleanup.prClosed", "number", number)})
 			// The comment is a courtesy. The pull request is closed, a retry would not post it.
 			if err := s.gh.CommentPR(ctx, job.RepositoryName, number, closedComment); err != nil {
-				s.log.Warn("tick: comment on the closed pull request failed", "work_item", job.ID, "error", err)
+				s.logger().Warn("tick: comment on the closed pull request failed", "work_item", job.ID, "error", err)
 			}
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
@@ -48,16 +49,24 @@ func (s *wsCtx) dropGlobalProposals(ctx context.Context, item core.WorkItem, p *
 	var dropped []string
 	taken := map[string]bool{}
 	if index, err := s.skillIndex(ctx, item.RepositoryID); err != nil {
-		s.log.Error("read the skill index for the global skills of the plan", "work_item", item.ID, "error", err)
+		s.logger().Error("read the skill index for the global skills of the plan", "work_item", item.ID, "error", err)
 	} else {
 		for _, k := range index {
 			taken[k.Ref[strings.Index(k.Ref, ":")+1:]] = true
 		}
 	}
+	// A name of a skill in any scope of the active state is taken, also one kept for another repository.
+	if names, err := s.store.ActiveSkillNames(ctx); err != nil {
+		s.logger().Error("read the skill names of the active state for the global skills of the plan", "work_item", item.ID, "error", err)
+	} else {
+		for _, n := range names {
+			taken[n] = true
+		}
+	}
 	// A skill the owner rejected for this work item is not proposed again, like a rejected title.
 	if len(p.GlobalSkills) > 0 {
 		if rejected, err := s.store.RejectedSkillNamesOf(ctx, item.RepositoryID, item.ID, rejectedSkillLimit); err != nil {
-			s.log.Error("read the rejected skills of the work item", "work_item", item.ID, "error", err)
+			s.logger().Error("read the rejected skills of the work item", "work_item", item.ID, "error", err)
 		} else {
 			for _, n := range rejected {
 				taken[n] = true
@@ -101,18 +110,14 @@ func (s *wsCtx) dropGlobalProposals(ctx context.Context, item core.WorkItem, p *
 }
 
 // skillTaken reports whether a skill of that name exists in the active state of the
-// configuration repository, for the repository of the work item.
-func (s *wsCtx) skillTaken(ctx context.Context, repositoryID, name string) (bool, error) {
-	index, err := s.skillIndex(ctx, repositoryID)
+// configuration repository in any scope: skill names are unique across the global skills and
+// the skills of every repository.
+func (s *wsCtx) skillTaken(ctx context.Context, name string) (bool, error) {
+	names, err := s.store.ActiveSkillNames(ctx)
 	if err != nil {
 		return false, err
 	}
-	for _, k := range index {
-		if k.Ref == skillRefGlobal+name {
-			return true, nil
-		}
-	}
-	return false, nil
+	return slices.Contains(names, name), nil
 }
 
 func needsSkillDecision() *recordChoiceError {
