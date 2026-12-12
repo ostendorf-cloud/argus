@@ -831,6 +831,10 @@ func (s *wsCtx) createWorkItem(w http.ResponseWriter, r *http.Request) {
 	var naming store.Naming
 	if req.ReadySlice {
 		next, paths, generated = core.StepImplement, cleanPaths(req.PlannedPaths), cleanPaths(req.GeneratedPaths)
+		if err := api.CheckAnyPath("the work item", paths); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		// Without a plan the owner names the change: the type, and the slug of the branch,
 		// which the title gives when the owner leaves it out.
 		if !commitrules.ValidType(req.CommitType) {

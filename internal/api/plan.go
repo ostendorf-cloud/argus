@@ -107,6 +107,15 @@ type Slice struct {
 // AnyPathMarker is the planned path that stands for the whole repository.
 const AnyPathMarker = "."
 
+// CheckAnyPath refuses planned paths that name "." together with other paths. The marker stands
+// for the whole repository, so it is only meaningful as the single planned path.
+func CheckAnyPath(where string, paths []string) error {
+	if len(paths) > 1 && slices.Contains(paths, AnyPathMarker) {
+		return fmt.Errorf("%s names %q together with other planned paths, %q may only be the single planned path of a slice", where, AnyPathMarker, AnyPathMarker)
+	}
+	return nil
+}
+
 // MayChangeAnyPath reports whether the slice names "." as its only planned path. The scope
 // check of the pre-checks then accepts every path of the diff.
 func (s Slice) MayChangeAnyPath() bool {
@@ -384,8 +393,8 @@ func (s Slice) validate(n, maxChangedLines int, keys map[string]bool) error {
 			}
 		}
 	}
-	if len(s.PlannedPaths) > 1 && slices.Contains(s.PlannedPaths, AnyPathMarker) {
-		return fmt.Errorf("%s names %q together with other planned paths, %q may only be the single planned path of a slice", where, AnyPathMarker, AnyPathMarker)
+	if err := CheckAnyPath(where, s.PlannedPaths); err != nil {
+		return err
 	}
 	if s.Pipeline != "" && !PipelineNameRE.MatchString(s.Pipeline) {
 		return fmt.Errorf("%s names the pipeline %q, which is not 1 to 40 characters of a-z, 0-9 and \"-\"", where, s.Pipeline)
