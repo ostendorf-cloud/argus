@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
@@ -19,7 +22,14 @@ import (
 const (
 	defaultPollWait = 10 * time.Second
 	// minJobPollWait is the least pause after a poll that handed out a job.
-	minJobPollWait    = time.Second
+	// It is short on purpose: the next poll waits for a free slot anyway, and a session of a few
+	// seconds must not leave the gate behind it unpolled for a whole second.
+	minJobPollWait = 100 * time.Millisecond
+	// longPollPause is the pause after a long poll that found no job. The server did the waiting.
+	longPollPause = 250 * time.Millisecond
+	// minHeldPoll is how long a poll must have lasted before a timeout or a dropped connection
+	// counts as the end of a long poll. A poll that fails at once is a failure and backs off.
+	minHeldPoll       = 5 * time.Second
 	maxPollBackoff    = 60 * time.Second
 	inventoryInterval = 10 * time.Minute
 	// protocolRefusedWait is how long the runner waits after the server refused its protocol.
@@ -362,7 +372,15 @@ func (r *Runner) Run(ctx context.Context) error {
 			break
 		}
 		var resp api.PollResponse
-		err := r.client.post(ctx, "/runner/v1/poll", api.PollRequest{Inventory: r.currentInventory(ctx)}, &resp)
+		// The poll asks the server to hold it while no job is due. A server that does not know
+		// the request answers at once with wait_seconds, and the runner keeps its old pace.
+		began := time.Now()
+		err := r.client.postLong(ctx, "/runner/v1/poll", api.PollRequest{Inventory: r.currentInventory(ctx), LongPoll: true, Nonce: began.UnixNano()}, &resp)
+		if err != nil && ctx.Err() == nil && time.Since(began) >= minHeldPoll && connectionEnded(err) {
+			// A proxy or the network ended a poll that had waited for a while. That is an
+			// empty answer, not a failure of the server.
+			err, resp = nil, api.PollResponse{Waited: true}
+		}
 		wait := time.Duration(resp.WaitSeconds) * time.Second
 		switch ref, refused := protocolRefusal(err); {
 		case refused:
@@ -403,6 +421,9 @@ func (r *Runner) Run(ctx context.Context) error {
 			// a free slot anyway, so poll again soon. The floor keeps a server that always answers
 			// zero from making the runner spin.
 			wait = max(wait, minJobPollWait)
+		case err == nil && resp.Job == nil && resp.Waited:
+			// The server held the poll and found nothing. Ask again after a short pause.
+			wait = longPollPause
 		case wait <= 0:
 			wait = defaultPollWait
 		}
@@ -414,6 +435,14 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.log.Info("runner stops, waiting for running jobs")
 	jobs.Wait()
 	return nil
+}
+
+// connectionEnded reports whether err is a timeout or a connection that was cut, as a proxy
+// does with a request it held too long. A refused connection or a status is no such end.
+func connectionEnded(err error) bool {
+	var ne net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.As(err, &ne) && ne.Timeout()
 }
 
 // currentInventory collects the inventory at the first call and then every ten minutes.

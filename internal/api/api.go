@@ -1117,12 +1117,23 @@ type EnrolResponse struct {
 // PollRequest asks for work. The runner polls only while it has a free slot.
 type PollRequest struct {
 	Inventory Inventory `json:"inventory"`
+	// LongPoll asks the server to hold a poll that finds no job until work may be due or its
+	// bound passes. A server that does not know the field answers at once, as it always did.
+	LongPoll bool `json:"long_poll,omitempty"`
+	// Nonce makes the body of every poll differ. A signature covers the unix second and the body,
+	// and the server accepts one signature once, so two polls of the same second with the same
+	// inventory would collide. The runner sets the time in nanoseconds.
+	Nonce int64 `json:"nonce,omitempty"`
 }
 
 // PollResponse carries at most one job. WaitSeconds is how long to wait before the next poll.
 type PollResponse struct {
 	Job         *Job `json:"job"`
 	WaitSeconds int  `json:"wait_seconds"`
+	// Waited says that the server held this poll for a long poll and found no job. The runner
+	// then polls again after a short pause and ignores WaitSeconds. Without it the answer is
+	// the short poll of old, and WaitSeconds applies.
+	Waited bool `json:"waited,omitempty"`
 }
 
 // Job is one step to run as one session.

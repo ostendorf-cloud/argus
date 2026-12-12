@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -269,6 +270,8 @@ type fakeServer struct {
 	refusal *api.ProtocolRefusal
 	// pollWait is the wait_seconds of a poll answer. Negative means zero.
 	pollWait int
+	// longPollWaited makes every empty poll answer as a server does that held a long poll.
+	longPollWaited bool
 	// revoked makes every poll answer 403 as the server does for a revoked device.
 	revoked bool
 	// version is the answer to GET /runner/v1/version. Nil answers 404.
@@ -333,7 +336,7 @@ func (f *fakeServer) handle(w http.ResponseWriter, req *http.Request) {
 			reply(http.StatusForbidden, map[string]string{"error": "device is revoked"})
 			return
 		}
-		resp := api.PollResponse{WaitSeconds: f.pollWait}
+		resp := api.PollResponse{WaitSeconds: f.pollWait, Waited: f.longPollWaited}
 		if f.pollWait < 0 {
 			resp.WaitSeconds = 0
 		}
@@ -1690,6 +1693,50 @@ func TestPollsAgainSoonAfterAJobWasHandedOut(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A runner asks for a long poll. When the server held the poll and found nothing, the runner
+// asks again after a short pause and does not wait the ten seconds of the short poll.
+func TestAskedLongPollsFollowEachOtherWithAShortPause(t *testing.T) {
+	e := newEnv(t, "commit")
+	e.server.pollWait = 10
+	e.server.longPollWaited = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- e.runner.Run(ctx) }()
+	deadline := time.Now().Add(30 * time.Second)
+	for len(e.server.snapshot().polls) < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("polls = %d, want at least 3 without the pause of the short poll", len(e.server.snapshot().polls))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	seen := map[int64]bool{}
+	for i, p := range e.server.snapshot().polls {
+		if !p.LongPoll {
+			t.Fatalf("poll %d did not ask for a long poll", i)
+		}
+		// Polls that follow each other within a second must not share a signature.
+		if p.Nonce == 0 || seen[p.Nonce] {
+			t.Fatalf("poll %d has the nonce %d, which is empty or used before", i, p.Nonce)
+		}
+		seen[p.Nonce] = true
+	}
+}
+
+// A connection that is cut after a wait ends the poll without the back-off of a failure.
+func TestACutLongPollIsAnEmptyAnswer(t *testing.T) {
+	if !connectionEnded(io.ErrUnexpectedEOF) || !connectionEnded(context.DeadlineExceeded) {
+		t.Fatal("a cut or timed out poll is not seen as the end of a long poll")
+	}
+	if connectionEnded(&statusError{Code: 502, Text: "bad gateway"}) || connectionEnded(errors.New("connection refused")) {
+		t.Fatal("a status or a refusal counts as the end of a long poll")
 	}
 }
 

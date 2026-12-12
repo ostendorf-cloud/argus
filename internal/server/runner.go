@@ -184,21 +184,79 @@ func (s *wsCtx) poll(w http.ResponseWriter, r *http.Request, dev store.DeviceInf
 		return
 	}
 	var job *api.Job
+	held := false
 	if s.state == store.WorkspaceActive {
-		job, err = s.nextJob(ctx, dev.ID)
+		if req.LongPoll {
+			job, held, err = s.holdPoll(ctx, r, dev.ID)
+		} else {
+			job, err = s.nextJob(ctx, dev.ID)
+		}
 	}
 	if err != nil {
 		// The runner polls again. A step that could not start is still in the queue.
 		s.log.Warn("no job handed out", "device", dev.ID, "error", err)
 	}
 	resp := api.PollResponse{Job: job}
-	if job == nil {
+	if job == nil && held {
+		// The poll waited its time. The runner asks again after a short pause.
+		resp.Waited = true
+	} else if job == nil {
 		// Short while a decision made work due, the normal wait otherwise, see handoff.go.
 		resp.WaitSeconds = s.pollWait(dev.ID)
 	} else {
 		s.gotJob(dev.ID)
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// holdPoll is the poll of a runner that asked for a long poll. It looks for a job and, when
+// there is none, waits until the server says work may be due or the bound passes, and looks
+// again. The poll is listed before the first look, so a hint that comes during the look is not
+// lost. held is true when the poll waited its time and found nothing: the answer is then the
+// empty answer of a long poll. It is false when a job was found, when the poll ended early
+// (a newer poll of the device, the shutdown, a cap, an error) and when the client left. An
+// early end gets the normal short answer.
+func (s *wsCtx) holdPoll(ctx context.Context, r *http.Request, deviceID string) (job *api.Job, held bool, err error) {
+	stop := s.pollStopChan()
+	select {
+	case <-stop:
+		job, err = s.nextJob(ctx, deviceID)
+		return job, false, err
+	default:
+	}
+	if s.waitingPolls.Add(1) > maxWaitingPolls {
+		s.waitingPolls.Add(-1)
+		job, err = s.nextJob(ctx, deviceID)
+		return job, false, err
+	}
+	defer s.waitingPolls.Add(-1)
+	w, ok := s.enlist(deviceID, maxWaitingPerWorkspace)
+	if !ok {
+		job, err = s.nextJob(ctx, deviceID)
+		return job, false, err
+	}
+	defer s.delist(deviceID, w)
+	timer := time.NewTimer(longPollBound)
+	defer timer.Stop()
+	for {
+		if job, err = s.nextJob(ctx, deviceID); job != nil || err != nil {
+			return job, false, err
+		}
+		// From here the request is a long one: it has its own route label, and it does not count
+		// as work in flight.
+		s.markLongPoll(r)
+		select {
+		case <-w.wake:
+		case <-w.replaced:
+			return nil, false, nil
+		case <-stop:
+			return nil, false, nil
+		case <-ctx.Done():
+			return nil, false, nil
+		case <-timer.C:
+			return nil, true, nil
+		}
+	}
 }
 
 // protocolOf relates the protocol an inventory reports to the range of this server.
