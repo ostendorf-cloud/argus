@@ -191,9 +191,13 @@ func keycapBase(r rune) bool { return r == '#' || r == '*' || (r >= '0' && r <= 
 // skinTone reports whether r is one of the five emoji modifiers for skin tone.
 func skinTone(r rune) bool { return r >= 0x1F3FB && r <= 0x1F3FF }
 
-// pictographicRanges are the ranges of the Unicode property Extended_Pictographic, copied from
-// emoji-data.txt of Unicode 16. The standard library has no table for it. Each pair is the first
-// and the last code point of a range. The ranges are sorted.
+// pictographicRanges are the ranges of the Unicode property Extended_Pictographic of Unicode
+// 15.0. The standard library has no table for it. The table was checked range by range against
+// the Extended_Pictographic entries of emoji-data.txt 15.0 that github.com/rivo/uniseg v0.4.7
+// carries (graphemeproperties.go, generated from the Unicode file, adjacent ranges merged): all
+// 78 ranges are identical. Each pair is the first and the last code point of a range. The
+// ranges are sorted. A later Unicode version adds code points, which this rule then refuses
+// until the table is updated.
 var pictographicRanges = [][2]rune{
 	{0x00A9, 0x00A9}, {0x00AE, 0x00AE}, {0x203C, 0x203C}, {0x2049, 0x2049}, {0x2122, 0x2122},
 	{0x2139, 0x2139}, {0x2194, 0x2199}, {0x21A9, 0x21AA}, {0x231A, 0x231B}, {0x2328, 0x2328},
