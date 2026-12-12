@@ -602,15 +602,21 @@ func (s *stack) activateConfig(commit string, files map[string]string) {
 	s.gh.setConfig(commit, files)
 	var ov api.ConfigOverview
 	s.must(http.StatusOK, http.MethodPut, cfgBase+"/repository", api.ConfigRepositoryUpdate{Repository: configRepo}, &ov)
-	s.must(http.StatusOK, http.MethodPost, cfgBase+"/check", nil, &ov)
+	// The check of the owner does not run while the periodic check of the loop runs, which the
+	// loop starts for a new repository. The overview then says Syncing and holds no state yet.
+	// Ask again until the state of the commit shows, within the deadline.
 	var state *api.ConfigState
-	for _, c := range ov.Candidates {
-		if c.CommitSHA == commit {
-			state = &c
+	s.waitFor("the configuration state of "+commit, func() bool {
+		s.must(http.StatusOK, http.MethodPost, cfgBase+"/check", nil, &ov)
+		for _, c := range ov.Candidates {
+			if c.CommitSHA == commit {
+				state = &c
+			}
 		}
-	}
-	if state == nil || !state.Valid {
-		s.t.Fatalf("the configuration state of %s is missing or invalid: %+v", commit, ov)
+		return state != nil
+	})
+	if !state.Valid {
+		s.t.Fatalf("the configuration state of %s is invalid: %+v", commit, state.Problems)
 	}
 	s.must(http.StatusOK, http.MethodPost, cfgBase+"/states/"+state.ID+"/activate", api.ConfigConfirm{}, nil)
 }
