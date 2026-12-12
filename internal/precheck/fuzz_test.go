@@ -311,29 +311,52 @@ func TestParseLinear(t *testing.T) {
 	}
 	run := func(n int) time.Duration {
 		raw := build(n)
-		start := time.Now()
-		r := CheckRaw(raw, Plan{Paths: []string{"."}, Limits: core.DefaultLimits()})
-		if r.Gate == core.GateUnavailable {
-			t.Fatalf("unavailable: %s", r.Reason)
-		}
-		return time.Since(start)
+		return bestOf(3, func() {
+			r := CheckRaw(raw, Plan{Paths: []string{"."}, Limits: core.DefaultLimits()})
+			if r.Gate == core.GateUnavailable {
+				t.Fatalf("unavailable: %s", r.Reason)
+			}
+		})
 	}
-	small, large := run(2000), run(32000)
-	// 16 times the size. Linear is about 16 times the time, quadratic about 256.
-	if large > small*80+200*time.Millisecond {
-		t.Fatalf("time grows faster than linear: %v for 2000 files, %v for 32000", small, large)
+	small, large := run(4000), run(16000)
+	requireNotSuperlinear(t, small, large, "checks of many files")
+}
+
+// bestOf runs f n times and returns the shortest time. A busy machine slows single runs, and
+// the shortest one is the least disturbed.
+func bestOf(n int, f func()) time.Duration {
+	best := time.Duration(1<<63 - 1)
+	for range n {
+		start := time.Now()
+		f()
+		if d := time.Since(start); d < best {
+			best = d
+		}
+	}
+	return best
+}
+
+// requireNotSuperlinear compares the time for an input of size n with the time for 4n. Linear
+// work takes about 4 times as long and quadratic work about 16 times. A factor of 12 leaves
+// room for a loaded machine and still fails a quadratic step. The small slack covers timer
+// resolution for very short runs.
+func requireNotSuperlinear(t *testing.T, small, large time.Duration, what string) {
+	t.Helper()
+	if large > small*12+5*time.Millisecond {
+		t.Fatalf("%s: %v for the size n and %v for 4n, more than 12 times", what, small, large)
 	}
 }
 
 // TestParseOneLongLine checks a diff with one huge line and one huge path.
 func TestParseOneLongLine(t *testing.T) {
-	long := strings.Repeat("a", 4<<20)
-	raw := "diff --git a/" + long + " b/" + long + "\n--- a/" + long + "\n+++ b/" + long + "\n@@ -1 +1 @@\n-" + long + "\n+" + long + "\n"
-	start := time.Now()
-	if _, err := Parse(raw); err != nil {
-		t.Fatal(err)
+	run := func(size int) time.Duration {
+		long := strings.Repeat("a", size)
+		raw := "diff --git a/" + long + " b/" + long + "\n--- a/" + long + "\n+++ b/" + long + "\n@@ -1 +1 @@\n-" + long + "\n+" + long + "\n"
+		return bestOf(3, func() {
+			if _, err := Parse(raw); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
-	if time.Since(start) > 5*time.Second {
-		t.Fatalf("a long line takes %v", time.Since(start))
-	}
+	requireNotSuperlinear(t, run(1<<20), run(4<<20), "a long line")
 }

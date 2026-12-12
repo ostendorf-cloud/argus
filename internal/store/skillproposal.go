@@ -81,7 +81,10 @@ func (s *Store) decideSkills(ctx context.Context, tx pgx.Tx, item core.WorkItem,
 // item, so a later plan or learnings step of the same work item does not propose it again.
 func (s *Store) rememberSkillRejectionTx(ctx context.Context, tx pgx.Tx, repositoryID, workItemID, name string) error {
 	_, err := tx.Exec(ctx, `INSERT INTO skill_proposal (workspace_id, repository_id, work_item_id, name)
-		VALUES ($1, $2, $3, $4)`, s.workspaceID, repositoryID, workItemID, name)
+		SELECT $1::text, $2::text, $3::text, $4::text
+		WHERE NOT EXISTS (SELECT 1 FROM skill_proposal
+			WHERE workspace_id = $1 AND repository_id = $2 AND work_item_id = $3 AND name = $4)`,
+		s.workspaceID, repositoryID, workItemID, name)
 	return err
 }
 

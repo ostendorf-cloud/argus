@@ -228,8 +228,11 @@ func (s *wsCtx) refreshRecords(ctx context.Context, repo store.Repository) error
 // which the read has just replaced.
 func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, repo store.Repository, raw string) ([]precheck.Finding, error) {
 	files, err := s.store.PendingWorkItemFiles(ctx, item.ID)
-	if err != nil || len(files) == 0 {
+	if err != nil {
 		return nil, err
+	}
+	if len(files) == 0 {
+		return s.pipelineDeleteFindings(ctx, item, repo, raw)
 	}
 	for _, f := range files {
 		if f.Kind == store.FileKindDecision && fileScope(item, f).repositoryID != "" {
@@ -287,6 +290,30 @@ func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, r
 		return nil, err
 	}
 	return append(out, concept...), nil
+}
+
+// pipelineDeleteFindings checks the pull request of a work item that removes one pipeline
+// file: the diff must delete exactly that file. The item has no attached file, so it is known
+// by its origin and its one planned path.
+func (s *wsCtx) pipelineDeleteFindings(ctx context.Context, item store.WorkItemInfo, repo store.Repository, raw string) ([]precheck.Finding, error) {
+	if len(item.PlannedPaths) != 1 {
+		return nil, nil
+	}
+	file := item.PlannedPaths[0]
+	name := strings.TrimSuffix(strings.TrimPrefix(file, "pipeline/"), ".yaml")
+	if !api.PipelineNameRE.MatchString(name) || knowledge.PipelineFile(name) != file {
+		return nil, nil
+	}
+	id, err := s.store.OpenOriginWorkItemID(ctx, repo.ID, pipelineFileOrigin+name)
+	if err != nil || id != item.ID {
+		return nil, err
+	}
+	d, err := precheck.Parse(raw)
+	if err != nil {
+		// CheckRaw reported the diff already.
+		return nil, nil
+	}
+	return precheck.CheckPipelineDelete(d, file), nil
 }
 
 // conceptFindings compares the concept file and the pipeline file of the branch with the attached text. The diff

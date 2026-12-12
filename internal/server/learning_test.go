@@ -152,6 +152,26 @@ func TestLearningsProposeGlobalSkillsAndRecordsThatTheOwnerDecidesOn(t *testing.
 	}
 }
 
+func TestAcceptedLearningsCannotRepeatAFileOfAnOpenWorkItem(t *testing.T) {
+	e := globalEnv(t, true)
+	dev := e.enrol("mac")
+	item := e.mergedItem(dev, "Passkey recovery", sha1)
+	e.learned(dev, e.learningsJob(dev), "One how-to.", &api.Learnings{GlobalSkills: []api.SkillProposal{passkeyProposal()}})
+	planned, _ := e.toGate(dev, globalPlan(nil, passkeyProposal()))
+	if status := e.approve(planned.ID, api.PlanApproval{Round: 1, Skills: []api.SkillChoice{{Decision: api.ADRAccept}}}); status != http.StatusOK {
+		t.Fatalf("approve = %d", status)
+	}
+	if status := e.decideLearnings(item.ID, api.LearningDecision{Skills: []api.SkillChoice{{Decision: api.ADRAccept}}}); status != http.StatusConflict {
+		t.Fatalf("accept = %d, want 409", status)
+	}
+	if len(e.itemsOf(cfgRepoName)) != 1 {
+		t.Fatalf("the refused decision made work items: %+v", e.itemsOf(cfgRepoName))
+	}
+	if status := e.decideLearnings(item.ID, api.LearningDecision{Skills: []api.SkillChoice{{Decision: api.ADRReject}}}); status != http.StatusOK {
+		t.Fatalf("reject = %d", status)
+	}
+}
+
 func TestARejectedLearningIsRememberedByTitleAndByName(t *testing.T) {
 	e := globalEnv(t, true)
 	dev := e.enrol("mac")

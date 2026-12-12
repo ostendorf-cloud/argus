@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/commitrules"
@@ -194,8 +196,14 @@ func (s *wsCtx) postPipelineEdit(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err)
 			return
 		}
-		if len(all) >= knowledge.MaxPipelines {
-			writeErrorMsg(w, http.StatusConflict, fmt.Sprintf("the active state has %d pipelines already, which is the most a state may hold", knowledge.MaxPipelines),
+		// An open item that adds another pipeline will take a place too.
+		count, err := s.pipelinesWithOpenAdditions(ctx, cfg.RepositoryID, all, def.Name)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if count >= knowledge.MaxPipelines {
+			writeErrorMsg(w, http.StatusConflict, fmt.Sprintf("the active state and the open new pipelines make %d pipelines already, which is the most a state may hold", knowledge.MaxPipelines),
 				core.NewMsg("err.pipelineTooMany", "max", knowledge.MaxPipelines))
 			return
 		}
@@ -220,6 +228,29 @@ func (s *wsCtx) postPipelineEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, api.PipelineChangeCreated{WorkItemID: item.ID})
+}
+
+// pipelinesWithOpenAdditions counts the pipelines of the active state plus the open work items
+// of the configuration repository that change a pipeline file the active state does not have.
+// The pipeline named skip is not counted: the caller saves it.
+func (s *wsCtx) pipelinesWithOpenAdditions(ctx context.Context, repositoryID string, active []store.ConfigPipeline, skip string) (int, error) {
+	origins, err := s.store.OpenOriginsWithPrefix(ctx, repositoryID, pipelineFileOrigin)
+	if err != nil {
+		return 0, err
+	}
+	known := map[string]bool{skip: true}
+	for _, p := range active {
+		known[p.Name] = true
+	}
+	count := len(active)
+	for _, o := range origins {
+		name := strings.TrimPrefix(o, pipelineFileOrigin)
+		if !known[name] {
+			known[name] = true
+			count++
+		}
+	}
+	return count, nil
 }
 
 // pipelineFileBody is the body of the work item of a pipeline file. The text itself travels as
