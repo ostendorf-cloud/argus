@@ -169,6 +169,7 @@ func (s *wsCtx) poll(w http.ResponseWriter, r *http.Request, dev store.DeviceInf
 	if !parse(w, body, &req) {
 		return
 	}
+	began := time.Now()
 	ctx := r.Context()
 	inventory, err := json.Marshal(boundInventory(req.Inventory))
 	if err == nil {
@@ -189,7 +190,10 @@ func (s *wsCtx) poll(w http.ResponseWriter, r *http.Request, dev store.DeviceInf
 		if req.LongPoll {
 			job, held, err = s.holdPoll(ctx, r, dev.ID)
 		} else {
-			job, err = s.nextJob(ctx, dev.ID)
+			// The concept read and the assignment end before the write timeout, with a margin.
+			tryCtx, cancel := context.WithDeadline(ctx, began.Add(longPollHardLimit))
+			job, err = s.nextJob(tryCtx, dev.ID)
+			cancel()
 		}
 	}
 	if err != nil {
@@ -206,7 +210,43 @@ func (s *wsCtx) poll(w http.ResponseWriter, r *http.Request, dev store.DeviceInf
 	} else {
 		s.gotJob(dev.ID)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	if job != nil && (ctx.Err() != nil || time.Since(began) > longPollHardLimit || !s.deliver(w, resp)) {
+		// The answer cannot reach the runner in time. The run is released at once, so another
+		// poll takes the step and no attempt is counted.
+		s.releaseHandout(job)
+		return
+	}
+	if job == nil {
+		writeJSON(w, http.StatusOK, resp)
+	}
+}
+
+// deliver writes the answer with the job and flushes it, so a write that fails shows here.
+func (s *wsCtx) deliver(w http.ResponseWriter, resp api.PollResponse) bool {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if err := json.NewEncoder(w).Encode(resp); err != nil {
+		return false
+	}
+	err := http.NewResponseController(w).Flush()
+	return err == nil || errors.Is(err, http.ErrNotSupported)
+}
+
+// releaseHandout takes a job back that the answer could not carry. The run ends as cancelled
+// and the work item goes back to ready without a counted attempt. The session of a learnings
+// step has no work item state, so its run ends at the lease like a lost one.
+func (s *wsCtx) releaseHandout(job *api.Job) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	reason := "the answer with the job could not be delivered"
+	if err := s.store.FinishRunWith(ctx, job.RunID, store.RunCancelled, store.RunOutcome{Error: reason}); err != nil {
+		s.logger().Error("release a job that was not delivered", "run", job.RunID, "error", err)
+		return
+	}
+	if job.Step == string(core.StepLearnings) {
+		return
+	}
+	s.stepLost(ctx, job.WorkItemID, scheduler.Event{Kind: scheduler.EventStepReleased, Reason: reason})
 }
 
 // holdPoll is the poll of a runner that asked for a long poll. It looks for a job and, when

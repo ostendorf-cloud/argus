@@ -103,6 +103,49 @@ func TestALateTryOfALongPollAnswersEmptyAtTheHardLimit(t *testing.T) {
 	}
 }
 
+func TestASlowShortPollAnswersEmptyAndLeavesTheStepInTheQueue(t *testing.T) {
+	oldLimit := longPollHardLimit
+	longPollHardLimit = 100 * time.Millisecond
+	t.Cleanup(func() { longPollHardLimit = oldLimit })
+	e := newEnv(t)
+	d := e.enrol("laptop")
+	item := e.newIdea("Make it faster", "The service is slow.")
+	// The token fetch outlasts the limit, so the request must not hand the step out.
+	e.gh.set(func(f *fakeGitHub) { f.tokenWait = func() { time.Sleep(3 * longPollHardLimit) } })
+	e.noJob(d)
+	e.gh.set(func(f *fakeGitHub) { f.tokenWait = nil })
+	if got := e.detail(item.ID); got.Attempts != 0 || len(got.Runs) != 0 {
+		t.Fatalf("the slow poll left attempts %d, runs %d", got.Attempts, len(got.Runs))
+	}
+	if job := e.job(d); job.WorkItemID != item.ID {
+		t.Fatalf("job for %s, want %s", job.WorkItemID, item.ID)
+	}
+}
+
+func TestAJobThatCannotBeDeliveredIsReleasedWithoutAnAttempt(t *testing.T) {
+	e := newEnv(t)
+	d := e.enrol("laptop")
+	item := e.newIdea("Make it faster", "The service is slow.")
+	job := e.job(d)
+	ctx := context.Background()
+	w, err := e.db.GetWorkspace(ctx, e.store.WorkspaceID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := e.srv.bind(ctx, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.releaseHandout(&job)
+	got := e.detail(item.ID)
+	if got.Phase != "ready" || got.Attempts != 0 {
+		t.Fatalf("after the release: phase %s, attempts %d", got.Phase, got.Attempts)
+	}
+	if again := e.job(d); again.WorkItemID != item.ID || again.RunID == job.RunID {
+		t.Fatalf("the next poll got %+v, want a new run of the item", again)
+	}
+}
+
 func TestTheMetricsCountWaitingPollsAndWakes(t *testing.T) {
 	m := NewMetrics("test")
 	m.pollWaiting(1)

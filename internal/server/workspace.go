@@ -34,7 +34,7 @@ type wsCtx struct {
 	reqLog *slog.Logger
 	// log shadows the log of the server on purpose. Its type has no methods, so a direct use
 	// such as s.log.Warn does not compile. Every log call goes through logger().
-	log noDirectLog
+	log noDirectLog //nolint:unused // the field exists to stop a direct use
 	// gh is the GitHub client of the user of the workspace. Every call that GitHub answers
 	// with 401 moves the workspace to the state reauth, see guardedGitHub.
 	gh    GitHub
@@ -52,7 +52,7 @@ type wsCtx struct {
 }
 
 // noDirectLog is the type of the shadowing field log of wsCtx. It has no methods.
-type noDirectLog struct{}
+type noDirectLog struct{} //nolint:unused // only the field above uses it
 
 // logger is the log of the context: the one with the request id, or the log of the server when
 // the context was built without one. Code that may run on a hand-built context uses it.
