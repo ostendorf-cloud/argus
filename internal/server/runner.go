@@ -234,7 +234,8 @@ func (s *wsCtx) deliver(w http.ResponseWriter, resp api.PollResponse) bool {
 
 // releaseHandout takes a job back that the answer could not carry. The run ends as cancelled
 // and the work item goes back to ready without a counted attempt. The session of a learnings
-// step has no work item state, so its run ends at the lease like a lost one.
+// step has no work item state, so the run is cancelled here and the orphan sweep of the loop
+// fails the step, because it has no running run any more.
 func (s *wsCtx) releaseHandout(job *api.Job) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

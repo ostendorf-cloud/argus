@@ -991,6 +991,10 @@ type PushMessage struct {
 //	   references on implement and rework jobs only.
 const ProtocolVersion = 11
 
+// PollClientTimeout is the client timeout of a long poll of the runner. The limits of the
+// server stay below it, see the constants next to longPollBound in the server package.
+const PollClientTimeout = 40 * time.Second
+
 // MinRunnerProtocol is the oldest runner protocol this server still serves. It was raised
 // to 11 with the references of a plan job, because an older runner fails the job that
 // carries them and the scheduler hands plan jobs to every device.

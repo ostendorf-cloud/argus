@@ -96,6 +96,8 @@ func TestALateTryOfALongPollAnswersEmptyAtTheHardLimit(t *testing.T) {
 	if got.Job != nil || !got.Waited {
 		t.Fatalf("the late poll got %+v, want the empty answer of a long poll", got)
 	}
+	// Under load the limit may pass before the hook runs. The hook must not hit the next poll.
+	mem.afterAssign = nil
 	var again api.PollResponse
 	e.runner(d, "/runner/v1/poll", currentPoll, &again)
 	if again.Job == nil {
@@ -143,6 +145,12 @@ func TestAJobThatCannotBeDeliveredIsReleasedWithoutAnAttempt(t *testing.T) {
 	}
 	if again := e.job(d); again.WorkItemID != item.ID || again.RunID == job.RunID {
 		t.Fatalf("the next poll got %+v, want a new run of the item", again)
+	}
+}
+
+func TestTheLimitsOfAPollStayInOrder(t *testing.T) {
+	if longPollBoundDefault >= longPollHardLimitDefault || longPollHardLimitDefault >= api.PollClientTimeout || api.PollClientTimeout >= HTTPWriteTimeout {
+		t.Fatalf("limits out of order: %v %v %v %v", longPollBoundDefault, longPollHardLimitDefault, api.PollClientTimeout, HTTPWriteTimeout)
 	}
 }
 

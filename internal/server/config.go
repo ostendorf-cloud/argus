@@ -60,7 +60,7 @@ func (s *wsCtx) startConfigSync(ctx context.Context) {
 	go func() {
 		defer s.background.Done()
 		defer s.configSyncStart.CompareAndSwap(token, 0)
-		s.syncConfig(ctx, repo, false)
+		s.syncConfig(ctx, repo, false, token)
 	}()
 }
 
@@ -104,7 +104,7 @@ func (s *wsCtx) syncConfigNow(ctx context.Context) (ran bool) {
 		return false
 	}
 	defer s.configSyncStart.CompareAndSwap(token, 0)
-	s.syncConfig(ctx, repo, true)
+	s.syncConfig(ctx, repo, true, token)
 	return true
 }
 
@@ -113,7 +113,10 @@ func (s *wsCtx) syncConfigNow(ctx context.Context) (ran bool) {
 // The periodic check sends the ETag of the first page of the tags and reads nothing more when
 // it did not change. A tag removed from a later page does not change the first page, so only
 // a forced check, the button Check now, reads the whole list and drops such a tag.
-func (s *wsCtx) syncConfig(ctx context.Context, repo store.ConfigRepo, force bool) {
+//
+// The token names this check. A check that was given up, see beginConfigSync, is no longer the
+// current one, and its result is dropped, so it never overwrites the result of the new check.
+func (s *wsCtx) syncConfig(ctx context.Context, repo store.ConfigRepo, force bool, token int64) {
 	ctx, cancel := context.WithTimeout(ctx, configSyncTimeout)
 	defer cancel()
 	// The check reads files of a repository that other people can write to. A panic in it must
@@ -127,6 +130,9 @@ func (s *wsCtx) syncConfig(ctx context.Context, repo store.ConfigRepo, force boo
 			"type", fmt.Sprintf("%T", rec), "stack", string(debug.Stack()))
 		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer rcancel()
+		if s.configSyncStart.Load() != token {
+			return
+		}
 		failed := store.ConfigCheck{At: s.now(), Kind: api.ConfigErrFailed, Err: "the check failed unexpectedly"}
 		if err := s.store.RecordConfigCheck(rctx, repo.Repository, failed); err != nil && !errors.Is(err, store.ErrConfigRepoChanged) {
 			s.logger().Error("store the check of the configuration repository", "workspace", s.id, "error", err)
@@ -138,6 +144,11 @@ func (s *wsCtx) syncConfig(ctx context.Context, repo store.ConfigRepo, force boo
 		check.ETag, check.TagsTruncated = nil, nil
 		check.Kind, check.Err = configErrorOf(err)
 		s.logger().Warn("check the configuration repository failed", "workspace", s.id, "repository", repo.Repository, "kind", check.Kind, "error", err)
+	}
+	// A check that was given up is no longer the current one. Its result is dropped.
+	if s.configSyncStart.Load() != token {
+		s.logger().Warn("the result of a configuration check that was given up is dropped", "workspace", s.id)
+		return
 	}
 	// The outcome is stored even when the check ran out of time.
 	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
