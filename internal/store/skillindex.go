@@ -45,6 +45,25 @@ func (s *Store) ActiveSkillIndex(ctx context.Context, repository string) ([]Skil
 	return out, nil
 }
 
+// ActiveSkillNames returns the names of every skill of the active configuration state in any
+// scope: the global skills and the skills kept for each repository. Skill names are unique
+// across all of them, so a new global skill may take none of these names. It is empty when no
+// state is active.
+func (s *Store) ActiveSkillNames(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT k.name
+		FROM config_repo r
+		JOIN config_skill k ON k.workspace_id = r.workspace_id AND k.state_id = r.active_state_id
+		WHERE r.workspace_id = $1 ORDER BY k.name`, s.workspaceID)
+	out, err := collect(rows, err, func(row pgx.Row) (string, error) {
+		var n string
+		return n, row.Scan(&n)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the skill names of the active configuration: %w", err)
+	}
+	return out, nil
+}
+
 func scanSkillIndexRow(row pgx.Row) (SkillIndexRow, error) {
 	var k SkillIndexRow
 	err := row.Scan(&k.Name, &k.Description, &k.Tags, &k.Paths)

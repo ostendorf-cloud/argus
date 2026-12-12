@@ -800,6 +800,40 @@ func (s *wsCtx) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo 
 	return err
 }
 
+// numberClashAtMerge reads the pending record files of the work item and the diff of the pull
+// request and checks the numbers of the records against the default branch as it is now. It
+// returns the findings as text, or "" when no number is taken.
+func (s *wsCtx) numberClashAtMerge(ctx context.Context, item store.WorkItemInfo, repo store.Repository) (string, error) {
+	files, err := s.store.PendingWorkItemFiles(ctx, item.ID)
+	if err != nil {
+		return "", err
+	}
+	hasRecord := false
+	for _, f := range files {
+		hasRecord = hasRecord || f.Kind == store.FileKindDecision
+	}
+	if !hasRecord {
+		return "", nil
+	}
+	raw, err := s.changeDiff(ctx, item, repo)
+	if err != nil {
+		return "", err
+	}
+	d, err := precheck.Parse(raw)
+	if err != nil {
+		return "", nil
+	}
+	found, err := s.recordNumberFindings(ctx, repo, d, files)
+	if err != nil || len(found) == 0 {
+		return "", err
+	}
+	lines := make([]string, 0, len(found))
+	for _, f := range found {
+		lines = append(lines, "- "+finding(f))
+	}
+	return "a decision record takes a number that is used on the default branch now:\n" + strings.Join(lines, "\n"), nil
+}
+
 // merge merges the pull request. The scheduler asked for it: approve and green CI on the head.
 func (s *wsCtx) merge(ctx context.Context, item store.WorkItemInfo, repo store.Repository) error {
 	// The scheduler does not ask for a merge when the settings forbid it. This is the second
@@ -821,6 +855,17 @@ func (s *wsCtx) merge(ctx context.Context, item store.WorkItemInfo, repo store.R
 		// as long as it is a Conventional Commit.
 		identity, err := s.identityOf(ctx, repo.ID)
 		if err != nil {
+			return err
+		}
+		// The default branch may have moved since the pre-check of this head. A record that takes
+		// a number which another record uses now goes back to a round of rework.
+		taken, err := s.numberClashAtMerge(ctx, item, repo)
+		if err != nil {
+			s.actionFailed(ctx, item.ID, action, err)
+			return nil
+		}
+		if taken != "" {
+			_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventMergeBlocked, SHA: item.HeadSHA, Reason: taken})
 			return err
 		}
 		title, message := squashCommit(pr.Title, item.CommitType, item.GitHubTitle(), item.Body, item.PRNumber, identity)

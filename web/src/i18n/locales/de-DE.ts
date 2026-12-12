@@ -1469,7 +1469,7 @@ export default {
     'srv.err.pipelineChangeOpen': 'Eine Aufgabe, die die Pipelines ändert, ist schon offen.',
     'srv.err.pipelineFileOpen': 'Eine Aufgabe, die diese Pipeline-Datei ändert, ist schon offen.',
     'srv.err.pipelineBaseChanged':
-      'Die Pipeline-Datei hat sich in der aktiven Version geändert, seit du den Editor geöffnet hast. Lade sie neu.',
+      'Die Pipeline-Datei hat sich geändert, seit du den Editor geöffnet hast. Lade sie neu.',
     'srv.err.pipelineUnchanged': 'Die Datei der aktiven Version enthält diesen Text schon. Es gibt nichts zu ändern.',
     'srv.err.pipelineTooMany': 'Die aktive Version und die offenen neuen Pipelines ergeben schon {max} Pipelines. Mehr sind nicht erlaubt.',
     'srv.err.planReferencesNoPlan': 'Dieser Eintrag hat nie einen Plan-Schritt, daher kann er keine Referenz-Repositories für den Plan aufnehmen.',
@@ -1555,6 +1555,8 @@ export default {
     'pipelines.editor.backToPipeline': 'Zurück zur Pipeline',
     'pipelines.editor.builtIn':
       'Das ist eine eingebaute Pipeline. Beim Speichern entsteht die Datei {path} mit demselben Namen. Sobald die neue Version aktiv ist, ersetzt die Datei das eingebaute Verhalten.',
+    'pipelines.editor.newerVersion':
+      'Das Formular zeigt eine neuere Version dieser Datei vom Standard-Branch. Sie ist noch nicht aktiv.',
     'pipelines.editor.noRepository': 'Lege in deinem Profil ein Konfigurations-Repository fest, um eine Pipeline zu speichern.',
     'pipelines.editor.conflict': 'Die Datei hat sich in der aktiven Version geändert, seit der Editor sie geladen hat.',
     'pipelines.editor.reload': 'Neu laden',

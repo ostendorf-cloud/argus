@@ -42,6 +42,23 @@ func TestCleanReferencesKeepsOnlyOtherRegisteredRepositoriesOnce(t *testing.T) {
 	}
 }
 
+func TestAPausedRepositoryIsNoReferenceOfAJob(t *testing.T) {
+	repos := []store.Repository{
+		{Name: "Acme/App", DefaultBranch: "main"},
+		{Name: "Acme/Auth", DefaultBranch: "trunk", Paused: true},
+		{Name: "Acme/Docs", DefaultBranch: "main"},
+	}
+	stored := []api.SliceReference{ref("acme/auth", "passkeys"), ref("acme/docs", "wording")}
+	jobs := jobReferences(stored, repos, "acme/app")
+	if len(jobs) != 1 || jobs[0].Repository != "Acme/Docs" {
+		t.Fatalf("job references = %+v", jobs)
+	}
+	repos[1].Paused = false
+	if jobs := jobReferences(stored, repos, "acme/app"); len(jobs) != 2 {
+		t.Fatalf("job references after the resume = %+v", jobs)
+	}
+}
+
 func TestPlanBriefAsksForReferencesOnlyWithAnotherRepository(t *testing.T) {
 	in := briefInputFor(core.StepPlan)
 	if strings.Contains(buildBrief(in), "`references`") {
