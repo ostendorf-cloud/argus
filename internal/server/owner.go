@@ -202,7 +202,7 @@ func toWorkItem(i store.WorkItemInfo) api.WorkItem {
 		ID: i.ID, RepositoryID: i.RepositoryID, RepositoryName: i.RepositoryName, Title: i.Title,
 		Priority: int(i.Priority), Phase: string(i.Phase), NextStep: string(i.Next),
 		ReworkRounds: i.ReworkRounds, Attempts: i.Attempts, Paused: i.Paused, HeadSHA: i.HeadSHA,
-		Branch: i.Branch, CommitType: i.CommitType, BranchSlug: i.BranchSlug, PRNumber: i.PRNumber, CardReason: string(i.CardReason),
+		Branch: i.Branch, CommitType: i.CommitType, BranchSlug: i.BranchSlug, PRNumber: i.PRNumber, CardReason: publicCardReason(string(i.CardReason), i.PipelineFile),
 		CreatedAt: i.CreatedAt, StartedAt: i.StartedAt, Usage: api.Usage(i.Usage),
 		ParentID: i.ParentID, PlanRounds: i.PlanRounds, WaitsFor: append([]string{}, i.WaitsFor...),
 		ChildrenTotal: i.ChildrenTotal, ChildrenDone: i.ChildrenDone,
@@ -232,13 +232,28 @@ func toRun(r store.RunInfo) api.Run {
 	return out
 }
 
+// pipelineStaleReason is the card reason the web app sees for a pipeline file that changed after
+// the edit was saved. The database stores the reason concept_stale for it, because a check
+// constraint on the column lists the reasons and a new one would need a migration.
+const pipelineStaleReason = "pipeline_stale"
+
+// publicCardReason turns the stored reason concept_stale into pipelineStaleReason when the work
+// item carries an attached pipeline file. The kind of the attached file is what the card is
+// about: an item of a plan carries a concept file, an item of the pipeline editor a pipeline file.
+func publicCardReason(reason string, pipelineFile bool) string {
+	if reason == string(core.CardConceptStale) && pipelineFile {
+		return pipelineStaleReason
+	}
+	return reason
+}
+
 func toCard(c store.CardInfo) api.Card {
 	options := make([]api.CardOption, 0, len(c.Options))
 	for _, o := range c.Options {
 		options = append(options, api.CardOption{Key: o.Key, Label: o.Label})
 	}
 	return api.Card{ID: c.ID, WorkItemID: c.WorkItemID, WorkItemTitle: c.WorkItemTitle,
-		RepositoryName: c.RepositoryName, Reason: c.Reason, Question: c.Question, Msg: c.Msg, Options: options,
+		RepositoryName: c.RepositoryName, Reason: publicCardReason(c.Reason, c.PipelineFile), Question: c.Question, Msg: c.Msg, Options: options,
 		Recommend: c.Recommend, Answer: c.Answer,
 		OpenedAt: c.OpenedAt, AnsweredAt: c.AnsweredAt, WithdrawnAt: c.WithdrawnAt}
 }
@@ -831,6 +846,10 @@ func (s *wsCtx) createWorkItem(w http.ResponseWriter, r *http.Request) {
 	var naming store.Naming
 	if req.ReadySlice {
 		next, paths, generated = core.StepImplement, cleanPaths(req.PlannedPaths), cleanPaths(req.GeneratedPaths)
+		if err := api.CheckAnyPath("the work item", paths); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		// Without a plan the owner names the change: the type, and the slug of the branch,
 		// which the title gives when the owner leaves it out.
 		if !commitrules.ValidType(req.CommitType) {
@@ -1240,13 +1259,23 @@ func (s *wsCtx) answerCard(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, toCard(card))
 			return
 		}
-		if strings.TrimSpace(req.Answer) != core.DropConceptLabel {
-			writeError(w, http.StatusBadRequest, "answer with the option that drops the concept change, or cancel the work item")
-			return
-		}
-		if _, err := s.store.DropConceptFiles(ctx, card.WorkItemID); err != nil {
-			s.fail(w, r, err)
-			return
+		if cardOffers(card, core.OptionReplacePipeline) {
+			if strings.TrimSpace(req.Answer) != core.ReplacePipelineLabel {
+				writeError(w, http.StatusBadRequest, "answer with the option that replaces the newer file, or cancel the work item")
+				return
+			}
+			if !s.rebasePipelineFiles(w, r, card) {
+				return
+			}
+		} else {
+			if strings.TrimSpace(req.Answer) != core.DropConceptLabel {
+				writeError(w, http.StatusBadRequest, "answer with the option that drops the concept change, or cancel the work item")
+				return
+			}
+			if _, err := s.store.DropConceptFiles(ctx, card.WorkItemID); err != nil {
+				s.fail(w, r, err)
+				return
+			}
 		}
 	}
 	// The option to sign the commits again starts a job. The card must have offered it.

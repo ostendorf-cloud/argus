@@ -149,6 +149,8 @@ func TestWorkspaceMigrationOnADatabaseFilledAtTheLastMigration(t *testing.T) {
 		`ALTER TABLE work_item ADD COLUMN refining boolean NOT NULL DEFAULT false`,
 		// The query also counts the open proposals of the learnings step, a table of a later migration.
 		`CREATE TABLE learning (work_item_id text, state text, records jsonb, skills jsonb)`,
+		// It also asks whether the item carries a pipeline file, a table of a later migration.
+		`CREATE TABLE work_item_file (work_item_id text, workspace_id text, kind text)`,
 	} {
 		if _, err := d.pool.Exec(ctx, stmt); err != nil {
 			t.Fatal(err)

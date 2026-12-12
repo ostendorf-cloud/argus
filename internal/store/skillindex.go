@@ -45,15 +45,27 @@ func (s *Store) ActiveSkillIndex(ctx context.Context, repository string) ([]Skil
 	return out, nil
 }
 
-// ActiveSkillNames returns the names of every skill of the active configuration state in any
-// scope: the global skills and the skills kept for each repository. Skill names are unique
-// across all of them, so a new global skill may take none of these names. It is empty when no
-// state is active.
+// takenSkillNames selects the skill names that a new global skill may not take, in the
+// column name. A name counts as taken when it is in the active configuration state, in the
+// newest valid state that was read, or in a skill file of an open work item. A skill that was
+// merged into the configuration repository is not active before the owner activates its state.
+const takenSkillNames = `
+	SELECT k.name FROM config_skill k
+	WHERE k.workspace_id = $1 AND k.state_id IN (
+		(SELECT active_state_id FROM config_repo WHERE workspace_id = $1),
+		(SELECT id FROM config_state WHERE workspace_id = $1 AND valid ORDER BY fetched_at DESC, id LIMIT 1))
+	UNION
+	SELECT f.slug FROM work_item_file f
+	JOIN work_item w ON w.id = f.work_item_id AND w.workspace_id = f.workspace_id
+	WHERE f.workspace_id = $1 AND f.kind = 'skill' AND f.state <> 'dropped'
+		AND w.deleted_at IS NULL AND w.phase NOT IN ('done', 'cancelled')`
+
+// ActiveSkillNames returns the names that a new global skill may not take: every skill of the
+// active configuration state in any scope (the global skills and the skills kept for each
+// repository), the skills of the newest valid state that is not active yet, and the skill files
+// of open work items. Skill names are unique across all of them. It is empty when there are none.
 func (s *Store) ActiveSkillNames(ctx context.Context) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT DISTINCT k.name
-		FROM config_repo r
-		JOIN config_skill k ON k.workspace_id = r.workspace_id AND k.state_id = r.active_state_id
-		WHERE r.workspace_id = $1 ORDER BY k.name`, s.workspaceID)
+	rows, err := s.pool.Query(ctx, `SELECT name FROM (`+takenSkillNames+`) t ORDER BY name`, s.workspaceID)
 	out, err := collect(rows, err, func(row pgx.Row) (string, error) {
 		var n string
 		return n, row.Scan(&n)

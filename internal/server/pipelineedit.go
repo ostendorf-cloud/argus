@@ -14,6 +14,7 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/knowledge"
+	"github.com/ostendorf-cloud/argus/internal/precheck"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
 
@@ -67,32 +68,41 @@ func (s *wsCtx) defaultBranchPipelineFile(ctx context.Context, cfg store.ConfigR
 	if err != nil {
 		return pipelineBase{}, err
 	}
+	blob, err := s.defaultBranchBlobSHA(ctx, repo, file)
+	if err != nil || blob == "" {
+		return pipelineBase{}, err
+	}
+	content, err := s.gh.Blob(ctx, repo.Name, blob, knowledge.MaxPipelineFile)
+	if err != nil {
+		return pipelineBase{}, fmt.Errorf("read %s of %s: %w", file, repo.Name, err)
+	}
+	sum := sha256.Sum256(content)
+	return pipelineBase{exists: true, text: string(content), sha256: hex.EncodeToString(sum[:])}, nil
+}
+
+// defaultBranchBlobSHA returns the git blob sha of a file at the head of the default branch of a
+// repository. It is empty when the branch or the file does not exist.
+func (s *wsCtx) defaultBranchBlobSHA(ctx context.Context, repo store.Repository, file string) (string, error) {
 	head, err := s.gh.BranchHead(ctx, repo.Name, repo.DefaultBranch)
 	if errors.Is(err, github.ErrNotFound) {
-		return pipelineBase{}, nil
+		return "", nil
 	}
 	if err != nil {
-		return pipelineBase{}, fmt.Errorf("read the head of %s: %w", repo.Name, err)
+		return "", fmt.Errorf("read the head of %s: %w", repo.Name, err)
 	}
 	tree, err := s.gh.Tree(ctx, repo.Name, head, "")
 	if err != nil {
-		return pipelineBase{}, fmt.Errorf("read the tree of %s: %w", repo.Name, err)
+		return "", fmt.Errorf("read the tree of %s: %w", repo.Name, err)
 	}
 	if tree.Truncated {
-		return pipelineBase{}, fmt.Errorf("the tree of %s is too large to read a pipeline file", repo.Name)
+		return "", fmt.Errorf("the tree of %s is too large to read a pipeline file", repo.Name)
 	}
 	for _, e := range tree.Entries {
-		if e.Path != file || e.Type != "blob" {
-			continue
+		if e.Path == file && e.Type == "blob" {
+			return e.SHA, nil
 		}
-		content, err := s.gh.Blob(ctx, repo.Name, e.SHA, knowledge.MaxPipelineFile)
-		if err != nil {
-			return pipelineBase{}, fmt.Errorf("read %s of %s: %w", file, repo.Name, err)
-		}
-		sum := sha256.Sum256(content)
-		return pipelineBase{exists: true, text: string(content), sha256: hex.EncodeToString(sum[:])}, nil
 	}
-	return pipelineBase{}, nil
+	return "", nil
 }
 
 // pipelineBaseFile returns the version of the file of a pipeline that an edit starts from. It is
@@ -302,15 +312,15 @@ func (s *wsCtx) postPipelineEdit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	verb, change := "Add", "add"
+	verb, change, baseBlob := "Add", "add", ""
 	if exists {
-		verb, change = "Change", "change"
+		verb, change, baseBlob = "Change", "change", precheck.GitBlobSHA(base.text)
 	}
 	item, err := s.store.CreateRecordWorkItem(ctx, store.RecordWorkItem{
 		RepositoryID: cfg.RepositoryID, Title: verb + " pipeline: " + def.Name, ChangeTitle: change + " pipeline " + def.Name,
 		Body: pipelineFileBody(file), Target: file, BranchSlug: pipelineBranchSlug("pipeline-", def.Name),
 		CommitType: "feat", Origin: pipelineFileOrigin + def.Name,
-		File: store.NewWorkItemFile{Kind: store.FileKindPipeline, Target: file, Slug: def.Name, Content: text},
+		File: store.NewWorkItemFile{Kind: store.FileKindPipeline, Target: file, Slug: def.Name, Content: text, BaseBlob: baseBlob},
 	})
 	if errors.Is(err, store.ErrOriginOpen) {
 		writeErrorMsg(w, http.StatusConflict, "a work item that changes this pipeline file is open already",
@@ -322,6 +332,54 @@ func (s *wsCtx) postPipelineEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, api.PipelineChangeCreated{WorkItemID: item.ID})
+}
+
+// cardOffers reports whether the card offers the option with the key.
+func cardOffers(card store.CardInfo, key string) bool {
+	for _, o := range card.Options {
+		if o.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// rebasePipelineFiles handles the answer that replaces the newer file: the pending pipeline file
+// of the work item is decided against the version at the head of the default branch now, so the
+// check before the start passes. It writes the refusal and returns false when it fails. Sending
+// the answer again is safe.
+func (s *wsCtx) rebasePipelineFiles(w http.ResponseWriter, r *http.Request, card store.CardInfo) bool {
+	ctx := r.Context()
+	item, err := s.store.GetWorkItemInfo(ctx, card.WorkItemID)
+	if err != nil {
+		s.fail(w, r, err)
+		return false
+	}
+	repo, err := s.store.GetRepository(ctx, item.RepositoryID)
+	if err != nil {
+		s.fail(w, r, err)
+		return false
+	}
+	pending, err := s.store.PendingWorkItemFiles(ctx, item.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return false
+	}
+	for _, f := range pending {
+		if f.Kind != store.FileKindPipeline {
+			continue
+		}
+		blob, err := s.defaultBranchBlobSHA(ctx, repo, f.Target)
+		if err != nil {
+			s.fail(w, r, err)
+			return false
+		}
+		if err := s.store.RebasePipelineFiles(ctx, item.ID, blob); err != nil {
+			s.fail(w, r, err)
+			return false
+		}
+	}
+	return true
 }
 
 // pipelinesWithOpenAdditions counts the pipelines of the active state plus the open work items

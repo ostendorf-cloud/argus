@@ -42,6 +42,7 @@ const reasonKeys: Record<string, MessageKey> = {
   commit_subject: 'reason.commit_subject',
   branch_ready: 'reason.branch_ready',
   concept_stale: 'reason.concept_stale',
+  pipeline_stale: 'reason.pipeline_stale',
   learning_proposals: 'reason.learning_proposals',
 }
 

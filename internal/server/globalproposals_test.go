@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/core"
@@ -334,6 +335,39 @@ func TestAGlobalSkillCannotTakeTheNameOfASkillKeptForAnotherRepository(t *testin
 	}
 	if got := e.itemsOf(cfgRepoName); len(got) != 0 {
 		t.Fatalf("work items of the configuration repository = %+v", got)
+	}
+}
+
+// A skill that is merged into the configuration repository and not active yet is taken: the
+// newest valid state that was read holds its name.
+func TestAGlobalSkillCannotTakeTheNameOfASkillOfANewerStateThatIsNotActive(t *testing.T) {
+	e := newEnv(t)
+	e.agentRepo(agentFiles())
+	merged := "---\nname: passkey-login\ndescription: Owner rule passkey-login\n---\n\nBody.\n"
+	e.configRepo(1, nil, map[int]map[string]string{
+		1: validConfigFiles(nil),
+		2: validConfigFiles(map[string]string{"skills/passkey-login/SKILL.md": merged}),
+	})
+	st := e.mustState(e.nameConfigRepo(), 1)
+	if status, _ := e.activate(st.ID, ""); status != http.StatusOK {
+		t.Fatal("activate failed")
+	}
+	names, err := e.store.ActiveSkillNames(context.Background())
+	if err != nil || slices.Contains(names, "passkey-login") {
+		t.Fatalf("names before the check = %v, %v", names, err)
+	}
+	// The head moves on to a state that holds the skill. It is read and stays a candidate.
+	e.clock.Add(time.Minute)
+	e.configRepo(2, nil, nil)
+	e.mustState(e.checkConfig(), 2)
+	names, err = e.store.ActiveSkillNames(context.Background())
+	if err != nil || !slices.Contains(names, "passkey-login") {
+		t.Fatalf("names with a candidate = %v, %v", names, err)
+	}
+	dev := e.enrol("mac")
+	_, d := e.toGate(dev, globalPlan(nil, passkeyProposal()))
+	if len(d.Plan.GlobalSkills) != 0 || !strings.Contains(d.Plan.Summary, "passkey-login") {
+		t.Fatalf("plan = %+v", d.Plan)
 	}
 }
 

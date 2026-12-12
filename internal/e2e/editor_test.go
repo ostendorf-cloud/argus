@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
+	"github.com/ostendorf-cloud/argus/internal/core"
 )
 
 // spare is a development pipeline file of a name, for the editor scenarios.
@@ -89,6 +90,72 @@ func TestPipelineEditor(t *testing.T) {
 	}
 	if _, still := show(t, s.gh.configBare, "main", "pipeline/spare-b.yaml"); still {
 		t.Fatal("the file of the removed pipeline is still on main")
+	}
+	s.noAgentErrors()
+}
+
+// TestStalePipelineFile saves two edits, lets somebody else change both files on the default
+// branch before a job starts, and answers the card once with each choice. Replacing the newer
+// file writes the edit. Cancelling keeps the newer file and ends the work item.
+func TestStalePipelineFile(t *testing.T) {
+	s := newStack(t)
+	dev := s.enrol("laptop")
+	pub, err := signingKeyOf(dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.gh.registerKey(pub)
+	s.useConfigRepository(configFiles(map[string]string{
+		"pipeline/spare-a.yaml": spare("spare-a"), "pipeline/spare-b.yaml": spare("spare-b")}))
+
+	// No runner takes a job while the edits are saved and the files change.
+	save := func(name string) (string, string) {
+		t.Helper()
+		var src api.PipelineSource
+		s.must(http.StatusOK, http.MethodGet, "/api/v1/pipelines/"+name+"/source", nil, &src)
+		edit := editFor(name, "Edited by the owner.")
+		edit.Base = src.Base
+		var preview api.PipelinePreview
+		s.must(http.StatusOK, http.MethodPost, "/api/v1/pipelines/preview", edit, &preview)
+		var created api.PipelineChangeCreated
+		s.must(http.StatusCreated, http.MethodPost, "/api/v1/pipelines/edit", edit, &created)
+		return created.WorkItemID, preview.Text
+	}
+	idA, textA := save("spare-a")
+	idB, _ := save("spare-b")
+	s.gh.pushToConfigMain(map[string]string{
+		"pipeline/spare-a.yaml": strings.Replace(spare("spare-a"), "Spare pipeline spare-a.", "Changed by somebody else.", 1),
+		"pipeline/spare-b.yaml": strings.Replace(spare("spare-b"), "Spare pipeline spare-b.", "Changed by somebody else.", 1),
+	}, "feat: change two pipelines")
+	s.start(dev)
+
+	// The first item continues and replaces the newer file.
+	cardA := s.awaitCard(idA, "pipeline_stale")
+	if keys := optionKeys(cardA); keys != core.OptionReplacePipeline+","+core.OptionCancel {
+		t.Fatalf("options = %s", keys)
+	}
+	if got := s.api(http.MethodPost, "/api/v1/cards/"+cardA.ID+"/answer", api.Answer{Answer: core.DropConceptLabel}, nil); got != http.StatusBadRequest {
+		t.Fatalf("a made up answer = %d, want 400", got)
+	}
+	s.answer(cardA.ID, core.ReplacePipelineLabel)
+	s.awaitDone(idA)
+	body, ok := show(t, s.gh.configBare, "main", "pipeline/spare-a.yaml")
+	if !ok || strings.TrimSpace(body) != strings.TrimSpace(textA) {
+		t.Fatalf("the file on main: %v\n%s\nthe edit\n%s", ok, body, textA)
+	}
+
+	// The second item is cancelled and the newer file stays.
+	cardB := s.awaitCard(idB, "pipeline_stale")
+	if d := s.detail(idB); d.CardReason != "pipeline_stale" {
+		t.Fatalf("card reason of the item = %q", d.CardReason)
+	}
+	s.answer(cardB.ID, core.CancelLabel)
+	if d := s.detail(idB); d.Phase != "cancelled" {
+		t.Fatalf("phase = %s, want cancelled", d.Phase)
+	}
+	body, ok = show(t, s.gh.configBare, "main", "pipeline/spare-b.yaml")
+	if !ok || !strings.Contains(body, "Changed by somebody else.") {
+		t.Fatalf("the file on main: %v\n%s", ok, body)
 	}
 	s.noAgentErrors()
 }

@@ -802,36 +802,38 @@ func (s *wsCtx) runPrechecks(ctx context.Context, item store.WorkItemInfo, repo 
 
 // numberClashAtMerge reads the pending record files of the work item and the diff of the pull
 // request and checks the numbers of the records against the default branch as it is now. It
-// returns the findings as text, or "" when no number is taken.
-func (s *wsCtx) numberClashAtMerge(ctx context.Context, item store.WorkItemInfo, repo store.Repository) (string, error) {
+// returns the findings as text and the message that names the number and the file of the first
+// one, or "" when no number is taken.
+func (s *wsCtx) numberClashAtMerge(ctx context.Context, item store.WorkItemInfo, repo store.Repository) (string, core.Msg, error) {
 	files, err := s.store.PendingWorkItemFiles(ctx, item.ID)
 	if err != nil {
-		return "", err
+		return "", core.Msg{}, err
 	}
 	hasRecord := false
 	for _, f := range files {
 		hasRecord = hasRecord || f.Kind == store.FileKindDecision
 	}
 	if !hasRecord {
-		return "", nil
+		return "", core.Msg{}, nil
 	}
 	raw, err := s.changeDiff(ctx, item, repo)
 	if err != nil {
-		return "", err
+		return "", core.Msg{}, err
 	}
 	d, err := precheck.Parse(raw)
 	if err != nil {
-		return "", nil
+		return "", core.Msg{}, nil
 	}
-	found, err := s.recordNumberFindings(ctx, repo, d, files)
+	found, err := s.recordNumberClashes(ctx, repo, d, files)
 	if err != nil || len(found) == 0 {
-		return "", err
+		return "", core.Msg{}, err
 	}
 	lines := make([]string, 0, len(found))
-	for _, f := range found {
-		lines = append(lines, "- "+finding(f))
+	for _, c := range found {
+		lines = append(lines, "- "+finding(c.finding))
 	}
-	return "a decision record takes a number that is used on the default branch now:\n" + strings.Join(lines, "\n"), nil
+	text := "a decision record takes a number that is used on the default branch now:\n" + strings.Join(lines, "\n")
+	return text, core.NewMsg("why.mergeNumberTaken", "number", found[0].number, "file", found[0].file), nil
 }
 
 // merge merges the pull request. The scheduler asked for it: approve and green CI on the head.
@@ -859,13 +861,13 @@ func (s *wsCtx) merge(ctx context.Context, item store.WorkItemInfo, repo store.R
 		}
 		// The default branch may have moved since the pre-check of this head. A record that takes
 		// a number which another record uses now goes back to a round of rework.
-		taken, err := s.numberClashAtMerge(ctx, item, repo)
+		taken, takenMsg, err := s.numberClashAtMerge(ctx, item, repo)
 		if err != nil {
 			s.actionFailed(ctx, item.ID, action, err)
 			return nil
 		}
 		if taken != "" {
-			_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventMergeBlocked, SHA: item.HeadSHA, Reason: taken})
+			_, err = s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventMergeNumberTaken, SHA: item.HeadSHA, Reason: taken, Msg: takenMsg})
 			return err
 		}
 		title, message := squashCommit(pr.Title, item.CommitType, item.GitHubTitle(), item.Body, item.PRNumber, identity)

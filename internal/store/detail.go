@@ -51,6 +51,9 @@ type WorkItemInfo struct {
 	// PlanReferences are the repositories the owner named for the plan session of an idea. The
 	// picks from earlier work are not stored, the server makes them when a job starts.
 	PlanReferences []api.SliceReference
+	// PipelineFile is true when the work item has an attached pipeline file, whatever its state. A
+	// stale card of such an item is the one of the pipeline file, not of the concept.
+	PipelineFile bool
 	// PipelineName is the name of the development pipeline the item runs by, empty until the
 	// item has one. The definition is read with Pipeline.
 	PipelineName string
@@ -95,7 +98,8 @@ const workItemInfoHead = `SELECT ` + workItemColumns + `,
 		u.cost_kind, ch.children_total, ch.children_done, delete_requested,
 			(cleanup_state IN ('pending', 'verify')), (cleanup_state = 'failed'),
 		COALESCE((SELECT jsonb_array_length(lp.records) + jsonb_array_length(lp.skills) FROM learning lp
-			WHERE lp.work_item_id = work_item.id AND lp.state = 'proposed'), 0)::int`
+			WHERE lp.work_item_id = work_item.id AND lp.state = 'proposed'), 0)::int,
+		EXISTS (SELECT 1 FROM work_item_file pf WHERE pf.work_item_id = work_item.id AND pf.workspace_id = work_item.workspace_id AND pf.kind = 'pipeline')`
 
 const workItemInfoSelect = workItemInfoHead + `
 	FROM work_item` + workItemInfoJoins
@@ -127,7 +131,7 @@ func scanWorkItemInfo(row pgx.Row) (WorkItemInfo, error) {
 		&i.Body, &i.GeneratedPaths, &i.Branch, &i.PRNumber, &i.Feedback, &i.ReviewNotes, &i.CIWaitSince,
 		&i.CommitType, &i.BranchSlug, &i.BranchCreated, &i.Summary, &i.ChangeTitle, &i.Skills, &i.Decisions, &i.References, &i.PlanReferences, &i.PipelineName, &i.RepositoryName, &i.Usage.InputTokens, &i.Usage.OutputTokens, &i.Usage.CacheReadTokens,
 		&i.Usage.CacheCreationTokens, &i.Usage.EstimatedCostUSD, &i.Usage.WallSeconds, &i.Usage.CostKind,
-		&i.ChildrenTotal, &i.ChildrenDone, &i.DeleteRequested, &i.CleanupPending, &i.CleanupFailed, &i.OpenProposals)...)
+		&i.ChildrenTotal, &i.ChildrenDone, &i.DeleteRequested, &i.CleanupPending, &i.CleanupFailed, &i.OpenProposals, &i.PipelineFile)...)
 	i.WorkItem = x.item()
 	i.CIWaitSince = utcPtr(i.CIWaitSince)
 	return i, err
@@ -575,6 +579,8 @@ type CardInfo struct {
 	// DecisionKind is the kind of the decision an answered card became: routine, decision or
 	// adr. It is empty for a card that is open or withdrawn.
 	DecisionKind string
+	// PipelineFile is true when the work item of the card has an attached pipeline file.
+	PipelineFile bool
 }
 
 // CardOption is one answer a card offers, as stored in the options column.
@@ -584,7 +590,8 @@ type CardOption struct {
 }
 
 const cardSelect = `SELECT c.id, c.work_item_id, w.title, p.name, c.reason, c.question, c.options, c.recommend,
-		c.answer, c.opened_at, c.answered_at, c.withdrawn_at, c.msg, COALESCE(dc.kind, '')
+		c.answer, c.opened_at, c.answered_at, c.withdrawn_at, c.msg, COALESCE(dc.kind, ''),
+		EXISTS (SELECT 1 FROM work_item_file pf WHERE pf.work_item_id = c.work_item_id AND pf.workspace_id = c.workspace_id AND pf.kind = 'pipeline')
 	FROM card c JOIN work_item w ON w.id = c.work_item_id JOIN repository p ON p.id = w.repository_id
 	LEFT JOIN decision dc ON dc.card_id = c.id`
 
@@ -592,7 +599,7 @@ func scanCard(row pgx.Row) (CardInfo, error) {
 	var c CardInfo
 	var raw []byte
 	err := row.Scan(&c.ID, &c.WorkItemID, &c.WorkItemTitle, &c.RepositoryName, &c.Reason, &c.Question,
-		&c.Options, &c.Recommend, &c.Answer, &c.OpenedAt, &c.AnsweredAt, &c.WithdrawnAt, &raw, &c.DecisionKind)
+		&c.Options, &c.Recommend, &c.Answer, &c.OpenedAt, &c.AnsweredAt, &c.WithdrawnAt, &raw, &c.DecisionKind, &c.PipelineFile)
 	c.Msg = decodeMsg(raw)
 	c.OpenedAt = c.OpenedAt.UTC()
 	c.AnsweredAt = utcPtr(c.AnsweredAt)

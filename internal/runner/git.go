@@ -485,13 +485,14 @@ func (r *Runner) remoteTip(ctx context.Context, cache, remote, token, ref string
 }
 
 // push sends head to the branch of the job and reports whether the push created the branch.
-// The push is a plain push without a force option, so it can never rewrite the history of the
-// branch: git refuses it unless head descends from the commit the remote has. The runner
-// reads the tip of the branch just before and refuses a branch that is not as the server
-// expects.
+// The push never rewrites the history of the branch: git refuses it unless head descends from
+// the commit the remote has. The runner reads the tip of the branch just before and refuses a
+// branch that is not as the server expects.
 //
-//   - With CreateBranch the branch must not exist. The push is refused when it exists at any
-//     commit, an ancestor of head included. A branch at head itself is no refusal for git,
+//   - With CreateBranch the branch must not exist. The check before the push refuses a branch
+//     that exists at any commit. The push itself carries a lease that expects no ref, so a
+//     branch that appears between the check and the push, an ancestor of head included, is
+//     refused by the remote and left as it is. A branch at head itself is no refusal for git,
 //     the push is then a no-op, so the porcelain output must show a new ref.
 //   - Otherwise the branch must be at the head the server stored, when there is one, so a push
 //     of someone else onto the branch in between fails the push as well.
@@ -516,7 +517,16 @@ func (r *Runner) push(ctx context.Context, job api.Job, cache, remote, token, he
 			return false, fmt.Errorf("push failed: the branch moved, the remote has %s, the server expected %s", have, short(job.HeadSHA))
 		}
 	}
-	out, err := r.git(ctx, gitCall{dir: cache, token: token}, "push", "--porcelain", "--", remote, head+":"+ref)
+	args := []string{"push", "--porcelain"}
+	if job.CreateBranch {
+		// A normal push carries no force option, and only the re-sign step forces, under a lease
+		// on the head it knows. This flag is a creation guard and forces nothing: the lease
+		// expects that the ref does not exist, so the remote refuses the push when the branch
+		// exists by the time it arrives, also at an ancestor of head, which a push without the
+		// flag would fast forward. It can create a branch and can never move or rewrite one.
+		args = append(args, "--force-with-lease="+ref+":")
+	}
+	out, err := r.git(ctx, gitCall{dir: cache, token: token}, append(args, "--", remote, head+":"+ref)...)
 	if err != nil {
 		if job.CreateBranch {
 			return false, fmt.Errorf("push failed, the branch %q %s: %w", job.Branch, api.BranchExistsMarker, err)

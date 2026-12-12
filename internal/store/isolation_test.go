@@ -680,6 +680,12 @@ func isolationCases() map[string][]isoCase {
 		"SetProposeLearnings": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetProposeLearnings(ctx, false)
 		}), wantOwn}},
+		"ReleaseLearning": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.ReleaseLearning(ctx, a.earlier.ID, a.doneRun.ID)
+		}), wantRefused}},
+		"RebasePipelineFiles": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.RebasePipelineFiles(ctx, a.recItem.ID, "abc")
+		}), wantEmpty}},
 		"StartLearning": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.StartLearning(ctx, a.earlier.ID, a.doneRun.ID)
 		}), wantRefused}},
@@ -947,6 +953,9 @@ func isolationCases() map[string][]isoCase {
 		}),
 		"RepositoriesWithPendingConcept": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
 			return b.RepositoriesWithPendingConcept(ctx)
+		}), wantEmpty}},
+		"PendingPipelineFiles": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]PendingPipelineFileRef, error) {
+			return b.PendingPipelineFiles(ctx)
 		}), wantEmpty}},
 		"DropConceptFiles": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			_, err := b.DropConceptFiles(ctx, a.recItem.ID)

@@ -349,6 +349,23 @@ func TestMergeBlockedGoesToRework(t *testing.T) {
 	mustReject(t, item(core.PhaseRunning, core.StepMerge), Event{Kind: EventMergeBlocked, SHA: "old"})
 }
 
+// A held back merge goes to rework like a blocked one and names the number and the file.
+func TestAHeldBackMergeNamesTheNumberAndTheFile(t *testing.T) {
+	w := item(core.PhaseRunning, core.StepMerge)
+	w.Ready, w.ApprovedSHA = true, head
+	m := core.NewMsg("why.mergeNumberTaken", "number", "0007", "file", "docs/decisions/0007-x.md")
+	d := mustApply(t, w, Event{Kind: EventMergeNumberTaken, SHA: head, Reason: "the number is taken", Msg: m})
+	if d.Item.Next != core.StepRework || d.Item.Phase != core.PhaseReady || d.Item.ApprovedSHA != "" {
+		t.Fatalf("got %+v", d.Item)
+	}
+	got, ok := d.Msg.Params["why"].(core.Msg)
+	if d.Msg.Key != "audit.rework" || !ok || got.Key != "why.mergeNumberTaken" || got.Params["number"] != "0007" || got.Params["file"] != "docs/decisions/0007-x.md" {
+		t.Fatalf("message = %+v", d.Msg)
+	}
+	mustReject(t, item(core.PhaseWaitingCI, core.StepMerge), Event{Kind: EventMergeNumberTaken, SHA: head})
+	mustReject(t, item(core.PhaseRunning, core.StepMerge), Event{Kind: EventMergeNumberTaken, SHA: "old"})
+}
+
 // The review proved that waiting_ci/merge plus merged gave done.
 func TestMergedOnlyWhileTheMergeRuns(t *testing.T) {
 	for _, phase := range []core.Phase{core.PhaseReady, core.PhaseWaitingCI, core.PhaseTriage} {

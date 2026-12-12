@@ -502,6 +502,17 @@ func (s *Store) OpenFileClash(ctx context.Context, repositoryID, kind, target, s
 	return found, nil
 }
 
+// RebasePipelineFiles sets the base blob of the pending pipeline files of a work item to blob.
+// The owner chose to replace the newer file, so the file is decided against that version now.
+func (s *Store) RebasePipelineFiles(ctx context.Context, itemID, blob string) error {
+	if _, err := s.pool.Exec(ctx, `UPDATE work_item_file SET base_blob = $3
+		WHERE work_item_id = $1 AND workspace_id = $2 AND kind = 'pipeline' AND state = 'pending'`,
+		itemID, s.workspaceID, blob); err != nil {
+		return fmt.Errorf("rebase the pipeline files of work item %s: %w", itemID, err)
+	}
+	return nil
+}
+
 // dropFiles marks the pending files of a work item as dropped. The caller holds the lock of
 // the work item.
 func (s *Store) dropFiles(ctx context.Context, tx pgx.Tx, workItemID string) error {

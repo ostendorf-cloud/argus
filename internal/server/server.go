@@ -257,6 +257,31 @@ type wsMemory struct {
 	// conceptMu guards the cursor.
 	conceptMu     sync.Mutex
 	conceptCursor int
+	// pipelineBlobs holds what the last read of the default branch found for each pending
+	// pipeline file, by repository and path. The assignment compares against it and calls no
+	// GitHub. pipelineCursor is the cursor of the passes over the files. pipelineMu guards both.
+	pipelineMu     sync.Mutex
+	pipelineBlobs  map[string]pipelineBlobRead
+	pipelineCursor int
+	// pipelineHeld maps a work item whose pipeline file has no read to the time it was first held
+	// back. The same lock guards it.
+	pipelineHeld map[string]time.Time
+	// releases counts the releases of a step in a row by work item and step, see countRelease.
+	releaseMu sync.Mutex
+	releases  map[string]releaseNote
+}
+
+// releaseNote is the count of the releases of one step and the time of the last one.
+type releaseNote struct {
+	n  int
+	at time.Time
+}
+
+// pipelineBlobRead is the blob of a pipeline file at the head of the default branch, empty when
+// the file does not exist there, and when it was read.
+type pipelineBlobRead struct {
+	blob string
+	at   time.Time
 }
 
 // nextConceptReads picks the repositories of this pass and moves the cursor on.
@@ -270,7 +295,7 @@ func (m *wsMemory) nextConceptReads(ids []string, n int) []string {
 
 // rotatePick returns up to n of ids, starting at the cursor and wrapping around, and the cursor
 // for the next pass. Every id comes up once in len(ids)/n passes whatever the reads did.
-func rotatePick(ids []string, cursor, n int) ([]string, int) {
+func rotatePick[T any](ids []T, cursor, n int) ([]T, int) {
 	if len(ids) == 0 || n <= 0 {
 		return nil, 0
 	}
@@ -281,7 +306,7 @@ func rotatePick(ids []string, cursor, n int) ([]string, int) {
 	if n > len(ids) {
 		n = len(ids)
 	}
-	out := make([]string, 0, n)
+	out := make([]T, 0, n)
 	for i := 0; i < n; i++ {
 		out = append(out, ids[(start+i)%len(ids)])
 	}

@@ -82,6 +82,8 @@ func feedbackText(e scheduler.Event) string {
 		scheduler.EventPrecheck:     "The pre-checks of the diff failed.",
 		scheduler.EventReview:       "The review asks for rework.",
 		scheduler.EventMergeBlocked: "GitHub refused the merge.",
+		// The reason below lists the findings with the number and the file.
+		scheduler.EventMergeNumberTaken: "The merge was held back: a decision record takes a number that the default branch uses now.",
 	}[e.Kind]
 	if label == "" {
 		return e.Reason

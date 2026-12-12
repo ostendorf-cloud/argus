@@ -1,6 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory } from 'vue-router'
 import { confirmation, pendingConfirm } from '../lib/confirm'
+import { createAppRouter } from '../router'
 import ConfirmDialog from './ConfirmDialog.vue'
 
 const request = {
@@ -105,6 +107,68 @@ describe('ConfirmDialog', () => {
     await w.get('[data-test="confirm-cancel"]').trigger('click')
     await answer
     expect(document.activeElement).toBe(opener)
+    w.unmount()
+  })
+
+  it('gives the focus back to the first opener when a second question replaced the first', async () => {
+    const opener = document.createElement('button')
+    document.body.appendChild(opener)
+    opener.focus()
+    const w = mountDialog()
+    const first = confirmation.ask(request)
+    await flushPromises()
+    const second = confirmation.ask({ ...request, title: 'Other?' })
+    expect(await first).toBe(false)
+    await flushPromises()
+    await w.get('[data-test="confirm-cancel"]').trigger('click')
+    expect(await second).toBe(false)
+    expect(document.activeElement).toBe(opener)
+    w.unmount()
+  })
+
+  it('answers an open question with no when the route changes', async () => {
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/en-US/inbox')
+    await router.isReady()
+    const w = mount(ConfirmDialog, { attachTo: document.body, global: { plugins: [router] } })
+    const answer = confirmation.ask(request)
+    await flushPromises()
+    expect(pendingConfirm.value).not.toBeNull()
+    await router.push('/en-US/devices')
+    expect(await answer).toBe(false)
+    await flushPromises()
+    expect(pendingConfirm.value).toBeNull()
+    expect(w.find('[data-test="confirm-dialog"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('does not move the focus when the route change closes the question', async () => {
+    const opener = document.createElement('button')
+    const other = document.createElement('button')
+    document.body.append(opener, other)
+    opener.focus()
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/en-US/inbox')
+    await router.isReady()
+    const w = mount(ConfirmDialog, { attachTo: document.body, global: { plugins: [router] } })
+    const answer = confirmation.ask(request)
+    await flushPromises()
+    other.focus()
+    await router.push('/en-US/devices')
+    expect(await answer).toBe(false)
+    expect(document.activeElement).toBe(other)
+    w.unmount()
+  })
+
+  it('keeps an open question when the same route is entered again', async () => {
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/en-US/inbox')
+    await router.isReady()
+    const w = mount(ConfirmDialog, { attachTo: document.body, global: { plugins: [router] } })
+    void confirmation.ask(request)
+    await flushPromises()
+    await router.push('/en-US/inbox')
+    expect(pendingConfirm.value).not.toBeNull()
     w.unmount()
   })
 

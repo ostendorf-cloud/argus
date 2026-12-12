@@ -54,6 +54,15 @@ const (
 	// change of it, and the work item that carries the file is about to start a step. No run
 	// exists yet. The owner drops the concept change or cancels the work item.
 	EventConceptStale EventKind = "concept_stale"
+	// EventPipelineStale: a pipeline file changed on the default branch after the owner saved
+	// the edit that is attached to the work item, which is about to start a step. The card is
+	// the one of a stale concept with other options: the owner replaces the newer file or
+	// cancels the work item.
+	EventPipelineStale EventKind = "pipeline_stale"
+	// EventFileUnreadable: the file of the repository that an attached pipeline file is checked
+	// against could not be read for a long time, and the work item is about to start a step. The
+	// owner tries again or cancels. Reason names the file.
+	EventFileUnreadable EventKind = "file_unreadable"
 	// EventReview: the review session returned a verdict for the commit in SHA.
 	EventReview EventKind = "review"
 	// EventStageDone: the session of an own step of the pipeline ended. StageID names the step.
@@ -71,6 +80,10 @@ const (
 	EventMerged EventKind = "merged"
 	// EventMergeBlocked: the merge was refused, for example by a conflict.
 	EventMergeBlocked EventKind = "merge_blocked"
+	// EventMergeNumberTaken: the merge was held back before it was tried, because a decision
+	// record of the pull request takes a number that the default branch uses now. Msg names the
+	// number and the file. It leads to a round of rework like EventMergeBlocked.
+	EventMergeNumberTaken EventKind = "merge_number_taken"
 	// EventCancelled: the owner stopped the work item.
 	EventCancelled EventKind = "cancelled"
 	// EventPlanned: a plan session gave a valid plan. Slices is the number of slices.
@@ -434,6 +447,20 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		}
 		return card(w, core.CardConceptStale, e.Reason, e.Msg), nil
 
+	case EventPipelineStale:
+		if w.Phase != core.PhaseReady || !w.Next.Pushes() {
+			return invalid(w, e)
+		}
+		d := card(w, core.CardConceptStale, e.Reason, e.Msg)
+		d.Actions[0].Options = []core.CardOption{core.ReplacePipelineOption(), {Key: core.OptionCancel, Label: core.CancelLabel}}
+		return d, nil
+
+	case EventFileUnreadable:
+		if w.Phase != core.PhaseReady || !w.Next.Pushes() {
+			return invalid(w, e)
+		}
+		return card(w, core.CardUnavailable, e.Reason, e.Msg), nil
+
 	case EventOverBudget:
 		if w.Phase != core.PhaseRunning {
 			return invalid(w, e)
@@ -565,6 +592,19 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 			return Decision{Item: w}, err
 		}
 		return rework(w, why{"merge blocked: " + e.Reason, msg("why.mergeBlocked", "reason", reasonOf(e))}), nil
+
+	case EventMergeNumberTaken:
+		if w.Phase != core.PhaseRunning || w.Next != core.StepMerge {
+			return invalid(w, e)
+		}
+		if err := checkHead(w, e); err != nil {
+			return Decision{Item: w}, err
+		}
+		m := e.Msg
+		if m.IsZero() {
+			m = msg("why.mergeNumberTaken", "number", "?", "file", "?")
+		}
+		return rework(w, why{"merge held back: " + e.Reason, m}), nil
 	}
 
 	return invalid(w, e)

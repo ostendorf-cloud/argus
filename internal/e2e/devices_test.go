@@ -138,6 +138,13 @@ func TestOneDeviceOverlappingItems(t *testing.T) {
 	if firstEnd.IsZero() || secondStart.Before(firstEnd) {
 		t.Fatalf("the second implement run started at %s, the first ended at %s", secondStart, firstEnd)
 	}
+	// Every merge applied its own change to the default branch, so it holds the change of the
+	// first item and of the second one, although the third item merged before the first.
+	for _, file := range []string{"internal/foo/foo.go", "internal/foo/total.go"} {
+		if _, ok := show(t, s.gh.bare, "main", file); !ok {
+			t.Errorf("the default branch lacks %s after both items merged", file)
+		}
+	}
 	s.noAgentErrors()
 }
 

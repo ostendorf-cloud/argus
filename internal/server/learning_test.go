@@ -258,6 +258,34 @@ func TestALostLearningsRunFailsTheStepWithoutTouchingTheWorkItem(t *testing.T) {
 	e.noJob(dev)
 }
 
+func TestALearningsJobThatCannotBeDeliveredGoesBackToPending(t *testing.T) {
+	e := globalEnv(t, true)
+	dev := e.enrol("mac")
+	item := e.mergedItem(dev, "Passkey login", sha1)
+	job := e.learningsJob(dev)
+	ctx := context.Background()
+	w, err := e.db.GetWorkspace(ctx, e.store.WorkspaceID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := e.srv.bind(ctx, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.releaseHandout(&job)
+	if d := e.detail(item.ID); d.Learning == nil || d.Learning.State != api.LearningPending {
+		t.Fatalf("after the release: %+v", d.Learning)
+	}
+	// The sweep of the loop has nothing to fail, and the next poll starts the step with a new run.
+	e.tick()
+	if d := e.detail(item.ID); d.Learning.State != api.LearningPending {
+		t.Fatalf("after the sweep: %+v", d.Learning)
+	}
+	if again := e.learningsJob(dev); again.WorkItemID != item.ID || again.RunID == job.RunID {
+		t.Fatalf("the next poll got %+v, want a new run of the step", again)
+	}
+}
+
 func (e *env) sql(query string, args ...any) {
 	e.t.Helper()
 	if _, err := e.pool.Exec(context.Background(), query, args...); err != nil {

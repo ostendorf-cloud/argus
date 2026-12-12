@@ -115,9 +115,20 @@ func TestFailedStep(t *testing.T) {
 // pushToMain commits files to the default branch of the target, as somebody else would.
 func (f *fakeGitHub) pushToMain(files map[string]string, message string) {
 	f.t.Helper()
-	dir := filepath.Join(f.root, "clone-main")
+	f.pushToBare(f.bare, "clone-main", files, message)
+}
+
+// pushToConfigMain does the same in the configuration repository.
+func (f *fakeGitHub) pushToConfigMain(files map[string]string, message string) {
+	f.t.Helper()
+	f.pushToBare(f.configBare, "clone-config-main", files, message)
+}
+
+func (f *fakeGitHub) pushToBare(bare, clone string, files map[string]string, message string) {
+	f.t.Helper()
+	dir := filepath.Join(f.root, clone)
 	if _, err := os.Stat(dir); err != nil {
-		if out, err := runGit(f.root, "clone", "--quiet", f.bare, dir); err != nil {
+		if out, err := runGit(f.root, "clone", "--quiet", bare, dir); err != nil {
 			f.t.Fatalf("%v: %s", err, out)
 		}
 	} else if _, err := runGit(dir, "pull", "--quiet", "--ff-only", "origin", "main"); err != nil {

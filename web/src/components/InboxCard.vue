@@ -38,6 +38,7 @@ const optionKeys: Record<string, MessageKey> = {
   done: 'inbox.option.done',
   rewrote: 'inbox.option.rewrote',
   drop: 'inbox.option.drop',
+  replace: 'inbox.option.replace',
   resign: 'inbox.option.resign',
 }
 
