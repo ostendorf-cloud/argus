@@ -100,6 +100,9 @@ type fakeGitHub struct {
 	// commits are the commits of every pull request. Nil means one good commit on the head.
 	commits []github.Commit
 
+	// tokenWait runs at the start of every mint of a git token, outside the lock of the fake.
+	tokenWait func()
+
 	// prErr fails every read of a pull request.
 	tokenErr, prErr, ciErr, diffErr, commitsErr, readyErr, rerunErr, mergeErr error
 	reruns                                                                    []string
@@ -322,6 +325,13 @@ func (f *fakeGitHub) pr(number int) github.PR {
 
 // RepoToken hands out "git-token-write" or "git-token-read".
 func (f *fakeGitHub) RepoToken(_ context.Context, _ string, write bool) (github.Token, error) {
+	f.mu.Lock()
+	wait := f.tokenWait
+	f.mu.Unlock()
+	// A test makes the token slow here. The fake is not locked meanwhile.
+	if wait != nil {
+		wait()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	value := "git-token-read"
@@ -901,7 +911,8 @@ func (e *env) noJob(d device) {
 	if status := e.runner(d, "/runner/v1/poll", currentPoll, &resp); status != http.StatusOK {
 		e.t.Fatalf("poll = %d", status)
 	}
-	if resp.Job != nil || resp.WaitSeconds != pollWaitSeconds {
+	// A decision that made work due shortens the wait for a while, see handoff.go.
+	if resp.Job != nil || (resp.WaitSeconds != pollWaitSeconds && resp.WaitSeconds != hotPollWaitSeconds) {
 		e.t.Fatalf("poll = %+v, want no job and a wait", resp)
 	}
 }
