@@ -150,11 +150,7 @@ func buildBrief(in briefInput) string {
 
 	section(&b, "Plan", orDefault(in.Plan, "The work item has no plan text. The title is the task."))
 
-	paths := "The plan names no paths."
-	if len(in.Paths) > 0 {
-		paths = "- " + strings.Join(in.Paths, "\n- ")
-	}
-	section(&b, "Planned paths", paths)
+	section(&b, "Planned paths", pathsText(in.Paths))
 
 	if len(in.Decisions) > 0 {
 		var d []string
@@ -386,6 +382,26 @@ func previousAttempt(b *strings.Builder, in briefInput) {
 }
 
 // section writes a second level heading with its text.
+// onlyAnyPath reports whether the planned paths are exactly ".", a slice that may change any
+// path of the repository.
+func onlyAnyPath(paths []string) bool {
+	return len(paths) == 1 && paths[0] == api.AnyPathMarker
+}
+
+// anyPathNotice says in plain words that the planned paths do not limit the change.
+const anyPathNotice = "This slice may change any path of the repository. The scope check accepts every path, so keep to what the plan describes."
+
+// pathsText is the text of the section with the planned paths of a brief.
+func pathsText(paths []string) string {
+	switch {
+	case onlyAnyPath(paths):
+		return anyPathNotice
+	case len(paths) > 0:
+		return "- " + strings.Join(paths, "\n- ")
+	}
+	return "The plan names no paths."
+}
+
 func section(b *strings.Builder, title, text string) {
 	fmt.Fprintf(b, "\n## %s\n\n%s\n", title, strings.TrimSpace(text))
 }

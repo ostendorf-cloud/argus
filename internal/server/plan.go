@@ -399,6 +399,14 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if carefulRepository(policy) {
+		for _, sl := range plan.Slices {
+			if sl.MayChangeAnyPath() {
+				writeError(w, http.StatusConflict, fmt.Sprintf("the slice %q may change any path, which the settings of the repository do not allow: they open no pull request or keep the knowledge of the repository out of briefs. Name the paths of the slice before you approve", sl.Key))
+				return
+			}
+		}
+	}
 	// An edit may name a repository the plan did not. Only registered ones stay.
 	target, err := s.store.GetRepository(ctx, item.RepositoryID)
 	if err != nil {
@@ -601,6 +609,7 @@ func normalisePlan(p api.Plan) api.Plan {
 		if s.GeneratedPaths == nil {
 			s.GeneratedPaths = []string{}
 		}
+		s.AnyPath = s.MayChangeAnyPath()
 		if s.Skills == nil {
 			s.Skills = []string{}
 		}

@@ -451,7 +451,7 @@ func (s *wsCtx) observe(ctx context.Context, item *store.WorkItemInfo, repo stor
 		}
 		if !found {
 			if pr, err = s.gh.CreateDraftPR(ctx, repo.Name, pullHead(fork, item.Branch), repo.DefaultBranch,
-				prTitle(item.CommitType, item.GitHubTitle()), prBody(item.Body, item.GitHubTitle())); err != nil {
+				prTitle(item.CommitType, item.GitHubTitle()), prBodyFor(item.Body, item.GitHubTitle(), item.PlannedPaths)); err != nil {
 				return nil, fmt.Errorf("create pull request: %w", err)
 			}
 		}

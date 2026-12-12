@@ -203,11 +203,7 @@ func buildOwnBrief(in briefInput) string {
 	section(&b, "Your task in this step", o.Brief)
 	section(&b, "Plan", orDefault(in.Plan, "The work item has no plan text. The title is the task."))
 
-	paths := "The plan names no paths."
-	if len(in.Paths) > 0 {
-		paths = "- " + strings.Join(in.Paths, "\n- ")
-	}
-	section(&b, "Planned paths", paths)
+	section(&b, "Planned paths", pathsText(in.Paths))
 
 	if len(in.Decisions) > 0 {
 		var d []string
