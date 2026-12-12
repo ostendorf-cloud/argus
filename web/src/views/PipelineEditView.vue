@@ -4,7 +4,7 @@
 // The preview is the exact text that a save attaches to the work item, rendered by the server.
 // Argus never writes to the configuration repository: a save makes a work item, a session on a
 // device of the owner adds the file and opens a pull request.
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, ApiError } from '../api/client'
 import type { FileDiff, PipelinePreview, PipelineSource, PipelineStep } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
@@ -205,7 +205,12 @@ async function save(): Promise<void> {
   const f = form.value
   tried.value = true
   if (!f || busy.value || created.value !== '' || noRepository.value) return
-  if (preview.value === null || hasProblems.value || unchanged.value || nameProblems.value.length > 0) return
+  if (preview.value === null || hasProblems.value || unchanged.value || nameProblems.value.length > 0) {
+    // The marked fields show their message. The focus goes to the first one, so the owner starts there.
+    await nextTick()
+    document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
+    return
+  }
   busy.value = true
   try {
     created.value = (await api.savePipeline(toEdit(f, base.value))).work_item_id

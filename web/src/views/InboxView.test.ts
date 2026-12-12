@@ -84,6 +84,23 @@ describe('InboxView', () => {
     expect(openCardCount.value).toBe(2)
   })
 
+  it('says that the answer was sent and moves the focus to the message', async () => {
+    server([card('c1', 'question'), card('c2', 'question')])
+    const view = mountInbox()
+    await flushPromises()
+    expect(view.find('[data-test="answer-notice"]').exists()).toBe(false)
+
+    const first = view.findAll('article')[0]!
+    await first.find('textarea').setValue('Use the first one.')
+    await first.find('form').trigger('submit')
+    await flushPromises()
+
+    const notice = view.find('[data-test="answer-notice"]')
+    expect(notice.attributes('role')).toBe('status')
+    expect(notice.text()).toContain('Title of c1')
+    expect(document.activeElement).toBe(notice.element)
+  })
+
   it('answers a card with free text and removes it from the list', async () => {
     const { requests } = server([card('c1', 'question'), card('c2', 'question')])
     const view = mountInbox()

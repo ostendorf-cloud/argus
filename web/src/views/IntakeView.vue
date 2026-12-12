@@ -2,7 +2,7 @@
 // Work that comes in from outside: the items that wait for the owner and the sources they come
 // from. The text of an item is data of an outside system. It is shown as plain text, never as
 // markup.
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { api } from '../api/client'
 import type { IntakeItem, IntakeSource, NewIntakeSource, Repository } from '../api/types'
 import AppIcon from '../components/AppIcon.vue'
@@ -88,7 +88,11 @@ async function run(call: () => Promise<unknown>): Promise<boolean> {
 }
 
 async function accept(item: IntakeItem): Promise<boolean> {
-  const done = await run(() => api.acceptIntakeItem(item.id, item.version))
+  const done = await run(async () => {
+    const result = await api.acceptIntakeItem(item.id, item.version)
+    decision.value = { kind: 'accepted', title: item.title, workItemId: result.work_item.id }
+  })
+  if (done) await focusDecision()
   if (!done) {
     // The item may have changed since the owner looked. The list was reloaded by run, and the
     // text read before is dropped, so the owner reads the new text before the next accept.
@@ -98,7 +102,22 @@ async function accept(item: IntakeItem): Promise<boolean> {
   }
   return done
 }
-const reject = (item: IntakeItem): Promise<boolean> => run(() => api.rejectIntakeItem(item.id))
+async function reject(item: IntakeItem): Promise<boolean> {
+  const done = await run(async () => {
+    await api.rejectIntakeItem(item.id)
+    decision.value = { kind: 'rejected', title: item.title, workItemId: '' }
+  })
+  if (done) await focusDecision()
+  return done
+}
+
+// The item leaves the list. The message says where it went, and the focus goes there.
+const decision = ref<{ kind: 'accepted' | 'rejected'; title: string; workItemId: string } | null>(null)
+const decisionLine = ref<HTMLParagraphElement | null>(null)
+async function focusDecision(): Promise<void> {
+  await nextTick()
+  decisionLine.value?.focus()
+}
 
 async function save(body: NewIntakeSource): Promise<void> {
   const target = editing.value
@@ -151,7 +170,7 @@ async function copyKey(): Promise<void> {
     await navigator.clipboard.writeText(shownKey.value.key)
     copied.value = true
   } catch {
-    reportError(new Error(t('device.copyFailed')))
+    reportError(new Error(t('intake.copyKeyFailed')))
   }
 }
 
@@ -189,6 +208,13 @@ const scopeText = (source: IntakeSource): string => {
     <template v-else>
       <section class="stack section" aria-labelledby="items-heading">
         <h2 id="items-heading" class="section-title">{{ t('intake.itemsHeading') }}</h2>
+        <p v-if="decision" ref="decisionLine" class="card" role="status" tabindex="-1" data-test="decision-notice">
+          <template v-if="decision.kind === 'accepted'">
+            {{ t('intake.acceptedNotice', { title: decision.title }) }}
+            <RouterLink :to="lp(`/work/${decision.workItemId}`)">{{ t('intake.openWorkItem') }}</RouterLink>
+          </template>
+          <template v-else>{{ t('intake.rejectedNotice', { title: decision.title }) }}</template>
+        </p>
         <EmptyState
           v-if="waiting.length === 0"
           icon="intake"
@@ -340,7 +366,7 @@ const scopeText = (source: IntakeSource): string => {
       <div class="row">
         <button type="button" class="btn small" data-test="copy-key" @click="copyKey">
           <AppIcon name="copy" :size="16" />
-          {{ t('device.copy') }}
+          {{ t('intake.copyKey') }}
         </button>
         <span v-if="copied" class="small" role="status">{{ t('device.copied') }}</span>
       </div>
