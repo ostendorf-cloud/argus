@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +12,7 @@ import (
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/commitrules"
 	"github.com/ostendorf-cloud/argus/internal/core"
+	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/knowledge"
 	"github.com/ostendorf-cloud/argus/internal/store"
 )
@@ -44,6 +47,74 @@ func (s *wsCtx) activePipelineFile(r *http.Request, name string) (row store.Conf
 		return row, "", false, err
 	}
 	return row, string(row.Content), true, nil
+}
+
+// pipelineBase is the version of a pipeline file that an edit starts from and a save is checked
+// against: the file at the head of the default branch of the configuration repository. A change
+// that was merged there but is not active yet is part of it, so a later edit never undoes it.
+type pipelineBase struct {
+	exists bool
+	text   string
+	sha256 string
+	// newer is true when the version differs from the file of the active state.
+	newer bool
+}
+
+// defaultBranchPipelineFile reads one file at the head of the default branch of the
+// configuration repository from GitHub.
+func (s *wsCtx) defaultBranchPipelineFile(ctx context.Context, cfg store.ConfigRepo, file string) (pipelineBase, error) {
+	repo, err := s.store.GetRepository(ctx, cfg.RepositoryID)
+	if err != nil {
+		return pipelineBase{}, err
+	}
+	head, err := s.gh.BranchHead(ctx, repo.Name, repo.DefaultBranch)
+	if errors.Is(err, github.ErrNotFound) {
+		return pipelineBase{}, nil
+	}
+	if err != nil {
+		return pipelineBase{}, fmt.Errorf("read the head of %s: %w", repo.Name, err)
+	}
+	tree, err := s.gh.Tree(ctx, repo.Name, head, "")
+	if err != nil {
+		return pipelineBase{}, fmt.Errorf("read the tree of %s: %w", repo.Name, err)
+	}
+	if tree.Truncated {
+		return pipelineBase{}, fmt.Errorf("the tree of %s is too large to read a pipeline file", repo.Name)
+	}
+	for _, e := range tree.Entries {
+		if e.Path != file || e.Type != "blob" {
+			continue
+		}
+		content, err := s.gh.Blob(ctx, repo.Name, e.SHA, knowledge.MaxPipelineFile)
+		if err != nil {
+			return pipelineBase{}, fmt.Errorf("read %s of %s: %w", file, repo.Name, err)
+		}
+		sum := sha256.Sum256(content)
+		return pipelineBase{exists: true, text: string(content), sha256: hex.EncodeToString(sum[:])}, nil
+	}
+	return pipelineBase{}, nil
+}
+
+// pipelineBaseFile returns the version of the file of a pipeline that an edit starts from. It is
+// the file of the active state, unless the head of the default branch holds another version.
+func (s *wsCtx) pipelineBaseFile(r *http.Request, cfg store.ConfigRepo, name string) (pipelineBase, error) {
+	row, text, found, err := s.activePipelineFile(r, name)
+	if err != nil {
+		return pipelineBase{}, err
+	}
+	active := pipelineBase{exists: found, text: text}
+	if found {
+		active.sha256 = row.SHA256
+	}
+	branch, err := s.defaultBranchPipelineFile(r.Context(), cfg, knowledge.PipelineFile(name))
+	if err != nil {
+		return pipelineBase{}, err
+	}
+	if branch.exists == active.exists && branch.sha256 == active.sha256 {
+		return active, nil
+	}
+	branch.newer = true
+	return branch, nil
 }
 
 // pipelineConfigRepo finds the configuration repository for a change of its pipelines. It
@@ -98,7 +169,29 @@ func (s *wsCtx) getPipelineSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := api.PipelineSource{Pipeline: *found, Commit: list.Commit, ConfigRepository: list.ConfigRepository}
-	if !found.BuiltIn {
+	cfg, cfgErr := s.store.GetConfigRepo(r.Context())
+	if cfgErr != nil && !errors.Is(cfgErr, store.ErrNotFound) {
+		s.fail(w, r, cfgErr)
+		return
+	}
+	var newer *pipelineBase
+	if cfgErr == nil && cfg.RepositoryID != "" {
+		b, err := s.pipelineBaseFile(r, cfg, name)
+		if err != nil {
+			// The editor still works from the active state. A save reads the branch again and refuses a stale base.
+			s.logger().Warn("read the pipeline file of the default branch", "pipeline", name, "error", err)
+		} else if b.newer {
+			newer = &b
+		}
+	}
+	if newer != nil {
+		out.NewerThanActive, out.Base, out.Text = true, newer.sha256, newer.text
+		if newer.exists {
+			if parsed, ps := knowledge.ParsePipeline(knowledge.PipelineFile(name), []byte(newer.text)); !knowledge.HasErrors(ps) {
+				out.Pipeline = toAPIPipeline(parsed)
+			}
+		}
+	} else if !found.BuiltIn {
 		row, text, ok, err := s.activePipelineFile(r, name)
 		if err != nil {
 			s.fail(w, r, err)
@@ -114,7 +207,7 @@ func (s *wsCtx) getPipelineSource(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if cfg, err := s.store.GetConfigRepo(r.Context()); err == nil && cfg.RepositoryID != "" {
+	if cfgErr == nil && cfg.RepositoryID != "" {
 		id, err := s.store.OpenOriginWorkItemID(r.Context(), cfg.RepositoryID, pipelineFileOrigin+name)
 		if err != nil {
 			s.fail(w, r, err)
@@ -136,12 +229,12 @@ func (s *wsCtx) postPipelinePreview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, api.PipelinePreview{Text: text, Problems: toAPIProblems(problems)})
 }
 
-// baseChanged answers 409 when the active file is not the one the editor started from.
+// baseChanged answers 409 when the file is not the one the editor started from.
 func baseChanged(w http.ResponseWriter, base, current string) bool {
 	if base == current {
 		return false
 	}
-	writeErrorMsg(w, http.StatusConflict, "the pipeline file changed in the active state since the editor loaded it, load it again",
+	writeErrorMsg(w, http.StatusConflict, "the pipeline file changed since the editor loaded it, load it again",
 		core.NewMsg("err.pipelineBaseChanged"))
 	return true
 }
@@ -177,16 +270,17 @@ func (s *wsCtx) postPipelineEdit(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	file := knowledge.PipelineFile(def.Name)
-	row, current, exists, err := s.activePipelineFile(r, def.Name)
+	base, err := s.pipelineBaseFile(r, cfg, def.Name)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if baseChanged(w, req.Base, row.SHA256) {
+	exists := base.exists
+	if baseChanged(w, req.Base, base.sha256) {
 		return
 	}
-	if exists && current == text {
-		writeErrorMsg(w, http.StatusConflict, "the file of the active state holds this text already, so there is nothing to change",
+	if exists && base.text == text {
+		writeErrorMsg(w, http.StatusConflict, "the file holds this text already, so there is nothing to change",
 			core.NewMsg("err.pipelineUnchanged"))
 		return
 	}
@@ -279,16 +373,16 @@ func (s *wsCtx) postPipelineRemove(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	row, _, exists, err := s.activePipelineFile(r, name)
+	base, err := s.pipelineBaseFile(r, cfg, name)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if !exists {
-		writeErrorMsg(w, http.StatusNotFound, "the active state has no file for this pipeline", core.NewMsg("err.pipelineNoFile"))
+	if !base.exists {
+		writeErrorMsg(w, http.StatusNotFound, "the configuration repository has no file for this pipeline", core.NewMsg("err.pipelineNoFile"))
 		return
 	}
-	if baseChanged(w, req.Base, row.SHA256) {
+	if baseChanged(w, req.Base, base.sha256) {
 		return
 	}
 	file := knowledge.PipelineFile(name)

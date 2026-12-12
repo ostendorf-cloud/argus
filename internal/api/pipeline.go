@@ -62,12 +62,16 @@ type PipelineChangeCreated struct {
 // starts from.
 type PipelineSource struct {
 	Pipeline Pipeline `json:"pipeline"`
-	// Text is the file of the active state, empty for a built-in pipeline or a name without
-	// a file.
+	// Text is the file of the active state, or the file at the head of the default branch of
+	// the configuration repository when that differs, see NewerThanActive. It is empty for a
+	// built-in pipeline or a name without a file.
 	Text string `json:"text"`
-	// Base names the version of the file the editor started from: the SHA-256 of the file of
-	// the active state, empty when the state has no such file. A save sends it back.
+	// Base names the version of the file the editor started from: the SHA-256 of the file in
+	// Text, empty when there is no such file. A save sends it back.
 	Base string `json:"base"`
+	// NewerThanActive is true when the head of the default branch holds another version of the
+	// file than the active state. Text, Base and Pipeline are then the version of the branch.
+	NewerThanActive bool `json:"newer_than_active"`
 	// Commit is the commit of the active state, empty when none is active.
 	Commit string `json:"commit"`
 	// ConfigRepository is the owner/name of the configuration repository, empty when none is set.

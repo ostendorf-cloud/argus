@@ -29,6 +29,7 @@ function source(fields: Partial<PipelineSource> = {}): PipelineSource {
     commit: '9a8b7c6d5e4f30211203948576a6b5c4d3e2f101',
     config_repository: 'acme/config',
     open_work_item_id: '',
+    newer_than_active: false,
     ...fields,
   }
 }
@@ -220,6 +221,13 @@ describe('the pipeline editor', () => {
     const w = await mountEditor('docs', source({ config_repository: '' }))
     expect(w.find('[data-test="editor-no-repository"]').exists()).toBe(true)
     expect((w.get('[data-test="editor-save"]').element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('says when the form shows a version that is not active yet', async () => {
+    const plain = await mountEditor('docs', source())
+    expect(plain.find('[data-test="editor-newer-version"]').exists()).toBe(false)
+    const w = await mountEditor('docs', source({ newer_than_active: true }))
+    expect(w.find('[data-test="editor-newer-version"]').exists()).toBe(true)
   })
 
   it('links the open work item that changes the file', async () => {
