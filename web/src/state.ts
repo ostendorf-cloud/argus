@@ -6,9 +6,24 @@ export interface ErrorNotice {
   id: number
   message: string
   count: number
+  /** The order of the last report of this error. A dialog compares it with the mark it took at open. */
+  seq: number
 }
 
 let nextErrorId = 1
+let nextErrorSeq = 1
+
+/** A mark in the order of reports. Errors reported from now on have a seq at or above it. */
+export function errorMark(): number {
+  return nextErrorSeq
+}
+
+/** Removes the errors reported at or after the mark. */
+export function clearErrorsSince(mark: number): void {
+  for (let index = errors.length - 1; index >= 0; index--) {
+    if (errors[index]!.seq >= mark) errors.splice(index, 1)
+  }
+}
 
 /** Errors the banner shows until the owner dismisses them. */
 export const errors = reactive<ErrorNotice[]>([])
@@ -28,9 +43,10 @@ export function reportError(cause: unknown): void {
   const existing = errors.find((notice) => notice.message === message)
   if (existing) {
     existing.count++
+    existing.seq = nextErrorSeq++
     return
   }
-  errors.push({ id: nextErrorId++, message, count: 1 })
+  errors.push({ id: nextErrorId++, message, count: 1, seq: nextErrorSeq++ })
 }
 
 export function dismissError(id: number): void {

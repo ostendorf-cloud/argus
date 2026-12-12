@@ -1,11 +1,19 @@
 <script setup lang="ts">
 import { t, tn } from '../i18n'
+import { computed } from 'vue'
 import { dismissError, errors } from '../state'
+
+const props = defineProps<{
+  /** Shows only the errors reported at or after this mark of the order of reports. */
+  since?: number
+}>()
+
+const shown = computed(() => (props.since === undefined ? errors : errors.filter((notice) => notice.seq >= props.since!)))
 </script>
 
 <template>
-  <div v-if="errors.length > 0" class="error-banner" role="alert">
-    <div v-for="notice in errors" :key="notice.id" class="error-line">
+  <div v-if="shown.length > 0" class="error-banner" role="alert">
+    <div v-for="notice in shown" :key="notice.id" class="error-line">
       <!-- The message is server text and stays as it came. -->
       <p class="prewrap">
         <strong>{{ t('error.prefix') }}</strong> {{ notice.message }}
