@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -290,6 +291,50 @@ func TestGlobalProposalsOverTheLimitOrInvalidAreDroppedWithANote(t *testing.T) {
 		t.Fatalf("summary = %q", d.Plan.Summary)
 	}
 	_ = item
+}
+
+func TestAGlobalSkillCannotTakeTheNameOfASkillKeptForAnotherRepository(t *testing.T) {
+	e := newEnv(t)
+	e.agentRepo(agentFiles())
+	ruleSkill := func(name string) string {
+		return "---\nname: " + name + "\ndescription: Owner rule " + name + "\n---\n\nBody.\n"
+	}
+	e.configRepo(1, nil, map[int]map[string]string{
+		1: validConfigFiles(map[string]string{"repositories/other/thing/skills/thing-style/SKILL.md": ruleSkill("thing-style")}),
+		2: validConfigFiles(map[string]string{
+			"repositories/other/thing/skills/thing-style/SKILL.md":   ruleSkill("thing-style"),
+			"repositories/other/thing/skills/passkey-login/SKILL.md": ruleSkill("passkey-login")}),
+	})
+	st := e.mustState(e.nameConfigRepo(), 1)
+	if status, _ := e.activate(st.ID, ""); status != http.StatusOK {
+		t.Fatal("activate failed")
+	}
+	names, err := e.store.ActiveSkillNames(context.Background())
+	if err != nil || !slices.Contains(names, "thing-style") || !slices.Contains(names, "review") {
+		t.Fatalf("names = %v, %v", names, err)
+	}
+	// At proposal time the proposal is dropped with a note.
+	taken := api.SkillProposal{Name: "thing-style", Description: "Skill thing-style.",
+		Text: "---\nname: thing-style\ndescription: Skill thing-style.\n---\n\nBody.\n"}
+	dev := e.enrol("mac")
+	item, d := e.toGate(dev, globalPlan(nil, taken, passkeyProposal()))
+	if len(d.Plan.GlobalSkills) != 1 || d.Plan.GlobalSkills[0].Name != "passkey-login" || !strings.Contains(d.Plan.Summary, "thing-style") {
+		t.Fatalf("plan = %+v", d.Plan)
+	}
+	// A state that activates later takes the name of the kept proposal: accepting is refused.
+	e.configRepo(2, nil, nil)
+	st2 := e.mustState(e.checkConfig(), 2)
+	if status, resp := e.activate(st2.ID, ""); status != http.StatusOK {
+		t.Fatalf("activate the second state = %d %v", status, resp)
+	}
+	status, resp := e.post("/api/v1/work-items/"+item.ID+"/plan/approve",
+		api.PlanApproval{Round: 1, Skills: []api.SkillChoice{{Decision: api.ADRAccept}}})
+	if status != http.StatusConflict || failKey(resp) != "err.skillTaken" {
+		t.Fatalf("approve = %d %v", status, resp)
+	}
+	if got := e.itemsOf(cfgRepoName); len(got) != 0 {
+		t.Fatalf("work items of the configuration repository = %+v", got)
+	}
 }
 
 func TestThePlanBriefMentionsGlobalProposalsOnlyWithAConfigurationRepository(t *testing.T) {

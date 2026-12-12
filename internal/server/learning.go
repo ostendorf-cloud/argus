@@ -667,7 +667,7 @@ func (s *wsCtx) decideLearning(w http.ResponseWriter, r *http.Request) {
 		if !k.Accept {
 			continue
 		}
-		taken, err := s.skillTaken(ctx, item.RepositoryID, k.Proposal.Name)
+		taken, err := s.skillTaken(ctx, k.Proposal.Name)
 		if err != nil {
 			s.fail(w, r, err)
 			return

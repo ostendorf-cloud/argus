@@ -410,6 +410,7 @@ func (w *isoWS) snapshot(t *testing.T) string {
 	add(s.RepoSkills(ctx, w.repo))
 	add(s.RepoSkillIndex(ctx, w.repo))
 	add(s.ActiveSkillIndex(ctx, "org/"+w.tag))
+	add(s.ActiveSkillNames(ctx))
 	add(s.ListKnowledge(ctx, KnowledgeFilter{}))
 	add(s.KnowledgeTags(ctx))
 	add(s.OpenOriginRepositories(ctx, "prepare"))
@@ -785,6 +786,9 @@ func isolationCases() map[string][]isoCase {
 		// B asks with the repository name of A: A's rule skill must not show.
 		"ActiveSkillIndex": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]SkillIndexRow, error) {
 			return b.ActiveSkillIndex(ctx, "org/"+a.tag)
+		}), wantOwn}},
+		"ActiveSkillNames": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
+			return b.ActiveSkillNames(ctx)
 		}), wantOwn}},
 		"RepoSkills": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]RepoSkill, error) {
 			return b.RepoSkills(ctx, a.repo)
