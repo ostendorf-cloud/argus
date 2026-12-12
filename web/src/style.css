@@ -672,6 +672,80 @@ table.data .sub {
   }
 }
 
+/*
+ * A table with many columns (the repositories) stacks into cards as soon as its columns no
+ * longer fit, at 1130px, not only at 820px. It would otherwise scroll sideways inside its card.
+ * The cards are the ones above: the same facts, the same actions. The columns that stepped
+ * aside for the wide table come back as lines of the card.
+ */
+@container (max-width: 1130px) {
+  table.data.tight,
+  table.data.tight tbody,
+  table.data.tight tr,
+  table.data.tight th,
+  table.data.tight td {
+    display: block;
+  }
+
+  table.data.tight thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+
+  table.data.tight tbody tr {
+    padding: var(--s5);
+    display: grid;
+    gap: var(--s2);
+  }
+
+  table.data.tight tbody tr + tr {
+    border-top: 1px solid var(--border);
+  }
+
+  table.data.tight tbody tr + tr > * {
+    border-top: 0;
+  }
+
+  table.data.tight th,
+  table.data.tight td,
+  table.data.tight tr > :first-child,
+  table.data.tight tr > :last-child {
+    padding: 0;
+  }
+
+  table.data.tight tbody tr > th {
+    padding-bottom: var(--s1);
+  }
+
+  table.data.tight .right {
+    text-align: left;
+  }
+
+  table.data.tight td[data-label],
+  table.data.tight td.extra[data-label] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s1) var(--s3);
+  }
+
+  table.data.tight td[data-label]::before {
+    content: attr(data-label);
+    flex: none;
+    width: 132px;
+    color: var(--muted);
+    font-size: 0.85rem;
+  }
+
+  table.data.tight .actions-stack {
+    flex-direction: row;
+    align-items: center;
+  }
+}
+
 /* Status badge: one colour system for phases, run states, devices and card reasons. */
 
 .badge {
