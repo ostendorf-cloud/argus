@@ -252,7 +252,11 @@ export default {
     'inbox.nextHint.repository':
       'Nichts wartet auf dich. Nächster Schritt: ein Repository verbinden. Danach kannst du deine erste Aufgabe anlegen.',
     'inbox.sent': 'Antwort für „{title}“ gesendet. Die Aufgabe geht weiter, den neuen Stand siehst du auf ihrer Seite.',
-    'inbox.cancelled': 'Die Aufgabe „{title}“ ist abgebrochen.',
+    'inbox.sentDone': 'Antwort für „{title}“ gesendet. Die Aufgabe ist erledigt, das Ergebnis siehst du auf ihrer Seite.',
+    'inbox.sentRetry': 'Antwort für „{title}“ gesendet. Argus prüft erneut, das Ergebnis siehst du auf der Seite der Aufgabe.',
+    'inbox.sentResign': 'Antwort für „{title}“ gesendet. Die Commits werden neu signiert, das Ergebnis siehst du auf der Seite der Aufgabe.',
+    'inbox.sentDrop': 'Antwort für „{title}“ gesendet. Die Konzeptänderung wird verworfen und die Aufgabe geht weiter.',
+    'inbox.cancelled':'Die Aufgabe „{title}“ ist abgebrochen.',
     'inbox.closedHeading':'Beantwortet und zurückgezogen',
     'inbox.closedEmpty': 'Noch keine beantworteten Karten.',
     'inbox.yourAnswer': 'Deine Antwort',

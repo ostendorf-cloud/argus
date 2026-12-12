@@ -250,7 +250,11 @@ export default {
   'inbox.nextHint.repository':
     'Nothing waits for you. Next step: connect a repository. Then you can add your first work item.',
   'inbox.sent': 'Answer sent for "{title}". The work item goes on, see its page for the new state.',
-  'inbox.cancelled': 'The work item "{title}" is cancelled.',
+  'inbox.sentDone': 'Answer sent for "{title}". The work item is done, see its page for the result.',
+  'inbox.sentRetry': 'Answer sent for "{title}". Argus checks again, see the page of the work item for the result.',
+  'inbox.sentResign': 'Answer sent for "{title}". The commits are signed again, see the page of the work item for the result.',
+  'inbox.sentDrop': 'Answer sent for "{title}". The concept change is dropped and the work item goes on.',
+  'inbox.cancelled':'The work item "{title}" is cancelled.',
   'inbox.closedHeading':'Answered and withdrawn',
   'inbox.closedEmpty': 'No answered cards yet.',
   'inbox.yourAnswer': 'Your answer',
