@@ -1455,6 +1455,25 @@ const mockPipelineFileOpen = (): MockResponse => ({
   body: { error: 'a work item that changes this pipeline file is open', msg: { key: 'err.pipelineFileOpen' } },
 })
 
+/**
+ * The repository that takes the work items of a pipeline change. The sample data names a
+ * configuration repository that no listed repository carries, so the first change registers it,
+ * as a workspace that works on it would.
+ */
+function configTarget(): Repository | undefined {
+  const name = configRepositoryName()
+  if (name === '') return undefined
+  const found = repositories.find((r) => r.name === name)
+  if (found) return found
+  const added: Repository = {
+    id: nextId('repo'), name, default_branch: 'main', paused: false, created_at: new Date().toISOString(),
+    profile_id: 'prof_default', profile_label: '', webhook: noHook(),
+    knowledge: knowledgeOf({ agents: false, claude: false, link: false, skills: 0 }), policy: defaultPolicy(),
+  }
+  repositories.push(added)
+  return added
+}
+
 /** The work item of a pipeline file in the configuration repository, for the mock. */
 function makePipelineItem(repositoryId: string, title: string, text: string, name: string): Stored {
   const item = makeItem({
@@ -1846,7 +1865,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
     }
     case 'POST pipelines/:id/remove': {
       if (!setupComplete()) return { status: 409, body: { error: 'finish the setup first', msg: { key: 'err.setupIncomplete' } } }
-      const target = repositories.find((r) => r.name === configRepositoryName())
+      const target = configTarget()
       if (configRepositoryName() === '' || !target) return mockPipelineNoRepository()
       const found = mockPipelineList(stepSettings, configRepositoryName(), configActiveCommit()).pipelines.find((p) => p.name === id)
       if (!found || found.built_in) return { status: 404, body: { error: 'no file', msg: { key: 'err.pipelineNoFile' } } }
@@ -1865,7 +1884,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
         const edit = body as unknown as PipelineEdit
         const problems = checkPipeline(edit)
         if (problems.length > 0) return { status: 422, body: { error: 'the definition is not a valid pipeline', problems } }
-        const target = repositories.find((r) => r.name === configRepositoryName())
+        const target = configTarget()
         if (configRepositoryName() === '' || !target) return mockPipelineNoRepository()
         const current = mockPipelineList(stepSettings, configRepositoryName(), configActiveCommit()).pipelines.find((p) => p.name === edit.name)
         const activeText = current && !current.built_in ? renderPipeline({ ...current, base: '' }) : ''
@@ -1883,7 +1902,7 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       const instruction = String(body.instruction ?? '').trim()
       if (instruction === '') return fail(400, 'instruction must not be empty')
       if ([...instruction].length > 4000) return fail(400, 'instruction is longer than 4000 characters')
-      const target = repositories.find((r) => r.name === configRepositoryName())
+      const target = configTarget()
       if (configRepositoryName() === '' || !target) {
         return {
           status: 409,
