@@ -31,6 +31,18 @@ const (
 // while later jobs are not registered yet, so the second look waits a little. Tests shorten it.
 var greenRecheck = 5 * time.Second
 
+// longPollBound is the longest a long poll waits. It sits below the write timeout of the HTTP
+// server (60 s) and below the usual idle timeouts of proxies, which are 60 s. The chart sets no
+// ingress timeout of its own. Tests shorten it.
+var longPollBound = 25 * time.Second
+
+// The caps of the long polls that wait at one time, per workspace and over all workspaces. A
+// poll over a cap is answered at once, as a short poll. Tests lower them.
+var (
+	maxWaitingPerWorkspace = 64
+	maxWaitingPolls        = int64(256)
+)
+
 // handoff is what the server keeps per workspace to hand a work item on without delay.
 type handoff struct {
 	// tickMu makes sure the passes of one workspace never overlap, whether the timer or a wake
@@ -43,7 +55,12 @@ type handoff struct {
 
 	// reserved maps a work item that is about to get a run to the device that takes it. It is
 	// guarded by assignMu and makes the scheduler skip the item while the token is fetched.
-	reserved map[string]reservation
+	reserved   map[string]reservation
+	reserveSeq uint64
+
+	// waitMu guards waiting, the long polls that wait for work, one per device.
+	waitMu  sync.Mutex
+	waiting map[string]*pollWaiter
 
 	// greenAt maps a work item to the time of its first green result for the head commit. Only
 	// the passes of the workspace touch it, one at a time.
@@ -60,6 +77,8 @@ type handoff struct {
 type reservation struct {
 	deviceID string
 	at       time.Time
+	// seq tells two reservations of one item apart, so a release drops its own only.
+	seq uint64
 }
 
 // reservationMaxAge bounds a reservation. A token mint ends after tokenTimeout, so an older
@@ -68,7 +87,56 @@ const reservationMaxAge = tokenTimeout + 10*time.Second
 
 func newHandoff() handoff {
 	return handoff{wakeCh: make(chan struct{}, 1), reserved: map[string]reservation{}, greenAt: map[string]time.Time{},
-		hotPolls: map[string]int{}}
+		hotPolls: map[string]int{}, waiting: map[string]*pollWaiter{}}
+}
+
+// pollWaiter is a long poll that waits for work.
+type pollWaiter struct {
+	// wake holds at most one pending hint that work may be due.
+	wake chan struct{}
+	// replaced closes when a newer poll of the same device took the place of this one.
+	replaced chan struct{}
+}
+
+// enlist registers a long poll of a device. A poll of the same device that waits already is
+// replaced: its channel closes and it answers empty. It fails when the workspace has too many
+// waiting polls of other devices.
+func (h *handoff) enlist(deviceID string, limit int) (*pollWaiter, bool) {
+	h.waitMu.Lock()
+	defer h.waitMu.Unlock()
+	old, had := h.waiting[deviceID]
+	if !had && len(h.waiting) >= limit {
+		return nil, false
+	}
+	if had {
+		close(old.replaced)
+	}
+	w := &pollWaiter{wake: make(chan struct{}, 1), replaced: make(chan struct{})}
+	h.waiting[deviceID] = w
+	return w, true
+}
+
+// delist removes a long poll, unless a newer poll of the device took its place.
+func (h *handoff) delist(deviceID string, w *pollWaiter) {
+	h.waitMu.Lock()
+	defer h.waitMu.Unlock()
+	if h.waiting[deviceID] == w {
+		delete(h.waiting, deviceID)
+	}
+}
+
+// notifyPolls tells every waiting long poll of the workspace that work may be due. It never
+// blocks. A poll that is woken runs the normal assignment and goes back to waiting when it
+// gets nothing.
+func (h *handoff) notifyPolls() {
+	h.waitMu.Lock()
+	defer h.waitMu.Unlock()
+	for _, w := range h.waiting {
+		select {
+		case w.wake <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // markDue records that work is expected: the next polls of the devices get the short wait.
@@ -117,6 +185,17 @@ func (s *Server) openWakes(ctx context.Context) {
 	defer s.runMu.Unlock()
 	s.runCtx = ctx
 	s.wakeStop = make(chan struct{})
+	if s.pollsEnded {
+		s.pollStop, s.pollsEnded = make(chan struct{}), false
+	}
+}
+
+// pollStopChan returns the channel that closes when the loop stops. It is closed already
+// after the stop, so a poll that arrives during the drain does not wait.
+func (s *Server) pollStopChan() <-chan struct{} {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	return s.pollStop
 }
 
 // closeWakes stops new woken passes and lets the idle servers of the wakes return. A pass that
@@ -126,6 +205,11 @@ func (s *Server) closeWakes() {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 	s.runCtx = nil
+	// Every waiting poll answers now, so the drain of the HTTP server is not held up.
+	if !s.pollsEnded && s.pollStop != nil {
+		close(s.pollStop)
+		s.pollsEnded = true
+	}
 	if s.wakeStop != nil {
 		close(s.wakeStop)
 		s.wakeStop = nil
@@ -248,9 +332,18 @@ func (h *handoff) overlayReserved(items []core.WorkItem, devices []core.Device) 
 
 // reserve claims a work item for a device. The caller holds assignMu. It returns the release,
 // which is safe to call twice and belongs in a defer, so a panic leaks nothing.
+//
+// The release drops only the reservation it made. A holder that comes late finds a newer
+// reservation of the item, made after its own one expired or was cleared, and leaves it alone.
 func (h *handoff) reserve(itemID, deviceID string) (release func()) {
-	h.reserved[itemID] = reservation{deviceID: deviceID, at: time.Now()}
-	return func() { delete(h.reserved, itemID) }
+	h.reserveSeq++
+	seq := h.reserveSeq
+	h.reserved[itemID] = reservation{deviceID: deviceID, at: time.Now(), seq: seq}
+	return func() {
+		if r, ok := h.reserved[itemID]; ok && r.seq == seq && r.deviceID == deviceID {
+			delete(h.reserved, itemID)
+		}
+	}
 }
 
 // isReserved reports whether a live reservation holds the item. The caller holds assignMu.
@@ -313,8 +406,10 @@ func (s *wsCtx) handoffAfter(before, item core.WorkItem) {
 		// A step of the server itself is due.
 		s.wake(s.id)
 	case item.Phase == core.PhaseReady && item.Next.OnDevice():
-		// A step for a runner is due. The next polls come back soon.
+		// A step for a runner is due. The next polls come back soon, and the polls that wait
+		// try now. The decision is stored, so a woken poll finds the item.
 		s.markDue()
+		s.notifyPolls()
 	case item.Phase == core.PhaseWaitingCI && (before.Phase != core.PhaseWaitingCI || item.Ready && !before.Ready):
 		// A new wait starts with a look, whatever the pace of its repository. So does a pull
 		// request that just left the draft state: its checks may start again.

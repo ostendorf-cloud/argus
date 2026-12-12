@@ -22,6 +22,27 @@ const hstsValue = "max-age=31536000"
 type routeSlot struct {
 	mu      sync.Mutex
 	pattern string
+	// long is set by a request that waits on purpose, a long poll. It gets its own route label,
+	// and it is not counted as in flight, so neither the duration histogram of the other
+	// routes nor the slow request view mistakes the wait for a slow answer.
+	long bool
+}
+
+// longPollSuffix is added to the route of a long poll in the metrics and the access log.
+const longPollSuffix = " (long poll)"
+
+// markLongPoll tells the middleware that this request waits on purpose.
+func (s *Server) markLongPoll(r *http.Request) {
+	slot, _ := r.Context().Value(routeSlotKey{}).(*routeSlot)
+	if slot == nil {
+		return
+	}
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	if !slot.long {
+		slot.long = true
+		s.metrics.inFlight.Add(-1)
+	}
 }
 
 type routeSlotKey struct{}
@@ -102,7 +123,6 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		sw := &statusWriter{ResponseWriter: w}
 		s.metrics.inFlight.Add(1)
 		defer func() {
-			s.metrics.inFlight.Add(-1)
 			status := sw.status
 			if status == 0 {
 				status = http.StatusOK
@@ -112,9 +132,16 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			if slot.pattern != "" {
 				route = slot.pattern
 			}
+			long := slot.long
 			slot.mu.Unlock()
+			if !long {
+				s.metrics.inFlight.Add(-1)
+			}
 			if route == "" {
 				route = "unmatched"
+			}
+			if long {
+				route += longPollSuffix
 			}
 			elapsed := time.Since(start)
 			s.metrics.observeRequest(route, status, elapsed)
@@ -125,8 +152,12 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			if status >= 500 {
 				level = slog.LevelError
 			}
-			s.log.LogAttrs(ctx, level, "request", slog.String("method", r.Method), slog.String("route", route),
-				slog.Int("status", status), slog.Duration("duration", elapsed))
+			attrs := []slog.Attr{slog.String("method", r.Method), slog.String("route", route),
+				slog.Int("status", status), slog.Duration("duration", elapsed)}
+			if long {
+				attrs = append(attrs, slog.Bool("long_poll", true))
+			}
+			s.log.LogAttrs(ctx, level, "request", attrs...)
 		}()
 		next.ServeHTTP(sw, r)
 	})

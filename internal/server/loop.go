@@ -78,6 +78,9 @@ func (s *Server) safeTick(ctx context.Context, ws *wsCtx) {
 	// One pass of a workspace at a time, whether the timer or a wake started it.
 	ws.tickMu.Lock()
 	defer ws.tickMu.Unlock()
+	// A pass may have made a step of a device due, by a decision or by the end of a wait. The
+	// polls that wait try again once it ends, never before: until then the item may not be due.
+	defer ws.notifyPolls()
 	defer func() {
 		if r := recover(); r != nil {
 			s.log.Error("tick: the pass of a workspace panicked", "workspace", ws.id, "panic", fmt.Sprint(r))

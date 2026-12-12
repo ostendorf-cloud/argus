@@ -19,6 +19,9 @@ import (
 
 const (
 	httpTimeout = 30 * time.Second
+	// longPollTimeout is the client timeout of a poll. The server holds a long poll for 25
+	// seconds at most, so this leaves a margin of 15 seconds for the answer and the network.
+	longPollTimeout = 40 * time.Second
 	// maxResponseBytes bounds one response. A poll response carries a whole brief.
 	maxResponseBytes = 16 << 20
 )
@@ -55,6 +58,8 @@ type client struct {
 	deviceID string
 	key      ed25519.PrivateKey
 	http     *http.Client
+	// longHTTP serves the poll, which the server may hold for its long poll bound.
+	longHTTP *http.Client
 }
 
 func newClient(base, deviceID string, key ed25519.PrivateKey) *client {
@@ -63,6 +68,7 @@ func newClient(base, deviceID string, key ed25519.PrivateKey) *client {
 		deviceID: deviceID,
 		key:      key,
 		http:     &http.Client{Timeout: httpTimeout, CheckRedirect: refuseRedirect},
+		longHTTP: &http.Client{Timeout: longPollTimeout, CheckRedirect: refuseRedirect, Transport: pollTransport()},
 	}
 }
 
@@ -81,6 +87,24 @@ func (c *client) post(ctx context.Context, path string, in, out any) error {
 // postBytes sends in as JSON and returns the answer as it is. It reads at most limit bytes of a
 // successful answer and fails when the server sends more.
 func (c *client) postBytes(ctx context.Context, path string, in any, limit int64) ([]byte, error) {
+	return c.postVia(ctx, c.http, path, in, limit)
+}
+
+// postLong is post for a poll that the server may hold. Its client waits longer than the
+// bound of the server. The other requests, heartbeats among them, use their own client and
+// connections and never wait behind a poll.
+func (c *client) postLong(ctx context.Context, path string, in, out any) error {
+	data, err := c.postVia(ctx, c.longHTTP, path, in, maxResponseBytes)
+	if err != nil {
+		return err
+	}
+	if out == nil || len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	return json.Unmarshal(data, out)
+}
+
+func (c *client) postVia(ctx context.Context, hc *http.Client, path string, in any, limit int64) ([]byte, error) {
 	var body []byte
 	if in != nil {
 		var err error
@@ -96,7 +120,7 @@ func (c *client) postBytes(ctx context.Context, path string, in any, limit int64
 	if c.key != nil {
 		api.Sign(req, c.deviceID, c.key, body, time.Now())
 	}
-	resp, err := c.http.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -127,6 +151,15 @@ func (c *client) postBytes(ctx context.Context, path string, in any, limit int64
 		return nil, &statusError{Code: resp.StatusCode, Text: e.Error, Body: data}
 	}
 	return data, nil
+}
+
+// pollTransport is a transport of its own for the poll, so a held poll never takes a
+// connection of the pool that the heartbeats and the finish of a run use.
+func pollTransport() http.RoundTripper {
+	if t, ok := http.DefaultTransport.(*http.Transport); ok {
+		return t.Clone()
+	}
+	return nil
 }
 
 // protocolRefusal returns the structured refusal of a poll, or false for any other error.

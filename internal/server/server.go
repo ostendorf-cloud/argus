@@ -199,6 +199,12 @@ type Server struct {
 	wakers   sync.WaitGroup
 	// wokenPasses counts the passes a wake started.
 	wokenPasses atomic.Int64
+	// pollStop closes when the loop stops: every long poll ends then and none waits any more.
+	// pollsEnded says it is closed. Both belong to runMu.
+	pollStop   chan struct{}
+	pollsEnded bool
+	// waitingPolls counts the long polls that wait now, over all workspaces.
+	waitingPolls atomic.Int64
 }
 
 // wsMemory is what the server keeps in memory for one workspace. A restart that empties it
@@ -351,7 +357,7 @@ func New(cfg Config, d Deps) *Server {
 		freshen: d.Freshen, checkList: d.CheckAllowlist, emails: d.AccountEmails,
 		signingKeys: d.AccountSigningKeys, addKey: d.AddSigningKey, push: d.Push,
 		auth: d.Auth, now: d.Now, log: d.Log, metrics: d.Metrics, memories: map[string]*wsMemory{},
-		intakeFails: hookLimiter{perMinute: intakeFailsPerMinute}}
+		pollStop: make(chan struct{}), intakeFails: hookLimiter{perMinute: intakeFailsPerMinute}}
 }
 
 // Handler returns the routes of the server.

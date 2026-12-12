@@ -48,6 +48,7 @@ func TestDefaultPath(t *testing.T) {
 		t.Fatalf("slice = %+v", got)
 	}
 	s.approvePlan(item.ID, gate.Plan.Round)
+	approvedAt := time.Now()
 
 	// A plan with one slice makes the item the slice. It goes through implement, the pre-checks
 	// and the review.
@@ -108,6 +109,17 @@ func TestDefaultPath(t *testing.T) {
 	for _, ses := range s.sessions() {
 		t.Logf("%s: session %s", ses.At.Sub(s.began).Round(time.Millisecond), ses.Kind)
 		kinds = append(kinds, ses.Kind)
+		if ses.Kind == kindImplement {
+			// The gap the owner feels: from the approval to the start of the next session.
+			t.Logf("gap from the plan approval to the implement session: %s", ses.At.Sub(approvedAt).Round(time.Millisecond))
+		}
+	}
+	for _, run := range s.detail(item.ID).Runs {
+		if run.Step == "implement" {
+			// The server hands the job out at this moment. The session starts later, after the
+			// runner has cloned and prepared.
+			t.Logf("gap from the plan approval to the hand-out of the implement job: %s", run.StartedAt.Sub(approvedAt).Round(time.Millisecond))
+		}
 	}
 	if got := strings.Join(kinds, ","); got != "plan,implement,review,learnings" {
 		t.Fatalf("sessions = %s", got)
