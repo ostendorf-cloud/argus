@@ -96,6 +96,12 @@ func (s *wsCtx) queueLearning(ctx context.Context, item core.WorkItem) {
 	}
 	if _, err := s.store.CreateLearning(ctx, item.ID, state, reason, event, m); err != nil {
 		s.logger().Error("store the learnings step", "work_item", item.ID, "error", err)
+		return
+	}
+	if state == api.LearningPending {
+		// A runner that waits in a long poll takes the step now, not when its poll ends.
+		s.markDue()
+		s.notifyPolls()
 	}
 }
 
