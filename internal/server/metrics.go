@@ -80,6 +80,10 @@ type Metrics struct {
 
 	inFlight atomic.Int64
 	ready    atomic.Bool
+	// pollsWaiting counts the long polls that wait now. pollWakes counts the waits that ended
+	// because a hint said work may be due.
+	pollsWaiting atomic.Int64
+	pollWakes    atomic.Uint64
 
 	// db is set by the server. A nil db leaves out the gauges that come from the database.
 	db        *store.DB
@@ -203,6 +207,20 @@ func (m *Metrics) lowestRate() (int64, bool) {
 		return cur, true
 	}
 	return min(cur, prev), true
+}
+
+// pollWaiting records that a long poll starts (1) or stops (-1) waiting. A nil Metrics ignores it.
+func (m *Metrics) pollWaiting(delta int64) {
+	if m != nil {
+		m.pollsWaiting.Add(delta)
+	}
+}
+
+// pollWoken records a long poll that a hint woke. A nil Metrics ignores it.
+func (m *Metrics) pollWoken() {
+	if m != nil {
+		m.pollWakes.Add(1)
+	}
 }
 
 // SetReady marks whether the server is ready, for the gauge argus_ready.
@@ -342,6 +360,11 @@ func (m *Metrics) Write(ctx context.Context, w io.Writer) error {
 
 	p.head("argus_http_requests_in_flight", "gauge", "Requests being served now.")
 	p.sample("argus_http_requests_in_flight", "", m.inFlight.Load())
+
+	p.head("argus_long_polls_waiting", "gauge", "Long polls of runners that wait for work now, over all workspaces.")
+	p.sample("argus_long_polls_waiting", "", m.pollsWaiting.Load())
+	p.head("argus_long_poll_wakes_total", "counter", "Waits of a long poll that ended because a hint said work may be due.")
+	p.sample("argus_long_poll_wakes_total", "", m.pollWakes.Load())
 
 	if haveOver {
 		p.head("argus_work_items", "gauge", "Open work items by phase. Done, cancelled and deleted items are not counted.")

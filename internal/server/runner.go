@@ -236,10 +236,22 @@ func (s *wsCtx) holdPoll(ctx context.Context, r *http.Request, deviceID string) 
 		return job, false, err
 	}
 	defer s.delist(deviceID, w)
+	s.metrics.pollWaiting(1)
+	defer s.metrics.pollWaiting(-1)
+	start := time.Now()
 	timer := time.NewTimer(longPollBound)
 	defer timer.Stop()
 	for {
-		if job, err = s.nextJob(ctx, deviceID); job != nil || err != nil {
+		// A try that a late hint started has no share in the bound of the wait. Its own deadline
+		// keeps the whole request below the write timeout of the HTTP server.
+		tryCtx, cancel := context.WithDeadline(ctx, start.Add(longPollHardLimit))
+		job, err = s.nextJob(tryCtx, deviceID)
+		late := tryCtx.Err() != nil && ctx.Err() == nil
+		cancel()
+		if late && job == nil {
+			return nil, true, nil
+		}
+		if job != nil || err != nil {
 			return job, false, err
 		}
 		// From here the request is a long one: it has its own route label, and it does not count
@@ -247,6 +259,7 @@ func (s *wsCtx) holdPoll(ctx context.Context, r *http.Request, deviceID string) 
 		s.markLongPoll(r)
 		select {
 		case <-w.wake:
+			s.metrics.pollWoken()
 		case <-w.replaced:
 			return nil, false, nil
 		case <-stop:

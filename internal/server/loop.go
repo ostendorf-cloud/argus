@@ -80,13 +80,37 @@ func (s *Server) safeTick(ctx context.Context, ws *wsCtx) {
 	defer ws.tickMu.Unlock()
 	// A pass may have made a step of a device due, by a decision or by the end of a wait. The
 	// polls that wait try again once it ends, never before: until then the item may not be due.
-	defer ws.notifyPolls()
+	defer ws.notifyPollsAfterPass(ctx)
 	defer func() {
 		if r := recover(); r != nil {
 			s.log.Error("tick: the pass of a workspace panicked", "workspace", ws.id, "panic", fmt.Sprint(r))
 		}
 	}()
 	ws.tick(ctx)
+}
+
+// notifyPollsAfterPass wakes the waiting polls when a step for a device is ready, and in
+// batches. A pass that leaves no such step wakes nobody. The direct hint after a decision, see
+// handoffAfter, stays as it is.
+func (s *wsCtx) notifyPollsAfterPass(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	s.waitMu.Lock()
+	n := len(s.waiting)
+	s.waitMu.Unlock()
+	if n == 0 {
+		return
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	items, err := s.store.ListOpenWorkItems(readCtx)
+	if err == nil && !slices.ContainsFunc(items, func(it core.WorkItem) bool {
+		return it.Phase == core.PhaseReady && it.Next.OnDevice()
+	}) {
+		return
+	}
+	s.notifyPollsStaggered()
 }
 
 // sessionPurgeEvery is how often the loop deletes the login sessions that have expired.

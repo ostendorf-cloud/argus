@@ -36,6 +36,18 @@ var greenRecheck = 5 * time.Second
 // ingress timeout of its own. Tests shorten it.
 var longPollBound = 25 * time.Second
 
+// longPollHardLimit is the latest end of a long poll, counted from its start. It is the write
+// timeout of the HTTP server (60 s) minus a margin of 15 s. A try that a late hint started
+// stops here and the poll answers empty. Tests shorten it.
+var longPollHardLimit = 45 * time.Second
+
+// The end of a pass wakes the waiting polls in batches, so a pass that ends does not make every
+// waiting poll read the queue and GitHub at once. Tests change them.
+var (
+	pollWakeBatch = 8
+	pollWakeGap   = 100 * time.Millisecond
+)
+
 // The caps of the long polls that wait at one time, per workspace and over all workspaces. A
 // poll over a cap is answered at once, as a short poll. Tests lower them.
 var (
@@ -135,6 +147,30 @@ func (h *handoff) notifyPolls() {
 		select {
 		case w.wake <- struct{}{}:
 		default:
+		}
+	}
+}
+
+// notifyPollsStaggered wakes the waiting long polls in batches of pollWakeBatch, one batch per
+// pollWakeGap. It never blocks. A hint to a poll that left meanwhile is dropped.
+func (h *handoff) notifyPollsStaggered() {
+	h.waitMu.Lock()
+	list := make([]*pollWaiter, 0, len(h.waiting))
+	for _, w := range h.waiting {
+		list = append(list, w)
+	}
+	h.waitMu.Unlock()
+	hint := func(w *pollWaiter) {
+		select {
+		case w.wake <- struct{}{}:
+		default:
+		}
+	}
+	for i, w := range list {
+		if batch := i / max(pollWakeBatch, 1); batch == 0 {
+			hint(w)
+		} else {
+			time.AfterFunc(time.Duration(batch)*pollWakeGap, func() { hint(w) })
 		}
 	}
 }
