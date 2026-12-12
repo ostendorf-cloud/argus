@@ -1725,10 +1725,11 @@ export default {
     'repo.settings.careful': 'Vorsichtig',
     'repo.settings.fork': 'Fork {name}',
 
-    // Eingang: Arbeit, die von außen kommt
+    // Eingang: Arbeit, die von außen kommt. Zwei Wörter, nie vertauscht: "Posteingang" ist
+    // die Seite mit den Karten (Inbox), "Eingang" ist die Seite mit den Quellen (Intake).
     'nav.intake': 'Eingang',
     'count.intakeNew': '{count} neuer Eintrag | {count} neue Einträge',
-    'count.intakeWaiting': '{count} Eintrag im Eingang wartet auf deine Entscheidung. | {count} Einträge im Eingang warten auf deine Entscheidung.',
+    'count.intakeWaiting': '{count} Eintrag aus deinen Quellen wartet im Eingang auf deine Entscheidung. | {count} Einträge aus deinen Quellen warten im Eingang auf deine Entscheidung.',
     'count.ignoredUpdates': '{count} spätere Änderung ignoriert | {count} spätere Änderungen ignoriert',
     'inbox.intakeAction': 'Eingang öffnen',
     'workItem.intakeOrigin': 'Kam über {source} als {id} herein.',
