@@ -4,15 +4,66 @@
 // port against PostgreSQL, the runner runs in this process against a state directory of its own,
 // git remotes are bare repositories in a temporary directory, and only GitHub and the agent CLI
 // are fakes. The suite needs ARGUS_TEST_DATABASE_URL, like the tests of the server.
+//
+// The scenarios run side by side, at most four at a time (ARGUS_E2E_PARALLEL changes that). A
+// scenario takes 5 to 40 seconds alone, a hang ends in the watchdog of newStack after testBudget,
+// and the whole package takes about two minutes with the race detector.
 package e2e
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/ostendorf-cloud/argus/internal/runner"
 )
+
+// scenarios limits the scenarios that hold a stack at the same time.
+var scenarios = make(chan struct{}, parallelScenarios())
+
+func parallelScenarios() int {
+	if n, err := strconv.Atoi(os.Getenv("ARGUS_E2E_PARALLEL")); err == nil && n > 0 {
+		return n
+	}
+	return 4
+}
+
+// helper is the program that plays the agent CLI and the command of a session. With the race
+// detector the test binary needs about a second to start, and every session starts it several
+// times, so TestMain builds a copy of the test binary without the detector once.
+var helper string
+
+// helperBinary is the file the links `claude` and `argus` point to.
+func helperBinary() string {
+	if helper != "" {
+		return helper
+	}
+	self, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	return self
+}
+
+// buildHelper compiles the package again without the race detector. It returns "" when that is
+// not possible, and the suite then uses the test binary itself.
+func buildHelper(dir string) string {
+	out := filepath.Join(dir, "e2e-helper")
+	cmd := exec.Command("go", "test", "-c", "-o", out, ".")
+	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly")
+	if err := cmd.Run(); err != nil {
+		return ""
+	}
+	return out
+}
+
+// fakeDirOf is the directory of the fake agent CLI of a scenario. The link `claude` lies in the
+// root of the scenario, next to the directory fake.
+func fakeDirOf() string {
+	return filepath.Join(filepath.Dir(os.Args[0]), "fake")
+}
 
 // TestMain lets the test binary play two programs. A symbolic link named claude is the agent CLI
 // a session starts, and the link named argus, which the runner puts on the PATH of a session, is
@@ -24,5 +75,27 @@ func TestMain(m *testing.M) {
 	case "claude":
 		os.Exit(fakeClaude(os.Args[1:]))
 	}
-	os.Exit(m.Run())
+	// Every git call of the suite, the runner and the fake sessions ignores the configuration of
+	// the machine, and no agent of the user takes part in signing. The values are the same for
+	// every scenario, so they are set once for the process.
+	for k, v := range map[string]string{
+		"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", "SSH_AUTH_SOCK": "", "ARGUS_OUT": "",
+		"GIT_AUTHOR_NAME": "Test Author", "GIT_AUTHOR_EMAIL": "author@example.com",
+		"GIT_COMMITTER_NAME": "Test Committer", "GIT_COMMITTER_EMAIL": "committer@example.com",
+		runner.SigningKeyFileEnv: "", runner.AgentSocketEnv: "", runner.SigningKeyEnv: "", runner.ClaudeConfigDirEnv: "",
+	} {
+		_ = os.Setenv(k, v)
+	}
+	code := 1
+	func() {
+		if raceEnabled && os.Getenv(envURL) != "" {
+			dir, err := os.MkdirTemp("", "e2e-helper")
+			if err == nil {
+				defer func() { _ = os.RemoveAll(dir) }()
+				helper = buildHelper(dir)
+			}
+		}
+		code = m.Run()
+	}()
+	os.Exit(code)
 }

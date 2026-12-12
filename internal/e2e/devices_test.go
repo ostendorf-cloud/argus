@@ -199,30 +199,32 @@ func TestServerRestartKeepsARunningSession(t *testing.T) {
 }
 
 // TestServerRestartExpiresASilentRun hands a job to a device that never answers, restarts the
-// server, and sees the lease expire, the run lost, and the step run again once the device is
-// back with a runner.
+// server, and sees the lease expire, the run lost, and the step run again by the other device.
 func TestServerRestartExpiresASilentRun(t *testing.T) {
 	s := newStack(t)
-	dev := s.enrol("laptop")
-	pub, err := signingKeyOf(dev)
-	if err != nil {
-		t.Fatal(err)
+	silent, worker := s.enrol("silent"), s.enrol("worker")
+	for _, d := range []device{silent, worker} {
+		pub, err := signingKeyOf(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.gh.registerKey(pub)
 	}
-	s.gh.registerKey(pub)
 	// A short lease for the server that starts the run: the lease is stored with the run.
 	s.stopServer()
 	s.cfg.Lease = 8 * time.Second
 	s.startServer()
 	repo := s.repo()
 	item := s.newSlice(repo.ID, "Name the sum")
-	// The device takes the job and then says nothing. Its slot is busy until the lease ends.
-	_, job := s.pollJob(dev)
+	// One device takes the job and then says nothing. It stays online for a while, whatever its id.
+	_, job := s.pollJob(silent)
 	if job.Step != "implement" || job.WorkItemID != item.ID || job.LeaseSeconds != 8 {
 		t.Fatalf("job = %+v", job)
 	}
-	// The runner of the device waits in its poll while the server is replaced.
-	s.start(dev)
-	s.awaitDevice("laptop")
+	// The runner of the other device waits in its poll while the server is replaced. When the
+	// lease ends, the item goes to the device that asks, not to the silent one.
+	s.start(worker)
+	s.awaitDevice("worker")
 	s.restartServer()
 
 	// The lease ends, the run is lost, and the step goes on with the runner.
@@ -249,6 +251,9 @@ func TestServerRestartExpiresASilentRun(t *testing.T) {
 			}
 		case "succeeded":
 			succeeded++
+			if r.DeviceName != "worker" {
+				t.Fatalf("the second run was on %s", r.DeviceName)
+			}
 		}
 	}
 	if lost != 1 || succeeded != 1 {

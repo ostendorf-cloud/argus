@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -34,10 +36,11 @@ import (
 
 const (
 	envURL = "ARGUS_TEST_DATABASE_URL"
-	// testSchema keeps this suite apart from the tests of the server and of the store, which run
-	// at the same time in the same database.
-	testSchema = "argus_e2e_test"
-	ownerToken = "owner-token-of-at-least-32-characters"
+	// schemaPrefix starts the name of the schema of a scenario. The schemas keep the scenarios
+	// apart from each other and from the tests of the server and of the store, which run at the
+	// same time in the same database.
+	schemaPrefix = "argus_e2e_"
+	ownerToken   = "owner-token-of-at-least-32-characters"
 	// deadline bounds every wait for the stack. A scenario takes 3 to 15 seconds on an idle
 	// machine, and a busy one that scans every program it starts needs several times that.
 	deadline = 100 * time.Second
@@ -102,16 +105,12 @@ func newStack(t *testing.T) *stack {
 		}
 		t.Skipf("%s is not set, skipping the end to end tests", envURL)
 	}
-	// Every git call of the suite, the runner and the fake sessions ignores the configuration of
-	// the machine, and no agent of the user takes part in signing.
-	for k, v := range map[string]string{
-		"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", "SSH_AUTH_SOCK": "", "ARGUS_OUT": "",
-		"GIT_AUTHOR_NAME": "Test Author", "GIT_AUTHOR_EMAIL": "author@example.com",
-		"GIT_COMMITTER_NAME": "Test Committer", "GIT_COMMITTER_EMAIL": "committer@example.com",
-		runner.SigningKeyFileEnv: "", runner.AgentSocketEnv: "", runner.SigningKeyEnv: "", runner.ClaudeConfigDirEnv: "",
-	} {
-		t.Setenv(k, v)
-	}
+	// Every scenario has a schema, a state, ports and directories of its own, so the scenarios run
+	// side by side. At most parallelScenarios hold a stack at once: the machine and the
+	// connections of the database are limited.
+	t.Parallel()
+	scenarios <- struct{}{}
+	t.Cleanup(func() { <-scenarios })
 	// A hang fails fast: a scenario takes 2 to 40 seconds, every wait ends after deadline, and a
 	// call that blocks for ever ends the run here. The package timeout of go test is the second net.
 	watchdog := time.AfterFunc(testBudget, func() {
@@ -123,11 +122,8 @@ func newStack(t *testing.T) *stack {
 	if err := os.MkdirAll(s.fakeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(fakeDirEnv, s.fakeDir)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The fake agent CLI finds its directory next to its own link, see fakeDirOf.
+	self := helperBinary()
 	s.claude = filepath.Join(root, "claude")
 	if err := os.Symlink(self, s.claude); err != nil {
 		t.Fatal(err)
@@ -152,9 +148,23 @@ func newStack(t *testing.T) *stack {
 		t.Fatal(err)
 	}
 	defer admin.Close()
-	if _, err := admin.Exec(ctx, `DROP SCHEMA IF EXISTS `+testSchema+` CASCADE; CREATE SCHEMA `+testSchema); err != nil {
+	var tag [6]byte
+	if _, err := rand.Read(tag[:]); err != nil {
 		t.Fatal(err)
 	}
+	testSchema := schemaPrefix + hex.EncodeToString(tag[:])
+	if _, err := admin.Exec(ctx, `CREATE SCHEMA `+testSchema); err != nil {
+		t.Fatal(err)
+	}
+	// Registered first, so it runs after the pool of the store closed.
+	t.Cleanup(func() {
+		pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+		if err != nil {
+			return
+		}
+		defer pool.Close()
+		_, _ = pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS `+testSchema+` CASCADE`)
+	})
 	// The store opens like the server does: its pool and timeout defaults apply and it migrates.
 	sep := "?"
 	if strings.Contains(url, "?") {
@@ -382,10 +392,7 @@ func (s *stack) start(d device) *runningRunner {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		s.t.Fatal(err)
-	}
+	self := helperBinary()
 	r, err := runner.New(runner.Options{Dir: d.dir, Config: cfg, Key: key, Version: "e2e", ClaudePath: s.claude,
 		SelfPath: self, CloneBase: filepath.Join(s.root, "github"), Logger: slog.New(slog.NewTextHandler(&s.logs, nil))})
 	if err != nil {

@@ -15,11 +15,6 @@ import (
 	"time"
 )
 
-// fakeDirEnv names the directory the fake agent CLI keeps its log and its counters in. The
-// runner passes the variables with the prefix MISE_ on to a session and no others it does not
-// know, so the name has to start there.
-const fakeDirEnv = "MISE_E2E_DIR"
-
 // session is what the fake agent CLI records about one session, in the order the sessions ran.
 type session struct {
 	// Run is the name of the work tree, which is the id of the run.
@@ -98,10 +93,10 @@ func fakeClaude(args []string) int {
 	fail := func(format string, a ...any) int {
 		msg := fmt.Sprintf(format, a...)
 		fmt.Fprintln(os.Stderr, "fake claude: "+msg)
-		appendLine(filepath.Join(os.Getenv(fakeDirEnv), "errors.log"), msg)
+		appendLine(filepath.Join(fakeDirOf(), "errors.log"), msg)
 		return 8
 	}
-	out, dir := os.Getenv("ARGUS_OUT"), os.Getenv(fakeDirEnv)
+	out, dir := os.Getenv("ARGUS_OUT"), fakeDirOf()
 	cwd, err := os.Getwd()
 	if err != nil || out == "" || dir == "" {
 		return fail("not in a session of the runner")
