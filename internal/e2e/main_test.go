@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/ostendorf-cloud/argus/internal/runner"
@@ -69,6 +70,24 @@ func buildHelper(dir string) string {
 	return out
 }
 
+// checkGitVersion fails when git is older than 2.38. The fake merge of the suite applies the
+// change of a branch to the current base with `git merge-tree --write-tree`, which that version
+// introduced.
+func checkGitVersion() error {
+	out, err := exec.Command("git", "version").Output()
+	if err != nil {
+		return fmt.Errorf("git is needed and `git version` failed: %w", err)
+	}
+	var major, minor int
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(out)), "git version %d.%d", &major, &minor); err != nil {
+		return fmt.Errorf("cannot read the git version from %q", strings.TrimSpace(string(out)))
+	}
+	if major < 2 || (major == 2 && minor < 38) {
+		return fmt.Errorf("git 2.38 or newer is needed for `git merge-tree --write-tree` in the fake merge, found %d.%d", major, minor)
+	}
+	return nil
+}
+
 // fakeDirOf is the directory of the fake agent CLI of a scenario. The link `claude` lies in the
 // root of the scenario, next to the directory fake.
 func fakeDirOf() string {
@@ -95,6 +114,12 @@ func TestMain(m *testing.M) {
 		runner.SigningKeyFileEnv: "", runner.AgentSocketEnv: "", runner.SigningKeyEnv: "", runner.ClaudeConfigDirEnv: "",
 	} {
 		_ = os.Setenv(k, v)
+	}
+	if os.Getenv(envURL) != "" {
+		if err := checkGitVersion(); err != nil {
+			fmt.Fprintln(os.Stderr, "e2e:", err)
+			os.Exit(1)
+		}
 	}
 	code := 1
 	func() {
