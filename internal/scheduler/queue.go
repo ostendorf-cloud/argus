@@ -51,6 +51,15 @@ func Order(items []core.WorkItem) []core.WorkItem {
 // before it calls Assign again. Until then the item is still ready, holds no path
 // and its device slot is still free.
 func Assign(items []core.WorkItem, devices []core.Device, pauses Pauses) []Assignment {
+	return AssignTo(items, devices, pauses, "")
+}
+
+// AssignTo is Assign for the poll of one device. The device that asks takes every item it is
+// eligible for, in the order of the queue, until its slots are full. A device that is not
+// polling is never preferred over the one that is: its silence would hold the item back until
+// it counts as offline. Only an item the asker cannot take goes to another device, by the rule
+// of Assign. An empty asker applies that rule to all items.
+func AssignTo(items []core.WorkItem, devices []core.Device, pauses Pauses, asker string) []Assignment {
 	if pauses.Global {
 		return nil
 	}
@@ -84,7 +93,7 @@ func Assign(items []core.WorkItem, devices []core.Device, pauses Pauses) []Assig
 		if !w.Planning() && blocked(w, holders) {
 			continue
 		}
-		device := pick(w, devices, free)
+		device := pick(w, devices, free, asker)
 		if device == "" {
 			continue
 		}
@@ -175,12 +184,18 @@ func normalise(p string) string {
 // the signing key of the work item.
 // Devices with equal free slots tie on the lowest device ID, so the result does not
 // depend on the order of the slice.
-func pick(w core.WorkItem, devices []core.Device, free map[string]int) string {
+//
+// The asker, the device whose poll is being served, wins when it is eligible: it is awake, and
+// another device that is online but silent would hold the item until it counts as offline.
+func pick(w core.WorkItem, devices []core.Device, free map[string]int, asker string) string {
 	best := ""
 	for _, d := range devices {
 		// A device takes only work whose key it can sign with.
 		if free[d.ID] <= 0 || !d.Repositories[w.RepositoryID] || !d.Offers(w.SigningKey) {
 			continue
+		}
+		if asker != "" && d.ID == asker {
+			return d.ID
 		}
 		if best == "" || free[d.ID] > free[best] || (free[d.ID] == free[best] && d.ID < best) {
 			best = d.ID

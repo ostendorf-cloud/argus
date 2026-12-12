@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -34,10 +37,11 @@ import (
 
 const (
 	envURL = "ARGUS_TEST_DATABASE_URL"
-	// testSchema keeps this suite apart from the tests of the server and of the store, which run
-	// at the same time in the same database.
-	testSchema = "argus_e2e_test"
-	ownerToken = "owner-token-of-at-least-32-characters"
+	// schemaPrefix starts the name of the schema of a scenario. The schemas keep the scenarios
+	// apart from each other and from the tests of the server and of the store, which run at the
+	// same time in the same database.
+	schemaPrefix = "argus_e2e_"
+	ownerToken   = "owner-token-of-at-least-32-characters"
 	// deadline bounds every wait for the stack. A scenario takes 3 to 15 seconds on an idle
 	// machine, and a busy one that scans every program it starts needs several times that.
 	deadline = 100 * time.Second
@@ -69,6 +73,15 @@ type stack struct {
 	logs syncBuffer
 	// polls makes the body of every raw poll differ: the server accepts a signature once.
 	polls int
+	// cfg and deps start a server again on the same database.
+	cfg  server.Config
+	deps server.Deps
+	// handler answers the requests of the listener. It is the server, or a 503 while none runs.
+	handler   http.Handler
+	handlerMu sync.RWMutex
+	// stop and loopDone belong to the loop of the running server, stop is nil when none runs.
+	stop     chan struct{}
+	loopDone chan error
 }
 
 // shortTempDir is a temporary directory with a short path: a socket needs one.
@@ -93,16 +106,12 @@ func newStack(t *testing.T) *stack {
 		}
 		t.Skipf("%s is not set, skipping the end to end tests", envURL)
 	}
-	// Every git call of the suite, the runner and the fake sessions ignores the configuration of
-	// the machine, and no agent of the user takes part in signing.
-	for k, v := range map[string]string{
-		"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", "SSH_AUTH_SOCK": "", "ARGUS_OUT": "",
-		"GIT_AUTHOR_NAME": "Test Author", "GIT_AUTHOR_EMAIL": "author@example.com",
-		"GIT_COMMITTER_NAME": "Test Committer", "GIT_COMMITTER_EMAIL": "committer@example.com",
-		runner.SigningKeyFileEnv: "", runner.AgentSocketEnv: "", runner.SigningKeyEnv: "", runner.ClaudeConfigDirEnv: "",
-	} {
-		t.Setenv(k, v)
-	}
+	// Every scenario has a schema, a state, ports and directories of its own, so the scenarios run
+	// side by side. At most parallelScenarios hold a stack at once: the machine and the
+	// connections of the database are limited.
+	t.Parallel()
+	scenarios <- struct{}{}
+	t.Cleanup(func() { <-scenarios })
 	// A hang fails fast: a scenario takes 2 to 40 seconds, every wait ends after deadline, and a
 	// call that blocks for ever ends the run here. The package timeout of go test is the second net.
 	watchdog := time.AfterFunc(testBudget, func() {
@@ -114,11 +123,8 @@ func newStack(t *testing.T) *stack {
 	if err := os.MkdirAll(s.fakeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(fakeDirEnv, s.fakeDir)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The fake agent CLI finds its directory next to its own link, see fakeDirOf.
+	self := helperBinary()
 	s.claude = filepath.Join(root, "claude")
 	if err := os.Symlink(self, s.claude); err != nil {
 		t.Fatal(err)
@@ -143,15 +149,29 @@ func newStack(t *testing.T) *stack {
 		t.Fatal(err)
 	}
 	defer admin.Close()
-	if _, err := admin.Exec(ctx, `DROP SCHEMA IF EXISTS `+testSchema+` CASCADE; CREATE SCHEMA `+testSchema); err != nil {
+	var tag [6]byte
+	if _, err := rand.Read(tag[:]); err != nil {
 		t.Fatal(err)
 	}
+	testSchema := schemaPrefix + hex.EncodeToString(tag[:])
+	if _, err := admin.Exec(ctx, `CREATE SCHEMA `+testSchema); err != nil {
+		t.Fatal(err)
+	}
+	// Registered first, so it runs after the pool of the store closed.
+	t.Cleanup(func() {
+		pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+		if err != nil {
+			return
+		}
+		defer pool.Close()
+		_, _ = pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS `+testSchema+` CASCADE`)
+	})
 	// The store opens like the server does: its pool and timeout defaults apply and it migrates.
 	sep := "?"
 	if strings.Contains(url, "?") {
 		sep = "&"
 	}
-	dbh, err := store.Open(ctx, url+sep+"search_path="+testSchema)
+	dbh, err := store.Open(ctx, url+sep+"search_path="+testSchema+"&pool_max_conns="+strconv.Itoa(poolConns))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,28 +185,29 @@ func newStack(t *testing.T) *stack {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.srv = server.New(server.Config{
+	s.cfg = server.Config{
 		PublicURL: "https://argus.example", Tick: 100 * time.Millisecond, Lease: 90 * time.Second,
 		MaxWallTime: 10 * time.Minute, CIGrace: 10 * time.Minute, PushPublicKey: "vapid-public", Version: "e2e",
-	}, server.Deps{
+	}
+	s.deps = server.Deps{
 		DB: dbh, Push: quietPush{}, Auth: login,
 		GitHubFor: func(context.Context, string) (server.GitHub, error) { return s.gh, nil },
 		Log:       slog.New(slog.NewTextHandler(&s.logs, nil)),
-	})
-	ts := httptest.NewServer(s.srv.Handler())
-	// The loop runs like cmd/argus-api runs it: until a stop channel closes, with a grace time.
-	stopLoop := make(chan struct{})
-	loopDone := make(chan error, 1)
-	go func() { loopDone <- s.srv.RunUntil(stopLoop, 10*time.Second) }()
+	}
+	s.handler = s.down()
+	// The listener stays when the server is replaced, so the runners keep their address.
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.handlerMu.RLock()
+		h := s.handler
+		s.handlerMu.RUnlock()
+		h.ServeHTTP(w, r)
+	}))
+	s.startServer()
 	// Registered last, so it runs first: the loop, the server and its background work end before
 	// the pool closes.
 	t.Cleanup(func() {
-		close(stopLoop)
-		if err := <-loopDone; err != nil {
-			t.Errorf("the loop ended with %v", err)
-		}
+		s.stopServer()
 		ts.Close()
-		s.srv.Wait()
 	})
 	s.url = ts.URL
 	// A verbose run shows what the server and the runners logged. No test asserts on it.
@@ -216,6 +237,63 @@ func newStack(t *testing.T) *stack {
 		t.Fatal(err)
 	}
 	return s
+}
+
+// down is the handler of a stopped server.
+func (s *stack) down() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "the server is down", http.StatusServiceUnavailable)
+	})
+}
+
+// startServer starts a server on the database and its loop, the way cmd/argus-api runs it: until
+// a stop channel closes, with a grace time. It takes over the address of the stack.
+func (s *stack) startServer() {
+	s.t.Helper()
+	s.srv = server.New(s.cfg, s.deps)
+	s.handlerMu.Lock()
+	s.handler = s.srv.Handler()
+	s.handlerMu.Unlock()
+	s.stop, s.loopDone = make(chan struct{}), make(chan error, 1)
+	srv, stop, done := s.srv, s.stop, s.loopDone
+	go func() { done <- srv.RunUntil(stop, 10*time.Second) }()
+}
+
+// stopServer stops the loop of the server, waits for it and for its background work, and leaves a
+// handler that answers 503. It does nothing when the server is stopped already.
+func (s *stack) stopServer() {
+	s.t.Helper()
+	if s.stop == nil {
+		return
+	}
+	close(s.stop)
+	err := <-s.loopDone
+	s.stop = nil
+	s.handlerMu.Lock()
+	s.handler = s.down()
+	s.handlerMu.Unlock()
+	if err != nil {
+		s.t.Errorf("the loop ended with %v", err)
+	}
+	s.srv.Wait()
+}
+
+// restartServer replaces the running server by a new one on the same database. The listener
+// never answers 503 in between, so no runner starts a back-off that outlasts the scenario.
+func (s *stack) restartServer() {
+	s.t.Helper()
+	if s.stop == nil {
+		s.t.Fatal("no server runs")
+	}
+	old := s.srv
+	close(s.stop)
+	err := <-s.loopDone
+	s.stop = nil
+	s.startServer()
+	if err != nil {
+		s.t.Errorf("the loop ended with %v", err)
+	}
+	old.Wait()
 }
 
 type quietPush struct{}
@@ -287,13 +365,16 @@ type device struct {
 }
 
 // enrol enrols a device through the enrolment flow of the runner and returns its state.
-func (s *stack) enrol(name string) device {
+func (s *stack) enrol(name string) device { return s.enrolSlots(name, 1) }
+
+// enrolSlots is enrol for a device that runs this many sessions at once.
+func (s *stack) enrolSlots(name string, slots int) device {
 	s.t.Helper()
 	var token api.EnrolmentToken
 	s.must(http.StatusOK, http.MethodPost, "/api/v1/enrolment-tokens", nil, &token)
 	dir := filepath.Join(s.root, "state-"+name)
 	if _, err := runner.Enrol(context.Background(), runner.EnrolOptions{Dir: dir, Server: s.url, Token: token.Token, Name: name,
-		Slots: 1, Version: "e2e", ClaudePath: s.claude}); err != nil {
+		Slots: slots, Version: "e2e", ClaudePath: s.claude}); err != nil {
 		s.t.Fatalf("enrol %s: %v", name, err)
 	}
 	cfg, key, err := runner.LoadState(dir)
@@ -315,10 +396,7 @@ func (s *stack) start(d device) *runningRunner {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		s.t.Fatal(err)
-	}
+	self := helperBinary()
 	r, err := runner.New(runner.Options{Dir: d.dir, Config: cfg, Key: key, Version: "e2e", ClaudePath: s.claude,
 		SelfPath: self, CloneBase: filepath.Join(s.root, "github"), Logger: slog.New(slog.NewTextHandler(&s.logs, nil))})
 	if err != nil {
@@ -573,10 +651,15 @@ func (s *stack) pushCommits(branch, keyPath string) string {
 
 // newSlice creates a work item that is a finished plan on internal/foo and starts at implement.
 func (s *stack) newSlice(repoID, title string) api.WorkItem {
+	return s.newSliceAt(repoID, title, "Add the function Sum to internal/foo and test it.", "internal/foo")
+}
+
+// newSliceAt is newSlice with a body and a planned path of its own.
+func (s *stack) newSliceAt(repoID, title, body, path string) api.WorkItem {
 	s.t.Helper()
 	var item api.WorkItem
-	s.must(http.StatusOK, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: repoID, Title: title, Body: "Add the function Sum to internal/foo.",
-		ReadySlice: true, CommitType: "feat", PlannedPaths: []string{"internal/foo"}}, &item)
+	s.must(http.StatusOK, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: repoID, Title: title, Body: body,
+		ReadySlice: true, CommitType: "feat", PlannedPaths: []string{path}}, &item)
 	return item
 }
 
@@ -605,6 +688,14 @@ func (s *stack) activateConfig(commit string, files map[string]string) {
 	// The check of the owner does not run while the periodic check of the loop runs, which the
 	// loop starts for a new repository. The overview then says Syncing and holds no state yet.
 	// Ask again until the state of the commit shows, within the deadline.
+	s.activateState(commit)
+}
+
+// activateState waits until the check of the configuration repository shows the state of a
+// commit as a candidate and activates it.
+func (s *stack) activateState(commit string) {
+	s.t.Helper()
+	var ov api.ConfigOverview
 	var state *api.ConfigState
 	s.waitFor("the configuration state of "+commit, func() bool {
 		s.must(http.StatusOK, http.MethodPost, cfgBase+"/check", nil, &ov)
@@ -619,6 +710,35 @@ func (s *stack) activateConfig(commit string, files map[string]string) {
 		s.t.Fatalf("the configuration state of %s is invalid: %+v", commit, state.Problems)
 	}
 	s.must(http.StatusOK, http.MethodPost, cfgBase+"/states/"+state.ID+"/activate", api.ConfigConfirm{}, nil)
+}
+
+// useConfigRepository makes acme/config a real repository of the fake with these files,
+// registers it as a repository of the workspace, names it as the configuration repository and
+// activates its first state. Work items of that repository run through a runner like any other.
+// It returns the repository.
+func (s *stack) useConfigRepository(files map[string]string) api.Repository {
+	s.t.Helper()
+	commit := s.gh.addConfig(files)
+	var repo api.Repository
+	s.must(http.StatusOK, http.MethodPost, "/api/v1/repositories", api.NewRepository{Name: configRepo}, &repo)
+	var ov api.ConfigOverview
+	s.must(http.StatusOK, http.MethodPut, cfgBase+"/repository", api.ConfigRepositoryUpdate{Repository: configRepo}, &ov)
+	s.activateState(commit)
+	return repo
+}
+
+// stateCandidates asks the check of the configuration repository and returns the states it
+// found that are not active.
+func (s *stack) stateOf(commit string) (api.ConfigState, bool) {
+	s.t.Helper()
+	var ov api.ConfigOverview
+	s.must(http.StatusOK, http.MethodPost, cfgBase+"/check", nil, &ov)
+	for _, c := range ov.Candidates {
+		if c.CommitSHA == commit {
+			return c, true
+		}
+	}
+	return api.ConfigState{}, false
 }
 
 // signingKeyOf is the public key the runner of the device signs with.

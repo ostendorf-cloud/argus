@@ -625,7 +625,7 @@ func (s *wsCtx) assignment(ctx context.Context, deviceID string) (*scheduler.Ass
 			items[i].SigningKey = profiles[items[i].RepositoryID].SigningKey
 		}
 	}
-	for _, a := range scheduler.Assign(items, devices, pauses) {
+	for _, a := range scheduler.AssignTo(items, devices, pauses, deviceID) {
 		if a.DeviceID == deviceID {
 			return &a, nil
 		}
