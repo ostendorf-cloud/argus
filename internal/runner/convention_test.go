@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -165,6 +166,44 @@ func TestPushLease(t *testing.T) {
 	reset("feat/update", "")
 	if _, err := push("feat/update", head, false, base); err == nil {
 		t.Error("update onto a branch that is gone was accepted")
+	}
+}
+
+// A branch that appears between the check of the tip and the push is refused by the remote, also
+// when it sits at an ancestor of the commit to push. A plain push would fast forward it.
+func TestPushRefusesABranchThatAppearsAfterTheCheck(t *testing.T) {
+	e := newEnv(t, "commit")
+	first := e.job(stepImplement)
+	first.Branch, first.CreateBranch = "feat/first", true
+	fin := e.runJob(first)
+	if fin.Outcome != api.OutcomeSucceeded || !fin.BranchCreated {
+		t.Fatalf("finish = %+v", fin)
+	}
+	head := fin.HeadSHA
+	base := e.remoteHead("main")
+	cache := e.runner.cachePath("acme/widget")
+	remote, err := e.runner.remote(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A git that makes the branch at the base commit right after the runner listed the remote.
+	wrap := filepath.Join(t.TempDir(), "racegit")
+	writeScript(t, wrap, "#!/bin/sh\n"+
+		"case \" $* \" in *\" ls-remote \"*)\n"+
+		"  out=$(git \"$@\"); rc=$?\n"+
+		"  git --git-dir='"+e.remote+"' update-ref refs/heads/feat/late '"+base+"'\n"+
+		"  printf '%s\\n' \"$out\"; exit $rc ;;\n"+
+		"esac\n"+
+		"exec git \"$@\"\n")
+	e.runner.opts.GitPath = wrap
+	job := first
+	job.Branch, job.CreateBranch, job.HeadSHA = "feat/late", true, ""
+	created, err := e.runner.push(context.Background(), job, cache, remote, "token", head)
+	if err == nil || created || !strings.Contains(err.Error(), api.BranchExistsMarker) {
+		t.Fatalf("push: created = %v, err = %v", created, err)
+	}
+	if got := e.remoteHead("feat/late"); got != base {
+		t.Fatalf("the branch that appeared moved from %s to %s", base, got)
 	}
 }
 
