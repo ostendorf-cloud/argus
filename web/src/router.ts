@@ -9,6 +9,7 @@ import {
   t,
   type MessageKey,
 } from './i18n'
+import { confirmation, pendingConfirm } from './lib/confirm'
 import ConceptView from './views/ConceptView.vue'
 import ConfigVersionView from './views/ConfigVersionView.vue'
 import DecisionRecordView from './views/DecisionRecordView.vue'
@@ -151,8 +152,11 @@ export function createAppRouter(history: RouterHistory = createWebHistory()) {
   router.beforeEach((to) => {
     if (isLocale(to.params.locale)) setLocale(to.params.locale)
   })
-  router.afterEach((to) => {
+  router.afterEach((to, from) => {
     document.title = to.meta.titleKey ? `${t(to.meta.titleKey)} · Argus` : 'Argus'
+    // A question that is still open belongs to the page that was left. Yes would act on a
+    // component that may be gone, so the question ends as cancelled.
+    if (to.fullPath !== from.fullPath && pendingConfirm.value) confirmation.answer(false)
   })
   return router
 }

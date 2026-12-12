@@ -19,8 +19,14 @@ let opener: Element | null = null
 
 function ask(request: ConfirmRequest): Promise<boolean> {
   // A second question while one is open answers the first with no.
+  const open = pendingConfirm.value !== null
+  const inherited = opener
   resolver?.(false)
-  opener = document.activeElement
+  // The focus sits in the open dialog or nowhere then, so the control that opened the first
+  // question is the one the focus returns to when the second is answered.
+  const active = document.activeElement
+  const inDialog = !active || active === document.body || active.closest('dialog') !== null
+  opener = open && inDialog ? inherited : active
   pendingConfirm.value = request
   return new Promise<boolean>((resolve) => {
     resolver = resolve
