@@ -519,9 +519,11 @@ func (r *Runner) push(ctx context.Context, job api.Job, cache, remote, token, he
 	}
 	args := []string{"push", "--porcelain"}
 	if job.CreateBranch {
-		// The lease with an empty expected value makes the remote refuse the update when the branch
-		// exists by the time the push arrives, also at an ancestor of head, which a plain push
-		// would fast forward. The branch of a new work item must not exist.
+		// A normal push carries no force option, and only the re-sign step forces, under a lease
+		// on the head it knows. This flag is a creation guard and forces nothing: the lease
+		// expects that the ref does not exist, so the remote refuses the push when the branch
+		// exists by the time it arrives, also at an ancestor of head, which a push without the
+		// flag would fast forward. It can create a branch and can never move or rewrite one.
 		args = append(args, "--force-with-lease="+ref+":")
 	}
 	out, err := r.git(ctx, gitCall{dir: cache, token: token}, append(args, "--", remote, head+":"+ref)...)
