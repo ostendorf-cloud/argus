@@ -795,6 +795,27 @@ textarea {
   color: var(--on-accent);
 }
 
+/*
+ * A faded primary or danger button falls under a contrast of 3 for its label: 2.41 in the light
+ * theme and 3.18 in the dark one for the primary, 2.74 and 2.83 for the danger button. They get
+ * a flat, grey look from the existing tokens instead of a fade. The label is --muted on
+ * --surface-3: 5.25 in the light theme, 5.69 in the dark one. A grey fill reads as off next to
+ * the accent colour of an enabled button.
+ */
+.btn.primary:disabled {
+  opacity: 1;
+  background: var(--surface-3);
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.btn.danger:disabled {
+  opacity: 1;
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--muted);
+}
+
 .btn.primary:hover:not(:disabled) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
@@ -853,8 +874,13 @@ textarea {
   font-weight: 600;
 }
 
-/* A required field says so before the submit. The mark has no spoken text: the field itself is required. */
-.field:has(> :is(input, select, textarea)[required]) > label::after {
+/*
+ * One rule for the app: a form that also has optional fields marks its required fields with an
+ * asterisk and explains it once under the form title. A form whose fields are all required draws
+ * no asterisk, because the mark would sit at every field and tell nothing. The mark has no
+ * spoken text: the field itself is required.
+ */
+form:has(.field > :is(input, select, textarea):not([required])) .field:has(> :is(input, select, textarea)[required]) > label::after {
   content: ' *' / '';
   color: var(--danger);
 }

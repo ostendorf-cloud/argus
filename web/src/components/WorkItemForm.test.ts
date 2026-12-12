@@ -47,6 +47,13 @@ afterEach(() => {
 })
 
 describe('WorkItemForm', () => {
+  it('explains the mark of a required field once at the top', () => {
+    const form = mountForm()
+    expect(form.findAll('[data-test="required-note"]')).toHaveLength(1)
+    expect(form.get('[data-test="required-note"]').text()).toBe('* marks a required field.')
+    expect(form.get('form').element.firstElementChild).toBe(form.get('[data-test="required-note"]').element)
+  })
+
   it('lists the repositories and marks a paused one', () => {
     stubFetch(() => ({ body: created }))
     const form = mountForm()

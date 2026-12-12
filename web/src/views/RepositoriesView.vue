@@ -517,6 +517,7 @@ async function remove(repository: Repository): Promise<void> {
 
   <ModalDialog :open="formOpen" :label="t('repo.add')" @close="formOpen = false">
     <form class="stack form" novalidate @submit.prevent="add">
+      <p class="muted small" data-test="required-note">{{ t('form.requiredNote') }}</p>
       <RepositoryPicker v-if="formOpen" @pick="pick" />
       <div class="field">
         <label for="repo-name">{{ t('repo.name') }}</label>

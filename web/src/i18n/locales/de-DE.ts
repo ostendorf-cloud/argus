@@ -31,6 +31,7 @@ export default {
     'action.done': 'Fertig',
     'action.retry': 'Erneut versuchen',
     // Der Bestätigungsdialog: ein Titel, ein Satz dazu, was passiert, ein Knopf mit dem Namen der Handlung.
+    'form.requiredNote': 'Ein * kennzeichnet ein Pflichtfeld.',
     'confirm.back': 'Zurück',
     'confirm.deviceRevoke.title': '„{name}“ widerrufen?',
     'confirm.deviceRevoke.text': 'Das Gerät kann danach keine Arbeit mehr annehmen. Das lässt sich hier nicht rückgängig machen.',

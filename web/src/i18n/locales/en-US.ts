@@ -29,6 +29,7 @@ export default {
   'action.done': 'Done',
   'action.retry': 'Try again',
   // The confirmation dialog: a title, one sentence on what happens, a button named after the action.
+  'form.requiredNote': '* marks a required field.',
   'confirm.back': 'Go back',
   'confirm.deviceRevoke.title': 'Revoke "{name}"?',
   'confirm.deviceRevoke.text': 'The device can no longer take work. This cannot be undone here.',
