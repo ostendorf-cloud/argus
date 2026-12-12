@@ -29,9 +29,12 @@ type wsCtx struct {
 	*wsMemory
 	id    string
 	store *store.Store
-	// log shadows the log of the server. In a request it carries the request id, so every
-	// line of a handler of the workspace names its request.
-	log *slog.Logger
+	// reqLog carries the request id in a request, so every line of a handler of the workspace
+	// names its request. It is nil on a hand-built context. Read it through logger().
+	reqLog *slog.Logger
+	// log shadows the log of the server on purpose. Its type has no methods, so a direct use
+	// such as s.log.Warn does not compile. Every log call goes through logger().
+	log noDirectLog
 	// gh is the GitHub client of the user of the workspace. Every call that GitHub answers
 	// with 401 moves the workspace to the state reauth, see guardedGitHub.
 	gh    GitHub
@@ -48,11 +51,14 @@ type wsCtx struct {
 	expired error
 }
 
+// noDirectLog is the type of the shadowing field log of wsCtx. It has no methods.
+type noDirectLog struct{}
+
 // logger is the log of the context: the one with the request id, or the log of the server when
 // the context was built without one. Code that may run on a hand-built context uses it.
 func (c *wsCtx) logger() *slog.Logger {
-	if c.log != nil {
-		return c.log
+	if c.reqLog != nil {
+		return c.reqLog
 	}
 	if c.Server != nil && c.Server.log != nil {
 		return c.Server.log
@@ -108,9 +114,9 @@ func (s *Server) bind(ctx context.Context, w store.Workspace) (*wsCtx, error) {
 	default:
 		inner = gh
 	}
-	c := &wsCtx{Server: s, wsMemory: s.memoryOf(w.ID), id: w.ID, store: s.db.Workspace(w.ID), state: w.State, log: s.log}
+	c := &wsCtx{Server: s, wsMemory: s.memoryOf(w.ID), id: w.ID, store: s.db.Workspace(w.ID), state: w.State, reqLog: s.log}
 	if id := logging.RequestID(ctx); id != "" {
-		c.log = s.log.With("request_id", id)
+		c.reqLog = s.log.With("request_id", id)
 	}
 	c.tokenVersion = version
 	c.expired = expired
@@ -127,11 +133,11 @@ func (s *wsCtx) tokenRejected() {
 	ctx := context.Background()
 	changed, err := s.db.MarkTokenRejected(ctx, s.id, s.tokenVersion, "GitHub rejects the token of the user")
 	if err != nil {
-		s.log.Error("mark the workspace for a new token", "workspace", s.id, "error", err)
+		s.logger().Error("mark the workspace for a new token", "workspace", s.id, "error", err)
 		return
 	}
 	if changed {
-		s.log.Warn("GitHub rejects the token of a user, the workspace waits for a new one", "workspace", s.id)
+		s.logger().Warn("GitHub rejects the token of a user, the workspace waits for a new one", "workspace", s.id)
 	}
 }
 

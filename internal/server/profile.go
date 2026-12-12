@@ -126,7 +126,7 @@ func (s *wsCtx) accountToken(w http.ResponseWriter, r *http.Request) (string, bo
 	// refreshed is never sent. The context was bound after the refresh, so a token that is
 	// read here is the fresh one.
 	if s.expired != nil {
-		s.log.Warn("the account cannot be asked, the token is expired", "workspace", s.id, "error", s.expired)
+		s.logger().Warn("the account cannot be asked, the token is expired", "workspace", s.id, "error", s.expired)
 		writeErrorMsg(w, http.StatusBadGateway, "GitHub did not answer, try again", core.NewMsg("err.githubUnreachable"))
 		return "", false
 	}
@@ -159,7 +159,7 @@ func (s *wsCtx) verifiedEmails(w http.ResponseWriter, r *http.Request) ([]ghoaut
 		writeErrorMsg(w, http.StatusConflict, "sign in with GitHub again", core.NewMsg("err.signInAgain"))
 		return nil, false
 	case err != nil:
-		s.log.Warn("list the email addresses of a GitHub account failed", "workspace", s.id, "error", err)
+		s.logger().Warn("list the email addresses of a GitHub account failed", "workspace", s.id, "error", err)
 		writeErrorMsg(w, http.StatusBadGateway, "GitHub did not answer, try again", core.NewMsg("err.githubUnreachable"))
 		return nil, false
 	}
@@ -247,7 +247,7 @@ func (s *wsCtx) putToken(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		// The error text can hold a response of GitHub, never the token.
-		s.log.Warn("inspect a token at GitHub failed", "workspace", s.id, "error", err)
+		s.logger().Warn("inspect a token at GitHub failed", "workspace", s.id, "error", err)
 		writeErrorMsg(w, http.StatusBadGateway, "GitHub did not answer, try again", core.NewMsg("err.githubUnreachable"))
 		return
 	}

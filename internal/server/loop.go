@@ -138,7 +138,7 @@ func (s *wsCtx) tick(ctx context.Context) {
 
 	pauses, err := s.store.Pauses(ctx)
 	if err != nil {
-		s.log.Error("tick: read pauses", "workspace", s.id, "error", err)
+		s.logger().Error("tick: read pauses", "workspace", s.id, "error", err)
 		return
 	}
 	if pauses.Global {
@@ -146,7 +146,7 @@ func (s *wsCtx) tick(ctx context.Context) {
 	}
 	repos, err := s.store.ListRepositories(ctx)
 	if err != nil {
-		s.log.Error("tick: list repositories", "workspace", s.id, "error", err)
+		s.logger().Error("tick: list repositories", "workspace", s.id, "error", err)
 		return
 	}
 	byID := make(map[string]store.Repository, len(repos))
@@ -155,7 +155,7 @@ func (s *wsCtx) tick(ctx context.Context) {
 	}
 	items, err := s.store.ListWorkItemInfos(ctx, false)
 	if err != nil {
-		s.log.Error("tick: list work items", "workspace", s.id, "error", err)
+		s.logger().Error("tick: list work items", "workspace", s.id, "error", err)
 		return
 	}
 	live := s.liveHooks(ctx)
@@ -191,7 +191,7 @@ func (s *wsCtx) tick(ctx context.Context) {
 		err := s.reconcile(itemCtx, item, byID[item.RepositoryID])
 		cancel()
 		if err != nil {
-			s.log.Warn("tick: work item skipped", "work_item", item.ID, "phase", item.Phase, "step", item.Next, "error", err)
+			s.logger().Warn("tick: work item skipped", "work_item", item.ID, "phase", item.Phase, "step", item.Next, "error", err)
 		}
 	}
 	// What the loop remembers about an item of this workspace ends with its wait for CI. The
@@ -234,21 +234,21 @@ func (s *wsCtx) expireRuns(ctx context.Context) {
 	s.sweepLearnings(ctx)
 	runs, err := s.store.ExpiredRuns(ctx)
 	if err != nil {
-		s.log.Error("tick: expired runs", "error", err)
+		s.logger().Error("tick: expired runs", "error", err)
 		return
 	}
 	for _, run := range runs {
 		reason := "the device went silent, the lease expired"
 		if err := s.store.MarkRunLost(ctx, run.ID, reason); err != nil {
 			if !errors.Is(err, store.ErrNotRunning) {
-				s.log.Error("tick: mark run lost", "run", run.ID, "error", err)
+				s.logger().Error("tick: mark run lost", "run", run.ID, "error", err)
 			}
 			continue
 		}
 		// The learnings step has one attempt and belongs to no work item state.
 		if run.Step == core.StepLearnings {
 			if err := s.store.FailLearningOfRun(ctx, run.ID, reason); err != nil {
-				s.log.Error("tick: fail the learnings of a lost run", "run", run.ID, "error", err)
+				s.logger().Error("tick: fail the learnings of a lost run", "run", run.ID, "error", err)
 			}
 			continue
 		}
@@ -258,7 +258,7 @@ func (s *wsCtx) expireRuns(ctx context.Context) {
 
 	stranded, err := s.store.StrandedWorkItems(ctx, s.cfg.Lease)
 	if err != nil {
-		s.log.Error("tick: stranded work items", "error", err)
+		s.logger().Error("tick: stranded work items", "error", err)
 		return
 	}
 	for _, id := range stranded {
@@ -271,7 +271,7 @@ func (s *wsCtx) expireRuns(ctx context.Context) {
 // the event, which is fine.
 func (s *wsCtx) stepLost(ctx context.Context, itemID string, e scheduler.Event) {
 	if _, err := s.apply(ctx, itemID, e); err != nil {
-		s.log.Info("tick: event ignored", "work_item", itemID, "event", e.Kind, "error", err)
+		s.logger().Info("tick: event ignored", "work_item", itemID, "event", e.Kind, "error", err)
 	}
 }
 
@@ -530,10 +530,10 @@ func (s *wsCtx) observe(ctx context.Context, item *store.WorkItemInfo, repo stor
 
 // actionFailed tells the scheduler that an action on GitHub failed.
 func (s *wsCtx) actionFailed(ctx context.Context, itemID string, a scheduler.Action, cause error) {
-	s.log.Warn("action failed", "work_item", itemID, "action", a.Kind, "error", cause)
+	s.logger().Warn("action failed", "work_item", itemID, "action", a.Kind, "error", cause)
 	e := scheduler.Event{Kind: scheduler.EventActionFailed, Action: a.Kind, SHA: a.SHA, Reason: cause.Error()}
 	if _, err := s.apply(ctx, itemID, e); err != nil {
-		s.log.Error("apply action_failed", "work_item", itemID, "action", a.Kind, "error", err)
+		s.logger().Error("apply action_failed", "work_item", itemID, "action", a.Kind, "error", err)
 	}
 }
 

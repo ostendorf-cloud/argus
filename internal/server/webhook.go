@@ -347,7 +347,7 @@ func (s *wsCtx) liveHooks(ctx context.Context) map[string]bool {
 	}
 	hooks, err := s.store.ListWebhooks(ctx)
 	if err != nil {
-		s.log.Error("tick: list webhooks", "workspace", s.id, "error", err)
+		s.logger().Error("tick: list webhooks", "workspace", s.id, "error", err)
 		return live
 	}
 	now := s.now()
@@ -490,7 +490,7 @@ func (s *wsCtx) createWebhook(w http.ResponseWriter, r *http.Request, id string)
 	}
 	if err == nil && old.GitHubHookID != nil {
 		if err := s.gh.DeleteHook(callCtx, repo.Name, *old.GitHubHookID); err != nil {
-			s.log.Warn("remove the old webhook failed", "workspace", s.id, "repository", repo.Name, "error", scrubHookKey(err.Error()))
+			s.logger().Warn("remove the old webhook failed", "workspace", s.id, "repository", repo.Name, "error", scrubHookKey(err.Error()))
 			status := http.StatusBadGateway
 			if errors.Is(err, github.ErrHookPermission) {
 				status = http.StatusConflict
@@ -513,7 +513,7 @@ func (s *wsCtx) createWebhook(w http.ResponseWriter, r *http.Request, id string)
 		err = s.store.SetWebhookFailed(ctx, id, store.WebhookReasonPermission, clip(scrubHookKey(err.Error()), 300))
 	default:
 		text := scrubHookKey(err.Error())
-		s.log.Warn("create a webhook failed", "workspace", s.id, "repository", repo.Name, "error", text)
+		s.logger().Warn("create a webhook failed", "workspace", s.id, "repository", repo.Name, "error", text)
 		err = s.store.SetWebhookFailed(ctx, id, store.WebhookReasonError, clip(text, 300))
 	}
 	if err != nil {
@@ -549,7 +549,7 @@ func (s *wsCtx) dropGitHubHook(ctx context.Context, repoName string, h store.Web
 	ctx, cancel := context.WithTimeout(ctx, hookTimeout)
 	defer cancel()
 	if err := s.gh.DeleteHook(ctx, repoName, *h.GitHubHookID); err != nil {
-		s.log.Warn("the webhook of a repository could not be removed at GitHub, remove it by hand",
+		s.logger().Warn("the webhook of a repository could not be removed at GitHub, remove it by hand",
 			"workspace", s.id, "repository", repoName, "hook", *h.GitHubHookID, "error", scrubHookKey(err.Error()))
 	}
 }
@@ -578,7 +578,7 @@ func (s *wsCtx) deleteWebhook(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		err := s.gh.DeleteHook(callCtx, repo.Name, *hook.GitHubHookID)
 		if err != nil && r.URL.Query().Get("force") != "1" {
-			s.log.Warn("remove a webhook failed", "workspace", s.id, "repository", repo.Name, "error", scrubHookKey(err.Error()))
+			s.logger().Warn("remove a webhook failed", "workspace", s.id, "repository", repo.Name, "error", scrubHookKey(err.Error()))
 			status := http.StatusBadGateway
 			if errors.Is(err, github.ErrHookPermission) {
 				status = http.StatusConflict

@@ -46,7 +46,7 @@ func (s *wsCtx) startConfigSync(ctx context.Context) {
 		return
 	}
 	if err != nil {
-		s.log.Error("tick: read the configuration repository", "workspace", s.id, "error", err)
+		s.logger().Error("tick: read the configuration repository", "workspace", s.id, "error", err)
 		return
 	}
 	if repo.CheckedAt != nil && s.now().Sub(*repo.CheckedAt) < configCheckEvery {
@@ -91,13 +91,13 @@ func (s *wsCtx) syncConfig(ctx context.Context, repo store.ConfigRepo, force boo
 		if rec == nil {
 			return
 		}
-		s.log.Error("the check of the configuration repository panicked", "workspace", s.id,
+		s.logger().Error("the check of the configuration repository panicked", "workspace", s.id,
 			"type", fmt.Sprintf("%T", rec), "stack", string(debug.Stack()))
 		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer rcancel()
 		failed := store.ConfigCheck{At: s.now(), Kind: api.ConfigErrFailed, Err: "the check failed unexpectedly"}
 		if err := s.store.RecordConfigCheck(rctx, repo.Repository, failed); err != nil && !errors.Is(err, store.ErrConfigRepoChanged) {
-			s.log.Error("store the check of the configuration repository", "workspace", s.id, "error", err)
+			s.logger().Error("store the check of the configuration repository", "workspace", s.id, "error", err)
 		}
 	}()
 	check, err := s.checkConfigRepo(ctx, repo, force)
@@ -105,19 +105,19 @@ func (s *wsCtx) syncConfig(ctx context.Context, repo store.ConfigRepo, force boo
 	if err != nil {
 		check.ETag, check.TagsTruncated = nil, nil
 		check.Kind, check.Err = configErrorOf(err)
-		s.log.Warn("check the configuration repository failed", "workspace", s.id, "repository", repo.Repository, "kind", check.Kind, "error", err)
+		s.logger().Warn("check the configuration repository failed", "workspace", s.id, "repository", repo.Repository, "kind", check.Kind, "error", err)
 	}
 	// The outcome is stored even when the check ran out of time.
 	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer rcancel()
 	if err := s.store.RecordConfigCheck(rctx, repo.Repository, check); err != nil {
 		if !errors.Is(err, store.ErrConfigRepoChanged) {
-			s.log.Error("store the check of the configuration repository", "workspace", s.id, "error", err)
+			s.logger().Error("store the check of the configuration repository", "workspace", s.id, "error", err)
 		}
 		return
 	}
 	if _, err := s.store.PruneConfigStates(rctx); err != nil {
-		s.log.Error("prune the configuration states", "workspace", s.id, "error", err)
+		s.logger().Error("prune the configuration states", "workspace", s.id, "error", err)
 	}
 }
 
@@ -476,7 +476,7 @@ func (s *wsCtx) putConfigRepository(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		// The text of GitHub stays in the log. The answer has a fixed text.
-		s.log.Warn("read the configuration repository at GitHub failed", "repository", req.Repository, "error", err)
+		s.logger().Warn("read the configuration repository at GitHub failed", "repository", req.Repository, "error", err)
 		if errors.Is(err, github.ErrRateLimited) {
 			writeErrorMsg(w, http.StatusServiceUnavailable, "GitHub limits the requests of your token for now, try again later",
 				core.NewMsg("err.githubRateLimited"))
@@ -815,6 +815,6 @@ func (s *wsCtx) moveConfigPointer(w http.ResponseWriter, r *http.Request, kind s
 		s.fail(w, r, err)
 		return
 	}
-	s.log.Info("configuration state changed", "workspace", s.id, "kind", kind, "commit", st.CommitSHA, "user", user.ID, "loosening", len(items))
+	s.logger().Info("configuration state changed", "workspace", s.id, "kind", kind, "commit", st.CommitSHA, "user", user.ID, "loosening", len(items))
 	s.writeConfigOverview(w, r)
 }

@@ -194,7 +194,7 @@ func (s *wsCtx) poll(w http.ResponseWriter, r *http.Request, dev store.DeviceInf
 	}
 	if err != nil {
 		// The runner polls again. A step that could not start is still in the queue.
-		s.log.Warn("no job handed out", "device", dev.ID, "error", err)
+		s.logger().Warn("no job handed out", "device", dev.ID, "error", err)
 	}
 	resp := api.PollResponse{Job: job}
 	if job == nil && held {
@@ -353,13 +353,13 @@ func (s *wsCtx) assignOne(ctx context.Context, deviceID string) (*api.Job, error
 		return nil, err
 	}
 	if a.Step.Signs() && profile.SigningKey != a.SigningKey {
-		s.log.Info("the profile of a repository changed during the assignment, nothing is handed out",
+		s.logger().Info("the profile of a repository changed during the assignment, nothing is handed out",
 			"work_item", item.ID, "device", deviceID)
 		return nil, nil
 	}
 	if a.Step.Signs() {
 		if err := s.deviceOffers(ctx, deviceID, profile.SigningKey); err != nil {
-			s.log.Warn("the device does not offer the key of the job, nothing is handed out", "device", deviceID, "error", err)
+			s.logger().Warn("the device does not offer the key of the job, nothing is handed out", "device", deviceID, "error", err)
 			return nil, nil
 		}
 	}
@@ -416,7 +416,7 @@ func (s *wsCtx) assignOne(ctx context.Context, deviceID string) (*api.Job, error
 	if _, err := s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventStepStarted, Time: s.now()}); err != nil {
 		reason := "step did not start: " + err.Error()
 		if ferr := s.store.FinishRunWith(ctx, run.ID, store.RunCancelled, store.RunOutcome{Error: reason}); ferr != nil {
-			s.log.Error("finish run", "run", run.ID, "error", ferr)
+			s.logger().Error("finish run", "run", run.ID, "error", ferr)
 		}
 		return nil, err
 	}
@@ -425,10 +425,10 @@ func (s *wsCtx) assignOne(ctx context.Context, deviceID string) (*api.Job, error
 		// The item is running already. It must not stay there without a run.
 		reason := "job could not be built: " + err.Error()
 		if ferr := s.store.FinishRunWith(ctx, run.ID, store.RunFailed, store.RunOutcome{Error: reason}); ferr != nil {
-			s.log.Error("finish run", "run", run.ID, "error", ferr)
+			s.logger().Error("finish run", "run", run.ID, "error", ferr)
 		}
 		if _, aerr := s.apply(ctx, item.ID, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: reason}); aerr != nil {
-			s.log.Error("apply step_failed", "work_item", item.ID, "error", aerr)
+			s.logger().Error("apply step_failed", "work_item", item.ID, "error", aerr)
 		}
 		return nil, err
 	}
@@ -451,7 +451,7 @@ const (
 func (s *wsCtx) readPendingConcepts(ctx context.Context) {
 	ids, err := s.store.RepositoriesWithPendingConcept(ctx)
 	if err != nil {
-		s.log.Error("list the repositories with a pending concept file", "error", err)
+		s.logger().Error("list the repositories with a pending concept file", "error", err)
 		return
 	}
 	// One pass reads a few repositories for a short time at most. The start moves on in memory,
@@ -469,7 +469,7 @@ func (s *wsCtx) readPendingConcepts(ctx context.Context) {
 		}
 		rctx, cancel := context.WithTimeout(ctx, conceptReadTimeout)
 		if err := s.refreshRecords(rctx, repo); err != nil {
-			s.log.Warn("read docs/concept.md before an assignment", "repository", repo.Name, "error", err)
+			s.logger().Warn("read docs/concept.md before an assignment", "repository", repo.Name, "error", err)
 		}
 		cancel()
 	}
@@ -930,7 +930,7 @@ func (s *wsCtx) recordModelUsed(ctx context.Context, runID, model string) {
 		return
 	}
 	if err := s.store.SetRunModelUsed(ctx, runID, model); err != nil {
-		s.log.Error("record model used", "run", runID, "error", err)
+		s.logger().Error("record model used", "run", runID, "error", err)
 	}
 }
 
@@ -938,7 +938,7 @@ func (s *wsCtx) recordModelUsed(ctx context.Context, runID, model string) {
 // fail the request, because the limits are a display and the usage of the run is the work.
 func (s *wsCtx) recordRateLimits(ctx context.Context, deviceID string, in []api.RateLimit) {
 	if err := s.store.RecordRateLimitsAt(ctx, deviceID, storeRateLimits(in), s.now()); err != nil {
-		s.log.Error("record rate limits", "device", deviceID, "error", err)
+		s.logger().Error("record rate limits", "device", deviceID, "error", err)
 	}
 }
 
@@ -1011,13 +1011,13 @@ func (s *wsCtx) token(w http.ResponseWriter, r *http.Request, dev store.DeviceIn
 		return
 	}
 	if err := s.checkFork(ctx, repo); err != nil {
-		s.log.Warn("no push token, the fork does not check out", "repository", repo.Name, "error", err)
+		s.logger().Warn("no push token, the fork does not check out", "repository", repo.Name, "error", err)
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
 	token, err := s.gh.RepoToken(ctx, item.RepositoryName, true)
 	if err != nil {
-		s.log.Warn("no git token", "repository", item.RepositoryName, "error", err)
+		s.logger().Warn("no git token", "repository", item.RepositoryName, "error", err)
 		writeError(w, http.StatusBadGateway, "GitHub gave no token")
 		return
 	}
@@ -1177,10 +1177,10 @@ func (s *wsCtx) stepEnded(ctx context.Context, itemID string, e scheduler.Event)
 		return
 	}
 	if e.Kind != scheduler.EventStepFailed && gerr == nil {
-		s.log.Warn("event rejected, step counts as failed", "work_item", itemID, "event", e.Kind, "error", err)
+		s.logger().Warn("event rejected, step counts as failed", "work_item", itemID, "event", e.Kind, "error", err)
 		_, err = s.apply(ctx, itemID, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: err.Error()})
 	}
 	if err != nil {
-		s.log.Error("apply event of a finished run", "work_item", itemID, "event", e.Kind, "error", err)
+		s.logger().Error("apply event of a finished run", "work_item", itemID, "event", e.Kind, "error", err)
 	}
 }

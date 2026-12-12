@@ -96,7 +96,7 @@ func (s *wsCtx) startRepoKnowledgeSweep(ctx context.Context) {
 	due, err := s.store.RepositoriesDueForKnowledge(ctx, s.now().Add(-repoKnowledgeEvery))
 	if err != nil || len(due) == 0 {
 		if err != nil {
-			s.log.Error("tick: list the repositories due for a read of their files", "workspace", s.id, "error", err)
+			s.logger().Error("tick: list the repositories due for a read of their files", "workspace", s.id, "error", err)
 		}
 		s.repoSweeping.Store(false)
 		return
@@ -155,7 +155,7 @@ func (s *wsCtx) refreshClaimed(ctx context.Context, repo store.Repository, force
 		defer rcancel()
 		err := s.store.RecordRepoCheck(rctx, repo.ID, store.RepoCheck{At: s.now(), Err: msg})
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			s.log.Error("store the read of a repository", "workspace", s.id, "repository", repo.Name, "error", err)
+			s.logger().Error("store the read of a repository", "workspace", s.id, "repository", repo.Name, "error", err)
 		}
 	}
 	defer func() {
@@ -164,12 +164,12 @@ func (s *wsCtx) refreshClaimed(ctx context.Context, repo store.Repository, force
 			return
 		}
 		// The log gets the type of the value and the stack, never its content.
-		s.log.Error("the read of the files of a repository panicked", "workspace", s.id, "repository", repo.Name,
+		s.logger().Error("the read of the files of a repository panicked", "workspace", s.id, "repository", repo.Name,
 			"type", fmt.Sprintf("%T", rec), "stack", string(debug.Stack()))
 		record(api.RepoErrUnexpected)
 	}()
 	if err := s.indexRepository(ctx, repo, force); err != nil {
-		s.log.Warn("read the files of a repository failed", "workspace", s.id, "repository", repo.Name, "error", err)
+		s.logger().Warn("read the files of a repository failed", "workspace", s.id, "repository", repo.Name, "error", err)
 		record(repoErrorCode(err))
 	}
 }
@@ -641,7 +641,7 @@ func (s *wsCtx) generateConcept(w http.ResponseWriter, r *http.Request) {
 	// The file is read again, so a concept that was added a minute ago is seen.
 	k, err := s.freshConcept(ctx, repo.ID)
 	if err != nil {
-		s.log.Warn("read the concept file before it is generated", "repository", repo.Name, "error", err)
+		s.logger().Warn("read the concept file before it is generated", "repository", repo.Name, "error", err)
 		if k, err = s.store.GetRepoKnowledge(ctx, repo.ID); err != nil {
 			s.fail(w, r, err)
 			return
