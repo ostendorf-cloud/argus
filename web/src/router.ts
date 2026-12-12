@@ -156,7 +156,7 @@ export function createAppRouter(history: RouterHistory = createWebHistory()) {
     document.title = to.meta.titleKey ? `${t(to.meta.titleKey)} · Argus` : 'Argus'
     // A question that is still open belongs to the page that was left. Yes would act on a
     // component that may be gone, so the question ends as cancelled.
-    if (to.fullPath !== from.fullPath && pendingConfirm.value) confirmation.answer(false)
+    if (to.fullPath !== from.fullPath && pendingConfirm.value) confirmation.dismiss()
   })
   return router
 }

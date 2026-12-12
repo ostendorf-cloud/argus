@@ -142,6 +142,24 @@ describe('ConfirmDialog', () => {
     w.unmount()
   })
 
+  it('does not move the focus when the route change closes the question', async () => {
+    const opener = document.createElement('button')
+    const other = document.createElement('button')
+    document.body.append(opener, other)
+    opener.focus()
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/en-US/inbox')
+    await router.isReady()
+    const w = mount(ConfirmDialog, { attachTo: document.body, global: { plugins: [router] } })
+    const answer = confirmation.ask(request)
+    await flushPromises()
+    other.focus()
+    await router.push('/en-US/devices')
+    expect(await answer).toBe(false)
+    expect(document.activeElement).toBe(other)
+    w.unmount()
+  })
+
   it('keeps an open question when the same route is entered again', async () => {
     const router = createAppRouter(createMemoryHistory())
     await router.push('/en-US/inbox')
