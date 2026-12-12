@@ -759,14 +759,7 @@ func (s *wsCtx) buildJob(ctx context.Context, run store.Run, item store.WorkItem
 	// failed read of the list never fails the step: it runs without references.
 	var planRefs []api.JobReference
 	if run.Step == core.StepPlan || planStage {
-		if repos, err := s.store.ListRepositories(ctx); err != nil {
-			s.log.Warn("read the repositories of the plan references", "work_item", item.ID, "error", err)
-		} else if refs, err := s.planReferences(ctx, item, repo.Name, repos); err != nil {
-			s.log.Warn("read the plan references", "work_item", item.ID, "error", err)
-		} else {
-			in.PlanReferences = briefReferences(refs)
-			planRefs = planJobReferences(refs, repos)
-		}
+		in.PlanReferences, planRefs = s.planBriefReferences(ctx, item, repo.Name)
 	}
 	job := &api.Job{
 		Identity: api.GitIdentity{Name: profile.GitName, Email: profile.GitEmail},

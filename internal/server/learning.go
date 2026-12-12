@@ -677,6 +677,13 @@ func (s *wsCtx) decideLearning(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if clash, err := s.openFileClash(ctx, records, skills); err != nil {
+		s.fail(w, r, err)
+		return
+	} else if clash != nil {
+		writeErrorMsg(w, http.StatusConflict, clash.text, *clash.msg)
+		return
+	}
 	err = s.store.DecideLearning(ctx, item.ID, records, skills)
 	switch {
 	case errors.Is(err, store.ErrLearningStale):

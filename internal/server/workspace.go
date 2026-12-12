@@ -48,6 +48,18 @@ type wsCtx struct {
 	expired error
 }
 
+// logger is the log of the context: the one with the request id, or the log of the server when
+// the context was built without one. Code that may run on a hand-built context uses it.
+func (c *wsCtx) logger() *slog.Logger {
+	if c.log != nil {
+		return c.log
+	}
+	if c.Server != nil && c.Server.log != nil {
+		return c.Server.log
+	}
+	return slog.Default()
+}
+
 // wsKey is the context key of the wsCtx of a request.
 type wsKey struct{}
 

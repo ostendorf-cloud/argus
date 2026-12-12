@@ -230,6 +230,7 @@ async function submit(): Promise<void> {
             type="button"
             class="btn small"
             :aria-label="t('workForm.planReferenceRemove', { name })"
+            :title="t('workForm.planReferenceRemove', { name })"
             :disabled="busy"
             @click="form.planRefs = form.planRefs.filter((chosen) => chosen !== name)"
           >

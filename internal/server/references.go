@@ -125,7 +125,7 @@ func earlierReferences(list []briefEarlier, repos []store.Repository, target str
 	for _, e := range list {
 		key := strings.ToLower(e.Repository)
 		repo, ok := byName[key]
-		if !ok || seen[key] || carefulRepository(repo.Policy) {
+		if !ok || seen[key] || repo.Paused || carefulRepository(repo.Policy) {
 			continue
 		}
 		seen[key] = true
@@ -142,14 +142,36 @@ func earlierReferences(list []briefEarlier, repos []store.Repository, target str
 }
 
 // ownerPlanReferences turns the stored references of the owner into plan references. A
-// repository that was removed since, or that is the target, is left out.
+// repository that was removed or paused since, or that is the target, is left out.
 func ownerPlanReferences(stored []api.SliceReference, repos []store.Repository, target string) []api.PlanReference {
-	kept, _ := cleanReferences(stored, repos, target)
-	out := make([]api.PlanReference, 0, len(kept))
+	out, _ := ownerPlanReferencesNoted(stored, repos, target)
+	return out
+}
+
+// ownerPlanReferencesNoted is ownerPlanReferences with a note for each named repository that
+// was left out because it is paused or no longer registered.
+func ownerPlanReferencesNoted(stored []api.SliceReference, repos []store.Repository, target string) (out []api.PlanReference, notes []string) {
+	kept, dropped := cleanReferences(stored, repos, target)
+	paused := map[string]bool{}
+	registered := map[string]bool{}
+	for _, r := range repos {
+		registered[strings.ToLower(r.Name)] = true
+		paused[strings.ToLower(r.Name)] = r.Paused
+	}
+	out = make([]api.PlanReference, 0, len(kept))
 	for _, ref := range kept {
+		if paused[strings.ToLower(ref.Repository)] {
+			notes = append(notes, fmt.Sprintf("`%s` is paused, so it is left out.", ref.Repository))
+			continue
+		}
 		out = append(out, api.PlanReference{Repository: ref.Repository, Why: orDefault(ref.Why, ownerReferenceWhy), Source: api.PlanReferenceOwner})
 	}
-	return out
+	for _, name := range dropped {
+		if key := strings.ToLower(name); !registered[key] && key != strings.ToLower(target) {
+			notes = append(notes, fmt.Sprintf("`%s` is no longer registered, so it is left out.", oneLine(name)))
+		}
+	}
+	return out, notes
 }
 
 // planReferences are the repositories the plan session of an idea reads. The references the
@@ -157,19 +179,59 @@ func ownerPlanReferences(stored []api.SliceReference, repos []store.Repository, 
 // work are picked, when the workspace switch allows it. The same list serves the plan step and
 // the read steps of a refinement pipeline.
 func (s *wsCtx) planReferences(ctx context.Context, item store.WorkItemInfo, target string, repos []store.Repository) ([]api.PlanReference, error) {
-	if own := ownerPlanReferences(item.PlanReferences, repos, target); len(own) > 0 {
-		return own, nil
+	refs, _, err := s.planReferencesNoted(ctx, item, target, repos)
+	return refs, err
+}
+
+// planReferencesNoted is planReferences with the notes about named repositories that were left
+// out. A repository the owner named and that is paused or gone is not replaced by a pick from
+// earlier work: the owner chose the list.
+func (s *wsCtx) planReferencesNoted(ctx context.Context, item store.WorkItemInfo, target string, repos []store.Repository) ([]api.PlanReference, []string, error) {
+	own, notes := ownerPlanReferencesNoted(item.PlanReferences, repos, target)
+	if len(own) > 0 || len(notes) > 0 {
+		return own, notes, nil
 	}
 	on, err := s.store.PlanReadsEarlierWork(ctx)
 	if err != nil || !on {
-		return nil, err
+		return nil, nil, err
 	}
 	list, err := s.earlierWork(ctx, item)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return earlierReferences(list, repos, target), nil
+	return earlierReferences(list, repos, target), nil, nil
 }
+
+// planBriefReferences reads the references of the plan for a job. It never fails the job. A
+// list that cannot be read is named in the brief as missing, like a repository that cannot be
+// fetched, and the session runs without references.
+func (s *wsCtx) planBriefReferences(ctx context.Context, item store.WorkItemInfo, target string) ([]briefReference, []api.JobReference) {
+	repos, err := s.store.ListRepositories(ctx)
+	var refs []api.PlanReference
+	var notes []string
+	if err == nil {
+		refs, notes, err = s.planReferencesNoted(ctx, item, target, repos)
+	}
+	if err != nil {
+		s.logger().Warn("read the plan references", "work_item", item.ID, "error", err)
+		var out []briefReference
+		for _, ref := range item.PlanReferences {
+			out = append(out, briefReference{Note: fmt.Sprintf("`%s` is missing: the references could not be read.", oneLine(ref.Repository))})
+		}
+		if len(out) == 0 {
+			out = append(out, briefReference{Note: "The references of earlier work could not be read, so none is available."})
+		}
+		return out, nil
+	}
+	out := briefReferences(refs)
+	for _, n := range notes {
+		out = append(out, briefReference{Note: n})
+	}
+	return out, planJobReferences(refs, repos)
+}
+
+// errPlanReferencesNoPlan is the answer for references on an item that has no plan step.
+const errPlanReferencesNoPlan = "this work item never has a plan step, so it cannot take reference repositories for the plan"
 
 // putPlanReferences replaces the references the owner named for the plan of an idea. It works
 // until the first session of the item started.
@@ -183,6 +245,22 @@ func (s *wsCtx) putPlanReferences(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if item.ParentID != "" {
+		writeErrorMsg(w, http.StatusBadRequest, errPlanReferencesNoPlan, core.NewMsg("err.planReferencesNoPlan"))
+		return
+	}
+	if item.Next != core.StepPlan {
+		runs, err := s.store.ListRuns(ctx, item.ID)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		// An item that never ran and does not wait for a plan is a ready slice made by hand.
+		if len(runs) == 0 {
+			writeErrorMsg(w, http.StatusBadRequest, errPlanReferencesNoPlan, core.NewMsg("err.planReferencesNoPlan"))
+			return
+		}
 	}
 	repos, err := s.store.ListRepositories(ctx)
 	if err != nil {
@@ -248,6 +326,8 @@ type briefReference struct {
 	Why        string
 	// Earlier is true for a reference picked from earlier work.
 	Earlier bool
+	// Note is set instead of a repository for a line that tells why a reference is missing.
+	Note string
 }
 
 // planReferenceSection is the section of a brief that names the references of the plan. The
@@ -264,6 +344,9 @@ func planReferenceSection(refs []briefReference, planning bool) string {
 	}
 	b.WriteString("\n")
 	for _, r := range refs {
+		if r.Note != "" {
+			continue
+		}
 		how := "named by the owner"
 		if r.Earlier {
 			how = "picked from earlier work"
@@ -273,6 +356,11 @@ func planReferenceSection(refs []briefReference, planning bool) string {
 			b.WriteString(": " + r.Why)
 		}
 		b.WriteString("\n")
+	}
+	for _, r := range refs {
+		if r.Note != "" {
+			b.WriteString("- Not available: " + oneLine(r.Note) + "\n")
+		}
 	}
 	return b.String()
 }

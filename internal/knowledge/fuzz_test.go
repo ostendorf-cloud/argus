@@ -162,26 +162,53 @@ func read2(t *testing.T, entries ...entry) (Tree, []Problem, error) {
 // TestReadTarballStopsAtTheExpansionCap reads a stream that unpacks to far more than the cap.
 // The read must stop at the cap and not at the end of the stream.
 func TestReadTarballStopsAtTheExpansionCap(t *testing.T) {
-	var buf bytes.Buffer
-	w := gzip.NewWriter(&buf)
-	var tb bytes.Buffer
-	tw := tar.NewWriter(&tb)
-	if err := tw.WriteHeader(&tar.Header{Name: wrap + "decisions/0001-a.md", Typeflag: tar.TypeReg, Mode: 0o644, Size: 1 << 30}); err != nil {
-		t.Fatal(err)
+	// A stream of four times the size must take about as long: the read stops at the cap.
+	read := func(mib int) time.Duration {
+		var buf bytes.Buffer
+		w := gzip.NewWriter(&buf)
+		var tb bytes.Buffer
+		tw := tar.NewWriter(&tb)
+		if err := tw.WriteHeader(&tar.Header{Name: wrap + "decisions/0001-a.md", Typeflag: tar.TypeReg, Mode: 0o644, Size: 1 << 30}); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write(tb.Bytes())
+		zeros := make([]byte, 1<<20)
+		for range mib {
+			_, _ = w.Write(zeros)
+		}
+		_ = w.Close()
+		return bestOf(3, func() {
+			_, ps, err := ReadTarball(bytes.NewReader(buf.Bytes()))
+			if err == nil && !HasErrors(ps) {
+				t.Fatal("an entry of 1 GiB is accepted")
+			}
+		})
 	}
-	_, _ = w.Write(tb.Bytes())
-	zeros := make([]byte, 1<<20)
-	for range 40 {
-		_, _ = w.Write(zeros)
+	requireNotSuperlinear(t, read(40), read(160), "the expansion cap")
+}
+
+// bestOf runs f n times and returns the shortest time. A busy machine slows single runs, and
+// the shortest one is the least disturbed.
+func bestOf(n int, f func()) time.Duration {
+	best := time.Duration(1<<63 - 1)
+	for range n {
+		start := time.Now()
+		f()
+		if d := time.Since(start); d < best {
+			best = d
+		}
 	}
-	_ = w.Close()
-	start := time.Now()
-	_, ps, err := ReadTarball(bytes.NewReader(buf.Bytes()))
-	if err == nil && !HasErrors(ps) {
-		t.Fatal("an entry of 1 GiB is accepted")
-	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Fatalf("takes %v", d)
+	return best
+}
+
+// requireNotSuperlinear compares the time for an input of size n with the time for 4n. Linear
+// work takes about 4 times as long and quadratic work about 16 times. A factor of 12 leaves
+// room for a loaded machine and still fails a quadratic step. The small slack covers timer
+// resolution for very short runs.
+func requireNotSuperlinear(t *testing.T, small, large time.Duration, what string) {
+	t.Helper()
+	if large > small*12+5*time.Millisecond {
+		t.Fatalf("%s: %v for the size n and %v for 4n, more than 12 times", what, small, large)
 	}
 }
 
@@ -209,18 +236,20 @@ func TestReadTarballDeepPathsAreFast(t *testing.T) {
 	}
 	for name, shape := range shapes {
 		t.Run(name, func(t *testing.T) {
-			var entries []entry
-			for i := range MaxTarballEntries - 1 {
-				entries = append(entries, file(wrap+shape(i), ""))
+			read := func(count int) time.Duration {
+				var entries []entry
+				for i := range count {
+					entries = append(entries, file(wrap+shape(i), ""))
+				}
+				data := makeTar(t, entries...)
+				return bestOf(3, func() {
+					if _, _, err := ReadTarball(bytes.NewReader(data)); err != nil {
+						t.Fatal(err)
+					}
+				})
 			}
-			data := makeTar(t, entries...)
-			start := time.Now()
-			if _, _, err := ReadTarball(bytes.NewReader(data)); err != nil {
-				t.Fatal(err)
-			}
-			if d := time.Since(start); d > 2*time.Second {
-				t.Fatalf("deep paths take %v", d)
-			}
+			// The largest allowed archive has four times the entries of the small one.
+			requireNotSuperlinear(t, read((MaxTarballEntries-1)/4), read(MaxTarballEntries-1), "deep paths")
 		})
 	}
 }

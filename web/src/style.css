@@ -12,7 +12,7 @@
   --surface-2: #f1f3f6;
   --surface-3: #e6e9ee;
   --border: #dfe3e9;
-  --border-strong: #b4bcc7;
+  --border-strong: #808996;
   --text: #14171c;
   --muted: #56606c;
   --accent: #1b64be;
@@ -100,7 +100,7 @@
     --surface-2: #22262d;
     --surface-3: #2c313a;
     --border: #2a2f37;
-    --border-strong: #4a535f;
+    --border-strong: #78828f;
     --text: #e9ecf0;
     --muted: #a3acb8;
     --accent: #6aabf1;
@@ -148,7 +148,7 @@
   --surface-2: #22262d;
   --surface-3: #2c313a;
   --border: #2a2f37;
-  --border-strong: #4a535f;
+  --border-strong: #78828f;
   --text: #e9ecf0;
   --muted: #a3acb8;
   --accent: #6aabf1;
@@ -251,6 +251,12 @@ a:hover {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
   border-radius: 4px;
+}
+
+/* The browser default is a grey that fails the contrast minimum on the dark surfaces. */
+::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }
 
 code,
@@ -473,6 +479,22 @@ pre,
   border-radius: var(--radius);
   /* A table that does not fit scrolls sideways. Nothing is ever cut off. */
   overflow-x: auto;
+}
+
+/*
+ * A box that scrolls sideways. A shadow on the edge that has more content tells the reader so.
+ * The cover layers scroll with the content (local) and hide the shadow at the end of the track.
+ * The cover colour is the surface of the cards these boxes sit in.
+ */
+.scroll-hint {
+  overflow-x: auto;
+  background:
+    linear-gradient(to right, var(--surface) 30%, transparent) left center / 28px 100% no-repeat local,
+    linear-gradient(to left, var(--surface) 30%, transparent) right center / 28px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, color-mix(in srgb, var(--text) 30%, transparent), transparent) left center / 12px 100%
+      no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--text) 30%, transparent), transparent) right center / 12px 100%
+      no-repeat scroll;
 }
 
 table.data {
