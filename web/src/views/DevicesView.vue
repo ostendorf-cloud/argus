@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import type { Device, EnrolmentToken, SigningKeyStatus } from '../api/types'
@@ -69,7 +69,19 @@ const commands = computed(() =>
   enrolCommands(window.location.origin, enrolment.value?.token ?? '', deviceName.value, hasRevoked.value),
 )
 
+// The button is disabled while the token is fetched, and the browser drops the focus of a
+// disabled control. So the view keeps the opener and gives the focus back itself.
+let opener: HTMLElement | null = null
+
+function closeEnrolment(): void {
+  enrolment.value = null
+  const target = opener
+  opener = null
+  if (target?.isConnected) void nextTick(() => target.focus())
+}
+
 async function addDevice(): Promise<void> {
+  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
   busy.value = true
   copied.value = null
   deviceName.value = ''
@@ -139,7 +151,7 @@ async function copy(which: 'install' | 'manual'): Promise<void> {
     </template>
   </div>
 
-  <ModalDialog :open="enrolment !== null" :label="t('device.add')" @close="enrolment = null">
+  <ModalDialog :open="enrolment !== null" :label="t('device.add')" @close="closeEnrolment">
     <div v-if="enrolment" class="stack form">
       <p>{{ t('device.addIntro') }}</p>
 
@@ -189,7 +201,7 @@ async function copy(which: 'install' | 'manual'): Promise<void> {
         {{ t('device.tokenNote', { time: formatDateTime(enrolment.expires_at) }) }}
       </p>
       <div class="row form-actions">
-        <button type="button" class="btn primary" @click="enrolment = null">{{ t('action.done') }}</button>
+        <button type="button" class="btn primary" @click="closeEnrolment">{{ t('action.done') }}</button>
       </div>
     </div>
   </ModalDialog>
