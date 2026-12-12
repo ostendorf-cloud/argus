@@ -623,6 +623,53 @@ func TestTheRecordNumbersAreReadAgainBeforeTheCheckAndAWrittenFileIsStillChecked
 	}
 }
 
+func TestARecordNumberTakenSinceTheCheckSendsTheItemBackBeforeTheMerge(t *testing.T) {
+	for name, takenSince := range map[string]bool{"number taken on the default branch": true, "number still free": false} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			files := agentFiles()
+			delete(files, "docs/decisions/0001-use-go.md")
+			e.agentRepo(files)
+			dev := e.enrol("mac")
+			p := api.ADRProposal{Title: "Use a queue", Context: "Bursty.", Decision: "Queue in front.", Consequences: "One more part."}
+			item, _ := e.toGate(dev, gatePlanWithRecords(p))
+			if status := e.approve(item.ID, api.PlanApproval{Round: 1, ADRs: []api.ADRChoice{{Decision: api.ADRAccept}}}); status != http.StatusOK {
+				t.Fatalf("approve = %d", status)
+			}
+			stored, _ := e.store.WorkItemFiles(context.Background(), item.ID)
+			e.implemented(dev, e.job(dev), sha1)
+			e.gh.diff = greenDiff + addedFile("docs/decisions/0001-use-a-queue.md", stored[0].Content)
+			e.gh.setCI(sha1, github.CIResult{State: github.CIGreen})
+			e.ticks(2)
+			e.state(item.ID, "ready", "review")
+			if takenSince {
+				// Another pull request merged a record with the number 1 after the pre-check of this head.
+				e.gh.editTree("acme/app", func(t *fakeRepoTree) {
+					t.files["docs/decisions/0001-other-record.md"] = recordText("Other", "accepted", "Do something else.")
+				})
+			}
+			review := e.job(dev)
+			e.finish(dev, review, api.FinishRequest{Outcome: api.OutcomeSucceeded, HeadSHA: sha1,
+				Result: api.RunResult{Summary: "fine", Verdict: "approve"}})
+			e.ticks(5)
+			if !takenSince {
+				e.state(item.ID, "done", "merge")
+				return
+			}
+			d := e.state(item.ID, "ready", "rework")
+			if !strings.Contains(d.Feedback, "0001") || !strings.Contains(d.Feedback, "docs/decisions/0001-other-record.md") {
+				t.Fatalf("feedback = %q", d.Feedback)
+			}
+			e.gh.mu.Lock()
+			squashed := e.gh.squash
+			e.gh.mu.Unlock()
+			if squashed != [2]string{} {
+				t.Fatalf("the merge was attempted: %v", squashed)
+			}
+		})
+	}
+}
+
 func TestPlanRecordsAreRefusedWhenTheOwnerHasNone(t *testing.T) {
 	e := newEnv(t)
 	dev := e.enrol("mac")
