@@ -41,6 +41,8 @@ const (
 	// deadline bounds every wait for the stack. A scenario takes 3 to 15 seconds on an idle
 	// machine, and a busy one that scans every program it starts needs several times that.
 	deadline = 100 * time.Second
+	// testBudget is the longest a whole scenario may take.
+	testBudget = 4 * time.Minute
 )
 
 // identity is the owner of every commit of the suite.
@@ -101,6 +103,12 @@ func newStack(t *testing.T) *stack {
 	} {
 		t.Setenv(k, v)
 	}
+	// A hang fails fast: a scenario takes 2 to 40 seconds, every wait ends after deadline, and a
+	// call that blocks for ever ends the run here. The package timeout of go test is the second net.
+	watchdog := time.AfterFunc(testBudget, func() {
+		panic(fmt.Sprintf("%s did not end within %s", t.Name(), testBudget))
+	})
+	t.Cleanup(func() { watchdog.Stop() })
 	root := shortTempDir(t)
 	s := &stack{t: t, root: root, fakeDir: filepath.Join(root, "fake"), began: time.Now()}
 	if err := os.MkdirAll(s.fakeDir, 0o755); err != nil {
@@ -129,25 +137,30 @@ func newStack(t *testing.T) *stack {
 	if !strings.HasSuffix(cfg.ConnConfig.Database, "_test") {
 		t.Fatalf("%s names database %q, the tests need a name ending in _test", envURL, cfg.ConnConfig.Database)
 	}
-	cfg.ConnConfig.RuntimeParams["search_path"] = testSchema
 	ctx := context.Background()
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	admin, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(pool.Close)
-	if _, err := pool.Exec(ctx, `DROP SCHEMA IF EXISTS `+testSchema+` CASCADE; CREATE SCHEMA `+testSchema); err != nil {
+	defer admin.Close()
+	if _, err := admin.Exec(ctx, `DROP SCHEMA IF EXISTS `+testSchema+` CASCADE; CREATE SCHEMA `+testSchema); err != nil {
 		t.Fatal(err)
 	}
-	dbh := store.NewDB(pool)
+	// The store opens like the server does: its pool and timeout defaults apply and it migrates.
+	sep := "?"
+	if strings.Contains(url, "?") {
+		sep = "&"
+	}
+	dbh, err := store.Open(ctx, url+sep+"search_path="+testSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(dbh.Close)
 	box, err := secretbox.New(bytes.Repeat([]byte{3}, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
 	dbh.SetVault(box)
-	if err := dbh.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
 	login, err := auth.New(auth.Config{OwnerToken: ownerToken, CookieKey: bytes.Repeat([]byte{7}, 32)}, dbh, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -161,14 +174,17 @@ func newStack(t *testing.T) *stack {
 		Log:       slog.New(slog.NewTextHandler(&s.logs, nil)),
 	})
 	ts := httptest.NewServer(s.srv.Handler())
-	loopCtx, stopLoop := context.WithCancel(context.Background())
-	var loop sync.WaitGroup
-	loop.Go(func() { s.srv.Run(loopCtx) })
+	// The loop runs like cmd/argus-api runs it: until a stop channel closes, with a grace time.
+	stopLoop := make(chan struct{})
+	loopDone := make(chan error, 1)
+	go func() { loopDone <- s.srv.RunUntil(stopLoop, 10*time.Second) }()
 	// Registered last, so it runs first: the loop, the server and its background work end before
 	// the pool closes.
 	t.Cleanup(func() {
-		stopLoop()
-		loop.Wait()
+		close(stopLoop)
+		if err := <-loopDone; err != nil {
+			t.Errorf("the loop ended with %v", err)
+		}
 		ts.Close()
 		s.srv.Wait()
 	})
