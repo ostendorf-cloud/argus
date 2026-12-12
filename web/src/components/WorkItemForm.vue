@@ -174,6 +174,7 @@ async function submit(): Promise<void> {
 
 <template>
   <form class="stack form" novalidate @submit.prevent="submit">
+    <p class="muted small" data-test="required-note">{{ t('form.requiredNote') }}</p>
     <div class="form-grid">
       <div class="field">
         <label for="wi-repository">{{ t('workForm.repository') }}</label>

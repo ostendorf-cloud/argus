@@ -5,6 +5,7 @@ import { computed, onMounted, ref } from 'vue'
 import { api } from '../api/client'
 import type { ConfigOverview, GitHubRepository } from '../api/types'
 import { lp, t } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { attempt, reportError } from '../state'
 import RepositoryPicker from './RepositoryPicker.vue'
 
@@ -32,8 +33,14 @@ async function save(): Promise<void> {
   const wanted = name.value.trim()
   if (saving.value || wanted === '') return
   // Another repository replaces the versions of the current one.
-  if (current.value !== '' && wanted.toLowerCase() !== current.value.toLowerCase() && !window.confirm(t('profile.configRepo.switchConfirm'))) {
-    return
+  if (current.value !== '' && wanted.toLowerCase() !== current.value.toLowerCase()) {
+    const sure = await confirmation.ask({
+      title: t('confirm.configRepoSwitch.title'),
+      message: t('confirm.configRepoSwitch.text'),
+      confirmLabel: t('confirm.configRepoSwitch.action'),
+      destructive: true,
+    })
+    if (!sure) return
   }
   saving.value = true
   failure.value = ''
@@ -50,7 +57,14 @@ async function save(): Promise<void> {
 }
 
 async function remove(): Promise<void> {
-  if (removing.value || !window.confirm(t('profile.configRepo.removeConfirm'))) return
+  if (removing.value) return
+  const sure = await confirmation.ask({
+    title: t('confirm.configRepoRemove.title'),
+    message: t('confirm.configRepoRemove.text'),
+    confirmLabel: t('confirm.configRepoRemove.action'),
+    destructive: true,
+  })
+  if (!sure) return
   removing.value = true
   try {
     await api.deleteConfigRepository()

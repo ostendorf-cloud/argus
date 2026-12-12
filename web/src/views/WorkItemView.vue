@@ -16,6 +16,7 @@ import PlanGate from '../components/PlanGate.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import TabBar from '../components/TabBar.vue'
 import { lp, t, tn } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import {
   formatCost,
   formatDateTime,
@@ -109,22 +110,36 @@ function cancelEffects(current: WorkItemDetail): string[] {
   return effects
 }
 
+// The question of each confirmation: a title, and one text that names every effect.
 const cancelQuestion = computed(() => {
   const current = item.value
-  if (!current) return ''
-  return [t('workItem.cancelConfirm', { title: current.title }), ...cancelEffects(current)].join('\n')
+  if (!current) return null
+  return {
+    title: t('confirm.workCancel.title', { title: current.title }),
+    message: [t('confirm.workCancel.text'), ...cancelEffects(current)].join('\n'),
+    confirmLabel: t('confirm.workCancel.action'),
+    destructive: true,
+  }
 })
 const cancelDeleteQuestion = computed(() => {
   const current = item.value
-  if (!current) return ''
-  return [
-    t('workItem.cancelDeleteConfirm', { title: current.title }),
-    ...cancelEffects(current),
-    t('workItem.deleteEffects'),
-  ].join('\n')
+  if (!current) return null
+  return {
+    title: t('confirm.workCancelDelete.title', { title: current.title }),
+    message: [t('confirm.workCancelDelete.text'), ...cancelEffects(current), t('workItem.deleteEffects')].join('\n'),
+    confirmLabel: t('confirm.workCancelDelete.action'),
+    destructive: true,
+  }
 })
 const deleteQuestion = computed(() =>
-  item.value ? [t('workItem.deleteConfirm', { title: item.value.title }), t('workItem.deleteEffects')].join('\n') : '',
+  item.value
+    ? {
+        title: t('confirm.workDelete.title', { title: item.value.title }),
+        message: [t('confirm.workDelete.text'), t('workItem.deleteEffects')].join('\n'),
+        confirmLabel: t('confirm.workDelete.action'),
+        destructive: true,
+      }
+    : null,
 )
 const openCards = computed(() => cards.value.filter((card) => card.answered_at === null && card.withdrawn_at === null))
 // The plan gate is decided in the plan tab. Every other open card is answered in the header.
@@ -197,7 +212,7 @@ async function removePlanReference(repository: string): Promise<void> {
 
 async function cancel(): Promise<void> {
   if (!item.value) return
-  if (!window.confirm(cancelQuestion.value)) return
+  if (!cancelQuestion.value || !(await confirmation.ask(cancelQuestion.value))) return
   busy.value = true
   try {
     await api.cancelWorkItem(props.id)
@@ -217,7 +232,8 @@ async function remove(cancelFirst: boolean): Promise<void> {
     forceOpen.value = true
     return
   }
-  if (!window.confirm(cancelFirst ? cancelDeleteQuestion.value : deleteQuestion.value)) return
+  const question = cancelFirst ? cancelDeleteQuestion.value : deleteQuestion.value
+  if (!question || !(await confirmation.ask(question))) return
   busy.value = true
   try {
     await api.deleteWorkItem(props.id, { cancelFirst })

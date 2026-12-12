@@ -87,8 +87,9 @@ const rows = computed<Row[]>(() =>
   pipeline(props.item, props.runs, props.steps, props.checks).map((station) => ({
     station,
     name: nameOf(station),
-    state: t(states[station.state]),
-    notes: notes(station),
+    // A check that failed blocked nothing. It is not "Stopped": the plan gate opened anyway.
+    state: station.checkFailed ? t('pipeline.state.checkFailed') : t(states[station.state]),
+    notes: station.checkFailed ? [...notes(station), t('pipeline.checkFailedNote')] : notes(station),
     report: report(station),
   })),
 )

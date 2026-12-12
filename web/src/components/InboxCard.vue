@@ -3,9 +3,11 @@ import { computed, nextTick, ref } from 'vue'
 import { api } from '../api/client'
 import type { Card, CardOption } from '../api/types'
 import { lp, t, type MessageKey } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { formatDateTime, formatRelative } from '../lib/format'
 import { serverText } from '../lib/servertext'
 import { isContinueReason, reasonLabel, reasonTone } from '../lib/status'
+import { kindOf, type AnswerKind } from '../lib/answer'
 import { reportError } from '../state'
 import DictateButton from './DictateButton.vue'
 
@@ -13,7 +15,7 @@ import DictateButton from './DictateButton.vue'
 const props = withDefaults(defineProps<{ card: Card; linkWorkItem?: boolean }>(), {
   linkWorkItem: true,
 })
-const emit = defineEmits<{ answered: [card: Card] }>()
+const emit = defineEmits<{ answered: [card: Card, kind: AnswerKind] }>()
 
 const text = ref('')
 const busy = ref(false)
@@ -66,21 +68,27 @@ async function registerAndRecheck(): Promise<void> {
     return
   }
   busy.value = false
-  await send(recheck.label)
+  await send(recheck.label, 'recheck')
 }
 
 async function choose(option: CardOption): Promise<void> {
   if (busy.value) return
   if (option.key !== 'cancel') {
-    await send(option.label)
+    await send(option.label, kindOf(option.key))
     return
   }
-  if (!window.confirm(t('workItem.cancelConfirm', { title: props.card.work_item_title }))) return
+  const sure = await confirmation.ask({
+    title: t('confirm.workCancel.title', { title: props.card.work_item_title }),
+    message: t('confirm.workCancel.text'),
+    confirmLabel: t('confirm.workCancel.action'),
+    destructive: true,
+  })
+  if (!sure) return
   busy.value = true
   try {
     await api.cancelWorkItem(props.card.work_item_id)
     // The cancel withdraws the card.
-    emit('answered', { ...props.card, withdrawn_at: new Date().toISOString() })
+    emit('answered', { ...props.card, withdrawn_at: new Date().toISOString() }, 'cancel')
   } catch (cause) {
     reportError(cause)
   } finally {
@@ -94,14 +102,14 @@ async function openOther(): Promise<void> {
   otherField.value?.focus()
 }
 
-async function send(answer: string): Promise<void> {
+async function send(answer: string, kind: AnswerKind = 'answer'): Promise<void> {
   const trimmed = answer.trim()
   if (trimmed === '' || busy.value) return
   busy.value = true
   try {
     const updated = await api.answerCard(props.card.id, { answer: trimmed })
     text.value = ''
-    emit('answered', updated)
+    emit('answered', updated, kind)
   } catch (cause) {
     reportError(cause)
   } finally {
@@ -229,7 +237,7 @@ async function send(answer: string): Promise<void> {
           class="btn"
           data-test="continue"
           :disabled="busy"
-          @click="send(CONTINUE)"
+          @click="send(CONTINUE, 'continue')"
         >
           {{ t('inbox.continue') }}
         </button>

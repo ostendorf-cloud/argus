@@ -216,6 +216,20 @@ describe('the pipeline editor', () => {
     expect(w.find('[data-test="editor-saved"]').exists()).toBe(true)
   })
 
+  it('refuses the name new, because the address pipelines/new is the editor itself', async () => {
+    const w = await mountEditor(undefined)
+    await w.get('[data-test="editor-name"]').setValue('new')
+    await w.get('[data-test="editor-description"]').setValue('Docs.')
+    await settle()
+    expect(w.get('[data-test="editor-name"]').element.closest('.field')?.textContent).toContain('The name new is reserved for this page.')
+    await w.get('form').trigger('submit')
+    await settle()
+    expect(requests.some((r) => r.url === '/api/v1/pipelines/edit')).toBe(false)
+    await w.get('[data-test="editor-name"]').setValue('news')
+    await settle()
+    expect(w.get('[data-test="editor-name"]').element.closest('.field')?.textContent).not.toContain('reserved')
+  })
+
   it('cannot save without a configuration repository', async () => {
     const w = await mountEditor('docs', source({ config_repository: '' }))
     expect(w.find('[data-test="editor-no-repository"]').exists()).toBe(true)

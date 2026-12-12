@@ -182,6 +182,42 @@ describe('LearningsPanel', () => {
     expect(panel.find('[data-test="learnings-decide"]').attributes('disabled')).toBeDefined()
   })
 
+  describe('a refresh of the page data', () => {
+    it('keeps a typed edit and a choice when the same record comes again', async () => {
+      const panel = mountPanel(item(learning()))
+      await panel.find('[data-test="adr-edit"]').trigger('click')
+      await panel.find('#learning-adr-0-title').setValue('Passkeys before passwords')
+      await panel.find('[data-test="skill-reject"]').trigger('click')
+
+      // A poll brings new objects with the same content.
+      await panel.setProps({ item: item(learning({ updated_at: '2026-12-08T08:06:00Z' })) })
+
+      expect((panel.find('#learning-adr-0-title').element as HTMLInputElement).value).toBe('Passkeys before passwords')
+      expect(panel.find('[data-test="skill-reject"]').attributes('aria-pressed')).toBe('true')
+      expect(panel.find('[data-test="learnings-decide"]').attributes('disabled')).toBeUndefined()
+    })
+
+    it('resets the edit and the choice when a record changed', async () => {
+      const panel = mountPanel(item(learning()))
+      await panel.find('[data-test="adr-edit"]').trigger('click')
+      await panel.find('#learning-adr-0-title').setValue('Passkeys before passwords')
+      await panel.find('[data-test="skill-reject"]').trigger('click')
+
+      await panel.setProps({ item: item(learning({ adrs: [{ ...RECORD, decision: 'Offer passwords first.' }] })) })
+
+      expect(panel.find('#learning-adr-0-title').exists()).toBe(false)
+      expect(panel.find('[data-test="skill-reject"]').attributes('aria-pressed')).toBe('false')
+      expect(panel.find('[data-test="learnings-decide"]').attributes('disabled')).toBeDefined()
+    })
+
+    it('resets the choices when the number of proposals changes', async () => {
+      const panel = mountPanel(item(learning()))
+      await panel.find('[data-test="skill-reject"]').trigger('click')
+      await panel.setProps({ item: item(learning({ global_skills: [SKILL, { ...SKILL, name: 'other' }], skill_states: [{ state: 'proposed' }, { state: 'proposed' }] })) })
+      expect(panel.findAll('[data-test="skill-reject"]').every((button) => button.attributes('aria-pressed') === 'false')).toBe(true)
+    })
+  })
+
   it('shows the decided proposals without a choice', () => {
     const panel = mountPanel(
       item(learning({ state: 'done', adr_states: [{ state: 'accepted' }], skill_states: [{ state: 'rejected' }], decided_at: '2026-12-08T09:00:00Z' })),

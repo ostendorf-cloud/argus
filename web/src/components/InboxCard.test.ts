@@ -2,6 +2,7 @@ import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Card } from '../api/types'
 import { setLocale } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { clearErrors } from '../state'
 import { stubFetch } from '../test/fetch'
 import InboxCard from './InboxCard.vue'
@@ -102,7 +103,7 @@ describe('InboxCard choices', () => {
   })
 
   it('translates the options of the server by their key and cancels the work item', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.spyOn(confirmation, 'ask').mockResolvedValue(true)
     const { requests } = stubFetch(() => ({ body: { id: 'wi-1' } }))
     const w = mountCard(
       card({

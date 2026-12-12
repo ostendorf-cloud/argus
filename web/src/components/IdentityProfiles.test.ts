@@ -2,6 +2,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IdentityProfile, Profile, SigningKeyStatus } from '../api/types'
 import { setLocale } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { clearErrors, errors } from '../state'
 import { stubFetch, type Recorded, type Reply } from '../test/fetch'
 import IdentityProfiles from './IdentityProfiles.vue'
@@ -97,12 +98,13 @@ describe('IdentityProfiles list', () => {
     const { requests } = server([], (request) =>
       request.method === 'DELETE' ? { body: saved([personal]) } : undefined,
     )
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = vi.spyOn(confirmation, 'ask').mockResolvedValue(false)
     const view = mountList()
     await flushPromises()
     await view.get('[data-test="profile-delete"]').trigger('click')
+    await flushPromises()
     expect(requests.some((r) => r.method === 'DELETE')).toBe(false)
-    confirm.mockReturnValue(true)
+    confirm.mockResolvedValue(true)
     await view.get('[data-test="profile-delete"]').trigger('click')
     await flushPromises()
     expect(requests.filter((r) => r.method === 'DELETE').map((r) => r.url)).toEqual(['/api/v1/profile/identities/p2'])
@@ -110,7 +112,7 @@ describe('IdentityProfiles list', () => {
 
   it('shows the error of the server when the delete fails', async () => {
     server([], (request) => (request.method === 'DELETE' ? { status: 409, body: { error: 'the default profile cannot be deleted' } } : undefined))
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.spyOn(confirmation, 'ask').mockResolvedValue(true)
     const view = mountList()
     await flushPromises()
     await view.get('[data-test="profile-delete"]').trigger('click')
