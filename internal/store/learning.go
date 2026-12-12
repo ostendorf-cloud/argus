@@ -340,13 +340,11 @@ func (s *Store) FailPendingLearning(ctx context.Context, workItemID, reason stri
 	return nil
 }
 
-// skillTakenTx reports whether the active configuration state holds a skill of that name in
-// any scope. Names are unique across the global skills and the skills of every repository.
+// skillTakenTx reports whether a skill of that name is taken, see ActiveSkillNames. Names are
+// unique across the global skills and the skills of every repository.
 func (s *Store) skillTakenTx(ctx context.Context, tx pgx.Tx, name string) (bool, error) {
 	var taken bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM config_repo r
-			JOIN config_skill k ON k.workspace_id = r.workspace_id AND k.state_id = r.active_state_id
-			WHERE r.workspace_id = $1 AND k.name = $2)`,
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM (`+takenSkillNames+`) t WHERE t.name = $2)`,
 		s.workspaceID, name).Scan(&taken)
 	return taken, err
 }

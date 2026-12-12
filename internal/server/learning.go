@@ -713,6 +713,14 @@ func (s *wsCtx) decideLearning(w http.ResponseWriter, r *http.Request) {
 		writeBad(err)
 		return
 	}
+	// An open file of another work item says more than the plain name check does, so it comes first.
+	if clash, err := s.openFileClash(ctx, records, skills); err != nil {
+		s.fail(w, r, err)
+		return
+	} else if clash != nil {
+		writeErrorMsg(w, http.StatusConflict, clash.text, *clash.msg)
+		return
+	}
 	for _, k := range skills {
 		if !k.Accept {
 			continue
@@ -726,13 +734,6 @@ func (s *wsCtx) decideLearning(w http.ResponseWriter, r *http.Request) {
 			writeErrorMsg(w, http.StatusConflict, "a skill named "+k.Proposal.Name+" exists already", core.NewMsg("err.skillTaken", "name", k.Proposal.Name))
 			return
 		}
-	}
-	if clash, err := s.openFileClash(ctx, records, skills); err != nil {
-		s.fail(w, r, err)
-		return
-	} else if clash != nil {
-		writeErrorMsg(w, http.StatusConflict, clash.text, *clash.msg)
-		return
 	}
 	err = s.store.DecideLearning(ctx, item.ID, records, skills)
 	switch {
