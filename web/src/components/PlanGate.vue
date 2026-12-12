@@ -463,6 +463,7 @@ function checkTone(check: PlanCheck): string {
         <span v-if="plan.edited" class="badge neutral">{{ t('plan.edited') }}</span>
       </div>
     </header>
+    <p class="muted small" data-test="plan-intro">{{ t('plan.intro') }}</p>
 
     <!-- What the own steps of the pipeline said. Plain text: it comes from a session. -->
     <div v-if="checks.length > 0" class="stack tight" data-test="plan-checks">
@@ -855,7 +856,7 @@ function checkTone(check: PlanCheck): string {
 
     <div v-if="atGate" class="stack actions">
       <div class="row">
-        <button type="button" class="btn primary" data-test="plan-approve" :disabled="!canApprove" @click="approve">
+        <button type="button" class="btn primary" data-test="plan-approve" :disabled="!canApprove" :aria-describedby="!busy && !canApprove ? 'plan-approve-why' : undefined" @click="approve">
           {{ editing ? t('plan.approveEdited') : t('plan.approve') }}
         </button>
         <button
@@ -882,6 +883,9 @@ function checkTone(check: PlanCheck): string {
           {{ t('plan.sendBack') }}
         </button>
       </div>
+      <p v-if="!busy && !canApprove" id="plan-approve-why" class="muted small" data-test="plan-approve-why">
+        {{ t('plan.approveBlocked') }}
+      </p>
       <p v-if="atLimit" class="muted small" data-test="plan-limit">
         {{ t('plan.roundLimit', { max: item.limits.max_plan_rounds }) }}
       </p>

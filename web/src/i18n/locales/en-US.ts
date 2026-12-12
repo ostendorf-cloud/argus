@@ -193,7 +193,9 @@ export default {
   'inbox.emptyTitle': 'The inbox is empty',
   'inbox.emptyHint': 'Nothing waits for you. A card shows up here when a step needs a decision.',
   'inbox.emptyAction': 'Look at the work',
-  'inbox.closedHeading': 'Answered and withdrawn',
+  'inbox.sent': 'Answer sent for "{title}". The work item goes on, see its page for the new state.',
+  'inbox.cancelled': 'The work item "{title}" is cancelled.',
+  'inbox.closedHeading':'Answered and withdrawn',
   'inbox.closedEmpty': 'No answered cards yet.',
   'inbox.yourAnswer': 'Your answer',
   'inbox.answer': 'Answer',
@@ -406,6 +408,10 @@ export default {
 
   // Plan and plan gate
   'plan.heading': 'Plan',
+  'plan.approveBlocked':
+    'Approve stays off until every proposal above has your decision and has no error. Proposals are the concept change, records and skills.',
+  'plan.intro':
+    'This is the plan gate. Nothing is built until you decide: approve the plan, edit it and approve, or send it back with a comment.',
   'plan.round': 'Round {round} of {max}',
   'plan.summary': 'Summary of the session',
   'plan.text': 'What changes and why',
@@ -671,6 +677,8 @@ export default {
   'device.installText': 'For a new device. The script installs the runner, then enrols the device with this server.',
   'device.manualTitle': 'Enrol a device that has the runner',
   'device.manualText': 'For a device where argus-runner is installed already.',
+  'intake.copyKey': 'Copy key',
+  'intake.copyKeyFailed': 'Copying failed. Select the key and copy it by hand.',
   'device.copy': 'Copy command',
   'device.copied': 'Copied.',
   'device.copyFailed': 'Copying failed. Select the command and copy it by hand.',
@@ -1668,6 +1676,9 @@ export default {
   'intake.decidedHeading': 'Decided',
   'intake.decidedEmpty': 'No decided items yet.',
   'intake.accept': 'Accept',
+  'intake.acceptedNotice': 'Accepted "{title}". Argus made a work item for it.',
+  'intake.rejectedNotice': 'Rejected "{title}". It stays under the decided items.',
+  'intake.openWorkItem': 'Open the work item',
   'intake.reject': 'Reject',
   'intake.showText': 'Show the text',
   'intake.hideText': 'Hide the text',

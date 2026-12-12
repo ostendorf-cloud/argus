@@ -365,6 +365,21 @@ describe('PlanGate', () => {
     expect(gate.text()).toContain('One slice: this work item implements it itself.')
   })
 
+  it('explains the plan gate, and says why Approve is off while a proposal waits for a decision', async () => {
+    server()
+    const open = mountGate(item(planInfo()))
+    await flushPromises()
+    expect(open.find('[data-test="plan-intro"]').text()).toContain('plan gate')
+    expect(open.find('[data-test="plan-approve-why"]').exists()).toBe(false)
+
+    const waiting = mountGate(item(withConcept()))
+    await flushPromises()
+    const button = waiting.get('[data-test="plan-approve"]')
+    expect(button.attributes('disabled')).toBeDefined()
+    const why = waiting.get('[data-test="plan-approve-why"]')
+    expect(button.attributes('aria-describedby')).toBe(why.attributes('id'))
+  })
+
   it('approves the plan as proposed', async () => {
     const { requests } = server()
     const gate = mountGate(item(planInfo()))

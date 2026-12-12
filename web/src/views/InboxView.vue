@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { api } from '../api/client'
 import type { Card } from '../api/types'
 import EmptyState from '../components/EmptyState.vue'
@@ -14,6 +14,8 @@ import { intakeNewCount, openCardCount, reportError } from '../state'
 const cards = ref<Card[] | null>(null)
 const showAnswered = ref(false)
 const failed = ref(false)
+const notice = ref('')
+const noticeLine = ref<HTMLParagraphElement | null>(null)
 
 const isOpen = (card: Card): boolean => card.answered_at === null && card.withdrawn_at === null
 
@@ -51,6 +53,9 @@ watch(showAnswered, () => void load())
 
 function onAnswered(updated: Card): void {
   if (!cards.value) return
+  // A card that vanishes tells nothing: say what happened and move the focus to the message.
+  notice.value = t(updated.withdrawn_at !== null ? 'inbox.cancelled' : 'inbox.sent', { title: updated.work_item_title })
+  void nextTick(() => noticeLine.value?.focus())
   cards.value = showAnswered.value
     ? cards.value.map((card) => (card.id === updated.id ? updated : card))
     : cards.value.filter((card) => card.id !== updated.id)
@@ -74,6 +79,9 @@ function onAnswered(updated: Card): void {
     <SkeletonList v-else-if="cards === null" :rows="3" tall :label="t('inbox.loading')" />
 
     <template v-else>
+      <p v-if="notice !== ''" ref="noticeLine" class="card" role="status" tabindex="-1" data-test="answer-notice">
+        {{ notice }}
+      </p>
       <div v-if="intakeNewCount" class="card row spread" data-test="intake-note">
         <p>{{ tn('count.intakeWaiting', intakeNewCount) }}</p>
         <RouterLink class="btn small" :to="lp('/intake')">{{ t('inbox.intakeAction') }}</RouterLink>

@@ -853,6 +853,12 @@ textarea {
   font-weight: 600;
 }
 
+/* A required field says so before the submit. The mark has no spoken text: the field itself is required. */
+.field:has(> :is(input, select, textarea)[required]) > label::after {
+  content: ' *' / '';
+  color: var(--danger);
+}
+
 .field .hint {
   font-size: 0.85rem;
   color: var(--muted);

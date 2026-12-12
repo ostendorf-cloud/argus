@@ -148,6 +148,10 @@ describe('IntakeView', () => {
     await flushPromises()
     // The accept names the version the owner saw.
     expect(requests.find((r) => r.method === 'POST' && r.url === '/api/v1/intake/items/i1/accept')?.body).toEqual({ version: 3 })
+    // The item leaves the list, so a message names it and links to the new work item.
+    const notice = view.find('[data-test="decision-notice"]')
+    expect(notice.text()).toContain('Accepted')
+    expect(notice.findComponent(RouterLinkStub).props('to')).toBe('/en-US/work/w1')
 
     await view.find('[data-test="reject"]').trigger('click')
     await flushPromises()
