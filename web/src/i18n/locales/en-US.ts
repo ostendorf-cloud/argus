@@ -269,6 +269,7 @@ export default {
   'inbox.option.recheck': 'I registered the key, check again',
   'inbox.option.rewrote': 'I rewrote the history, check again',
   'inbox.option.drop': 'Drop the concept change and continue',
+  'inbox.option.replace': 'Continue and replace the newer file',
   'inbox.option.resign': 'Sign the commits again',
   'inbox.answeredAt': 'Answered {time}',
   'inbox.withdrawnAt': 'Withdrawn {time}. No answer is needed any more.',
@@ -1044,6 +1045,8 @@ export default {
     'A commit of the pull request has a subject that breaks the Conventional Commits rule:\n{commits}\n\nNo session can rewrite a pushed commit. Rewrite the history of the branch so every subject follows `type(scope): subject` and push it, then choose "I rewrote the history, check again". Or cancel the work item.',
   'srv.card.conceptStale':
     'The file docs/concept.md changed in the repository after you accepted the change of the concept. Writing the accepted text now would undo the other edit without a conflict, so no session was started. Drop the concept change and the work item goes on without it, or cancel the work item.',
+  'srv.card.pipelineStale':
+    'The file {file} changed on the default branch after you saved the edit. The saved file replaces the whole file, so writing it now would undo the newer change, and no session was started. Continue and the saved file replaces the newer one, or cancel the work item and drop the edit.',
   'srv.finding.commitSubject': '- Commit {sha} has a subject that is no Conventional Commit: {subject}',
   'srv.sig.commit': '\nCommit {sha}, reason {reason}. {advice}',
   'srv.sig.noReason': 'no reason given',
@@ -1140,6 +1143,7 @@ export default {
   'srv.event.signature_failed': 'Signature failed',
   'srv.event.subject_failed': 'Commit subject failed',
   'srv.event.concept_stale': 'Concept file changed',
+  'srv.event.pipeline_stale': 'Pipeline file changed',
   'srv.event.review': 'Review',
   'srv.event.action_failed': 'Action failed',
   'srv.event.marked_ready': 'Marked ready',

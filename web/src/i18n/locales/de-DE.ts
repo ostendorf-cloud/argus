@@ -271,6 +271,7 @@ export default {
     'inbox.option.recheck': 'Ich habe den Schlüssel eingetragen, erneut prüfen',
     'inbox.option.rewrote': 'Ich habe den Verlauf umgeschrieben, erneut prüfen',
     'inbox.option.drop': 'Konzeptänderung verwerfen und weitermachen',
+    'inbox.option.replace': 'Weitermachen und die neuere Datei ersetzen',
     'inbox.option.resign': 'Commits neu signieren',
     'inbox.answeredAt': 'Beantwortet am {time}',
     'inbox.withdrawnAt': 'Zurückgezogen am {time}. Eine Antwort ist nicht mehr nötig.',
@@ -1048,6 +1049,8 @@ export default {
         'Ein Commit des Pull Requests hat einen Betreff, der gegen die Regel der Conventional Commits verstößt:\n{commits}\n\nKeine Sitzung kann einen gepushten Commit umschreiben. Schreibe den Verlauf des Branches so um, dass jeder Betreff `type(scope): subject` folgt, und pushe ihn. Wähle dann „Ich habe den Verlauf umgeschrieben, erneut prüfen“. Oder brich die Aufgabe ab.',
     'srv.card.conceptStale':
         'Die Datei docs/concept.md hat sich im Repository geändert, nachdem du die Änderung des Konzepts angenommen hast. Der angenommene Text würde die andere Änderung ohne Konflikt überschreiben, deshalb wurde keine Sitzung gestartet. Verwirf die Konzeptänderung, dann läuft die Aufgabe ohne sie weiter. Oder brich die Aufgabe ab.',
+    'srv.card.pipelineStale':
+        'Die Datei {file} hat sich auf dem Standard-Branch geändert, nachdem du die Änderung gespeichert hast. Die gespeicherte Datei ersetzt die ganze Datei, deshalb würde sie die neuere Änderung überschreiben. Es wurde keine Sitzung gestartet. Mach weiter, dann ersetzt die gespeicherte Datei die neuere. Oder brich die Aufgabe ab und verwirf die Änderung.',
     'srv.finding.commitSubject': '- Commit {sha} hat einen Betreff, der kein Conventional Commit ist: {subject}',
     'srv.sig.commit': '\nCommit {sha}, Grund {reason}. {advice}',
     'srv.sig.noReason': 'kein Grund genannt',
@@ -1144,6 +1147,7 @@ export default {
     'srv.event.signature_failed': 'Signatur fehlgeschlagen',
     'srv.event.subject_failed': 'Commit-Betreff fehlgeschlagen',
     'srv.event.concept_stale': 'Konzeptdatei geändert',
+    'srv.event.pipeline_stale': 'Pipeline-Datei geändert',
     'srv.event.review': 'Review',
     'srv.event.action_failed': 'Aktion fehlgeschlagen',
     'srv.event.marked_ready': 'Bereit gesetzt',

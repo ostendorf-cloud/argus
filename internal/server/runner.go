@@ -539,10 +539,18 @@ func (s *wsCtx) conceptStale(ctx context.Context, item store.WorkItemInfo, repo 
 	if err != nil {
 		return false, err
 	}
-	var file *store.WorkItemFile
+	var file, pipeline *store.WorkItemFile
 	for i := range pending {
-		if pending[i].Kind == store.FileKindConcept {
+		switch pending[i].Kind {
+		case store.FileKindConcept:
 			file = &pending[i]
+		case store.FileKindPipeline:
+			pipeline = &pending[i]
+		}
+	}
+	if pipeline != nil {
+		if stale, err := s.pipelineStale(ctx, item, repo, *pipeline); stale || err != nil {
+			return stale, err
 		}
 	}
 	if file == nil {
@@ -558,6 +566,29 @@ func (s *wsCtx) conceptStale(ctx context.Context, item store.WorkItemInfo, repo 
 	}
 	reason := "docs/concept.md changed in the repository after the owner accepted the concept change"
 	e := scheduler.Event{Kind: scheduler.EventConceptStale, Reason: reason, Msg: core.NewMsg("card.conceptStale")}
+	if _, err := s.apply(ctx, item.ID, e); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// pipelineStale compares the blob of the pipeline file at the head of the default branch with the
+// blob the edit was based on. The attached file replaces the whole file, so another version
+// there would be lost. The work item gets a card with two choices and pipelineStale reports
+// true. The read is bounded, and a failed read stops the assignment of this poll.
+func (s *wsCtx) pipelineStale(ctx context.Context, item store.WorkItemInfo, repo store.Repository, file store.WorkItemFile) (bool, error) {
+	rctx, cancel := context.WithTimeout(ctx, conceptReadTimeout)
+	defer cancel()
+	current, err := s.defaultBranchBlobSHA(rctx, repo, file.Target)
+	if err != nil {
+		return false, err
+	}
+	if current == file.BaseBlob || current == file.BlobSHA {
+		return false, nil
+	}
+	reason := file.Target + " changed on the default branch after the edit was saved"
+	e := scheduler.Event{Kind: scheduler.EventPipelineStale, Reason: reason,
+		Msg: core.NewMsg("card.pipelineStale", "file", file.Target)}
 	if _, err := s.apply(ctx, item.ID, e); err != nil {
 		return false, err
 	}

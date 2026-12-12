@@ -258,6 +258,18 @@ func ResignOption() CardOption { return CardOption{Key: OptionResign, Label: Res
 // answer on a concept_stale card but CancelLabel.
 const DropConceptLabel = "Drop the concept change and continue"
 
+// OptionReplacePipeline answers a stale card of an attached pipeline file: the work item goes
+// on and the attached file replaces the newer one.
+const OptionReplacePipeline = "replace"
+
+// ReplacePipelineLabel is the text of the answer OptionReplacePipeline.
+const ReplacePipelineLabel = "Continue and replace the newer file"
+
+// ReplacePipelineOption is the option of a stale pipeline file card that lets the work go on.
+func ReplacePipelineOption() CardOption {
+	return CardOption{Key: OptionReplacePipeline, Label: ReplacePipelineLabel}
+}
+
 // CancelLabel is the text of the option OptionCancel.
 const CancelLabel = "Cancel the work item"
 

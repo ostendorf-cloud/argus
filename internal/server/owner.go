@@ -1240,13 +1240,23 @@ func (s *wsCtx) answerCard(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, toCard(card))
 			return
 		}
-		if strings.TrimSpace(req.Answer) != core.DropConceptLabel {
-			writeError(w, http.StatusBadRequest, "answer with the option that drops the concept change, or cancel the work item")
-			return
-		}
-		if _, err := s.store.DropConceptFiles(ctx, card.WorkItemID); err != nil {
-			s.fail(w, r, err)
-			return
+		if cardOffers(card, core.OptionReplacePipeline) {
+			if strings.TrimSpace(req.Answer) != core.ReplacePipelineLabel {
+				writeError(w, http.StatusBadRequest, "answer with the option that replaces the newer file, or cancel the work item")
+				return
+			}
+			if !s.rebasePipelineFiles(w, r, card) {
+				return
+			}
+		} else {
+			if strings.TrimSpace(req.Answer) != core.DropConceptLabel {
+				writeError(w, http.StatusBadRequest, "answer with the option that drops the concept change, or cancel the work item")
+				return
+			}
+			if _, err := s.store.DropConceptFiles(ctx, card.WorkItemID); err != nil {
+				s.fail(w, r, err)
+				return
+			}
 		}
 	}
 	// The option to sign the commits again starts a job. The card must have offered it.
