@@ -30,6 +30,58 @@ export default {
     'action.save': 'Speichern',
     'action.done': 'Fertig',
     'action.retry': 'Erneut versuchen',
+    // Der Bestätigungsdialog: ein Titel, ein Satz dazu, was passiert, ein Knopf mit dem Namen der Handlung.
+    'confirm.back': 'Zurück',
+    'confirm.deviceRevoke.title': '„{name}“ widerrufen?',
+    'confirm.deviceRevoke.text': 'Das Gerät kann danach keine Arbeit mehr annehmen. Das lässt sich hier nicht rückgängig machen.',
+    'confirm.deviceRevoke.action': 'Gerät widerrufen',
+    'confirm.deviceRemove.title': '„{name}“ entfernen?',
+    'confirm.deviceRemove.text': 'Das Gerät verschwindet aus der Liste und das lässt sich nicht rückgängig machen. Frühere Läufe behalten den Namen des Geräts.',
+    'confirm.deviceRemove.action': 'Gerät entfernen',
+    'confirm.configRepoSwitch.title': 'Ein anderes Konfigurations-Repository nutzen?',
+    'confirm.configRepoSwitch.text':
+      'Die Versionen des aktuellen Repositorys und seine aktive Version werden aus Argus entfernt. Das lässt sich nicht rückgängig machen.',
+    'confirm.configRepoSwitch.action': 'Repository wechseln',
+    'confirm.configRepoRemove.title': 'Das Konfigurations-Repository vergessen?',
+    'confirm.configRepoRemove.text':
+      'Argus vergisst das Repository und seine Versionen. Das Repository bei GitHub bleibt unverändert, und du kannst es später wieder angeben.',
+    'confirm.configRepoRemove.action': 'Repository vergessen',
+    'confirm.workCancel.title': '„{title}“ abbrechen?',
+    'confirm.workCancel.text': 'Die Aufgabe stoppt. Das lässt sich nicht rückgängig machen.',
+    'confirm.workCancel.action': 'Aufgabe abbrechen',
+    'confirm.workCancelDelete.title': '„{title}“ abbrechen und löschen?',
+    'confirm.workCancelDelete.text': 'Die Aufgabe stoppt und wird gelöscht. Das lässt sich nicht rückgängig machen.',
+    'confirm.workCancelDelete.action': 'Abbrechen und löschen',
+    'confirm.workDelete.title': '„{title}“ löschen?',
+    'confirm.workDelete.text': 'Das lässt sich nicht rückgängig machen.',
+    'confirm.workDelete.action': 'Aufgabe löschen',
+    'confirm.profileDelete.title': 'Das Profil „{label}“ löschen?',
+    'confirm.profileDelete.text': 'Seine Repositorys nutzen danach das Standardprofil. Das lässt sich nicht rückgängig machen.',
+    'confirm.profileDelete.action': 'Profil löschen',
+    'confirm.tokenRemove.title': 'Den Token entfernen?',
+    'confirm.tokenRemove.text':
+      'Auf GitHub geht für dich nichts mehr, bis du einen neuen speicherst, und die Arbeit wartet. Du kannst jederzeit wieder einen Token speichern.',
+    'confirm.tokenRemove.action': 'Token entfernen',
+    'confirm.forkDiscard.title': 'Den Fork verwerfen?',
+    'confirm.forkDiscard.text': 'Der Fork ist nicht gespeichert. Beim Schließen der Einstellungen geht er verloren, und das lässt sich nicht rückgängig machen.',
+    'confirm.forkDiscard.action': 'Fork verwerfen',
+    'confirm.hookScope.title': 'Zu GitHub wechseln?',
+    'confirm.hookScope.text':
+      'GitHub muss Argus erlauben, Webhooks zu verwalten. Du gehst für eine weitere Autorisierung zu GitHub und kommst danach hierher zurück.',
+    'confirm.hookScope.action': 'Zu GitHub gehen',
+    'confirm.repoRemove.title': '„{name}“ entfernen?',
+    'confirm.repoRemove.text':
+      'Fertige Aufgaben und Läufe bleiben lesbar. Bei GitHub ändert sich nichts, außer dass der Webhook entfällt. Du kannst das Repository später wieder hinzufügen.',
+    'confirm.repoRemove.action': 'Repository entfernen',
+    'confirm.intakeRemove.title': 'Die Quelle {name} entfernen?',
+    'confirm.intakeRemove.text': 'Ihre Einträge gehen mit und das lässt sich nicht rückgängig machen. Aufgaben daraus bleiben.',
+    'confirm.intakeRemove.action': 'Quelle entfernen',
+    'confirm.keyRotate.title': 'Einen neuen Schlüssel erzeugen?',
+    'confirm.keyRotate.text': 'Der alte Schlüssel gilt sofort nicht mehr. Das lässt sich nicht rückgängig machen.',
+    'confirm.keyRotate.action': 'Neuen Schlüssel erzeugen',
+    'confirm.keyRevoke.title': 'Den Schlüssel widerrufen?',
+    'confirm.keyRevoke.text': 'Die Quelle nimmt nichts an, bis du einen neuen Schlüssel erzeugst. Der widerrufene Schlüssel bleibt ungültig.',
+    'confirm.keyRevoke.action': 'Schlüssel widerrufen',
     'state.loading': 'Wird geladen',
     'state.paused': 'Pausiert',
     'state.active': 'Aktiv',
@@ -322,8 +374,6 @@ export default {
     'workItem.missingHint': 'Prüfe den Link oder wähle die Aufgabe aus der Liste.',
     'workItem.backToWork': 'Zurück zu den Aufgaben',
     'workItem.cancel': 'Aufgabe abbrechen',
-    'workItem.cancelConfirm': '„{title}“ abbrechen?',
-    'workItem.cancelDeleteConfirm': '„{title}“ abbrechen und löschen?',
     'workItem.cancelSession': 'Eine laufende Sitzung wird beendet und ihr Klon entfernt.',
     'workItem.cancelPullRequest': 'Der Pull Request #{number} wird geschlossen.',
     'workItem.cancelBranch': 'Der Branch {branch} wird gelöscht.',
@@ -332,7 +382,6 @@ export default {
     'workItem.cancelWaiting': 'Aufgaben, die darauf warten, werden ebenfalls abgebrochen.',
     'workItem.cancelAndDelete': 'Abbrechen und löschen',
     'workItem.delete': 'Aufgabe löschen',
-    'workItem.deleteConfirm': '„{title}“ löschen?',
     'workItem.deleteEffects': 'Sie verschwindet aus allen Listen, zusammen mit ihren Teilaufgaben. Der Verbrauch bleibt in der Statistik.',
     'workItem.cancelSlicePullRequest': 'Teilaufgabe „{title}“: Ihr Pull Request #{number} wird geschlossen.',
     'workItem.cancelSliceBranch': 'Teilaufgabe „{title}“: Ihr Branch {branch} wird gelöscht.',
@@ -569,8 +618,6 @@ export default {
     'repo.writeConcept': 'Konzept anlegen',
     'repo.remove': 'Entfernen',
     'repo.removeLabel': '{name} entfernen',
-    'repo.removeConfirm':
-      '„{name}“ aus Argus entfernen? Abgeschlossene Aufgaben und Läufe bleiben lesbar. Bei GitHub ändert sich nichts, außer dass sein Webhook entfernt wird. Du kannst das Repository später wieder hinzufügen.',
     'repo.colWebhook': 'Webhook',
     'repo.hookOff': 'Aus',
     'repo.hookOffHelp': 'Kein Webhook. Argus fragt GitHub bei jedem Durchlauf nach jedem wartenden Pull Request.',
@@ -592,8 +639,6 @@ export default {
     'repo.hookCheckbox': 'GitHub Argus benachrichtigen lassen (Webhook)',
     'repo.hookHint':
       'GitHub meldet dann Checks und Pull Requests, und Argus fragt seltener ab. Die Abfrage bleibt als Rückfall.',
-    'repo.hookScopeConfirm':
-      'GitHub muss Argus erlauben, Webhooks zu verwalten. Du gehst für eine weitere Autorisierung zu GitHub und kommst hierher zurück.',
     'repo.hookScopeDenied':
       'Du hast Argus nicht erlaubt, Webhooks bei GitHub zu verwalten, deshalb wurde kein Webhook angelegt. Die Abfrage läuft weiter. Versuche es erneut und erlaube die Berechtigung.',
     'repo.hookWaiting': 'GitHub hat noch keine signierte Nachricht gesendet. Die Abfrage läuft solange weiter.',
@@ -652,7 +697,6 @@ export default {
     'device.revokedOnUnknown': 'Widerrufen',
     'device.remove': 'Entfernen',
     'device.removeLabel': '{name} entfernen',
-    'device.removeConfirm': '„{name}“ aus der Liste entfernen? Frühere Läufe behalten den Namen des Geräts.',
     'device.forceNote':
       'Der Befehl enthält --force, weil ein Gerät widerrufen wurde. Er ersetzt die Anmeldung, die der Rechner noch hat.',
     'device.state.online': 'Online',
@@ -681,8 +725,6 @@ export default {
     'device.slots': 'Plätze',
     'device.slotsInvalid': 'Plätze ist eine ganze Zahl ab null.',
     'device.revoke': 'Widerrufen',
-    'device.revokeConfirm':
-      '„{name}“ widerrufen? Das Gerät kann dann keine Arbeit mehr annehmen. Das lässt sich hier nicht rückgängig machen.',
     'device.rename': '{name} umbenennen',
     'device.renameShort': 'Umbenennen',
     'device.nameLabel': 'Name des Geräts',
@@ -1177,8 +1219,6 @@ export default {
     'token.save': 'Prüfen und speichern',
     'token.replace': 'Prüfen und ersetzen',
     'token.remove': 'Token entfernen',
-    'token.removeConfirm':
-      'Token entfernen? Bis du ein neues speicherst, läuft für dich nichts auf GitHub, und die Arbeit wartet.',
     'token.saved': 'Das Token ist gespeichert.',
     'token.none': 'Es ist kein Token gespeichert.',
     'token.storedText':
@@ -1259,7 +1299,6 @@ export default {
     'profiles.makeDefault': 'Zum Standard machen',
     'profiles.edit': 'Bearbeiten',
     'profiles.delete': 'Löschen',
-    'profiles.deleteConfirm': 'Das Profil „{label}“ löschen? Seine Repositorys nutzen danach das Standardprofil.',
     'profiles.add': 'Profil hinzufügen',
     'profiles.label': 'Bezeichnung',
     'profiles.key': 'Signaturschlüssel (optional)',
@@ -1325,10 +1364,6 @@ export default {
     'profile.configRepo.save': 'Dieses Repository verwenden',
     'profile.configRepo.saving': 'Das Repository wird geprüft',
     'profile.configRepo.remove': 'Entfernen',
-    'profile.configRepo.removeConfirm':
-      'Das Konfigurations-Repository und seine Versionen in Argus vergessen? Das Repository bei GitHub bleibt, wie es ist.',
-    'profile.configRepo.switchConfirm':
-      'Ein anderes Repository zu benennen entfernt die Versionen des aktuellen aus Argus, auch die aktive. Fortfahren?',
     'config.title': 'Konfigurationsversionen',
     'config.description':
       'Die Versionen deines Konfigurations-Repositorys, die Argus gefunden hat. Eine ist aktiv. Eine neue Version gilt erst, wenn du sie aktivierst.',
@@ -1689,7 +1724,6 @@ export default {
     'repo.settings.general': 'Allgemein',
     'repo.settings.careful': 'Vorsichtig',
     'repo.settings.fork': 'Fork {name}',
-    'repo.settings.discard': 'Der Fork ist nicht gespeichert. Einstellungen schließen und den Fork verwerfen?',
 
     // Eingang: Arbeit, die von außen kommt
     'nav.intake': 'Eingang',
@@ -1748,7 +1782,6 @@ export default {
     'intake.skippedOpen': 'Letztes Issue öffnen',
     'intake.edit': 'Einstellungen',
     'intake.remove': 'Entfernen',
-    'intake.removeConfirm': 'Die Quelle {name} entfernen? Ihre Einträge gehen mit. Aufgaben daraus bleiben.',
     'intake.api.text':
         'Sende pro Eintrag ein JSON-Objekt mit einem POST. Dieselbe externe Id noch einmal ändert den Eintrag, solange er neu ist, und ändert nichts mehr, sobald du entschieden hast.',
     'intake.api.note': 'Nutze den Schlüssel dieser Quelle im Header. Argus zeigt einen Schlüssel einmal, wenn du ihn erzeugst.',
@@ -1756,8 +1789,6 @@ export default {
     'intake.key.none': 'Kein Schlüssel. Die Quelle nimmt nichts an.',
     'intake.key.new': 'Neuer Schlüssel',
     'intake.key.revoke': 'Schlüssel widerrufen',
-    'intake.key.rotateConfirm': 'Einen neuen Schlüssel erzeugen? Der alte Schlüssel gilt sofort nicht mehr.',
-    'intake.key.revokeConfirm': 'Den Schlüssel widerrufen? Die Quelle nimmt nichts an, bis du einen neuen erzeugst.',
     'intake.key.shownTitle': 'Dein Schlüssel',
     'intake.key.shownText':
         'Das ist der Schlüssel von {name}. Kopiere ihn jetzt. Er wird nur einmal gezeigt, und Argus behält nur einen Hash davon.',

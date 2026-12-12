@@ -3,6 +3,7 @@ import { computed, nextTick, ref } from 'vue'
 import { api } from '../api/client'
 import type { Card, CardOption } from '../api/types'
 import { lp, t, type MessageKey } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { formatDateTime, formatRelative } from '../lib/format'
 import { serverText } from '../lib/servertext'
 import { isContinueReason, reasonLabel, reasonTone } from '../lib/status'
@@ -75,7 +76,13 @@ async function choose(option: CardOption): Promise<void> {
     await send(option.label)
     return
   }
-  if (!window.confirm(t('workItem.cancelConfirm', { title: props.card.work_item_title }))) return
+  const sure = await confirmation.ask({
+    title: t('confirm.workCancel.title', { title: props.card.work_item_title }),
+    message: t('confirm.workCancel.text'),
+    confirmLabel: t('confirm.workCancel.action'),
+    destructive: true,
+  })
+  if (!sure) return
   busy.value = true
   try {
     await api.cancelWorkItem(props.card.work_item_id)

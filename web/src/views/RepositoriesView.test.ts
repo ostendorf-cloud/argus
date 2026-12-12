@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import type { IdentityProfile, Profile, Repository, Webhook } from '../api/types'
 import { setLocale } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { serverFeatures } from '../lib/config'
 import { clearErrors, errors } from '../state'
 import { stubFetch, type Reply } from '../test/fetch'
@@ -362,7 +363,7 @@ describe('RepositoriesView agent files', () => {
 describe('RepositoriesView remove', () => {
   it('removes only after a confirm and refreshes the list', async () => {
     const { requests } = server()
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = vi.spyOn(confirmation, 'ask').mockResolvedValue(false)
     const view = mountView()
     await flushPromises()
     expect(view.findAll('[data-test="remove-repository"]')).toHaveLength(2)
@@ -372,7 +373,7 @@ describe('RepositoriesView remove', () => {
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(requests.some((r) => r.method === 'DELETE')).toBe(false)
 
-    confirm.mockReturnValue(true)
+    confirm.mockResolvedValue(true)
     await view.findAll('[data-test="remove-repository"]')[0]?.trigger('click')
     await flushPromises()
     const deletes = requests.filter((r) => r.method === 'DELETE')
@@ -387,7 +388,7 @@ describe('RepositoriesView remove', () => {
   it('shows the error of the server and keeps the repository on a 409', async () => {
     const text = 'the repository has work items that are not finished, finish or cancel them first'
     server(() => ({ status: 409, body: { error: text } }))
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.spyOn(confirmation, 'ask').mockResolvedValue(true)
     const view = mountView()
     await flushPromises()
 
@@ -550,7 +551,7 @@ describe('RepositoriesView webhook', () => {
     }))
     const assign = vi.fn()
     vi.stubGlobal('location', { ...window.location, assign, search: '', pathname: '/en-US/repositories' })
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.spyOn(confirmation, 'ask').mockResolvedValue(true)
     const view = mountView()
     await flushPromises()
     await openSettings(view)

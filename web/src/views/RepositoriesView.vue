@@ -13,6 +13,7 @@ import RepositoryPicker from '../components/RepositoryPicker.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import TabBar from '../components/TabBar.vue'
 import { lp, t, tn } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { serverFeatures } from '../lib/config'
 import { formatDate } from '../lib/format'
 import { usePolling } from '../lib/poll'
@@ -91,8 +92,16 @@ function openSettings(repository: Repository): void {
 }
 
 /** Closing asks first while the fork field holds text that is not saved. */
-function closeSettings(): void {
-  if (forkDirty.value && !window.confirm(t('repo.settings.discard'))) return
+async function closeSettings(): Promise<void> {
+  if (forkDirty.value) {
+    const sure = await confirmation.ask({
+      title: t('confirm.forkDiscard.title'),
+      message: t('confirm.forkDiscard.text'),
+      confirmLabel: t('confirm.forkDiscard.action'),
+      destructive: true,
+    })
+    if (!sure) return
+  }
   forkDirty.value = false
   if (pushedSettings.value) {
     pushedSettings.value = false
@@ -150,7 +159,7 @@ async function add(): Promise<void> {
     form.webhook = false
     formOpen.value = false
     await refresh()
-    if (wantsHook && added.webhook.state === 'needs_scope') startScope(added)
+    if (wantsHook && added.webhook.state === 'needs_scope') void startScope(added)
   } catch (cause) {
     reportError(cause)
   } finally {
@@ -162,8 +171,14 @@ async function add(): Promise<void> {
  * The GitHub login lacks the scope for webhooks. A second authorization adds it and comes back
  * to this page, which then creates the hook. The page asks first, as it leaves the app.
  */
-function startScope(repository: Repository): void {
-  if (!window.confirm(t('repo.hookScopeConfirm'))) return
+async function startScope(repository: Repository): Promise<void> {
+  const sure = await confirmation.ask({
+    title: t('confirm.hookScope.title'),
+    message: t('confirm.hookScope.text'),
+    confirmLabel: t('confirm.hookScope.action'),
+    destructive: false,
+  })
+  if (!sure) return
   const back = lp(`/repositories?webhook=${encodeURIComponent(repository.id)}`)
   window.location.assign(`/auth/github/scope?scope=${encodeURIComponent(HOOK_SCOPE)}&next=${encodeURIComponent(back)}`)
 }
@@ -176,7 +191,7 @@ async function createHook(repository: Repository): Promise<void> {
   try {
     const updated = await api.createWebhook(repository.id)
     repository.webhook = updated.webhook
-    if (updated.webhook.state === 'needs_scope') startScope(repository)
+    if (updated.webhook.state === 'needs_scope') void startScope(repository)
   } catch (cause) {
     reportError(cause)
   } finally {
@@ -306,7 +321,13 @@ async function setPaused(repository: Repository, event: Event): Promise<void> {
 }
 
 async function remove(repository: Repository): Promise<void> {
-  if (!window.confirm(t('repo.removeConfirm', { name: repository.name }))) return
+  const sure = await confirmation.ask({
+    title: t('confirm.repoRemove.title', { name: repository.name }),
+    message: t('confirm.repoRemove.text'),
+    confirmLabel: t('confirm.repoRemove.action'),
+    destructive: true,
+  })
+  if (!sure) return
   try {
     await api.removeRepository(repository.id)
     await refresh()

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import type { Card, PlanInfo, Run, WorkItem, WorkItemDetail } from '../api/types'
 import { setLocale } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { clearErrors, errors } from '../state'
 import { stubFetch, type Recorded, type Reply } from '../test/fetch'
 import WorkItemView from './WorkItemView.vue'
@@ -131,9 +132,15 @@ describe('WorkItemView naming', () => {
   })
 })
 
+/** The title and the text of the first question, as the owner reads them. */
+function questionText(confirm: { mock: { calls: unknown[][] } }): string {
+  const request = confirm.mock.calls[0]?.[0] as { title: string; message: string }
+  return `${request.title}\n${request.message}`
+}
+
 describe('WorkItemView cancel', () => {
   it('names every effect of the cancel in the confirm text', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = vi.spyOn(confirmation, 'ask').mockResolvedValue(false)
     const { requests } = server(
       item({
         phase: 'waiting_children',
@@ -146,8 +153,9 @@ describe('WorkItemView cancel', () => {
     await flushPromises()
     await view.get('[data-test="cancel"]').trigger('click')
 
-    const text = String(confirm.mock.calls[0]?.[0])
+    const text = questionText(confirm)
     expect(text).toContain('Cancel "Faster start"?')
+    expect(text).toContain('This cannot be undone.')
     expect(text).toContain('A running session is stopped and its clone is removed.')
     expect(text).toContain('pull request #7 is closed')
     expect(text).toContain('branch feat/work-item-one is deleted')
@@ -162,19 +170,19 @@ describe('WorkItemView cancel', () => {
   })
 
   it('leaves out what does not apply', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = vi.spyOn(confirmation, 'ask').mockResolvedValue(false)
     server(item({ phase: 'ready', next_step: 'plan', branch: '', pr_number: 0, pr_url: '' }))
     const view = mountView()
     await flushPromises()
     await view.get('[data-test="cancel"]').trigger('click')
-    const text = String(confirm.mock.calls[0]?.[0])
+    const text = questionText(confirm)
     expect(text).not.toContain('pull request')
     expect(text).not.toContain('branch')
     expect(text).not.toContain('slices')
   })
 
   it('cancels after the confirm', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.spyOn(confirmation, 'ask').mockResolvedValue(true)
     const { requests } = server(item())
     const view = mountView()
     await flushPromises()
@@ -186,17 +194,17 @@ describe('WorkItemView cancel', () => {
 
 describe('WorkItemView delete', () => {
   it('offers delete only for a finished item and asks first', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = vi.spyOn(confirmation, 'ask').mockResolvedValue(false)
     const { requests } = server(item({ phase: 'cancelled' }))
     const view = mountView()
     await flushPromises()
     expect(view.find('[data-test="cancel"]').exists()).toBe(false)
     expect(view.find('[data-test="cancel-delete"]').exists()).toBe(false)
     await view.get('[data-test="delete"]').trigger('click')
-    expect(String(confirm.mock.calls[0]?.[0])).toContain('The usage stays in the statistics.')
+    expect(questionText(confirm)).toContain('The usage stays in the statistics.')
     expect(requests.some((r) => r.method === 'DELETE')).toBe(false)
 
-    confirm.mockReturnValue(true)
+    confirm.mockResolvedValue(true)
     await router.push('/en-US/work/wi1')
     await view.get('[data-test="delete"]').trigger('click')
     await flushPromises()
@@ -205,7 +213,7 @@ describe('WorkItemView delete', () => {
   })
 
   it('cancels and deletes in one action for an open item', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirm = vi.spyOn(confirmation, 'ask').mockResolvedValue(true)
     const { requests } = server(item(), () => ({ status: 202, body: item({ phase: 'cancelled', delete_requested: true }) }))
     const view = mountView()
     await flushPromises()
@@ -213,7 +221,7 @@ describe('WorkItemView delete', () => {
     await view.get('[data-test="cancel-delete"]').trigger('click')
     await flushPromises()
 
-    const text = String(confirm.mock.calls[0]?.[0])
+    const text = questionText(confirm)
     expect(text).toContain('Cancel and delete "Faster start"?')
     expect(text).toContain('pull request #7 is closed')
     expect(text).toContain('It disappears from every list')
@@ -222,8 +230,8 @@ describe('WorkItemView delete', () => {
   })
 
   it('shows the error of a refused delete and stays', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
-    server(item({ phase: 'done' }), () => ({ status: 409, body: { error: 'open work items wait for this one, cancel them first' } }))
+    vi.spyOn(confirmation, 'ask').mockResolvedValue(true)
+    server(item({ phase: 'done' }),() => ({ status: 409, body: { error: 'open work items wait for this one, cancel them first' } }))
     const view = mountView()
     await flushPromises()
     await view.get('[data-test="delete"]').trigger('click')
@@ -610,7 +618,7 @@ describe('WorkItemView failed cleanup', () => {
   })
 
   it('sends force only after the dialog named the leftover', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirm = vi.spyOn(confirmation, 'ask').mockResolvedValue(true)
     const { requests } = server(failed())
     const view = mountView()
     await flushPromises()

@@ -4,6 +4,7 @@ import { computed, nextTick, ref } from 'vue'
 import { api, ApiError } from '../api/client'
 import type { Device, SigningKeyStatus } from '../api/types'
 import { t, tn, type MessageKey } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { formatDate, formatDateTime, formatRelative } from '../lib/format'
 import { deviceChecks, deviceState, requirementsMissing, signingFailed } from '../lib/status'
 import { reportError } from '../state'
@@ -181,7 +182,13 @@ async function saveSlots(): Promise<void> {
 }
 
 async function revoke(): Promise<void> {
-  if (!window.confirm(t('device.revokeConfirm', { name: props.device.name }))) return
+  const sure = await confirmation.ask({
+    title: t('confirm.deviceRevoke.title', { name: props.device.name }),
+    message: t('confirm.deviceRevoke.text'),
+    confirmLabel: t('confirm.deviceRevoke.action'),
+    destructive: true,
+  })
+  if (!sure) return
   try {
     await api.revokeDevice(props.device.id)
     emit('revoked', props.device.name)
@@ -198,7 +205,13 @@ const revokedText = computed(() =>
 )
 
 async function remove(): Promise<void> {
-  if (!window.confirm(t('device.removeConfirm', { name: props.device.name }))) return
+  const sure = await confirmation.ask({
+    title: t('confirm.deviceRemove.title', { name: props.device.name }),
+    message: t('confirm.deviceRemove.text'),
+    confirmLabel: t('confirm.deviceRemove.action'),
+    destructive: true,
+  })
+  if (!sure) return
   try {
     await api.removeDevice(props.device.id)
     emit('changed')
