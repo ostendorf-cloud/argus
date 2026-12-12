@@ -475,6 +475,9 @@ describe('RepositoriesView webhook', () => {
     expect(cells).toHaveLength(3)
     expect(cells[1]?.get('[data-test="webhook-state"]').text()).toBe('Verified')
     expect(cells[2]?.get('[data-test="webhook-state"]').text()).toBe('No deliveries')
+    // The terms of the table explain themselves on hover: what Off, Active and Paused mean.
+    expect(cells[0]?.get('span.muted').attributes('title')).toContain('No webhook')
+    expect(view.get('[data-test="state-badge"]').attributes('title')).toBe('Argus works on this repository.')
     // The list only shows the state. The actions live in the dialog.
     expect(view.find('[data-test="webhook-create"]').exists()).toBe(false)
 

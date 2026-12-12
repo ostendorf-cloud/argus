@@ -17,7 +17,9 @@ const router = createAppRouter()
 // Any 401 of the API leads to the login, in the locale of the page.
 onUnauthorized(() => {
   resetSession()
-  if (router.currentRoute.value.name !== 'login') void router.replace(lp('/login'))
+  // The page the user was on is kept, so the login leads back to it.
+  const current = router.currentRoute.value
+  if (current.name !== 'login') void router.replace({ path: lp('/login'), query: { next: current.fullPath } })
 })
 
 const app = createApp(App)

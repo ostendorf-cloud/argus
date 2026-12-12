@@ -87,9 +87,32 @@ describe('error state', () => {
 })
 
 describe('empty state', () => {
+  const device = { id: 'd1', name: 'studio', revoked: false }
+  const repository = { id: 'r1', name: 'acme/app' }
+
   it('the inbox says what to do next', async () => {
-    stubFetch(() => ({ body: [] }))
+    stubFetch((request) => ({ body: request.url.endsWith('/devices') ? [device] : request.url.endsWith('/repositories') ? [repository] : [] }))
     const view = await open(InboxView, {})
     expect(view.get('[data-test="empty"]').text()).toContain('Look at the work')
+  })
+
+  it('the inbox of a new installation leads to a device first', async () => {
+    stubFetch(() => ({ body: [] }))
+    const view = await open(InboxView, {})
+    expect(view.get('[data-test="empty"]').text()).toContain('add a device')
+    expect(view.find('[data-test="next-device"]').exists()).toBe(true)
+  })
+
+  it('the inbox leads to a repository once a device exists, and a revoked device does not count', async () => {
+    const revoked = { ...device, revoked: true }
+    const server = stubFetch((request) => ({ body: request.url.endsWith('/devices') ? [revoked] : [] }))
+    const view = await open(InboxView, {})
+    expect(view.find('[data-test="next-device"]').exists()).toBe(true)
+    server.requests.length = 0
+    wrapper?.unmount()
+    stubFetch((request) => ({ body: request.url.endsWith('/devices') ? [device] : [] }))
+    const next = await open(InboxView, {})
+    expect(next.find('[data-test="next-device"]').exists()).toBe(false)
+    expect(next.get('[data-test="next-repository"]').text()).toContain('Add repository')
   })
 })

@@ -15,7 +15,7 @@ const props = defineProps<{
   /** The state of the keys in the GitHub account, when the user signed in with GitHub. */
   keyStates?: SigningKeyStatus[]
 }>()
-const emit = defineEmits<{ changed: [] }>()
+const emit = defineEmits<{ changed: []; revoked: [name: string] }>()
 
 const state = computed(() => deviceState(props.device))
 const checks = computed(() => deviceChecks(props.device))
@@ -184,6 +184,7 @@ async function revoke(): Promise<void> {
   if (!window.confirm(t('device.revokeConfirm', { name: props.device.name }))) return
   try {
     await api.revokeDevice(props.device.id)
+    emit('revoked', props.device.name)
     emit('changed')
   } catch (cause) {
     reportError(cause)

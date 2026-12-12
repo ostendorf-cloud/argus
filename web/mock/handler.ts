@@ -33,7 +33,7 @@ import type {
   WorkItemDetail,
   WorkItemRef,
 } from '../src/api/types'
-import { configActiveCommit, configHandle, configRepositoryName } from './config.ts'
+import { configActiveCommit, configActiveSkills, configHandle, configRepositoryName, emptyMockConfig } from './config.ts'
 import { intakeHandle, intakeOriginOf, type IntakeContext } from './intake.ts'
 import { checkPipeline, mockBase, mockPipelineList, renderPipeline } from './pipelines.ts'
 
@@ -115,6 +115,29 @@ export function setMockDefaultLocale(tag: string): void {
 let mockWebhooks = true
 export function setMockWebhooks(on: boolean): void {
   mockWebhooks = on
+}
+
+/**
+ * Plays a fresh installation: no repository, device, work item, card, decision or intake source,
+ * no configuration repository and a profile without name, email and token. The dev server calls it
+ * for ARGUS_MOCK_EMPTY=1. Nothing else reaches it, so a production build never holds it.
+ */
+export function setMockEmpty(): void {
+  repositories.length = 0
+  devices.length = 0
+  items.length = 0
+  cards.length = 0
+  runs.length = 0
+  history.length = 0
+  decisions.length = 0
+  records.length = 0
+  for (const key of Object.keys(concepts)) delete concepts[key]
+  for (const key of Object.keys(mockRepoSkills)) delete mockRepoSkills[key]
+  for (const key of Object.keys(audits)) delete audits[key]
+  profile = { git_name: '', git_email: '', token: null }
+  identities = [{ id: 'prof_default', label: 'Personal', git_name: '', git_email: '', signing_key: '', default: true, confirmed: false }]
+  registeredKeys.clear()
+  emptyMockConfig()
 }
 
 const noHook = (): Webhook => ({
@@ -295,16 +318,6 @@ const mockSkill = (repo: Repository, name: string, fields: Partial<KnowledgeItem
 mockRepoSkills.repo_argus = [
   mockSkill(repositories[0]!, 'go-style', { description: 'How Go code is written here', tags: ['go'], paths: ['internal/**/*.go'], ci_job: 'lint' }),
   mockSkill(repositories[0]!, 'broken-skill', { problem: 'the file must start with a front matter block between two --- lines' }),
-]
-const mockGlobalSkills: KnowledgeItem[] = [
-  { kind: 'skill', scope: 'global', repository_id: '', repository_name: '', name: 'review', description: 'How to review a change', tags: ['review'],
-    paths: [], ci_job: '', source_url: 'https://github.com/mock-owner/argus-config/blob/9a8b7c6d5e4f30211203948576a6b5c4d3e2f101/skills/review/SKILL.md',
-    version: '9a8b7c6d5e4f30211203948576a6b5c4d3e2f101', problem: '' },
-  // A skill that the configuration repository keeps for a repository of other people.
-  { kind: 'skill', scope: 'owner', repository_id: '', repository_name: 'widgets/widget', name: 'widget-style',
-    description: 'How a change to widget is written', tags: [], paths: [], ci_job: '',
-    source_url: 'https://github.com/mock-owner/argus-config/blob/9a8b7c6d5e4f30211203948576a6b5c4d3e2f101/repositories/Widgets/Widget/skills/widget-style/SKILL.md',
-    version: '9a8b7c6d5e4f30211203948576a6b5c4d3e2f101', problem: '' },
 ]
 /** A repository with the label of its profile. A deleted profile falls back to the default. */
 const repoView = (r: Repository): Repository => {
@@ -793,8 +806,15 @@ const stepsOfPipeline = (name: string): PipelineStep[] => (name === 'careful' ? 
           consequences: 'Every app needs a recovery path for a lost device.',
           global: true,
         },
+        {
+          title: 'Keep a recovery path for every login',
+          context: 'A lost device locked the owner out during the passkey change.',
+          decision: 'Every login method of a web app has a recovery path that needs no device.',
+          consequences: 'One more flow to build and to test.',
+          global: true,
+        },
       ],
-      adr_states: [{ state: 'proposed' }],
+      adr_states: [{ state: 'proposed' }, { state: 'proposed' }],
       global_skills: [
         {
           name: 'passkey-login',
@@ -1731,7 +1751,20 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       const repo = query.get('repository_id') ?? ''
       const tag = query.get('tag') ?? ''
       const kind = query.get('kind') ?? ''
-      const all = [...mockGlobalSkills, ...Object.values(mockRepoSkills).flat()]
+      // The global skills are the ones of the active version of the configuration repository, so an
+      // activation changes this page as it does on the server.
+      const active = configActiveSkills()
+      const fromConfig: KnowledgeItem[] = active.skills.map((skill) => {
+        const owned = skill.repository !== ''
+        const target = repositories.find((r) => r.name.toLowerCase() === skill.repository)
+        const path = owned ? `repositories/${target?.name ?? skill.repository}/skills` : 'skills'
+        return {
+          kind: 'skill', scope: owned ? 'owner' : 'global', repository_id: '', repository_name: owned ? (target?.name ?? skill.repository) : '',
+          name: skill.name, description: skill.description, tags: skill.name === 'review' ? ['review'] : [], paths: [], ci_job: '',
+          source_url: `https://github.com/mock-owner/argus-config/blob/${active.commit}/${path}/${skill.name}/SKILL.md`, version: active.commit, problem: '',
+        }
+      })
+      const all = [...fromConfig, ...Object.values(mockRepoSkills).flat()]
       const skills = all.filter(
         (s) =>
           kind !== 'decision' &&
@@ -2093,6 +2126,17 @@ export function handle(method: string, url: string, raw: unknown, csrf: boolean)
       const adrStates = states(adrChoices)
       const skillStates = states(skillChoices)
       if (!adrStates || !skillStates) return fail(400, 'decide on every proposal of the learnings')
+      // An accepted proposal that came back with a text is the edited one, as on the server: the
+      // file holds exactly the text the owner accepted.
+      type Edited = { decision?: string; proposal?: Record<string, unknown> }
+      adrChoices.forEach((choice, index) => {
+        const edited = (choice as Edited).proposal
+        if (choice.decision === 'accept' && edited && adrs[index]) Object.assign(adrs[index]!, { ...edited, global: adrs[index]!.global })
+      })
+      skillChoices.forEach((choice, index) => {
+        const edited = (choice as Edited).proposal
+        if (choice.decision === 'accept' && edited && typeof edited.text === 'string' && skills[index]) skills[index]!.text = edited.text
+      })
       learning.adr_states = adrStates
       learning.skill_states = skillStates
       learning.state = 'done'

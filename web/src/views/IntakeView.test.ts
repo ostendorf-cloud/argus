@@ -2,6 +2,7 @@ import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IntakeItem, IntakeSource, Repository } from '../api/types'
 import { clearErrors, errors, intakeNewCount } from '../state'
+import { i18n } from '../i18n'
 import { stubFetch, type Recorded } from '../test/fetch'
 import { defaultPolicy, noKnowledge } from '../test/knowledge'
 import IntakeView from './IntakeView.vue'
@@ -291,6 +292,24 @@ describe('IntakeView', () => {
     await flushPromises()
     expect(view.find('[data-test="source-Alerts"] [data-test="skipped"]').exists()).toBe(false)
     expect(view.find('[data-test="source-Other"] [data-test="skipped"] a').exists()).toBe(false)
+  })
+
+  it('says what happened after a source is paused, because the change is below the items', async () => {
+    server([source({})], [])
+    const view = mountView()
+    await flushPromises()
+    await view.find('[data-test="toggle-state"]').trigger('click')
+    await flushPromises()
+    expect(view.get('[data-test="source-notice"]').text()).toContain('is paused')
+  })
+
+  it('names the Intake page as the place where items wait', () => {
+    // The value sent to the server stays "inbox". Only the label tells where the items wait.
+    expect(source({}).mode).toBe('inbox')
+    const label = (tag: string): string => i18n.global.t('intake.mode.inbox', {}, { locale: tag })
+    expect(label('en-US')).toContain('this page')
+    expect(label('en-US')).not.toMatch(/inbox/i)
+    expect(label('de-DE')).toContain('dieser Seite')
   })
 
   it('confirms before a new key replaces the old one', async () => {

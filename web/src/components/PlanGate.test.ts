@@ -902,6 +902,20 @@ describe('PlanGate, global proposals', () => {
     })
   })
 
+  it('keeps the choices of the owner when a poll brings the same plan again', async () => {
+    server()
+    const make = (): WorkItemDetail =>
+      item(planInfo({ global_skills: [SKILL], skill_states: [{ state: 'proposed' }], adrs: [ADR_ONE], adr_states: [{ state: 'proposed' }] }))
+    const gate = mountGate(make())
+    await flushPromises()
+    await gate.find('[data-test="skill-reject"]').trigger('click')
+    await gate.find('[data-test="adr-accept"]').trigger('click')
+    await gate.setProps({ item: make() })
+    await flushPromises()
+    expect(gate.find('[data-test="skill-reject"]').attributes('aria-pressed')).toBe('true')
+    expect(gate.find('[data-test="adr-accept"]').attributes('aria-pressed')).toBe('true')
+  })
+
   it('sends a reject for a skill', async () => {
     const { requests } = server()
     const gate = mountGate(item(planInfo({ global_skills: [SKILL], skill_states: [{ state: 'proposed' }] })))

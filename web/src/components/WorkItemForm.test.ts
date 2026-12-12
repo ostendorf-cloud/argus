@@ -54,6 +54,12 @@ describe('WorkItemForm', () => {
     expect(options).toEqual(['Choose a repository', 'acme/app', 'acme/infra (paused)'])
   })
 
+  it('starts with the repository when there is only one', () => {
+    stubFetch(() => ({ body: created }))
+    wrapper = mount(WorkItemForm, { props: { repositories: [repositories[0]!] }, attachTo: document.body })
+    expect((wrapper.get('#wi-repository').element as HTMLSelectElement).value).toBe('r1')
+  })
+
   it('posts an idea with defaults: the plan step works it out', async () => {
     const { requests } = stubFetch(() => ({ body: created }))
     const form = mountForm()

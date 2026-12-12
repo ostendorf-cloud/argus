@@ -59,6 +59,9 @@ function setShowRevoked(show: boolean): void {
   void router.replace({ query: toRevokedQuery(show) })
 }
 
+// A revoked device leaves the list. The line says where it went.
+const revokedName = ref('')
+
 const groups = computed(() => groupDevices(devices.value ?? []))
 const shown = computed(() => (showRevoked.value ? devices.value ?? [] : groups.value.active))
 // A machine of a revoked device still holds its enrolment, so the command must replace it.
@@ -119,6 +122,9 @@ async function copy(which: 'install' | 'manual'): Promise<void> {
     <SkeletonList v-else-if="devices === null" :rows="3" tall :label="t('device.loading')" />
 
     <template v-else>
+      <p v-if="revokedName !== ''" class="card" role="status" data-test="revoked-notice">
+        {{ t('device.revokedNotice', { name: revokedName }) }}
+      </p>
       <label v-if="hasRevoked" class="check-label show-revoked">
         <input
           type="checkbox"
@@ -146,6 +152,7 @@ async function copy(which: 'install' | 'manual'): Promise<void> {
           :device="device"
           :key-states="keyStates"
           @changed="refresh"
+          @revoked="revokedName = $event"
         />
       </div>
     </template>

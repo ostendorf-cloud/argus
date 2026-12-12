@@ -438,7 +438,7 @@ async function remove(repository: Repository): Promise<void> {
               </span>
             </td>
             <td v-if="serverFeatures.webhooks" :data-label="t('repo.colWebhook')" data-test="webhook-cell">
-              <span v-if="repository.webhook.state === 'off'" class="muted">{{ t('repo.hookOff') }}</span>
+              <span v-if="repository.webhook.state === 'off'" class="muted" :title="t('repo.hookOffHelp')">{{ t('repo.hookOff') }}</span>
               <span v-else-if="repository.webhook.state === 'needs_scope'" class="badge warn">{{
                 t('repo.hookNeedsScope')
               }}</span>
@@ -447,7 +447,12 @@ async function remove(repository: Repository): Promise<void> {
               }}</span>
             </td>
             <td :data-label="t('repo.colState')">
-              <span class="badge" :class="repository.paused ? 'warn' : 'good'" data-test="state-badge">{{
+              <span
+                class="badge"
+                :class="repository.paused ? 'warn' : 'good'"
+                :title="repository.paused ? t('repo.pausedHelp') : t('repo.activeHelp')"
+                data-test="state-badge"
+                >{{
                 repository.paused ? t('state.paused') : t('state.active')
               }}</span>
             </td>
@@ -588,13 +593,15 @@ async function remove(repository: Repository): Promise<void> {
               :aria-label="t('repo.pauseLabel', { name: settingsRepository.name })"
               @change="setPaused(settingsRepository, $event)"
             />
-            <span aria-hidden="true">{{ settingsRepository.paused ? t('state.paused') : t('state.active') }}</span>
+            <!-- The switch is on while the repository is paused, so the text names what the switch does. -->
+            <span aria-hidden="true">{{ t('state.paused') }}</span>
           </label>
+          <span class="hint" data-test="pause-help">{{ t('repo.pausedHelp') }}</span>
         </div>
 
         <div v-if="serverFeatures.webhooks" class="field" data-test="settings-webhook">
           <span class="label">{{ t('repo.colWebhook') }}</span>
-          <span v-if="settingsRepository.webhook.state === 'off'" class="muted">{{ t('repo.hookOff') }}</span>
+          <span v-if="settingsRepository.webhook.state === 'off'" class="muted" :title="t('repo.hookOffHelp')">{{ t('repo.hookOff') }}</span>
           <span v-else-if="settingsRepository.webhook.state === 'needs_scope'" class="badge warn">{{
             t('repo.hookNeedsScope')
           }}</span>

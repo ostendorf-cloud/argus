@@ -112,6 +112,32 @@ let history: ConfigActivation[] = [
 ]
 let counter = 2
 
+/** Plays an installation that has no configuration repository yet. */
+export function emptyMockConfig(): void {
+  repository = ''
+  versions = []
+  activeId = null
+  previousId = null
+  checkedAt = null
+  history = []
+}
+
+/**
+ * The skills of the active version, for the knowledge page. A skill below repositories/ belongs
+ * to the repository named there. Without an active version there are none.
+ */
+export function configActiveSkills(): { commit: string; skills: { name: string; repository: string; description: string }[] } {
+  const active = versions.find((v) => v.id === activeId)
+  if (!active) return { commit: '', skills: [] }
+  const skills = Object.entries(active.files).flatMap(([path, file]) => {
+    const match = /^(?:repositories\/([^/]+\/[^/]+)\/)?skills\/([^/]+)\/SKILL\.md$/.exec(path)
+    if (!match || typeof file !== 'string') return []
+    const description = /^description: (.*)$/m.exec(file)?.[1] ?? ''
+    return [{ name: match[2]!, repository: (match[1] ?? '').toLowerCase(), description }]
+  })
+  return { commit: active.commit, skills }
+}
+
 /** The commit of the active version, for the run rows of the mock. */
 /** The configuration repository as owner/name, empty when none is set. */
 export function configRepositoryName(): string {

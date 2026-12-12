@@ -24,7 +24,7 @@ function mockApi(): Plugin {
     name: 'argus-mock-api',
     apply: 'serve',
     async configureServer(server) {
-      const { handle, setMockDefaultLocale, setMockWay } = await import('./mock/handler.ts')
+      const { handle, setMockDefaultLocale, setMockEmpty, setMockWay } = await import('./mock/handler.ts')
       // ARGUS_MOCK_DEFAULT_LOCALE=de-DE pnpm dev:mock answers that as the default locale.
       const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env
       const wanted = env?.ARGUS_MOCK_DEFAULT_LOCALE
@@ -33,6 +33,8 @@ function mockApi(): Plugin {
       // plays a login that GitHub no longer accepts.
       if (env?.ARGUS_MOCK_WAY === 'github') setMockWay('github')
       if (env?.ARGUS_MOCK_WAY === 'github-reauth') setMockWay('github', 'reauth')
+      // ARGUS_MOCK_EMPTY=1 pnpm dev:mock plays a fresh installation with nothing in it.
+      if (env?.ARGUS_MOCK_EMPTY === '1') setMockEmpty()
       server.middlewares.use((request: unknown, response: unknown, next: () => void) => {
         const req = request as MockRequest
         const res = response as MockReply
