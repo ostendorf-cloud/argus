@@ -121,6 +121,9 @@ func fakeClaude(args []string) int {
 	fmt.Println(`{"type":"system","subtype":"init","session_id":"sess-e2e"}`)
 	fmt.Println(`{"type":"assistant","session_id":"sess-e2e","message":{"usage":{"input_tokens":100,"output_tokens":10,"cache_read_input_tokens":1000,"cache_creation_input_tokens":50}}}`)
 	if err := play(kind, task, prompt, out, dir, args); err != nil {
+		if errors.Is(err, errDeliberate) {
+			return 3
+		}
 		return fail("%s: %v", kind, err)
 	}
 	fmt.Println(`{"type":"result","subtype":"success","session_id":"sess-e2e","result":"done","total_cost_usd":0.25,"usage":{"input_tokens":300,"output_tokens":40,"cache_read_input_tokens":2000,"cache_creation_input_tokens":60}}`)
@@ -261,6 +264,9 @@ const libRepoName = "acme/lib"
 // planJSON is the plan of the idea of the tests. The slice names the pipeline the file
 // $FAKE_DIR/plan-pipeline names, when there is one.
 func planJSON(dir string) string {
+	if b := loadBehaviour(dir); len(b.Plan) > 0 {
+		return string(b.Plan)
+	}
 	pipeline := ""
 	if b, err := os.ReadFile(filepath.Join(dir, "plan-pipeline")); err == nil {
 		pipeline = strings.TrimSpace(string(b))
@@ -280,6 +286,9 @@ func planJSON(dir string) string {
 
 // play does what the session of a kind does.
 func play(kind, task, prompt, out, dir string, args []string) error {
+	if handled, err := playSpecial(kind, prompt, out, dir, loadBehaviour(dir)); handled {
+		return err
+	}
 	switch kind {
 	case kindPlan:
 		if err := need(prompt, "Add a function that sums two numbers", "You are on the default branch, read-only", "## What to deliver"); err != nil {
@@ -312,7 +321,15 @@ func play(kind, task, prompt, out, dir string, args []string) error {
 			return err
 		}
 		round := count(dir, "implement")
-		if round == 0 {
+		if loadBehaviour(dir).Variant != "" || strings.Contains(prompt, "(second)") {
+			// A second change after the first one merged: another function in another file.
+			if err := commitFile("internal/foo/total.go", "package foo\n\n// Total adds two numbers.\nfunc Total(a, b int) int { return a + b }\n", "feat: add a total"); err != nil {
+				return err
+			}
+			if err := commitFile("internal/foo/total_test.go", "package foo\n\nimport \"testing\"\n\nfunc TestTotal(t *testing.T) {\n\tif Total(1, 2) != 3 {\n\t\tt.Fatal(\"total\")\n\t}\n}\n", "test: cover the total"); err != nil {
+				return err
+			}
+		} else if round == 0 {
 			if err := commitFile("internal/foo/foo.go", "package foo\n\nfunc Add(a, b int) int { return a + b }\n\n// Sum adds two numbers.\nfunc Sum(a, b int) int { return Add(a, b) }\n", "feat: add a named sum"); err != nil {
 				return err
 			}
@@ -321,6 +338,12 @@ func play(kind, task, prompt, out, dir string, args []string) error {
 			}
 		} else if err := commitFile("internal/foo/foo_test.go", fmt.Sprintf("package foo\n\nimport \"testing\"\n\nfunc TestSum(t *testing.T) {\n\tif Sum(1, 2) != 3 {\n\t\tt.Fatal(\"sum\")\n\t}\n}\n\n// round %d\n", round), "test: cover the sum again"); err != nil {
 			return err
+		}
+		// A slice that carries an accepted record or concept copies the attached files too.
+		if strings.Contains(prompt, "$ARGUS_OUT/files/") {
+			if _, err := attachFiles(prompt, out, loadBehaviour(dir)); err != nil {
+				return err
+			}
 		}
 		return report("--summary", "Added Sum and its test.")
 	case kindOwnWrite:
@@ -362,6 +385,13 @@ func play(kind, task, prompt, out, dir string, args []string) error {
 	case kindLearnings:
 		if err := need(prompt, "A change to this git repository was merged", "Name the sum"); err != nil {
 			return err
+		}
+		if b := loadBehaviour(dir); len(b.Learnings) > 0 {
+			file := filepath.Join(out, "learnings.json")
+			if err := os.WriteFile(file, b.Learnings, 0o644); err != nil {
+				return err
+			}
+			return report("--summary", "One thing is reusable.", "--learnings", file)
 		}
 		return report("--summary", "Nothing reusable.")
 	}
