@@ -566,7 +566,8 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		}
 		return fin
 	}
-	// The push is never forced, so a rewritten history could not land anyway.
+	// The push is a plain push without a force option, so a rewritten history could not land
+	// anyway. This check gives the session a clear message.
 	if ok, err := r.descends(ctx, job, start, head); err != nil {
 		return fail("%v", err)
 	} else if !ok {
