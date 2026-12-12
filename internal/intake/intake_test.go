@@ -46,6 +46,42 @@ func TestCleanTrimsAndChecksTheCaps(t *testing.T) {
 	}
 }
 
+func TestCleanAcceptsEmojiSequencesAndRefusesHiddenControls(t *testing.T) {
+	for name, text := range map[string]string{
+		"warning sign":    "check ⚠️ first",
+		"heart":           "❤️",
+		"keycap":          "1️⃣",
+		"family":          "\U0001F468‍\U0001F469‍\U0001F467",
+		"woman scientist": "\U0001F469\U0001F3FD‍\U0001F52C",
+		"heart joined":    "❤️‍\U0001F525",
+	} {
+		in := Incoming{ExternalID: "1", Title: "t " + text, Body: text}
+		if err := in.Clean(); err != nil {
+			t.Errorf("%s was refused: %v", name, err)
+		}
+		if in.Body != text {
+			t.Errorf("%s changed to %q", name, in.Body)
+		}
+	}
+	for name, text := range map[string]string{
+		"joiner between letters":  "a‍b",
+		"selector after a letter": "a️",
+		"selector first":          "️⚠",
+		"joiner at the end":       "\U0001F468‍",
+		"joiner before a letter":  "\U0001F468‍b",
+		"bidi control":            "a‮b",
+		"bidi isolate":            "⚠️⁦x",
+		"zero width space":        "\U0001F468​\U0001F469",
+		"tag character":           "\U0001F3F4\U000E0067\U000E007F",
+		"selector 1":              "⚠︁",
+	} {
+		in := Incoming{ExternalID: "1", Title: "t", Body: text}
+		if err := in.Clean(); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
+
 func TestAKeyIsRandomPrefixedAndHashedWithoutTheKey(t *testing.T) {
 	a, ha := NewKey()
 	b, hb := NewKey()
