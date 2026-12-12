@@ -53,7 +53,7 @@ func (s *wsCtx) reachableRepositories(r *http.Request, refresh bool) (github.Rep
 func (s *wsCtx) listReachableRepositories(w http.ResponseWriter, r *http.Request) {
 	list, err := s.reachableRepositories(r, r.URL.Query().Get("refresh") == "1")
 	if err != nil {
-		s.log.Warn("list repositories at GitHub failed", "error", err)
+		s.logger().Warn("list repositories at GitHub failed", "error", err)
 		writeError(w, http.StatusBadGateway, "GitHub did not list the repositories: "+err.Error())
 		return
 	}

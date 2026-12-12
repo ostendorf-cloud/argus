@@ -91,8 +91,12 @@ func (s *Store) rememberSkillRejectionTx(ctx context.Context, tx pgx.Tx, reposit
 // RejectedSkillNamesOf returns the names of the global skills the owner rejected for the work
 // item, newest first and at most limit.
 func (s *Store) RejectedSkillNamesOf(ctx context.Context, repositoryID, workItemID string, limit int) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT name FROM skill_proposal
-		WHERE workspace_id = $1 AND repository_id = $2 AND work_item_id = $3 ORDER BY created_at DESC, id LIMIT $4`,
+	// The write checks before it inserts and no unique index backs that, so two requests at once
+	// can store a name twice. Each name is listed once, at the time of its newest row.
+	rows, err := s.pool.Query(ctx, `SELECT name FROM (
+			SELECT name, max(created_at) AS newest FROM skill_proposal
+			WHERE workspace_id = $1 AND repository_id = $2 AND work_item_id = $3 GROUP BY name) t
+		ORDER BY newest DESC, name LIMIT $4`,
 		s.workspaceID, repositoryID, workItemID, limit)
 	out, err := collect(rows, err, func(row pgx.Row) (string, error) {
 		var n string

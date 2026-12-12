@@ -220,9 +220,14 @@ type wsMemory struct {
 	afterAssign func()
 	// reachable caches the list of the repositories GitHub offers for a short time.
 	reachable reachableCache
-	// configSyncing is set while a check of the configuration repository runs. It is a flag and
-	// no lock: nothing waits on it, a second check simply does not start.
-	configSyncing atomic.Bool
+	// learningTries counts the failed starts of a learnings step by work item, see
+	// assignLearning. The assignment lock guards it. A restart of the server clears it.
+	learningTries map[string]learningTry
+	// configSyncStart is the start of the check of the configuration repository that runs now,
+	// in Unix nanoseconds of the wall clock, and 0 while none runs. It is a flag and no lock:
+	// nothing waits on it, a second check simply does not start. A check that runs longer than
+	// configSyncStuck is given up, see beginConfigSync.
+	configSyncStart atomic.Int64
 	// repoSweeping is set while the background pass over the repositories that are due runs.
 	// repoBusy holds the repositories whose index is being read now. Both are flags: nothing
 	// waits on them, and nothing holds repoMu while GitHub is called.

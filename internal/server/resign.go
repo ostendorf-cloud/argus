@@ -211,7 +211,7 @@ func (s *wsCtx) auditResign(ctx context.Context, r *http.Request, itemID, head s
 	reason := who + " asked to sign the commits of the branch again, head " + head
 	if err := s.store.AppendAudit(ctx, itemID, "resign_requested", head, reason,
 		core.NewMsg("audit.resignRequested", "user", who, "sha", shortSHA(head))); err != nil {
-		s.log.Error("append audit", "work_item", itemID, "event", "resign_requested", "error", err)
+		s.logger().Error("append audit", "work_item", itemID, "event", "resign_requested", "error", err)
 	}
 }
 

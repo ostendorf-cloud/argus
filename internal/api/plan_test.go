@@ -21,6 +21,17 @@ func okPlan(slices ...Slice) Plan {
 	return Plan{Text: "The plan.", Slices: slices}
 }
 
+func TestValidateAcceptsDotAsTheOnlyPlannedPath(t *testing.T) {
+	s := okSlice("a")
+	s.PlannedPaths = []string{"."}
+	if err := okPlan(s).Validate(5000); err != nil {
+		t.Fatal(err)
+	}
+	if !s.MayChangeAnyPath() || okSlice("b").MayChangeAnyPath() {
+		t.Error("MayChangeAnyPath is wrong")
+	}
+}
+
 func TestValidateAcceptsAGoodPlan(t *testing.T) {
 	p := okPlan(okSlice("a"), okSlice("b", "a"), okSlice("c", "a", "b"))
 	if err := p.Validate(5000); err != nil {
@@ -106,6 +117,7 @@ func TestValidateRejects(t *testing.T) {
 		{"backslash in path", with(func(s *Slice) { s.PlannedPaths = []string{"a\\..\\b"} }), "backslash"},
 		{"leading backslash", with(func(s *Slice) { s.PlannedPaths = []string{"\\etc"} }), "backslash"},
 		{"parent path", with(func(s *Slice) { s.PlannedPaths = []string{"a/../b"} }), "leaves the repository"},
+		{"dot with other paths", with(func(s *Slice) { s.PlannedPaths = []string{"internal/a", "."} }), "single planned path"},
 		{"long path", with(func(s *Slice) { s.PlannedPaths = []string{long(301)} }), "longer than"},
 		{"control character in path", with(func(s *Slice) { s.GeneratedPaths = []string{"a\tb\x01"} }), "control character"},
 		{"empty path", with(func(s *Slice) { s.PlannedPaths = []string{" "} }), "empty"},

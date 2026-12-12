@@ -197,7 +197,7 @@ func writeJobFiles(out string, files []api.JobFile) error {
 // sign-off line. Every commit of a job carries it, so a job without one is refused.
 func validateIdentity(id api.GitIdentity) error {
 	if strings.TrimSpace(id.Name) == "" || strings.TrimSpace(id.Email) == "" {
-		return errors.New("job has no git identity: set the name and the email of the commits in the configuration of the server")
+		return errors.New("job has no git identity: give the identity profile of the repository a name and an email in the profile of the user")
 	}
 	// The same rules as the server applies to the configured identity.
 	if err := commitrules.ValidIdentity(id.Name, id.Email); err != nil {

@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/core"
 	"github.com/ostendorf-cloud/argus/internal/github"
 	"github.com/ostendorf-cloud/argus/internal/scheduler"
@@ -31,10 +32,38 @@ const (
 // while later jobs are not registered yet, so the second look waits a little. Tests shorten it.
 var greenRecheck = 5 * time.Second
 
-// longPollBound is the longest a long poll waits. It sits below the write timeout of the HTTP
-// server (60 s) and below the usual idle timeouts of proxies, which are 60 s. The chart sets no
-// ingress timeout of its own. Tests shorten it.
-var longPollBound = 25 * time.Second
+// The limits of a poll, in order: the wait of a long poll (25 s), the end of the whole request
+// (35 s), the client timeout of the runner (40 s, api.PollClientTimeout) and the write timeout
+// of the HTTP server (60 s). The proxies in front of the server usually idle out at 60 s.
+// The order is checked at compile time below.
+const (
+	longPollBoundDefault     = 25 * time.Second
+	longPollHardLimitDefault = 35 * time.Second
+	// HTTPWriteTimeout is the write timeout of the HTTP server of the API.
+	HTTPWriteTimeout = 60 * time.Second
+)
+
+// The array length is negative, and the build fails, when a limit is out of order.
+var (
+	_ [int64(longPollHardLimitDefault-longPollBoundDefault) - 1]struct{}
+	_ [int64(api.PollClientTimeout-longPollHardLimitDefault) - 1]struct{}
+	_ [int64(HTTPWriteTimeout-api.PollClientTimeout) - 1]struct{}
+)
+
+// longPollBound is the longest a long poll waits. Tests shorten it.
+var longPollBound = longPollBoundDefault
+
+// longPollHardLimit is the latest end of a poll request, counted from its start, the concept
+// read and the assignment included. A try that a late hint started stops here and the poll
+// answers empty, so the answer reaches the runner before its client timeout. Tests shorten it.
+var longPollHardLimit = longPollHardLimitDefault
+
+// The end of a pass wakes the waiting polls in batches, so a pass that ends does not make every
+// waiting poll read the queue and GitHub at once. Tests change them.
+var (
+	pollWakeBatch = 8
+	pollWakeGap   = 100 * time.Millisecond
+)
 
 // The caps of the long polls that wait at one time, per workspace and over all workspaces. A
 // poll over a cap is answered at once, as a short poll. Tests lower them.
@@ -135,6 +164,30 @@ func (h *handoff) notifyPolls() {
 		select {
 		case w.wake <- struct{}{}:
 		default:
+		}
+	}
+}
+
+// notifyPollsStaggered wakes the waiting long polls in batches of pollWakeBatch, one batch per
+// pollWakeGap. It never blocks. A hint to a poll that left meanwhile is dropped.
+func (h *handoff) notifyPollsStaggered() {
+	h.waitMu.Lock()
+	list := make([]*pollWaiter, 0, len(h.waiting))
+	for _, w := range h.waiting {
+		list = append(list, w)
+	}
+	h.waitMu.Unlock()
+	hint := func(w *pollWaiter) {
+		select {
+		case w.wake <- struct{}{}:
+		default:
+		}
+	}
+	for i, w := range list {
+		if batch := i / max(pollWakeBatch, 1); batch == 0 {
+			hint(w)
+		} else {
+			time.AfterFunc(time.Duration(batch)*pollWakeGap, func() { hint(w) })
 		}
 	}
 }

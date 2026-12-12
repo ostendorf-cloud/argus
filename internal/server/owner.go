@@ -658,7 +658,7 @@ func (s *wsCtx) validFork(w http.ResponseWriter, r *http.Request, repo, fork str
 		writeErrorMsg(w, http.StatusBadRequest, "the fork does not exist or the token cannot see it", core.NewMsg("err.forkNotFound"))
 		return false
 	case err != nil:
-		s.log.Warn("read the fork", "fork", fork, "error", err)
+		s.logger().Warn("read the fork", "fork", fork, "error", err)
 		writeError(w, http.StatusBadGateway, "GitHub could not be asked about the fork")
 		return false
 	case !info.Fork:
@@ -1056,7 +1056,7 @@ func (s *wsCtx) cancel(ctx context.Context, id string) error {
 			Msg: core.NewMsg("reason.cancelledWith", "id", id)}
 		if _, err := s.apply(ctx, other, e); err != nil {
 			// It may have finished meanwhile. The owner's cancel of the main item stands.
-			s.log.Warn("cancel of a related work item skipped", "work_item", other, "error", err)
+			s.logger().Warn("cancel of a related work item skipped", "work_item", other, "error", err)
 			continue
 		}
 		if err := s.store.RequestCancel(ctx, other); err != nil {
@@ -1114,7 +1114,7 @@ func (s *wsCtx) deleteWorkItem(w http.ResponseWriter, r *http.Request) {
 	switch err := s.store.DeleteWorkItem(ctx, id, force); {
 	case err == nil:
 		if force {
-			s.log.Warn("work item deleted with a failed cleanup", "work_item", id)
+			s.logger().Warn("work item deleted with a failed cleanup", "work_item", id)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case errors.As(err, &failed):

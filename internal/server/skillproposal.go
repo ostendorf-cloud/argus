@@ -49,7 +49,7 @@ func (s *wsCtx) dropGlobalProposals(ctx context.Context, item core.WorkItem, p *
 	var dropped []string
 	taken := map[string]bool{}
 	if index, err := s.skillIndex(ctx, item.RepositoryID); err != nil {
-		s.log.Error("read the skill index for the global skills of the plan", "work_item", item.ID, "error", err)
+		s.logger().Error("read the skill index for the global skills of the plan", "work_item", item.ID, "error", err)
 	} else {
 		for _, k := range index {
 			taken[k.Ref[strings.Index(k.Ref, ":")+1:]] = true
@@ -66,7 +66,7 @@ func (s *wsCtx) dropGlobalProposals(ctx context.Context, item core.WorkItem, p *
 	// A skill the owner rejected for this work item is not proposed again, like a rejected title.
 	if len(p.GlobalSkills) > 0 {
 		if rejected, err := s.store.RejectedSkillNamesOf(ctx, item.RepositoryID, item.ID, rejectedSkillLimit); err != nil {
-			s.log.Error("read the rejected skills of the work item", "work_item", item.ID, "error", err)
+			s.logger().Error("read the rejected skills of the work item", "work_item", item.ID, "error", err)
 		} else {
 			for _, n := range rejected {
 				taken[n] = true

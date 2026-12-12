@@ -358,7 +358,7 @@ func (s *wsCtx) accountKeyList(w http.ResponseWriter, r *http.Request, access ke
 		writeErrorMsg(w, http.StatusConflict, "sign in with GitHub again", core.NewMsg("err.signInAgain"))
 		return nil, "", false
 	case err != nil:
-		s.log.Warn("list the signing keys of a GitHub account failed", "workspace", s.id, "error", err)
+		s.logger().Warn("list the signing keys of a GitHub account failed", "workspace", s.id, "error", err)
 		return nil, api.KeyUnknown, true
 	}
 	return list, "", true
@@ -494,7 +494,7 @@ func (s *wsCtx) postSigningKey(w http.ResponseWriter, r *http.Request) {
 		writeErrorMsg(w, http.StatusConflict, "sign in with GitHub again", core.NewMsg("err.signInAgain"))
 		return
 	case err != nil:
-		s.log.Warn("add a signing key to a GitHub account failed", "workspace", s.id, "error", err)
+		s.logger().Warn("add a signing key to a GitHub account failed", "workspace", s.id, "error", err)
 		writeErrorMsg(w, http.StatusBadGateway, "GitHub did not answer, try again", core.NewMsg("err.githubUnreachable"))
 		return
 	}

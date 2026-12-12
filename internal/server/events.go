@@ -59,7 +59,7 @@ func (s *wsCtx) after(ctx context.Context, before core.WorkItem, e scheduler.Eve
 	capped := item.CardReason == core.CardReworkCap && before.CardReason != core.CardReworkCap
 	if item.ReworkRounds > before.ReworkRounds || capped {
 		if err := s.store.SetFeedback(ctx, item.ID, feedbackText(e)); err != nil {
-			s.log.Error("store feedback", "work_item", item.ID, "error", err)
+			s.logger().Error("store feedback", "work_item", item.ID, "error", err)
 		}
 	}
 	// A new head, a CI rerun or a CI result that is not there yet starts the wait again.
@@ -68,7 +68,7 @@ func (s *wsCtx) after(ctx context.Context, before core.WorkItem, e scheduler.Eve
 		item.CIReruns > before.CIReruns || item.CIUnavailable > before.CIUnavailable
 	if waits && fresh {
 		if err := s.store.SetCIWaitSince(ctx, item.ID, s.now().UTC()); err != nil {
-			s.log.Error("store CI wait", "work_item", item.ID, "error", err)
+			s.logger().Error("store CI wait", "work_item", item.ID, "error", err)
 		}
 	}
 	s.handoffAfter(before, item)
@@ -94,7 +94,7 @@ func feedbackText(e scheduler.Event) string {
 func (s *wsCtx) notify(ctx context.Context, item core.WorkItem, reason string) {
 	subs, err := s.store.ListPushSubscriptions(ctx)
 	if err != nil {
-		s.log.Error("list push subscriptions", "error", err)
+		s.logger().Error("list push subscriptions", "error", err)
 		return
 	}
 	if len(subs) == 0 {
@@ -102,7 +102,7 @@ func (s *wsCtx) notify(ctx context.Context, item core.WorkItem, reason string) {
 	}
 	payload, err := json.Marshal(api.PushMessage{Title: item.Title, Body: truncate(reason, 300), URL: "/inbox"})
 	if err != nil {
-		s.log.Error("encode push message", "error", err)
+		s.logger().Error("encode push message", "error", err)
 		return
 	}
 	for _, sub := range subs {
@@ -115,7 +115,7 @@ func (s *wsCtx) notify(ctx context.Context, item core.WorkItem, reason string) {
 		switch {
 		case errors.Is(err, webpush.ErrGone):
 			if err := s.store.DeletePushSubscription(ctx, sub.Endpoint); err != nil {
-				s.log.Error("delete push subscription", "host", host, "error", err)
+				s.logger().Error("delete push subscription", "host", host, "error", err)
 			}
 		case err != nil:
 			// A transport error names the full endpoint, its cause does not.
@@ -123,7 +123,7 @@ func (s *wsCtx) notify(ctx context.Context, item core.WorkItem, reason string) {
 			if errors.As(err, &ue) {
 				err = ue.Err
 			}
-			s.log.Warn("web push failed", "host", host, "error", err)
+			s.logger().Warn("web push failed", "host", host, "error", err)
 		}
 	}
 }

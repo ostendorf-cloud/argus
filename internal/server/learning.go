@@ -87,7 +87,7 @@ func learningSkipMsg(reason string) core.Msg {
 func (s *wsCtx) queueLearning(ctx context.Context, item core.WorkItem) {
 	state, reason, err := s.learningStart(ctx, item)
 	if err != nil {
-		s.log.Error("decide the learnings step", "work_item", item.ID, "error", err)
+		s.logger().Error("decide the learnings step", "work_item", item.ID, "error", err)
 		return
 	}
 	event, m := "learnings_queued", core.NewMsg("audit.learningsQueued")
@@ -95,7 +95,7 @@ func (s *wsCtx) queueLearning(ctx context.Context, item core.WorkItem) {
 		event, m = "learnings_skipped", learningSkipMsg(reason)
 	}
 	if _, err := s.store.CreateLearning(ctx, item.ID, state, reason, event, m); err != nil {
-		s.log.Error("store the learnings step", "work_item", item.ID, "error", err)
+		s.logger().Error("store the learnings step", "work_item", item.ID, "error", err)
 	}
 }
 
@@ -119,38 +119,38 @@ const (
 func (s *wsCtx) sweepLearnings(ctx context.Context) {
 	overdue, err := s.store.OverdueLearningRuns(ctx, learningMaxWall+learningRunGrace)
 	if err != nil {
-		s.log.Error("tick: overdue learnings runs", "error", err)
+		s.logger().Error("tick: overdue learnings runs", "error", err)
 	}
 	for _, run := range overdue {
 		reason := "the session ran longer than the time limit of the learnings step"
 		if err := s.store.MarkRunLost(ctx, run.ID, reason); err != nil {
 			if !errors.Is(err, store.ErrNotRunning) {
-				s.log.Error("tick: mark a learnings run lost", "run", run.ID, "error", err)
+				s.logger().Error("tick: mark a learnings run lost", "run", run.ID, "error", err)
 			}
 			continue
 		}
 		if err := s.store.FailLearningOfRun(ctx, run.ID, reason); err != nil {
-			s.log.Error("tick: fail the learnings of an overdue run", "run", run.ID, "error", err)
+			s.logger().Error("tick: fail the learnings of an overdue run", "run", run.ID, "error", err)
 		}
 	}
 	orphans, err := s.store.OrphanLearnings(ctx, learningOrphanGrace)
 	if err != nil {
-		s.log.Error("tick: orphan learnings", "error", err)
+		s.logger().Error("tick: orphan learnings", "error", err)
 	}
 	for _, l := range orphans {
 		if _, err := s.store.FinishLearning(ctx, l.WorkItemID, l.RunID, store.LearningOutcome{Error: "the run ended without a result"}); err != nil &&
 			!errors.Is(err, store.ErrLearningStale) {
-			s.log.Error("tick: fail an orphan learnings step", "work_item", l.WorkItemID, "error", err)
+			s.logger().Error("tick: fail an orphan learnings step", "work_item", l.WorkItemID, "error", err)
 		}
 	}
 	ids, err := s.store.LearningCandidates(ctx, s.now().Add(-learningBackfillAge), learningBackfillBatch)
 	if err != nil {
-		s.log.Error("tick: learnings candidates", "error", err)
+		s.logger().Error("tick: learnings candidates", "error", err)
 	}
 	for _, id := range ids {
 		item, err := s.store.GetWorkItem(ctx, id)
 		if err != nil {
-			s.log.Error("tick: read a learnings candidate", "work_item", id, "error", err)
+			s.logger().Error("tick: read a learnings candidate", "work_item", id, "error", err)
 			continue
 		}
 		s.queueLearning(ctx, item)
@@ -158,6 +158,25 @@ func (s *wsCtx) sweepLearnings(ctx context.Context) {
 }
 
 // ---- job ----------------------------------------------------------------------------
+
+// learningStartTries is how often the start of a learnings step may fail for a passing reason
+// before the step fails. The session itself gets one attempt.
+const learningStartTries = 3
+
+// learningStartPause is the pause between two tries to start a step. Tests shorten it.
+var learningStartPause = 30 * time.Second
+
+// learningTry is the memory of the failed starts of one learnings step.
+type learningTry struct {
+	n  int
+	at time.Time
+}
+
+// learningTransient tells whether the error of the git token may pass: a missing token and a
+// rejection are final, anything else, such as an outage of GitHub, is not.
+func learningTransient(err error) bool {
+	return !errors.Is(err, ErrNoGitHubToken) && !errors.Is(err, github.ErrUnauthorized) && !errors.Is(err, github.ErrNotFound)
+}
 
 // assignLearning starts the oldest pending learnings step on the device, when the device has a
 // free slot. It runs after the scheduler found nothing for the device, so a learnings session
@@ -191,6 +210,10 @@ func (s *wsCtx) assignLearning(ctx context.Context, deviceID string) (*api.Job, 
 	if s.isReserved(id) {
 		return nil, nil
 	}
+	// A step whose start failed for a passing reason waits a pause before the next try.
+	if t, ok := s.learningTries[id]; ok && time.Since(t.at) < learningStartPause {
+		return nil, nil
+	}
 	item, err := s.store.GetWorkItemInfo(ctx, id)
 	if err != nil {
 		return nil, err
@@ -221,13 +244,34 @@ func (s *wsCtx) assignLearning(ctx context.Context, deviceID string) (*api.Job, 
 		return nil, nil
 	}
 	if err != nil {
-		// One attempt only, and the oldest step must not block the others on every poll.
+		if ctx.Err() != nil {
+			// The poll ended. This says nothing about GitHub.
+			return nil, nil
+		}
+		if learningTransient(err) {
+			t := s.learningTries[id]
+			t.n++
+			t.at = time.Now()
+			if t.n < learningStartTries {
+				// A short outage of GitHub does not end the step. It waits for the next try.
+				if s.learningTries == nil {
+					s.learningTries = map[string]learningTry{}
+				}
+				s.learningTries[id] = t
+				s.logger().Warn("no git token for the learnings step, it is tried again", "work_item", item.ID, "try", t.n, "error", err)
+				return nil, fmt.Errorf("no git token for %s: %w", repo.Name, err)
+			}
+		}
+		delete(s.learningTries, id)
+		// The start gets learningStartTries tries for a passing error, and the oldest step must
+		// not block the others after that.
 		reason := "no git token for " + repo.Name + ": " + err.Error()
 		if ferr := s.store.FailPendingLearning(ctx, item.ID, reason); ferr != nil {
-			s.log.Error("fail the pending learnings", "work_item", item.ID, "error", ferr)
+			s.logger().Error("fail the pending learnings", "work_item", item.ID, "error", ferr)
 		}
 		return nil, fmt.Errorf("no git token for %s: %w", repo.Name, err)
 	}
+	delete(s.learningTries, id)
 	run, err := s.store.CreateRun(ctx, item.ID, core.StepLearnings, deviceID, "", s.cfg.Lease)
 	if errors.Is(err, store.ErrNoFreeSlot) || errors.Is(err, store.ErrRunExists) {
 		return nil, nil
@@ -237,7 +281,7 @@ func (s *wsCtx) assignLearning(ctx context.Context, deviceID string) (*api.Job, 
 	}
 	if err := s.store.StartLearning(ctx, item.ID, run.ID); err != nil {
 		if ferr := s.store.FinishRunWith(ctx, run.ID, store.RunCancelled, store.RunOutcome{Error: err.Error()}); ferr != nil {
-			s.log.Error("finish run", "run", run.ID, "error", ferr)
+			s.logger().Error("finish run", "run", run.ID, "error", ferr)
 		}
 		return nil, err
 	}
@@ -246,10 +290,10 @@ func (s *wsCtx) assignLearning(ctx context.Context, deviceID string) (*api.Job, 
 		// One attempt only: a job that cannot be built ends the step.
 		reason := "job could not be built: " + err.Error()
 		if ferr := s.store.FinishRunWith(ctx, run.ID, store.RunFailed, store.RunOutcome{Error: reason}); ferr != nil {
-			s.log.Error("finish run", "run", run.ID, "error", ferr)
+			s.logger().Error("finish run", "run", run.ID, "error", ferr)
 		}
 		if _, ferr := s.store.FinishLearning(ctx, item.ID, run.ID, store.LearningOutcome{Error: reason}); ferr != nil {
-			s.log.Error("finish the learnings", "work_item", item.ID, "error", ferr)
+			s.logger().Error("finish the learnings", "work_item", item.ID, "error", ferr)
 		}
 		return nil, err
 	}
@@ -351,7 +395,7 @@ func (s *wsCtx) learningInput(ctx context.Context, item store.WorkItemInfo, repo
 			sl.PRURL = fmt.Sprintf("https://github.com/%s/pull/%d", repo.Name, m.PRNumber)
 			// The stat is a help. A diff that cannot be read leaves it out and never fails the step.
 			if diff, err := s.changeDiff(diffCtx, m, repo); err != nil {
-				s.log.Warn("read the diff for the learnings", "work_item", m.ID, "error", err)
+				s.logger().Warn("read the diff for the learnings", "work_item", m.ID, "error", err)
 			} else {
 				files = writeDiffStat(&stat, diff, files)
 			}
@@ -514,7 +558,7 @@ func (s *wsCtx) learningEnded(ctx context.Context, run store.RunInfo, req api.Fi
 	case api.OutcomeSucceeded:
 		item, err := s.store.GetWorkItem(ctx, run.WorkItemID)
 		if err != nil {
-			s.log.Error("learnings ended", "work_item", run.WorkItemID, "error", err)
+			s.logger().Error("learnings ended", "work_item", run.WorkItemID, "error", err)
 			return
 		}
 		if l := req.Result.Learnings; l != nil {
@@ -535,7 +579,7 @@ func (s *wsCtx) learningEnded(ctx context.Context, run store.RunInfo, req api.Fi
 		out.Error = orDefault(errText, "the session failed")
 	}
 	if _, err := s.store.FinishLearning(ctx, run.WorkItemID, run.ID, out); err != nil && !errors.Is(err, store.ErrLearningStale) {
-		s.log.Error("store the learnings", "work_item", run.WorkItemID, "error", err)
+		s.logger().Error("store the learnings", "work_item", run.WorkItemID, "error", err)
 	}
 }
 
@@ -552,13 +596,13 @@ func (s *wsCtx) keepLearnings(ctx context.Context, item core.WorkItem, l api.Lea
 	p := api.Plan{ADRs: s.freshRecords(ctx, item, l.ADRs), GlobalSkills: l.GlobalSkills}
 	rejected, err := s.store.RejectedSkillNames(ctx, learningRejectedSkills*5)
 	if err != nil {
-		s.log.Error("read the rejected skills", "work_item", item.ID, "error", err)
+		s.logger().Error("read the rejected skills", "work_item", item.ID, "error", err)
 	}
 	p.GlobalSkills = slices.DeleteFunc(slices.Clone(p.GlobalSkills), func(k api.SkillProposal) bool {
 		return slices.Contains(rejected, k.Name)
 	})
 	if dropped := s.dropGlobalProposals(ctx, item, &p, api.MaxLearnings); len(dropped) > 0 {
-		s.log.Info("learnings proposals dropped", "work_item", item.ID, "count", len(dropped))
+		s.logger().Info("learnings proposals dropped", "work_item", item.ID, "count", len(dropped))
 	}
 	return api.Learnings{GlobalSkills: p.GlobalSkills, ADRs: p.ADRs}, nil
 }

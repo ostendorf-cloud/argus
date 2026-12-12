@@ -131,7 +131,7 @@ func signatureAdviceMsg(reason, email string) core.Msg {
 func (s *wsCtx) deviceSigningKey(ctx context.Context, itemID string) (name, key string) {
 	runs, err := s.store.ListRuns(ctx, itemID)
 	if err != nil {
-		s.log.Warn("signature card: list runs", "work_item", itemID, "error", err)
+		s.logger().Warn("signature card: list runs", "work_item", itemID, "error", err)
 		return "", ""
 	}
 	var run *store.RunInfo
@@ -146,7 +146,7 @@ func (s *wsCtx) deviceSigningKey(ctx context.Context, itemID string) (name, key 
 	}
 	dev, err := s.store.GetDeviceInfo(ctx, run.DeviceID)
 	if err != nil {
-		s.log.Warn("signature card: read device", "device", run.DeviceID, "error", err)
+		s.logger().Warn("signature card: read device", "device", run.DeviceID, "error", err)
 		return "", ""
 	}
 	// The key the job named signed the commits. Without one the first key of the device did.

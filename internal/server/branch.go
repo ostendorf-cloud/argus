@@ -32,13 +32,13 @@ func (s *wsCtx) moveToNextBranch(ctx context.Context, itemID string) {
 	item, err := s.store.GetWorkItemInfo(ctx, itemID)
 	if err != nil || item.BranchCreated || item.Branch == "" {
 		if err != nil {
-			s.log.Error("move to the next branch", "work_item", itemID, "error", err)
+			s.logger().Error("move to the next branch", "work_item", itemID, "error", err)
 		}
 		return
 	}
 	repo, err := s.store.GetRepository(ctx, item.RepositoryID)
 	if err != nil {
-		s.log.Error("move to the next branch", "work_item", itemID, "error", err)
+		s.logger().Error("move to the next branch", "work_item", itemID, "error", err)
 		return
 	}
 	// The error text comes from the runner and may hold session output, and a network error
@@ -46,7 +46,7 @@ func (s *wsCtx) moveToNextBranch(ctx context.Context, itemID string) {
 	// not, or GitHub cannot say, the name stays and the normal retry runs.
 	exists, err := s.gh.BranchExists(ctx, repo.Policy.PushRepository(repo.Name), item.Branch)
 	if err != nil {
-		s.log.Warn("move to the next branch: check the branch", "work_item", itemID, "branch", item.Branch, "error", err)
+		s.logger().Warn("move to the next branch: check the branch", "work_item", itemID, "branch", item.Branch, "error", err)
 		return
 	}
 	if !exists {
@@ -54,7 +54,7 @@ func (s *wsCtx) moveToNextBranch(ctx context.Context, itemID string) {
 	}
 	leftover := item.Branch
 	if err := s.store.SetBranch(ctx, itemID, ""); err != nil {
-		s.log.Error("move to the next branch", "work_item", itemID, "error", err)
+		s.logger().Error("move to the next branch", "work_item", itemID, "error", err)
 		return
 	}
 	item.Branch = ""
@@ -62,7 +62,7 @@ func (s *wsCtx) moveToNextBranch(ctx context.Context, itemID string) {
 	next, err := s.pickBranch(ctx, item, repo)
 	if err != nil {
 		// The next job picks again and fails with the reason if no name is free.
-		s.log.Warn("no next branch name", "work_item", itemID, "error", err)
+		s.logger().Warn("no next branch name", "work_item", itemID, "error", err)
 		next = "none yet"
 		m = core.NewMsg("audit.branchExistsNoNext", "leftover", leftover)
 	} else {

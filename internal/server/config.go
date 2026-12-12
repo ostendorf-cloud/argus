@@ -46,21 +46,49 @@ func (s *wsCtx) startConfigSync(ctx context.Context) {
 		return
 	}
 	if err != nil {
-		s.log.Error("tick: read the configuration repository", "workspace", s.id, "error", err)
+		s.logger().Error("tick: read the configuration repository", "workspace", s.id, "error", err)
 		return
 	}
 	if repo.CheckedAt != nil && s.now().Sub(*repo.CheckedAt) < configCheckEvery {
 		return
 	}
-	if !s.configSyncing.CompareAndSwap(false, true) {
+	token, ok := s.beginConfigSync(ctx, repo)
+	if !ok {
 		return
 	}
 	s.background.Add(1)
 	go func() {
 		defer s.background.Done()
-		defer s.configSyncing.Store(false)
-		s.syncConfig(ctx, repo, false)
+		defer s.configSyncStart.CompareAndSwap(token, 0)
+		s.syncConfig(ctx, repo, false, token)
 	}()
+}
+
+// configSyncStuck is how long a check may run before the loop gives it up and says so. It is
+// far above configSyncTimeout, which ends a check that waits on GitHub. Tests change it.
+var configSyncStuck = 15 * time.Minute
+
+// beginConfigSync takes the flag of the check. It returns the token that the end of the check
+// gives back. A check that started more than configSyncStuck ago is given up: its failure is
+// stored as the error of the last check, and this check takes its place. The old one may still
+// end later and then leaves the flag of the new one alone.
+func (s *wsCtx) beginConfigSync(ctx context.Context, repo store.ConfigRepo) (token int64, ok bool) {
+	token = time.Now().UnixNano()
+	if s.configSyncStart.CompareAndSwap(0, token) {
+		return token, true
+	}
+	cur := s.configSyncStart.Load()
+	if cur == 0 || time.Since(time.Unix(0, cur)) < configSyncStuck || !s.configSyncStart.CompareAndSwap(cur, token) {
+		return 0, false
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	stuck := store.ConfigCheck{At: s.now(), Kind: api.ConfigErrFailed,
+		Err: "the last check did not end within " + configSyncStuck.String() + " and was given up"}
+	if err := s.store.RecordConfigCheck(rctx, repo.Repository, stuck); err != nil && !errors.Is(err, store.ErrConfigRepoChanged) {
+		s.logger().Error("store the check of the configuration repository", "workspace", s.id, "error", err)
+	}
+	return token, true
 }
 
 // syncConfigNow runs a check in the calling goroutine, for a request of the owner. It reports
@@ -68,11 +96,15 @@ func (s *wsCtx) startConfigSync(ctx context.Context) {
 // one in the overview later.
 func (s *wsCtx) syncConfigNow(ctx context.Context) (ran bool) {
 	repo, err := s.store.GetConfigRepo(ctx)
-	if err != nil || !s.configSyncing.CompareAndSwap(false, true) {
+	if err != nil {
 		return false
 	}
-	defer s.configSyncing.Store(false)
-	s.syncConfig(ctx, repo, true)
+	token, ok := s.beginConfigSync(ctx, repo)
+	if !ok {
+		return false
+	}
+	defer s.configSyncStart.CompareAndSwap(token, 0)
+	s.syncConfig(ctx, repo, true, token)
 	return true
 }
 
@@ -81,7 +113,10 @@ func (s *wsCtx) syncConfigNow(ctx context.Context) (ran bool) {
 // The periodic check sends the ETag of the first page of the tags and reads nothing more when
 // it did not change. A tag removed from a later page does not change the first page, so only
 // a forced check, the button Check now, reads the whole list and drops such a tag.
-func (s *wsCtx) syncConfig(ctx context.Context, repo store.ConfigRepo, force bool) {
+//
+// The token names this check. A check that was given up, see beginConfigSync, is no longer the
+// current one, and its result is dropped, so it never overwrites the result of the new check.
+func (s *wsCtx) syncConfig(ctx context.Context, repo store.ConfigRepo, force bool, token int64) {
 	ctx, cancel := context.WithTimeout(ctx, configSyncTimeout)
 	defer cancel()
 	// The check reads files of a repository that other people can write to. A panic in it must
@@ -91,13 +126,16 @@ func (s *wsCtx) syncConfig(ctx context.Context, repo store.ConfigRepo, force boo
 		if rec == nil {
 			return
 		}
-		s.log.Error("the check of the configuration repository panicked", "workspace", s.id,
+		s.logger().Error("the check of the configuration repository panicked", "workspace", s.id,
 			"type", fmt.Sprintf("%T", rec), "stack", string(debug.Stack()))
 		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer rcancel()
+		if s.configSyncStart.Load() != token {
+			return
+		}
 		failed := store.ConfigCheck{At: s.now(), Kind: api.ConfigErrFailed, Err: "the check failed unexpectedly"}
 		if err := s.store.RecordConfigCheck(rctx, repo.Repository, failed); err != nil && !errors.Is(err, store.ErrConfigRepoChanged) {
-			s.log.Error("store the check of the configuration repository", "workspace", s.id, "error", err)
+			s.logger().Error("store the check of the configuration repository", "workspace", s.id, "error", err)
 		}
 	}()
 	check, err := s.checkConfigRepo(ctx, repo, force)
@@ -105,19 +143,24 @@ func (s *wsCtx) syncConfig(ctx context.Context, repo store.ConfigRepo, force boo
 	if err != nil {
 		check.ETag, check.TagsTruncated = nil, nil
 		check.Kind, check.Err = configErrorOf(err)
-		s.log.Warn("check the configuration repository failed", "workspace", s.id, "repository", repo.Repository, "kind", check.Kind, "error", err)
+		s.logger().Warn("check the configuration repository failed", "workspace", s.id, "repository", repo.Repository, "kind", check.Kind, "error", err)
+	}
+	// A check that was given up is no longer the current one. Its result is dropped.
+	if s.configSyncStart.Load() != token {
+		s.logger().Warn("the result of a configuration check that was given up is dropped", "workspace", s.id)
+		return
 	}
 	// The outcome is stored even when the check ran out of time.
 	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer rcancel()
 	if err := s.store.RecordConfigCheck(rctx, repo.Repository, check); err != nil {
 		if !errors.Is(err, store.ErrConfigRepoChanged) {
-			s.log.Error("store the check of the configuration repository", "workspace", s.id, "error", err)
+			s.logger().Error("store the check of the configuration repository", "workspace", s.id, "error", err)
 		}
 		return
 	}
 	if _, err := s.store.PruneConfigStates(rctx); err != nil {
-		s.log.Error("prune the configuration states", "workspace", s.id, "error", err)
+		s.logger().Error("prune the configuration states", "workspace", s.id, "error", err)
 	}
 }
 
@@ -130,6 +173,8 @@ func configErrorOf(err error) (kind, text string) {
 		return api.ConfigErrToken, "the workspace has no usable GitHub token"
 	case errors.Is(err, github.ErrNotFound), errors.Is(err, github.ErrUnauthorized):
 		return api.ConfigErrUnreachable, "GitHub does not show the repository to your token"
+	case errors.Is(err, context.DeadlineExceeded):
+		return api.ConfigErrFailed, "the check ran out of time"
 	case errors.Is(err, github.ErrRateLimited):
 		return api.ConfigErrFailed, "GitHub limits the requests of your token for now"
 	}
@@ -394,7 +439,11 @@ func toConfigState(st store.ConfigState) api.ConfigState {
 
 // configOverview reads everything the page of the versions shows.
 func (s *wsCtx) configOverview(ctx context.Context) (api.ConfigOverview, error) {
-	out := api.ConfigOverview{Candidates: []api.ConfigState{}, History: []api.ConfigActivation{}, Syncing: s.configSyncing.Load()}
+	out := api.ConfigOverview{Candidates: []api.ConfigState{}, History: []api.ConfigActivation{}}
+	if started := s.configSyncStart.Load(); started != 0 {
+		at := time.Unix(0, started).UTC()
+		out.Syncing, out.SyncStartedAt = true, &at
+	}
 	repo, err := s.store.GetConfigRepo(ctx)
 	if errors.Is(err, store.ErrNotFound) {
 		return out, nil
@@ -476,7 +525,7 @@ func (s *wsCtx) putConfigRepository(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		// The text of GitHub stays in the log. The answer has a fixed text.
-		s.log.Warn("read the configuration repository at GitHub failed", "repository", req.Repository, "error", err)
+		s.logger().Warn("read the configuration repository at GitHub failed", "repository", req.Repository, "error", err)
 		if errors.Is(err, github.ErrRateLimited) {
 			writeErrorMsg(w, http.StatusServiceUnavailable, "GitHub limits the requests of your token for now, try again later",
 				core.NewMsg("err.githubRateLimited"))
@@ -815,6 +864,6 @@ func (s *wsCtx) moveConfigPointer(w http.ResponseWriter, r *http.Request, kind s
 		s.fail(w, r, err)
 		return
 	}
-	s.log.Info("configuration state changed", "workspace", s.id, "kind", kind, "commit", st.CommitSHA, "user", user.ID, "loosening", len(items))
+	s.logger().Info("configuration state changed", "workspace", s.id, "kind", kind, "commit", st.CommitSHA, "user", user.ID, "loosening", len(items))
 	s.writeConfigOverview(w, r)
 }

@@ -65,7 +65,7 @@ func renderPlanText(p api.Plan) string {
 func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Event, p api.Plan) {
 	before, err := s.store.GetWorkItem(ctx, run.WorkItemID)
 	if err != nil {
-		s.log.Error("plan ended", "work_item", run.WorkItemID, "error", err)
+		s.logger().Error("plan ended", "work_item", run.WorkItemID, "error", err)
 		return
 	}
 	if before.Phase == core.PhaseDone || before.Phase == core.PhaseCancelled {
@@ -76,7 +76,7 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 	// the owner, so nothing of it can be attached to a slice.
 	policy, err := s.store.RepositoryPolicy(ctx, before.RepositoryID)
 	if err != nil {
-		s.log.Error("read the policy of the plan", "work_item", before.ID, "error", err)
+		s.logger().Error("read the policy of the plan", "work_item", before.ID, "error", err)
 		policy = core.DefaultPolicy()
 	}
 	if !policy.WriteConcept && p.ConceptChange != nil {
@@ -92,12 +92,12 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 		if err != nil {
 			// The index as stored is the best base there is. The approval reads the file again
 			// and refuses a change whose base is out of date.
-			s.log.Warn("read the concept file", "work_item", before.ID, "error", err)
+			s.logger().Warn("read the concept file", "work_item", before.ID, "error", err)
 			k, err = s.store.GetRepoKnowledge(ctx, before.RepositoryID)
 		}
 		switch {
 		case err != nil:
-			s.log.Error("read the concept index", "work_item", before.ID, "error", err)
+			s.logger().Error("read the concept index", "work_item", before.ID, "error", err)
 			p.ConceptChange = nil
 		case k.ConceptText != "" && strings.TrimSpace(c.Text) == strings.TrimSpace(k.ConceptText):
 			p.ConceptChange = nil
@@ -108,7 +108,7 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 	// A skill name that the index does not hold, or that a slice repeats from a stale brief,
 	// never reaches the owner. A failed read of the index keeps the names.
 	if index, err := s.skillIndex(ctx, before.RepositoryID); err != nil {
-		s.log.Error("read the skill index of the plan", "work_item", before.ID, "error", err)
+		s.logger().Error("read the skill index of the plan", "work_item", before.ID, "error", err)
 	} else if dropped := dropUnknownSkills(&p, index); len(dropped) > 0 {
 		names := strings.Join(dropped, ", ")
 		e.Msg = addNote(e, "note.skillsDropped", "names", names)
@@ -116,7 +116,7 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 	}
 	// A record name that the index does not hold never reaches the owner either.
 	if records, _, err := s.recordIndex(ctx, before.RepositoryID); err != nil {
-		s.log.Error("read the records of the plan", "work_item", before.ID, "error", err)
+		s.logger().Error("read the records of the plan", "work_item", before.ID, "error", err)
 	} else if dropped := dropUnknownDecisions(&p, records); len(dropped) > 0 {
 		names := strings.Join(dropped, ", ")
 		e.Msg = addNote(e, "note.decisionsDropped", "names", names)
@@ -124,9 +124,9 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 	}
 	// A reference must be a repository of this workspace, and never the target itself.
 	if repos, err := s.store.ListRepositories(ctx); err != nil {
-		s.log.Error("read the repositories of the plan", "work_item", before.ID, "error", err)
+		s.logger().Error("read the repositories of the plan", "work_item", before.ID, "error", err)
 	} else if target, err := s.store.GetRepository(ctx, before.RepositoryID); err != nil {
-		s.log.Error("read the target of the plan", "work_item", before.ID, "error", err)
+		s.logger().Error("read the target of the plan", "work_item", before.ID, "error", err)
 	} else if dropped := dropUnknownReferences(&p, repos, target.Name); len(dropped) > 0 {
 		names := strings.Join(dropped, ", ")
 		e.Msg = addNote(e, "note.referencesDropped", "names", names)
@@ -134,7 +134,7 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 	}
 	// A pipeline name that the active state does not define falls back to the default, with a note.
 	if set, err := s.loadPipelines(ctx); err != nil {
-		s.log.Error("read the pipelines of the plan", "work_item", before.ID, "error", err)
+		s.logger().Error("read the pipelines of the plan", "work_item", before.ID, "error", err)
 	} else if unknown := resolveSlicePipelines(&p, set); len(unknown) > 0 {
 		names := strings.Join(unknown, ", ")
 		e.Msg = addNote(e, "note.pipelinesDropped", "names", names)
@@ -149,7 +149,7 @@ func (s *wsCtx) planEnded(ctx context.Context, run store.RunInfo, e scheduler.Ev
 	}
 	d, err := s.store.DecidePlanned(ctx, before.ID, run.ID, e.SHA, conceptBase, e, p)
 	if err != nil {
-		s.log.Warn("plan not stored, step counts as failed", "work_item", before.ID, "error", err)
+		s.logger().Warn("plan not stored, step counts as failed", "work_item", before.ID, "error", err)
 		s.stepEnded(ctx, before.ID, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: "the plan could not be stored: " + err.Error(),
 			Msg: core.NewMsg("reason.planNotStored", "error", err.Error())})
 		return
@@ -242,7 +242,7 @@ func (s *wsCtx) freshRecords(ctx context.Context, item core.WorkItem, in []api.A
 			return dropKnownTitles(in, own, global, rejected, pending)
 		}
 	}
-	s.log.Error("read the records of the plan", "work_item", item.ID, "error", err)
+	s.logger().Error("read the records of the plan", "work_item", item.ID, "error", err)
 	return in
 }
 
@@ -399,6 +399,14 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if carefulRepository(policy) {
+		for _, sl := range plan.Slices {
+			if sl.MayChangeAnyPath() {
+				writeError(w, http.StatusConflict, fmt.Sprintf("the slice %q may change any path, which the settings of the repository do not allow: they open no pull request or keep the knowledge of the repository out of briefs. Name the paths of the slice before you approve", sl.Key))
+				return
+			}
+		}
+	}
 	// An edit may name a repository the plan did not. Only registered ones stay.
 	target, err := s.store.GetRepository(ctx, item.RepositoryID)
 	if err != nil {
@@ -442,7 +450,7 @@ func (s *wsCtx) approvePlan(w http.ResponseWriter, r *http.Request) {
 			// The file is read again, so the answer does not rest on an index that is minutes old.
 			k, err := s.freshConcept(ctx, item.RepositoryID)
 			if err != nil {
-				s.log.Warn("read the concept file for the approval", "work_item", item.ID, "error", err)
+				s.logger().Warn("read the concept file for the approval", "work_item", item.ID, "error", err)
 				writeErrorMsg(w, http.StatusBadGateway, "docs/concept.md could not be read from GitHub, try again",
 					core.NewMsg("err.conceptCheck"))
 				return
@@ -601,6 +609,7 @@ func normalisePlan(p api.Plan) api.Plan {
 		if s.GeneratedPaths == nil {
 			s.GeneratedPaths = []string{}
 		}
+		s.AnyPath = s.MayChangeAnyPath()
 		if s.Skills == nil {
 			s.Skills = []string{}
 		}
