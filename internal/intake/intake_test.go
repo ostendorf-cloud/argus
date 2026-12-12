@@ -54,6 +54,11 @@ func TestCleanAcceptsEmojiSequencesAndRefusesHiddenControls(t *testing.T) {
 		"family":          "\U0001F468\U0000200D\U0001F469\U0000200D\U0001F467",
 		"woman scientist": "\U0001F469\U0001F3FD\U0000200D\U0001F52C",
 		"heart joined":    "\U00002764\U0000FE0F\U0000200D\U0001F525",
+		"flag":            "\U0001F1E9\U0001F1EA",
+		"skin tone":       "\U0001F44D\U0001F3FD",
+		"hash keycap":     "#\U0000FE0F\U000020E3",
+		"star keycap":     "*\U0000FE0F\U000020E3",
+		"rainbow flag":    "\U0001F3F3\U0000FE0F\U0000200D\U0001F308",
 	} {
 		in := Incoming{ExternalID: "1", Title: "t " + text, Body: text}
 		if err := in.Clean(); err != nil {
@@ -64,16 +69,27 @@ func TestCleanAcceptsEmojiSequencesAndRefusesHiddenControls(t *testing.T) {
 		}
 	}
 	for name, text := range map[string]string{
-		"joiner between letters":  "a\U0000200Db",
-		"selector after a letter": "a\U0000FE0F",
-		"selector first":          "\U0000FE0F\U000026A0",
-		"joiner at the end":       "\U0001F468\U0000200D",
-		"joiner before a letter":  "\U0001F468\U0000200Db",
-		"bidi control":            "a\U0000202Eb",
-		"bidi isolate":            "\U000026A0\U0000FE0F\U00002066x",
-		"zero width space":        "\U0001F468\U0000200B\U0001F469",
-		"tag character":           "\U0001F3F4\U000E0067\U000E007F",
-		"selector 1":              "\U000026A0\U0000FE01",
+		"joiner between letters":   "a\U0000200Db",
+		"selector after a letter":  "a\U0000FE0F",
+		"selector first":           "\U0000FE0F\U000026A0",
+		"joiner at the end":        "\U0001F468\U0000200D",
+		"joiner before a letter":   "\U0001F468\U0000200Db",
+		"bidi control":             "a\U0000202Eb",
+		"bidi isolate":             "\U000026A0\U0000FE0F\U00002066x",
+		"zero width space":         "\U0001F468\U0000200B\U0001F469",
+		"tag character":            "\U0001F3F4\U000E0067\U000E007F",
+		"selector 1":               "\U000026A0\U0000FE01",
+		"digit selector no keycap": "1\U0000FE0F",
+		"hash selector then text":  "#\U0000FE0Fx",
+		"star selector at the end": "*\U0000FE0F",
+		"digit selector wrong end": "7\U0000FE0F\U000020E4",
+		"arrow block not emoji":    "\U000021A0\U0000FE0F",
+		"box drawing selector":     "\U000025A0\U0000FE0F",
+		"dingbat gap selector":     "\U00002704\U0000200D\U000027C0",
+		"math symbol selector":     "\U00002900\U0000FE0F",
+		"regional indicator":       "\U0001F1E9\U0000FE0F",
+		"skin tone selector":       "\U0001F3FD\U0000FE0F",
+		"joiner after a digit":     "1\U0000200D\U0001F525",
 	} {
 		in := Incoming{ExternalID: "1", Title: "t", Body: text}
 		if err := in.Clean(); err == nil {
