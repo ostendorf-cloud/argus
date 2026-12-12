@@ -263,6 +263,18 @@ type wsMemory struct {
 	pipelineMu     sync.Mutex
 	pipelineBlobs  map[string]pipelineBlobRead
 	pipelineCursor int
+	// pipelineHeld maps a work item whose pipeline file has no read to the time it was first held
+	// back. The same lock guards it.
+	pipelineHeld map[string]time.Time
+	// releases counts the releases of a step in a row by work item and step, see countRelease.
+	releaseMu sync.Mutex
+	releases  map[string]releaseNote
+}
+
+// releaseNote is the count of the releases of one step and the time of the last one.
+type releaseNote struct {
+	n  int
+	at time.Time
 }
 
 // pipelineBlobRead is the blob of a pipeline file at the head of the default branch, empty when

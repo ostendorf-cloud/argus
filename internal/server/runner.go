@@ -232,6 +232,39 @@ func (s *wsCtx) deliver(w http.ResponseWriter, resp api.PollResponse) bool {
 	return err == nil || errors.Is(err, http.ErrNotSupported)
 }
 
+// maxReleasesInARow is the number of releases of one step after which the release counts as a
+// failed attempt. Releases further apart than releaseWindow are no row.
+const (
+	maxReleasesInARow = 3
+	releaseWindow     = 10 * time.Minute
+)
+
+// countRelease counts a release of the step with the key and returns the count of the row. The
+// counter starts again after a release that is older than releaseWindow and after it reached
+// the limit.
+func (s *wsCtx) countRelease(key string) int {
+	now := s.now()
+	s.releaseMu.Lock()
+	defer s.releaseMu.Unlock()
+	if s.releases == nil {
+		s.releases = map[string]releaseNote{}
+	}
+	for k, n := range s.releases {
+		if now.Sub(n.at) > releaseWindow {
+			delete(s.releases, k)
+		}
+	}
+	n := s.releases[key]
+	n.n++
+	n.at = now
+	if n.n >= maxReleasesInARow {
+		delete(s.releases, key)
+		return n.n
+	}
+	s.releases[key] = n
+	return n.n
+}
+
 // releaseHandout takes a job back that the answer could not carry. The run ends as cancelled
 // and the work item goes back to ready without a counted attempt. A learnings step has no work
 // item state, so the step itself goes back to pending and the next poll starts it again.
@@ -243,10 +276,24 @@ func (s *wsCtx) releaseHandout(job *api.Job) {
 		s.logger().Error("release a job that was not delivered", "run", job.RunID, "error", err)
 		return
 	}
+	// A device whose answers never arrive would take the same step again and again. The third
+	// release in a row counts as a failed attempt.
+	failed := s.countRelease(job.WorkItemID+"/"+job.Step) >= maxReleasesInARow
+	failure := fmt.Sprintf("the answer with the job could not be delivered %d times in a row", maxReleasesInARow)
 	if job.Step == string(core.StepLearnings) {
+		if failed {
+			if _, err := s.store.FinishLearning(ctx, job.WorkItemID, job.RunID, store.LearningOutcome{Error: failure}); err != nil && !errors.Is(err, store.ErrLearningStale) {
+				s.logger().Error("fail the learnings of a job that was not delivered", "work_item", job.WorkItemID, "error", err)
+			}
+			return
+		}
 		if err := s.store.ReleaseLearning(ctx, job.WorkItemID, job.RunID); err != nil && !errors.Is(err, store.ErrLearningStale) {
 			s.logger().Error("release the learnings of a job that was not delivered", "work_item", job.WorkItemID, "error", err)
 		}
+		return
+	}
+	if failed {
+		s.stepLost(ctx, job.WorkItemID, scheduler.Event{Kind: scheduler.EventStepFailed, Reason: failure})
 		return
 	}
 	s.stepLost(ctx, job.WorkItemID, scheduler.Event{Kind: scheduler.EventStepReleased, Reason: reason})
@@ -356,9 +403,18 @@ func (s *wsCtx) nextJob(ctx context.Context, deviceID string) (*api.Job, error) 
 	defer s.assignMu.Unlock()
 	// An item that got a stale concept card is out of the queue now. The poll goes on to the
 	// next ready item and loses no job for it.
-	for range maxSkippedItems {
-		job, err := s.assignOne(ctx, deviceID)
+	// An item that is held back for this poll stays in the queue, but the poll looks past it to
+	// the items behind it and does not count it against the budget of skipped items.
+	held := map[string]bool{}
+	for skipped := 0; skipped < maxSkippedItems && len(held) <= maxHeldItems; {
+		job, err := s.assignOne(ctx, deviceID, held)
+		var hold *itemHeldError
+		if errors.As(err, &hold) {
+			held[hold.id] = true
+			continue
+		}
 		if errors.Is(err, errItemSkipped) {
+			skipped++
 			continue
 		}
 		if job != nil || err != nil {
@@ -373,13 +429,24 @@ func (s *wsCtx) nextJob(ctx context.Context, deviceID string) (*api.Job, error) 
 // maxSkippedItems bounds how many items one poll may skip.
 const maxSkippedItems = 8
 
+// maxHeldItems bounds how many items one poll may look past.
+const maxHeldItems = 32
+
 // errItemSkipped says that the item of the assignment got a card instead of a run.
 var errItemSkipped = errors.New("the work item was skipped")
 
-// assignOne starts the first step the scheduler gives to the device. The caller holds the lock
-// of the assignment.
-func (s *wsCtx) assignOne(ctx context.Context, deviceID string) (*api.Job, error) {
-	a, err := s.assignment(ctx, deviceID)
+// itemHeldError says that the item cannot be checked in this poll and waits for the next one.
+// It got no card and no run, and the poll goes on to the items behind it.
+type itemHeldError struct{ id string }
+
+func (e *itemHeldError) Error() string {
+	return "the work item " + e.id + " is held back for this poll"
+}
+
+// assignOne starts the first step the scheduler gives to the device, leaving out the items in
+// held. The caller holds the lock of the assignment.
+func (s *wsCtx) assignOne(ctx context.Context, deviceID string, held map[string]bool) (*api.Job, error) {
+	a, err := s.assignment(ctx, deviceID, held)
 	if err != nil || a == nil {
 		return nil, err
 	}
@@ -541,6 +608,13 @@ func (s *wsCtx) readConceptIndexes(ctx context.Context) {
 // against it. An older read counts as none.
 const pipelineBlobMaxAge = 2 * time.Minute
 
+// pipelineBlobMinAge is how long a read is kept before the file is read again.
+const pipelineBlobMinAge = 30 * time.Second
+
+// pipelineUnreadableAfter is how long an item may wait for a read of its pipeline file before
+// the owner is told that the file could not be read.
+const pipelineUnreadableAfter = 5 * time.Minute
+
 func pipelineBlobKey(repositoryID, target string) string { return repositoryID + "\x00" + target }
 
 // readPipelineBlobs reads the blob of every pending pipeline file at the head of the default
@@ -552,9 +626,32 @@ func (s *wsCtx) readPipelineBlobs(ctx context.Context) {
 		s.logger().Error("list the pending pipeline files", "error", err)
 		return
 	}
+	// A read is kept for a minimum age before the file is read again, and the reads of files that
+	// no work item waits for are dropped.
+	now := s.now()
+	pending := make(map[string]bool, len(refs))
+	due := refs[:0:0]
 	s.pipelineMu.Lock()
+	for _, ref := range refs {
+		key := pipelineBlobKey(ref.RepositoryID, ref.Target)
+		pending[key] = true
+		if read, ok := s.pipelineBlobs[key]; !ok || now.Sub(read.at) >= pipelineBlobMinAge {
+			due = append(due, ref)
+		}
+	}
+	for key := range s.pipelineBlobs {
+		if !pending[key] {
+			delete(s.pipelineBlobs, key)
+		}
+	}
+	// An item that was cancelled while it was held leaves its entry. It goes after a day.
+	for id, since := range s.pipelineHeld {
+		if now.Sub(since) > 24*time.Hour {
+			delete(s.pipelineHeld, id)
+		}
+	}
 	var pick []store.PendingPipelineFileRef
-	pick, s.pipelineCursor = rotatePick(refs, s.pipelineCursor, maxConceptReads)
+	pick, s.pipelineCursor = rotatePick(due, s.pipelineCursor, maxConceptReads)
 	s.pipelineMu.Unlock()
 	for _, ref := range pick {
 		if ctx.Err() != nil {
@@ -627,13 +724,40 @@ func (s *wsCtx) conceptStale(ctx context.Context, item store.WorkItemInfo, repo 
 // blob the edit was based on. The attached file replaces the whole file, so another version
 // there would be lost. The work item gets a card with two choices and pipelineStale reports
 // true. It calls no GitHub: it compares with what readPipelineBlobs read before the lock. An
-// item without a recent read is skipped for this poll and nothing is decided.
+// item without a recent read is held back: the poll looks past it to the items behind it. After
+// pipelineUnreadableAfter without a read the owner gets a card that says the file could not be
+// read, with the choice to try again or to cancel.
 func (s *wsCtx) pipelineStale(ctx context.Context, item store.WorkItemInfo, repo store.Repository, file store.WorkItemFile) (bool, error) {
+	now := s.now()
 	s.pipelineMu.Lock()
 	read, ok := s.pipelineBlobs[pipelineBlobKey(repo.ID, file.Target)]
-	s.pipelineMu.Unlock()
-	if !ok || s.now().Sub(read.at) > pipelineBlobMaxAge {
-		return false, errItemSkipped
+	if ok && now.Sub(read.at) <= pipelineBlobMaxAge {
+		delete(s.pipelineHeld, item.ID)
+		s.pipelineMu.Unlock()
+	} else {
+		if s.pipelineHeld == nil {
+			s.pipelineHeld = map[string]time.Time{}
+		}
+		since, was := s.pipelineHeld[item.ID]
+		if !was {
+			since = now
+			s.pipelineHeld[item.ID] = since
+		}
+		overdue := now.Sub(since) >= pipelineUnreadableAfter
+		if overdue {
+			delete(s.pipelineHeld, item.ID)
+		}
+		s.pipelineMu.Unlock()
+		if !overdue {
+			return false, &itemHeldError{id: item.ID}
+		}
+		reason := file.Target + " could not be read from the default branch"
+		e := scheduler.Event{Kind: scheduler.EventFileUnreadable, Reason: reason,
+			Msg: core.NewMsg("card.fileUnreadable", "file", file.Target)}
+		if _, err := s.apply(ctx, item.ID, e); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	current := read.blob
 	if current == file.BaseBlob || current == file.BlobSHA {
@@ -650,10 +774,13 @@ func (s *wsCtx) pipelineStale(ctx context.Context, item store.WorkItemInfo, repo
 
 // assignment asks the scheduler what starts now and returns the first step it gives to
 // the device, or nil.
-func (s *wsCtx) assignment(ctx context.Context, deviceID string) (*scheduler.Assignment, error) {
+func (s *wsCtx) assignment(ctx context.Context, deviceID string, held map[string]bool) (*scheduler.Assignment, error) {
 	items, err := s.store.ListOpenWorkItems(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if len(held) > 0 {
+		items = slices.DeleteFunc(items, func(w core.WorkItem) bool { return held[w.ID] })
 	}
 	// An item whose pipeline breaks a rule is no candidate. It gets its card here, so it never
 	// uses up the skip budget of a poll and never hides the healthy items behind it.

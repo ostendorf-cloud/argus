@@ -1054,6 +1054,8 @@ export default {
         'Die Datei docs/concept.md hat sich im Repository geändert, nachdem du die Änderung des Konzepts angenommen hast. Der angenommene Text würde die andere Änderung ohne Konflikt überschreiben, deshalb wurde keine Sitzung gestartet. Verwirf die Konzeptänderung, dann läuft die Aufgabe ohne sie weiter. Oder brich die Aufgabe ab.',
     'srv.card.pipelineStale':
         'Die Datei {file} hat sich auf dem Standard-Branch geändert, nachdem du die Änderung gespeichert hast. Die gespeicherte Datei ersetzt die ganze Datei, deshalb würde sie die neuere Änderung überschreiben. Es wurde keine Sitzung gestartet. Mach weiter, dann ersetzt die gespeicherte Datei die neuere. Oder brich die Aufgabe ab und verwirf die Änderung.',
+    'srv.card.fileUnreadable':
+        'Argus konnte die Datei {file} mehrere Minuten lang nicht vom Standard-Branch lesen und kann deshalb nicht sagen, ob die gespeicherte Änderung eine neuere überschreiben würde. Es wurde keine Sitzung gestartet. Versuche es erneut, wenn GitHub erreichbar ist, oder brich die Aufgabe ab.',
     'srv.finding.commitSubject': '- Commit {sha} hat einen Betreff, der kein Conventional Commit ist: {subject}',
     'srv.sig.commit': '\nCommit {sha}, Grund {reason}. {advice}',
     'srv.sig.noReason': 'kein Grund genannt',
@@ -1151,6 +1153,7 @@ export default {
     'srv.event.subject_failed': 'Commit-Betreff fehlgeschlagen',
     'srv.event.concept_stale': 'Konzeptdatei geändert',
     'srv.event.pipeline_stale': 'Pipeline-Datei geändert',
+    'srv.event.file_unreadable': 'Datei nicht lesbar',
     'srv.event.review': 'Review',
     'srv.event.action_failed': 'Aktion fehlgeschlagen',
     'srv.event.marked_ready': 'Bereit gesetzt',

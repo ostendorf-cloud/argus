@@ -59,6 +59,10 @@ const (
 	// the one of a stale concept with other options: the owner replaces the newer file or
 	// cancels the work item.
 	EventPipelineStale EventKind = "pipeline_stale"
+	// EventFileUnreadable: the file of the repository that an attached pipeline file is checked
+	// against could not be read for a long time, and the work item is about to start a step. The
+	// owner tries again or cancels. Reason names the file.
+	EventFileUnreadable EventKind = "file_unreadable"
 	// EventReview: the review session returned a verdict for the commit in SHA.
 	EventReview EventKind = "review"
 	// EventStageDone: the session of an own step of the pipeline ended. StageID names the step.
@@ -450,6 +454,12 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 		d := card(w, core.CardConceptStale, e.Reason, e.Msg)
 		d.Actions[0].Options = []core.CardOption{core.ReplacePipelineOption(), {Key: core.OptionCancel, Label: core.CancelLabel}}
 		return d, nil
+
+	case EventFileUnreadable:
+		if w.Phase != core.PhaseReady || !w.Next.Pushes() {
+			return invalid(w, e)
+		}
+		return card(w, core.CardUnavailable, e.Reason, e.Msg), nil
 
 	case EventOverBudget:
 		if w.Phase != core.PhaseRunning {

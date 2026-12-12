@@ -1050,6 +1050,8 @@ export default {
     'The file docs/concept.md changed in the repository after you accepted the change of the concept. Writing the accepted text now would undo the other edit without a conflict, so no session was started. Drop the concept change and the work item goes on without it, or cancel the work item.',
   'srv.card.pipelineStale':
     'The file {file} changed on the default branch after you saved the edit. The saved file replaces the whole file, so writing it now would undo the newer change, and no session was started. Continue and the saved file replaces the newer one, or cancel the work item and drop the edit.',
+  'srv.card.fileUnreadable':
+    'Argus could not read the file {file} from the default branch for several minutes, so it cannot tell whether the saved edit would undo a newer change. No session was started. Try again when GitHub is reachable, or cancel the work item.',
   'srv.finding.commitSubject': '- Commit {sha} has a subject that is no Conventional Commit: {subject}',
   'srv.sig.commit': '\nCommit {sha}, reason {reason}. {advice}',
   'srv.sig.noReason': 'no reason given',
@@ -1147,6 +1149,7 @@ export default {
   'srv.event.subject_failed': 'Commit subject failed',
   'srv.event.concept_stale': 'Concept file changed',
   'srv.event.pipeline_stale': 'Pipeline file changed',
+  'srv.event.file_unreadable': 'File not readable',
   'srv.event.review': 'Review',
   'srv.event.action_failed': 'Action failed',
   'srv.event.marked_ready': 'Marked ready',

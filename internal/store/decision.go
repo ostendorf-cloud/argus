@@ -73,7 +73,9 @@ type DecisionFilter struct {
 }
 
 const decisionSelect = `SELECT d.id, d.repository_id, p.name, d.work_item_id, d.kind, d.question, c.msg, d.answer,
-		c.reason, COALESCE(a.work_item_id, ''), d.decided_at, w.deleted_at IS NOT NULL
+		CASE WHEN c.reason = 'concept_stale' AND EXISTS (SELECT 1 FROM work_item_file pf WHERE pf.work_item_id = d.work_item_id
+			AND pf.workspace_id = d.workspace_id AND pf.kind = 'pipeline') THEN 'pipeline_stale' ELSE c.reason END,
+		COALESCE(a.work_item_id, ''), d.decided_at, w.deleted_at IS NOT NULL
 	FROM decision d JOIN repository p ON p.id = d.repository_id
 	JOIN work_item w ON w.id = d.work_item_id
 	JOIN card c ON c.id = d.card_id
