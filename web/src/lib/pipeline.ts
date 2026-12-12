@@ -49,6 +49,11 @@ export interface Station {
   label: string
   /** What the last finished run of an own step reported, null without one. */
   result: StationResult | null
+  /**
+   * True on a check of the refinement pipeline whose last run did not finish. The check blocked
+   * nothing: the plan went on and its gate opened anyway. The state is "failed" all the same.
+   */
+  checkFailed: boolean
 }
 
 export type PipelineInput = Pick<
@@ -252,14 +257,17 @@ export function pipeline(
           ? checkRuns(runs, ownId)
           : ownRuns(runs, ownId)
     // A check whose last run did not finish blocked nothing, but it did not check the plan.
+    let checkFailed = false
     if (key.startsWith('check:') && state === 'done' && own.length > 0 && own[own.length - 1]?.status !== 'succeeded') {
       state = 'failed'
+      checkFailed = true
     }
     return {
       key,
       state,
       label: ownId ?? '',
       result: ownId !== null ? lastResult(own) : null,
+      checkFailed,
       runs: own.length,
       usage: sumUsage(own),
       rework: key === 'implement' ? item.rework_rounds : 0,

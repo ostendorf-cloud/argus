@@ -464,6 +464,8 @@ export default {
     'pipeline.state.waiting': 'Wartet auf dich',
     'pipeline.state.failed': 'Angehalten',
     'pipeline.state.pending': 'Noch nicht erreicht',
+    'pipeline.state.checkFailed': 'Fehlgeschlagen',
+    'pipeline.checkFailedNote': 'Der Schritt hat nichts blockiert. Die Plan-Freigabe wurde trotzdem geöffnet.',
     'pipeline.rework': 'Nacharbeitsrunden: {count}',
     'pipeline.runUsage': '{runs}, {tokens} Token, {cost}',
 

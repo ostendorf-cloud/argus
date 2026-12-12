@@ -462,6 +462,8 @@ export default {
   'pipeline.state.waiting': 'Waiting for you',
   'pipeline.state.failed': 'Stopped',
   'pipeline.state.pending': 'Not reached',
+  'pipeline.state.checkFailed': 'Failed',
+  'pipeline.checkFailedNote': 'The step blocked nothing. The plan gate opened anyway.',
   'pipeline.rework': 'Rework rounds: {count}',
   'pipeline.runUsage': '{runs}, {tokens} tokens, {cost}',
 
