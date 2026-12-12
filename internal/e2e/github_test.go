@@ -554,7 +554,8 @@ func (f *fakeGitHub) Commits(_ context.Context, _ string, number int) ([]github.
 	return f.commitsIn(f.bareOfPR(number), pr.Base, pr.Head)
 }
 
-// Merge squashes the head into the base branch, like the merge button.
+// Merge squashes the head into the base branch, like the merge button: the change of the branch
+// since its merge base is applied to the base branch as it is now, so an earlier merge stays.
 func (f *fakeGitHub) Merge(_ context.Context, _ string, number int, sha, title, message string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -563,14 +564,16 @@ func (f *fakeGitHub) Merge(_ context.Context, _ string, number int, sha, title, 
 		return fmt.Errorf("%w: head moved, draft or closed", github.ErrMergeBlocked)
 	}
 	bare := f.bareOfPR(number)
-	tree, err := runGit(bare, "rev-parse", sha+"^{tree}")
-	if err != nil {
-		return err
-	}
 	base, err := headIn(bare, pr.Base)
 	if err != nil {
 		return err
 	}
+	// merge-tree finds the merge base itself and exits with 1 when the changes conflict.
+	merged, err := runGit(bare, "merge-tree", "--write-tree", base, sha)
+	if err != nil {
+		return fmt.Errorf("%w: %v", github.ErrMergeBlocked, err)
+	}
+	tree, _, _ := strings.Cut(merged, "\n")
 	squash, err := runGit(bare, "commit-tree", tree, "-p", base, "-m", title+"\n\n"+message)
 	if err != nil {
 		return err
