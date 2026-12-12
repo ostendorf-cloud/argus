@@ -680,6 +680,12 @@ func isolationCases() map[string][]isoCase {
 		"SetProposeLearnings": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.SetProposeLearnings(ctx, false)
 		}), wantOwn}},
+		"ReleaseLearning": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.ReleaseLearning(ctx, a.earlier.ID, a.doneRun.ID)
+		}), wantRefused}},
+		"RebasePipelineFiles": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
+			return b.RebasePipelineFiles(ctx, a.recItem.ID, "abc")
+		}), wantEmpty}},
 		"StartLearning": {{errOnly(func(ctx context.Context, b *Store, a *isoWS) error {
 			return b.StartLearning(ctx, a.earlier.ID, a.doneRun.ID)
 		}), wantRefused}},

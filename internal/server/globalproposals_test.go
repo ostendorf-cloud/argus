@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ostendorf-cloud/argus/internal/api"
 	"github.com/ostendorf-cloud/argus/internal/core"
@@ -356,6 +357,7 @@ func TestAGlobalSkillCannotTakeTheNameOfASkillOfANewerStateThatIsNotActive(t *te
 		t.Fatalf("names before the check = %v, %v", names, err)
 	}
 	// The head moves on to a state that holds the skill. It is read and stays a candidate.
+	e.clock.Add(time.Minute)
 	e.configRepo(2, nil, nil)
 	e.mustState(e.checkConfig(), 2)
 	names, err = e.store.ActiveSkillNames(context.Background())
