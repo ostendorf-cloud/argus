@@ -5,6 +5,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
 import type { IdentityProfile, Profile, ProfileEmail, SigningKeyStatus } from '../api/types'
 import { t, tn, type MessageKey } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { errorMessage, reportError } from '../state'
 
 const props = defineProps<{ profiles: IdentityProfile[]; github: boolean }>()
@@ -112,9 +113,15 @@ function makeDefault(entry: IdentityProfile): Promise<void> {
   return run(() => api.defaultIdentity(entry.id))
 }
 
-function remove(entry: IdentityProfile): Promise<void> {
-  if (!window.confirm(t('profiles.deleteConfirm', { label: entry.label }))) return Promise.resolve()
-  return run(() => api.deleteIdentity(entry.id))
+async function remove(entry: IdentityProfile): Promise<void> {
+  const sure = await confirmation.ask({
+    title: t('confirm.profileDelete.title', { label: entry.label }),
+    message: t('confirm.profileDelete.text'),
+    confirmLabel: t('confirm.profileDelete.action'),
+    destructive: true,
+  })
+  if (!sure) return
+  await run(() => api.deleteIdentity(entry.id))
 }
 
 // The click on this button is the confirmation. Nothing is added to the account without it.

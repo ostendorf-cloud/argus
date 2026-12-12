@@ -833,14 +833,20 @@ describe('profile', () => {
   })
 
   it('removes the token after a confirmation, and the setup comes back', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    // The real dialog of the app asks, with a button named after the action.
     const app = await start('/en-US/profile')
     await app.find('[data-test="token-remove"]').trigger('click')
     await flushPromises()
+    expect(app.get('[data-test="confirm-accept"]').text()).toBe('Remove token')
+    expect(app.get('[data-test="confirm-message"]').text()).toContain('You can store a token again at any time.')
+    await app.get('[data-test="confirm-cancel"]').trigger('click')
+    await flushPromises()
     expect(profile.token).not.toBeNull()
+    expect(app.find('[data-test="confirm-dialog"]').exists()).toBe(false)
     await app.find('[data-test="token-remove"]').trigger('click')
     await flushPromises()
-    expect(confirm).toHaveBeenCalledTimes(2)
+    await app.get('[data-test="confirm-accept"]').trigger('click')
+    await flushPromises()
     expect(profile.token).toBeNull()
     expect(app.find('[data-test="token-none"]').exists()).toBe(true)
     await go('/en-US/inbox')

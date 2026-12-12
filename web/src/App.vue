@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import AppShell from './components/AppShell.vue'
+import ConfirmDialog from './components/ConfirmDialog.vue'
 import ErrorBanner from './components/ErrorBanner.vue'
 
 const route = useRoute()
@@ -23,4 +24,5 @@ const bare = computed(() => route.name === 'login')
       <RouterView />
     </AppShell>
   </template>
+  <ConfirmDialog />
 </template>

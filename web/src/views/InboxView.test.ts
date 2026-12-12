@@ -101,6 +101,62 @@ describe('InboxView', () => {
     expect(document.activeElement).toBe(notice.element)
   })
 
+  describe('the status line follows the answer the owner chose', () => {
+    const options = [
+      { key: 'continue', label: 'Continue' },
+      { key: 'done', label: 'The work is done' },
+      { key: 'recheck', label: 'I registered the key, check again' },
+      { key: 'rewrote', label: 'I rewrote the history, check again' },
+      { key: 'resign', label: 'Sign the commits again' },
+      { key: 'drop', label: 'Drop the concept change and continue' },
+    ]
+
+    async function choose(index: number): Promise<string> {
+      server([card('c1', 'branch_ready', { options })])
+      const view = mountInbox()
+      await flushPromises()
+      await view.findAll('[data-test="option"]')[index]?.trigger('click')
+      await flushPromises()
+      return view.get('[data-test="answer-notice"]').text()
+    }
+
+    it('says that the work item goes on after "continue"', async () => {
+      expect(await choose(0)).toContain('The work item goes on')
+    })
+
+    it('says that the work item is done after "the work is done"', async () => {
+      const text = await choose(1)
+      expect(text).toContain('The work item is done')
+      expect(text).not.toContain('goes on')
+    })
+
+    it('says that Argus checks again after a retry', async () => {
+      expect(await choose(2)).toContain('Argus checks again')
+    })
+
+    it('says the same after the history was rewritten', async () => {
+      expect(await choose(3)).toContain('Argus checks again')
+    })
+
+    it('says that the commits are signed again', async () => {
+      expect(await choose(4)).toContain('signed again')
+    })
+
+    it('says that the concept change is dropped', async () => {
+      expect(await choose(5)).toContain('concept change is dropped')
+    })
+
+    it('says that the work item goes on after a free answer', async () => {
+      server([card('c1', 'question')])
+      const view = mountInbox()
+      await flushPromises()
+      await view.find('textarea').setValue('Use the first one.')
+      await view.find('form').trigger('submit')
+      await flushPromises()
+      expect(view.get('[data-test="answer-notice"]').text()).toContain('The work item goes on')
+    })
+  })
+
   it('answers a card with free text and removes it from the list', async () => {
     const { requests } = server([card('c1', 'question'), card('c2', 'question')])
     const view = mountInbox()
