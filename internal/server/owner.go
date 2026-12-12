@@ -202,7 +202,7 @@ func toWorkItem(i store.WorkItemInfo) api.WorkItem {
 		ID: i.ID, RepositoryID: i.RepositoryID, RepositoryName: i.RepositoryName, Title: i.Title,
 		Priority: int(i.Priority), Phase: string(i.Phase), NextStep: string(i.Next),
 		ReworkRounds: i.ReworkRounds, Attempts: i.Attempts, Paused: i.Paused, HeadSHA: i.HeadSHA,
-		Branch: i.Branch, CommitType: i.CommitType, BranchSlug: i.BranchSlug, PRNumber: i.PRNumber, CardReason: string(i.CardReason),
+		Branch: i.Branch, CommitType: i.CommitType, BranchSlug: i.BranchSlug, PRNumber: i.PRNumber, CardReason: publicCardReason(string(i.CardReason), i.PlannedPaths, nil),
 		CreatedAt: i.CreatedAt, StartedAt: i.StartedAt, Usage: api.Usage(i.Usage),
 		ParentID: i.ParentID, PlanRounds: i.PlanRounds, WaitsFor: append([]string{}, i.WaitsFor...),
 		ChildrenTotal: i.ChildrenTotal, ChildrenDone: i.ChildrenDone,
@@ -232,13 +232,37 @@ func toRun(r store.RunInfo) api.Run {
 	return out
 }
 
+// pipelineStaleReason is the card reason the web app sees for a pipeline file that changed after
+// the edit was saved. The database stores the reason concept_stale for it, because a check
+// constraint on the column lists the reasons and a new one would need a migration.
+const pipelineStaleReason = "pipeline_stale"
+
+// publicCardReason turns the stored reason concept_stale into pipelineStaleReason when the card
+// is the one of a pipeline file. A card says so by its option that replaces the newer file. A
+// work item has no card at hand: a stale concept always has docs/concept.md among its planned
+// paths, so a stale card of an item without it is the one of a pipeline file.
+func publicCardReason(reason string, plannedPaths []string, options []store.CardOption) string {
+	if reason != string(core.CardConceptStale) {
+		return reason
+	}
+	for _, o := range options {
+		if o.Key == core.OptionReplacePipeline {
+			return pipelineStaleReason
+		}
+	}
+	if options == nil && !slices.Contains(plannedPaths, store.ConceptPath) {
+		return pipelineStaleReason
+	}
+	return reason
+}
+
 func toCard(c store.CardInfo) api.Card {
 	options := make([]api.CardOption, 0, len(c.Options))
 	for _, o := range c.Options {
 		options = append(options, api.CardOption{Key: o.Key, Label: o.Label})
 	}
 	return api.Card{ID: c.ID, WorkItemID: c.WorkItemID, WorkItemTitle: c.WorkItemTitle,
-		RepositoryName: c.RepositoryName, Reason: c.Reason, Question: c.Question, Msg: c.Msg, Options: options,
+		RepositoryName: c.RepositoryName, Reason: publicCardReason(c.Reason, nil, append([]store.CardOption{}, c.Options...)), Question: c.Question, Msg: c.Msg, Options: options,
 		Recommend: c.Recommend, Answer: c.Answer,
 		OpenedAt: c.OpenedAt, AnsweredAt: c.AnsweredAt, WithdrawnAt: c.WithdrawnAt}
 }

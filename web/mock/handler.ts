@@ -1093,7 +1093,15 @@ const newBranch = (slug: string, type = 'feat'): Partial<Stored> => ({
     id: 'wi_stale', repository_id: 'repo_argus', title: 'Name the plan step in the concept', phase: 'waiting_owner', next_step: 'implement',
     card_reason: 'concept_stale', created_at: ago(2 * DAY), started_at: ago(2 * DAY - HOUR), planned_paths: ['docs/concept.md'],
   })
-  items.push(subject, stale)
+  const stalePipeline = makeItem({
+    id: 'wi_stale_pipeline', repository_id: 'repo_argus', title: 'Change pipeline: default', phase: 'waiting_owner', next_step: 'implement',
+    card_reason: 'pipeline_stale', created_at: ago(DAY), started_at: ago(DAY - HOUR), planned_paths: ['pipeline/default.yaml'],
+  })
+  items.push(subject, stale, stalePipeline)
+  card('card_stale_pipeline', stalePipeline, 'pipeline_stale',
+    'The file pipeline/default.yaml changed on the default branch after you saved the edit. The saved file replaces the whole file, so writing it now would undo the newer change, and no session was started. Continue and the saved file replaces the newer one, or cancel the work item and drop the edit.',
+    DAY)
+  choices('card_stale_pipeline', [{ key: 'replace', label: 'Continue and replace the newer file' }, cancelOption])
   card('card_subject', subject, 'commit_subject',
     `A commit of the pull request has a subject that breaks the Conventional Commits rule:\n- Commit ${subject.head_sha.slice(0, 7)} has a subject that is no Conventional Commit: Fixed stuff\n\nNo session can rewrite a pushed commit. Rewrite the history of the branch so every subject follows \`type(scope): subject\` and push it, then choose "I rewrote the history, check again". Or cancel the work item.`,
     12 * HOUR)

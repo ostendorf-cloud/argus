@@ -24,7 +24,7 @@ describe('mock data', () => {
     const reasons = new Set(cards.map((card) => card.reason))
     for (const reason of [
       'question', 'budget', 'attempts', 'rework_cap', 'unavailable', 'plan_gate', 'commit_signature', 'commit_subject',
-      'branch_ready', 'concept_stale', 'learning_proposals',
+      'branch_ready', 'concept_stale', 'pipeline_stale', 'learning_proposals',
     ]) {
       expect(reasons.has(reason), reason).toBe(true)
     }

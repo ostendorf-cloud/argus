@@ -130,7 +130,7 @@ func TestStalePipelineFile(t *testing.T) {
 	s.start(dev)
 
 	// The first item continues and replaces the newer file.
-	cardA := s.awaitCard(idA, "concept_stale")
+	cardA := s.awaitCard(idA, "pipeline_stale")
 	if keys := optionKeys(cardA); keys != core.OptionReplacePipeline+","+core.OptionCancel {
 		t.Fatalf("options = %s", keys)
 	}
@@ -145,7 +145,10 @@ func TestStalePipelineFile(t *testing.T) {
 	}
 
 	// The second item is cancelled and the newer file stays.
-	cardB := s.awaitCard(idB, "concept_stale")
+	cardB := s.awaitCard(idB, "pipeline_stale")
+	if d := s.detail(idB); d.CardReason != "pipeline_stale" {
+		t.Fatalf("card reason of the item = %q", d.CardReason)
+	}
 	s.answer(cardB.ID, core.CancelLabel)
 	if d := s.detail(idB); d.Phase != "cancelled" {
 		t.Fatalf("phase = %s, want cancelled", d.Phase)

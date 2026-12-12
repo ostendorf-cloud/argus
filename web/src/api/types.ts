@@ -660,6 +660,7 @@ export type CardReason =
   | 'commit_subject'
   | 'branch_ready'
   | 'concept_stale'
+  | 'pipeline_stale'
   | 'learning_proposals'
 
 /** One answer a card offers. The key is set on options of the server, empty on options of a session. */

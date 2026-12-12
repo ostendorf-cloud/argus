@@ -60,7 +60,7 @@ func TestTheConceptReadsRotateSoNoRepositoryStarvesTheOthers(t *testing.T) {
 	if got, next := rotatePick([]string{"a", "b"}, 7, 1); !reflect.DeepEqual(got, []string{"b"}) || next != 0 {
 		t.Errorf("cursor past the end = %v, %d", got, next)
 	}
-	if got, next := rotatePick(nil, 3, 5); got != nil || next != 0 {
+	if got, next := rotatePick[string](nil, 3, 5); got != nil || next != 0 {
 		t.Errorf("empty = %v, %d", got, next)
 	}
 }

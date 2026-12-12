@@ -442,6 +442,31 @@ func (s *Store) RepositoriesWithPendingConcept(ctx context.Context) ([]string, e
 	return out, nil
 }
 
+// PendingPipelineFileRef names a pipeline file that a work item still has to add.
+type PendingPipelineFileRef struct {
+	RepositoryID string
+	Target       string
+}
+
+// PendingPipelineFiles lists the pipeline files that ready work items without a branch still
+// have to add, each pair once, in a fixed order.
+func (s *Store) PendingPipelineFiles(ctx context.Context) ([]PendingPipelineFileRef, error) {
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT w.repository_id, f.target FROM work_item_file f
+		JOIN work_item w ON w.id = f.work_item_id AND w.workspace_id = f.workspace_id
+		WHERE f.workspace_id = $1 AND f.kind = 'pipeline' AND f.state = 'pending'
+			AND w.phase = 'ready' AND NOT w.branch_created AND w.deleted_at IS NULL
+		ORDER BY w.repository_id, f.target`, s.workspaceID)
+	out, err := collect(rows, err, func(row pgx.Row) (PendingPipelineFileRef, error) {
+		var r PendingPipelineFileRef
+		err := row.Scan(&r.RepositoryID, &r.Target)
+		return r, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the pending pipeline files: %w", err)
+	}
+	return out, nil
+}
+
 // DropConceptFiles marks the pending concept file of a work item as dropped and removes
 // docs/concept.md from its planned paths. The work item then goes on without the concept
 // change. It reports whether a file was dropped.

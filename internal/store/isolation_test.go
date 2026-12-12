@@ -954,6 +954,9 @@ func isolationCases() map[string][]isoCase {
 		"RepositoriesWithPendingConcept": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]string, error) {
 			return b.RepositoriesWithPendingConcept(ctx)
 		}), wantEmpty}},
+		"PendingPipelineFiles": {{val(func(ctx context.Context, b *Store, a *isoWS) ([]PendingPipelineFileRef, error) {
+			return b.PendingPipelineFiles(ctx)
+		}), wantEmpty}},
 		"DropConceptFiles": missing(func(ctx context.Context, b *Store, a *isoWS) error {
 			_, err := b.DropConceptFiles(ctx, a.recItem.ID)
 			return err

@@ -505,16 +505,22 @@ const (
 // failed or slow read is logged and leaves the index as it is. It runs without the assignment
 // lock.
 func (s *wsCtx) readPendingConcepts(ctx context.Context) {
+	// One pass reads a few repositories for a short time at most, the concept files and the
+	// pipeline files together. The start moves on in memory, so a repository whose read times out
+	// does not keep the others waiting.
+	ctx, stop := context.WithTimeout(ctx, conceptPassTimeout)
+	defer stop()
+	s.readConceptIndexes(ctx)
+	s.readPipelineBlobs(ctx)
+}
+
+func (s *wsCtx) readConceptIndexes(ctx context.Context) {
 	ids, err := s.store.RepositoriesWithPendingConcept(ctx)
 	if err != nil {
 		s.logger().Error("list the repositories with a pending concept file", "error", err)
 		return
 	}
-	// One pass reads a few repositories for a short time at most. The start moves on in memory,
-	// so a repository whose read times out does not keep the others waiting.
 	ids = s.nextConceptReads(ids, maxConceptReads)
-	ctx, stop := context.WithTimeout(ctx, conceptPassTimeout)
-	defer stop()
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			return
@@ -528,6 +534,49 @@ func (s *wsCtx) readPendingConcepts(ctx context.Context) {
 			s.logger().Warn("read docs/concept.md before an assignment", "repository", repo.Name, "error", err)
 		}
 		cancel()
+	}
+}
+
+// pipelineBlobMaxAge is how old a read of a pipeline file may be when the assignment compares
+// against it. An older read counts as none.
+const pipelineBlobMaxAge = 2 * time.Minute
+
+func pipelineBlobKey(repositoryID, target string) string { return repositoryID + "\x00" + target }
+
+// readPipelineBlobs reads the blob of every pending pipeline file at the head of the default
+// branch, at most maxConceptReads files per pass. A failed or slow read is logged and keeps the
+// older read, which pipelineStale then refuses when it is too old. It runs without the lock.
+func (s *wsCtx) readPipelineBlobs(ctx context.Context) {
+	refs, err := s.store.PendingPipelineFiles(ctx)
+	if err != nil {
+		s.logger().Error("list the pending pipeline files", "error", err)
+		return
+	}
+	s.pipelineMu.Lock()
+	var pick []store.PendingPipelineFileRef
+	pick, s.pipelineCursor = rotatePick(refs, s.pipelineCursor, maxConceptReads)
+	s.pipelineMu.Unlock()
+	for _, ref := range pick {
+		if ctx.Err() != nil {
+			return
+		}
+		repo, err := s.store.GetRepository(ctx, ref.RepositoryID)
+		if err != nil {
+			continue
+		}
+		rctx, cancel := context.WithTimeout(ctx, conceptReadTimeout)
+		blob, err := s.defaultBranchBlobSHA(rctx, repo, ref.Target)
+		cancel()
+		if err != nil {
+			s.logger().Warn("read a pipeline file before an assignment", "repository", repo.Name, "file", ref.Target, "error", err)
+			continue
+		}
+		s.pipelineMu.Lock()
+		if s.pipelineBlobs == nil {
+			s.pipelineBlobs = map[string]pipelineBlobRead{}
+		}
+		s.pipelineBlobs[pipelineBlobKey(ref.RepositoryID, ref.Target)] = pipelineBlobRead{blob: blob, at: s.now()}
+		s.pipelineMu.Unlock()
 	}
 }
 
@@ -577,14 +626,16 @@ func (s *wsCtx) conceptStale(ctx context.Context, item store.WorkItemInfo, repo 
 // pipelineStale compares the blob of the pipeline file at the head of the default branch with the
 // blob the edit was based on. The attached file replaces the whole file, so another version
 // there would be lost. The work item gets a card with two choices and pipelineStale reports
-// true. The read is bounded, and a failed read stops the assignment of this poll.
+// true. It calls no GitHub: it compares with what readPipelineBlobs read before the lock. An
+// item without a recent read is skipped for this poll and nothing is decided.
 func (s *wsCtx) pipelineStale(ctx context.Context, item store.WorkItemInfo, repo store.Repository, file store.WorkItemFile) (bool, error) {
-	rctx, cancel := context.WithTimeout(ctx, conceptReadTimeout)
-	defer cancel()
-	current, err := s.defaultBranchBlobSHA(rctx, repo, file.Target)
-	if err != nil {
-		return false, err
+	s.pipelineMu.Lock()
+	read, ok := s.pipelineBlobs[pipelineBlobKey(repo.ID, file.Target)]
+	s.pipelineMu.Unlock()
+	if !ok || s.now().Sub(read.at) > pipelineBlobMaxAge {
+		return false, errItemSkipped
 	}
+	current := read.blob
 	if current == file.BaseBlob || current == file.BlobSHA {
 		return false, nil
 	}
