@@ -76,3 +76,32 @@ func TestTheAskingDeviceDoesNotBreakAPathHold(t *testing.T) {
 		t.Fatalf("got %+v, want the item to wait for the path", got)
 	}
 }
+
+func TestTheAskingDeviceGetsNothingWhenItCannotTakeWork(t *testing.T) {
+	items := []core.WorkItem{ready("a", core.PriorityNormal, 30, "api")}
+	revoked := device("asker", 2, 0, "r1")
+	revoked.Revoked = true
+	incompatible := device("asker", 2, 0, "r1")
+	incompatible.Incompatible = true
+	for name, asker := range map[string]core.Device{"revoked": revoked, "incompatible protocol": incompatible} {
+		// Another device stays free, so the item is handed out, but never to the asker.
+		got := AssignTo(items, []core.Device{asker, device("other", 2, 0, "r1")}, Pauses{}, "asker")
+		if len(got) != 1 || got[0].DeviceID != "other" {
+			t.Errorf("%s: got %+v, want the item for the other device", name, got)
+		}
+		if got := AssignTo(items, []core.Device{asker}, Pauses{}, "asker"); len(got) != 0 {
+			t.Errorf("%s: the asker got %+v", name, got)
+		}
+	}
+}
+
+func TestTheAskingDeviceGetsNothingFromAPausedRepositoryOrAGlobalPause(t *testing.T) {
+	items := []core.WorkItem{ready("a", core.PriorityNormal, 30, "api")}
+	devices := []core.Device{device("asker", 2, 0, "r1")}
+	if got := AssignTo(items, devices, Pauses{Repositories: map[string]bool{"r1": true}}, "asker"); len(got) != 0 {
+		t.Fatalf("a paused repository: got %+v", got)
+	}
+	if got := AssignTo(items, devices, Pauses{Global: true}, "asker"); len(got) != 0 {
+		t.Fatalf("a global pause: got %+v", got)
+	}
+}

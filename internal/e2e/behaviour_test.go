@@ -84,6 +84,15 @@ func playSpecial(kind, prompt, out, dir string, b behaviour) (bool, error) {
 		return false, nil
 	}
 	switch {
+	case strings.Contains(prompt, "Add the function Bar to internal/bar and test it."):
+		// A change on paths of its own. It does not wait for a hold.
+		if err := commitFile("internal/bar/bar.go", "package bar\n\n// Bar returns one.\nfunc Bar() int { return 1 }\n", "feat: add a bar"); err != nil {
+			return true, err
+		}
+		if err := commitFile("internal/bar/bar_test.go", "package bar\n\nimport \"testing\"\n\nfunc TestBar(t *testing.T) {\n\tif Bar() != 1 {\n\t\tt.Fatal(\"bar\")\n\t}\n}\n", "test: cover the bar"); err != nil {
+			return true, err
+		}
+		return true, report("--summary", "Added Bar and its test.")
 	case strings.Contains(prompt, "$ARGUS_OUT/files/") && !strings.Contains(prompt, "Add the function Sum to internal/foo and test it."):
 		return true, playAttached(prompt, out, b)
 	case strings.Contains(prompt, "with `git rm`"):

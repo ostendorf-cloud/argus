@@ -92,11 +92,12 @@ func TestTwoDevicesTwoRepositories(t *testing.T) {
 	s.noAgentErrors()
 }
 
-// TestOneDeviceOverlappingItems gives one device with capacity one two items of the same
-// repository on the same paths. The second waits until the first is finished.
+// TestOneDeviceOverlappingItems gives one device with two slots three items of the same
+// repository. The second is on the paths of the first and waits for it although a slot is free.
+// The third is on other paths and starts at once on that slot.
 func TestOneDeviceOverlappingItems(t *testing.T) {
 	s := newStack(t)
-	dev := s.enrol("laptop")
+	dev := s.enrolSlots("laptop", 2)
 	pub, err := signingKeyOf(dev)
 	if err != nil {
 		t.Fatal(err)
@@ -109,9 +110,15 @@ func TestOneDeviceOverlappingItems(t *testing.T) {
 	s.start(dev)
 	s.waitFor("the first session to run", func() bool { return s.fileExists("held-0") })
 	second := s.newSlice(repo.ID, "Name the sum (second)")
-	// While the first one holds the device, the second has no run.
+	third := s.newSliceAt(repo.ID, "Name the bar", "Add the function Bar to internal/bar and test it.", "internal/bar")
+	// The third item takes the free slot and finishes while the first still holds its paths.
+	s.awaitDone(third.ID)
+	// A slot is free now, and the second item still has no run: it waits for the paths.
 	if d := s.detail(second.ID); len(d.Runs) != 0 || d.Phase != "ready" {
 		t.Fatalf("the second item = %s/%s, runs %+v", d.Phase, d.NextStep, d.Runs)
+	}
+	if d := s.detail(first.ID); d.Phase != "running" || len(d.Runs) != 1 || d.Runs[0].Status != "running" {
+		t.Fatalf("the first item = %s/%s, runs %+v", d.Phase, d.NextStep, d.Runs)
 	}
 	s.release()
 	done := s.awaitDone(first.ID)
@@ -202,7 +209,15 @@ func TestServerRestartKeepsARunningSession(t *testing.T) {
 // server, and sees the lease expire, the run lost, and the step run again by the other device.
 func TestServerRestartExpiresASilentRun(t *testing.T) {
 	s := newStack(t)
-	silent, worker := s.enrol("silent"), s.enrol("worker")
+	// The silent device is the one with the lower id. With equal free slots the old rule gave the
+	// item to the lowest id, so the item would have waited for it until it counted as offline.
+	silent, worker := s.enrol("alpha"), s.enrol("beta")
+	silentName, workerName := "alpha", "beta"
+	if worker.id < silent.id {
+		silent, worker = worker, silent
+		silentName, workerName = workerName, silentName
+	}
+	t.Logf("silent device %s (%s) has a lower id than %s (%s)", silentName, silent.id, workerName, worker.id)
 	for _, d := range []device{silent, worker} {
 		pub, err := signingKeyOf(d)
 		if err != nil {
@@ -224,7 +239,7 @@ func TestServerRestartExpiresASilentRun(t *testing.T) {
 	// The runner of the other device waits in its poll while the server is replaced. When the
 	// lease ends, the item goes to the device that asks, not to the silent one.
 	s.start(worker)
-	s.awaitDevice("worker")
+	s.awaitDevice(workerName)
 	s.restartServer()
 
 	// The lease ends, the run is lost, and the step goes on with the runner.
@@ -239,6 +254,7 @@ func TestServerRestartExpiresASilentRun(t *testing.T) {
 	t.Logf("%s: the run is lost", time.Since(s.began).Round(time.Millisecond))
 	done := s.awaitDone(item.ID)
 	var lost, succeeded int
+	var lostAt, startedAt time.Time
 	for _, r := range done.Runs {
 		if r.Step != "implement" {
 			continue
@@ -249,12 +265,21 @@ func TestServerRestartExpiresASilentRun(t *testing.T) {
 			if r.ID != job.RunID || !strings.Contains(r.Error, "lease") {
 				t.Fatalf("the lost run = %+v", r)
 			}
+			if r.FinishedAt != nil {
+				lostAt = *r.FinishedAt
+			}
 		case "succeeded":
 			succeeded++
-			if r.DeviceName != "worker" {
+			startedAt = r.StartedAt
+			if r.DeviceName != workerName {
 				t.Fatalf("the second run was on %s", r.DeviceName)
 			}
 		}
+	}
+	// The old rule held the item for the silent device with the lower id until it counted as
+	// offline, about 90 seconds. The device that asks takes it within a poll.
+	if gap := startedAt.Sub(lostAt); lostAt.IsZero() || gap > 45*time.Second {
+		t.Fatalf("the step started %s after the run was lost", gap)
 	}
 	if lost != 1 || succeeded != 1 {
 		t.Fatalf("lost %d, succeeded %d, runs %+v", lost, succeeded, done.Runs)

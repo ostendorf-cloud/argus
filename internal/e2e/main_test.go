@@ -11,6 +11,7 @@
 package e2e
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,14 @@ import (
 
 	"github.com/ostendorf-cloud/argus/internal/runner"
 )
+
+// poolConns is the size of the connection pool of the server of one scenario, set through the
+// database URL (pool_max_conns). The store would open 12 otherwise.
+//
+// The most connections the suite holds: parallelScenarios times poolConns (4 times 6 is 24 by
+// default), plus one short connection of the scenario that sets up or drops its schema at the
+// same time, so at most 28 and under the 100 of a default PostgreSQL.
+const poolConns = 6
 
 // scenarios limits the scenarios that hold a stack at the same time.
 var scenarios = make(chan struct{}, parallelScenarios())
@@ -53,7 +62,8 @@ func buildHelper(dir string) string {
 	out := filepath.Join(dir, "e2e-helper")
 	cmd := exec.Command("go", "test", "-c", "-o", out, ".")
 	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly")
-	if err := cmd.Run(); err != nil {
+	if raw, err := cmd.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: the build of the helper without the race detector failed, the sessions use the slow race binary: %v\n%s\n", err, raw)
 		return ""
 	}
 	return out

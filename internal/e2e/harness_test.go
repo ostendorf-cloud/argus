@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -170,7 +171,7 @@ func newStack(t *testing.T) *stack {
 	if strings.Contains(url, "?") {
 		sep = "&"
 	}
-	dbh, err := store.Open(ctx, url+sep+"search_path="+testSchema)
+	dbh, err := store.Open(ctx, url+sep+"search_path="+testSchema+"&pool_max_conns="+strconv.Itoa(poolConns))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,13 +365,16 @@ type device struct {
 }
 
 // enrol enrols a device through the enrolment flow of the runner and returns its state.
-func (s *stack) enrol(name string) device {
+func (s *stack) enrol(name string) device { return s.enrolSlots(name, 1) }
+
+// enrolSlots is enrol for a device that runs this many sessions at once.
+func (s *stack) enrolSlots(name string, slots int) device {
 	s.t.Helper()
 	var token api.EnrolmentToken
 	s.must(http.StatusOK, http.MethodPost, "/api/v1/enrolment-tokens", nil, &token)
 	dir := filepath.Join(s.root, "state-"+name)
 	if _, err := runner.Enrol(context.Background(), runner.EnrolOptions{Dir: dir, Server: s.url, Token: token.Token, Name: name,
-		Slots: 1, Version: "e2e", ClaudePath: s.claude}); err != nil {
+		Slots: slots, Version: "e2e", ClaudePath: s.claude}); err != nil {
 		s.t.Fatalf("enrol %s: %v", name, err)
 	}
 	cfg, key, err := runner.LoadState(dir)
@@ -647,10 +651,15 @@ func (s *stack) pushCommits(branch, keyPath string) string {
 
 // newSlice creates a work item that is a finished plan on internal/foo and starts at implement.
 func (s *stack) newSlice(repoID, title string) api.WorkItem {
+	return s.newSliceAt(repoID, title, "Add the function Sum to internal/foo and test it.", "internal/foo")
+}
+
+// newSliceAt is newSlice with a body and a planned path of its own.
+func (s *stack) newSliceAt(repoID, title, body, path string) api.WorkItem {
 	s.t.Helper()
 	var item api.WorkItem
-	s.must(http.StatusOK, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: repoID, Title: title, Body: "Add the function Sum to internal/foo and test it.",
-		ReadySlice: true, CommitType: "feat", PlannedPaths: []string{"internal/foo"}}, &item)
+	s.must(http.StatusOK, http.MethodPost, "/api/v1/work-items", api.NewWorkItem{RepositoryID: repoID, Title: title, Body: body,
+		ReadySlice: true, CommitType: "feat", PlannedPaths: []string{path}}, &item)
 	return item
 }
 
