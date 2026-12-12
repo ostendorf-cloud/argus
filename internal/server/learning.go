@@ -159,6 +159,25 @@ func (s *wsCtx) sweepLearnings(ctx context.Context) {
 
 // ---- job ----------------------------------------------------------------------------
 
+// learningStartTries is how often the start of a learnings step may fail for a passing reason
+// before the step fails. The session itself gets one attempt.
+const learningStartTries = 3
+
+// learningStartPause is the pause between two tries to start a step. Tests shorten it.
+var learningStartPause = 30 * time.Second
+
+// learningTry is the memory of the failed starts of one learnings step.
+type learningTry struct {
+	n  int
+	at time.Time
+}
+
+// learningTransient tells whether the error of the git token may pass: a missing token and a
+// rejection are final, anything else, such as an outage of GitHub, is not.
+func learningTransient(err error) bool {
+	return !errors.Is(err, ErrNoGitHubToken) && !errors.Is(err, github.ErrUnauthorized) && !errors.Is(err, github.ErrNotFound)
+}
+
 // assignLearning starts the oldest pending learnings step on the device, when the device has a
 // free slot. It runs after the scheduler found nothing for the device, so a learnings session
 // never takes the place of a step of a work item. The caller holds the lock of the assignment.
@@ -191,6 +210,10 @@ func (s *wsCtx) assignLearning(ctx context.Context, deviceID string) (*api.Job, 
 	if s.isReserved(id) {
 		return nil, nil
 	}
+	// A step whose start failed for a passing reason waits a pause before the next try.
+	if t, ok := s.learningTries[id]; ok && time.Since(t.at) < learningStartPause {
+		return nil, nil
+	}
 	item, err := s.store.GetWorkItemInfo(ctx, id)
 	if err != nil {
 		return nil, err
@@ -221,13 +244,34 @@ func (s *wsCtx) assignLearning(ctx context.Context, deviceID string) (*api.Job, 
 		return nil, nil
 	}
 	if err != nil {
-		// One attempt only, and the oldest step must not block the others on every poll.
+		if ctx.Err() != nil {
+			// The poll ended. This says nothing about GitHub.
+			return nil, nil
+		}
+		if learningTransient(err) {
+			t := s.learningTries[id]
+			t.n++
+			t.at = time.Now()
+			if t.n < learningStartTries {
+				// A short outage of GitHub does not end the step. It waits for the next try.
+				if s.learningTries == nil {
+					s.learningTries = map[string]learningTry{}
+				}
+				s.learningTries[id] = t
+				s.logger().Warn("no git token for the learnings step, it is tried again", "work_item", item.ID, "try", t.n, "error", err)
+				return nil, fmt.Errorf("no git token for %s: %w", repo.Name, err)
+			}
+		}
+		delete(s.learningTries, id)
+		// The start gets learningStartTries tries for a passing error, and the oldest step must
+		// not block the others after that.
 		reason := "no git token for " + repo.Name + ": " + err.Error()
 		if ferr := s.store.FailPendingLearning(ctx, item.ID, reason); ferr != nil {
 			s.logger().Error("fail the pending learnings", "work_item", item.ID, "error", ferr)
 		}
 		return nil, fmt.Errorf("no git token for %s: %w", repo.Name, err)
 	}
+	delete(s.learningTries, id)
 	run, err := s.store.CreateRun(ctx, item.ID, core.StepLearnings, deviceID, "", s.cfg.Lease)
 	if errors.Is(err, store.ErrNoFreeSlot) || errors.Is(err, store.ErrRunExists) {
 		return nil, nil
