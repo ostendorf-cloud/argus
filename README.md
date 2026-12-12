@@ -65,12 +65,14 @@ The full walk through is in [docs/user/1.getting-started/1.local-trial.md](docs/
 Stage 1 is under construction and nothing is released yet.
 The sandbox behaviour of a real runner session and the Kubernetes chart on a live cluster are not verified yet.
 That GitHub shows the signed commits of the runner as verified is not verified yet either.
+The checklist for the first run against real GitHub is [First real run](docs/user/1.getting-started/4.first-real-run.md).
 
 ## 📚 Documentation
 
 - [Local trial](docs/user/1.getting-started/1.local-trial.md): compose, first login, dev runner, first work item.
 - [Concepts](docs/user/1.getting-started/2.concepts.md): runner, session, work item, step, card, pipeline.
 - [How Argus compares](docs/user/1.getting-started/3.compare.md): what Argus is and is not, by category of tool.
+- [First real run](docs/user/1.getting-started/4.first-real-run.md): a checklist for the first run against real GitHub and the real CLI.
 - [Devices](docs/user/2.guides/1.devices.md): install, enrol, doctor, autostart, revoke.
 - [Kubernetes](docs/user/2.guides/2.kubernetes.md): the chart, the Secret, Ingress, the token key.
 - [GitHub](docs/user/2.guides/3.github.md): your token, pull requests, CI, commit rules.
@@ -80,11 +82,14 @@ That GitHub shows the signed commits of the runner as verified is not verified y
 - [Foreign repositories](docs/user/2.guides/7.foreign-repositories.md): advanced settings, pull request modes, forks.
 - [Pipelines](docs/user/2.guides/8.pipelines.md): definitions in the configuration repository and how the engine runs them.
 - [Intake](docs/user/2.guides/9.intake.md): take work from a script, a tracker or GitHub issues.
+- [Backup and restore](docs/user/2.guides/10.backup-and-restore.md): what holds state, the token key, dump and restore.
 - [Configuration](docs/user/3.reference/1.configuration.md): every environment variable of the server.
 - [Runner CLI](docs/user/3.reference/2.runner-cli.md): every command of `argus-runner` and `argus`.
 - [Security](docs/user/3.reference/3.security.md): what a session can reach and what is verified.
 - [Versions](docs/user/3.reference/4.versions.md): which runner works with which server.
 - [Upgrading](docs/user/3.reference/5.upgrading.md): what an operator does when the runner protocol changes.
+- [Operations](docs/user/3.reference/6.operations.md): health routes, shutdown, logs, metrics and the database pool.
+- [Troubleshooting](docs/user/3.reference/7.troubleshooting.md): the error texts of the start and the first run, with cause and fix.
 
 ## 🤝 Contributing
 
