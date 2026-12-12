@@ -1002,6 +1002,8 @@ export default {
     'srv.why.prechecksUnavailable': 'Vorprüfung nicht verfügbar: {reason}',
     'srv.why.reviewRework': 'Das Review verlangt Nachbesserung: {reason}',
     'srv.why.mergeBlocked': 'Merge blockiert: {reason}',
+    'srv.why.mergeNumberTaken':
+        'Merge zurückgehalten: Die Nummer {number} des Entscheidungsdatensatzes {file} ist auf dem Standard-Branch jetzt vergeben. Der Datensatz braucht die nächste freie Nummer.',
     'srv.why.ciFailed': 'CI ist fehlgeschlagen: {reason}',
     'srv.why.actionFailed': 'Aktion {action} ist fehlgeschlagen: {reason}',
 
@@ -1154,6 +1156,7 @@ export default {
     'srv.event.head_moved': 'Neuer Commit',
     'srv.event.merged': 'Gemergt',
     'srv.event.merge_blocked': 'Merge blockiert',
+    'srv.event.merge_number_taken': 'Merge zurückgehalten',
     'srv.event.cancelled': 'Abgebrochen',
     'srv.event.planned': 'Geplant',
     'srv.event.plan_approved': 'Plan freigegeben',

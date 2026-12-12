@@ -76,6 +76,10 @@ const (
 	EventMerged EventKind = "merged"
 	// EventMergeBlocked: the merge was refused, for example by a conflict.
 	EventMergeBlocked EventKind = "merge_blocked"
+	// EventMergeNumberTaken: the merge was held back before it was tried, because a decision
+	// record of the pull request takes a number that the default branch uses now. Msg names the
+	// number and the file. It leads to a round of rework like EventMergeBlocked.
+	EventMergeNumberTaken EventKind = "merge_number_taken"
 	// EventCancelled: the owner stopped the work item.
 	EventCancelled EventKind = "cancelled"
 	// EventPlanned: a plan session gave a valid plan. Slices is the number of slices.
@@ -578,6 +582,19 @@ func Apply(w core.WorkItem, e Event) (Decision, error) {
 			return Decision{Item: w}, err
 		}
 		return rework(w, why{"merge blocked: " + e.Reason, msg("why.mergeBlocked", "reason", reasonOf(e))}), nil
+
+	case EventMergeNumberTaken:
+		if w.Phase != core.PhaseRunning || w.Next != core.StepMerge {
+			return invalid(w, e)
+		}
+		if err := checkHead(w, e); err != nil {
+			return Decision{Item: w}, err
+		}
+		m := e.Msg
+		if m.IsZero() {
+			m = msg("why.mergeNumberTaken", "number", "?", "file", "?")
+		}
+		return rework(w, why{"merge held back: " + e.Reason, m}), nil
 	}
 
 	return invalid(w, e)

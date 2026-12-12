@@ -304,6 +304,26 @@ func (s *wsCtx) attachedFindings(ctx context.Context, item store.WorkItemInfo, r
 // merged since then is not seen by the cache. A record that takes a number which a file of the
 // default branch uses is a finding. It returns nothing for a work item without a decision record.
 func (s *wsCtx) recordNumberFindings(ctx context.Context, repo store.Repository, d precheck.Diff, files []store.WorkItemFile) ([]precheck.Finding, error) {
+	clashes, err := s.recordNumberClashes(ctx, repo, d, files)
+	if err != nil {
+		return nil, err
+	}
+	var out []precheck.Finding
+	for _, c := range clashes {
+		out = append(out, c.finding)
+	}
+	return out, nil
+}
+
+// numberClash is a record file of the diff whose number the default branch uses already.
+type numberClash struct {
+	// number is the four digits of the number, file the path of the record in the diff.
+	number, file string
+	finding      precheck.Finding
+}
+
+// recordNumberClashes is recordNumberFindings with the number and the file of every clash.
+func (s *wsCtx) recordNumberClashes(ctx context.Context, repo store.Repository, d precheck.Diff, files []store.WorkItemFile) ([]numberClash, error) {
 	var records []store.WorkItemFile
 	for _, f := range files {
 		if f.Kind == store.FileKindDecision {
@@ -324,7 +344,7 @@ func (s *wsCtx) recordNumberFindings(ctx context.Context, repo store.Repository,
 	if tree.Truncated {
 		return nil, fmt.Errorf("the tree of %s is too large to check the numbers of the records", repo.Name)
 	}
-	var out []precheck.Finding
+	var out []numberClash
 	for _, f := range records {
 		re := regexp.MustCompile(`^` + regexp.QuoteMeta(f.Target) + `/(\d{4})-` + regexp.QuoteMeta(f.Slug) + `\.md$`)
 		for _, df := range d.Files {
@@ -337,8 +357,9 @@ func (s *wsCtx) recordNumberFindings(ctx context.Context, repo store.Repository,
 					continue
 				}
 				if len(e.Path) > len(f.Target)+5 && e.Path[len(f.Target)+1:len(f.Target)+5] == m[1] {
-					out = append(out, precheck.Finding{Check: precheck.CheckAttachedFile, Severity: precheck.SeverityRed, File: df.Path(),
-						Message: fmt.Sprintf("the number %s is taken on the default branch by %s, use the next free number", m[1], e.Path)})
+					out = append(out, numberClash{number: m[1], file: df.Path(), finding: precheck.Finding{
+						Check: precheck.CheckAttachedFile, Severity: precheck.SeverityRed, File: df.Path(),
+						Message: fmt.Sprintf("the number %s is taken on the default branch by %s, use the next free number", m[1], e.Path)}})
 				}
 			}
 		}

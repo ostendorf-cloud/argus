@@ -998,6 +998,8 @@ export default {
   'srv.why.prechecksUnavailable': 'Pre-checks unavailable: {reason}',
   'srv.why.reviewRework': 'Review asks for rework: {reason}',
   'srv.why.mergeBlocked': 'Merge blocked: {reason}',
+  'srv.why.mergeNumberTaken':
+    'Merge held back: the number {number} of the decision record {file} is used on the default branch now. The record needs the next free number.',
   'srv.why.ciFailed': 'CI failed: {reason}',
   'srv.why.actionFailed': 'Action {action} failed: {reason}',
 
@@ -1150,6 +1152,7 @@ export default {
   'srv.event.head_moved': 'Head moved',
   'srv.event.merged': 'Merged',
   'srv.event.merge_blocked': 'Merge blocked',
+  'srv.event.merge_number_taken': 'Merge held back',
   'srv.event.cancelled': 'Cancelled',
   'srv.event.planned': 'Planned',
   'srv.event.plan_approved': 'Plan approved',

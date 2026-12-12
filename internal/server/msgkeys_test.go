@@ -84,7 +84,7 @@ func TestEveryMessageKeyOfTheServerHasATextInTheWebApp(t *testing.T) {
 		scheduler.EventStepFailed, scheduler.EventLeaseExpired, scheduler.EventOverBudget, scheduler.EventAsked,
 		scheduler.EventOwnerAnswered, scheduler.EventCI, scheduler.EventPrecheck, scheduler.EventSignatureFailed,
 		scheduler.EventSubjectFailed, scheduler.EventConceptStale, scheduler.EventPipelineStale, scheduler.EventReview, scheduler.EventActionFailed, scheduler.EventMarkedReady,
-		scheduler.EventHeadMoved, scheduler.EventMerged, scheduler.EventMergeBlocked, scheduler.EventCancelled,
+		scheduler.EventHeadMoved, scheduler.EventMerged, scheduler.EventMergeBlocked, scheduler.EventMergeNumberTaken, scheduler.EventCancelled,
 		scheduler.EventPlanned, scheduler.EventPlanApproved, scheduler.EventPlanRejected, scheduler.EventChildrenDone,
 		scheduler.EventResignFailed}
 	names := []string{"action.rerun_ci", "action.run_prechecks", "action.mark_ready", "action.merge", "pull_request_closed",

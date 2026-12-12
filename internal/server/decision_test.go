@@ -660,6 +660,23 @@ func TestARecordNumberTakenSinceTheCheckSendsTheItemBackBeforeTheMerge(t *testin
 			if !strings.Contains(d.Feedback, "0001") || !strings.Contains(d.Feedback, "docs/decisions/0001-other-record.md") {
 				t.Fatalf("feedback = %q", d.Feedback)
 			}
+			if strings.Contains(d.Feedback, "GitHub refused") {
+				t.Fatalf("the merge was not refused by GitHub, feedback = %q", d.Feedback)
+			}
+			// The audit row names the number and the file of the record.
+			named := false
+			for _, a := range d.Audit {
+				if a.Msg == nil || a.Msg.Key != "audit.rework" {
+					continue
+				}
+				if why, ok := a.Msg.Params["why"].(map[string]any); ok && why["key"] == "why.mergeNumberTaken" {
+					params, _ := why["params"].(map[string]any)
+					named = params["number"] == "0001" && params["file"] == "docs/decisions/0001-use-a-queue.md"
+				}
+			}
+			if !named {
+				t.Fatalf("no audit row names the number and the file: %+v", d.Audit)
+			}
 			e.gh.mu.Lock()
 			squashed := e.gh.squash
 			e.gh.mu.Unlock()
