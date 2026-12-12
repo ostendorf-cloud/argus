@@ -38,6 +38,8 @@ type wsCtx struct {
 	guard *guardedGitHub
 	// state is the state of the workspace when the context was made.
 	state string
+	// woken marks the context of a pass that a wake started, see handoff.go.
+	woken bool
 	// tokenVersion is the version of the stored token when the client was made. A 401 for a
 	// token that was replaced since then does not count.
 	tokenVersion string

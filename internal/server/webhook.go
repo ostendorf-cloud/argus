@@ -183,10 +183,17 @@ func (s *Server) receiveWebhook(w http.ResponseWriter, r *http.Request) {
 			s.log.Error("webhook: list the work items", "workspace", route.WorkspaceID, "error", err)
 		}
 		mem := s.memoryOf(route.WorkspaceID)
+		poked := false
 		for _, item := range items {
 			if item.RepositoryID == route.RepositoryID && item.Phase == core.PhaseWaitingCI && hint.matches(item) {
 				mem.poke(item.ID)
+				poked = true
 			}
+		}
+		// The event does not wait for the next pass of the timer. The request does not wait
+		// for the pass either.
+		if poked {
+			s.wake(route.WorkspaceID)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)

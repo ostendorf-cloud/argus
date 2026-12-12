@@ -71,6 +71,7 @@ func (s *wsCtx) after(ctx context.Context, before core.WorkItem, e scheduler.Eve
 			s.log.Error("store CI wait", "work_item", item.ID, "error", err)
 		}
 	}
+	s.handoffAfter(before, item)
 	return rest
 }
 

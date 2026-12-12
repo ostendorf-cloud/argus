@@ -23,6 +23,12 @@ const itemTimeout = 2 * time.Minute
 func (s *Server) Run(ctx context.Context) {
 	t := time.NewTicker(s.cfg.Tick)
 	defer t.Stop()
+	// From here on a decision that makes work due wakes the pass of its workspace.
+	s.openWakes(ctx)
+	defer func() {
+		s.closeWakes()
+		<-s.waitWakers()
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -69,6 +75,9 @@ func (s *Server) Tick(ctx context.Context) {
 // workspace only. The log line carries the workspace and the panic value, never a request,
 // a token or a stack of arguments.
 func (s *Server) safeTick(ctx context.Context, ws *wsCtx) {
+	// One pass of a workspace at a time, whether the timer or a wake started it.
+	ws.tickMu.Lock()
+	defer ws.tickMu.Unlock()
 	defer func() {
 		if r := recover(); r != nil {
 			s.log.Error("tick: the pass of a workspace panicked", "workspace", ws.id, "panic", fmt.Sprint(r))
@@ -111,15 +120,18 @@ func (s *Server) purgeSessions(ctx context.Context) {
 func (s *wsCtx) tick(ctx context.Context) {
 	waiting := map[string]bool{}
 	branchCards := map[string]bool{}
-	// A dead device frees its slot also during a pause.
-	s.expireRuns(ctx)
-	s.cleanup(ctx)
-	// The check of the configuration repository runs in the background, also during a pause.
-	s.startConfigSync(ctx)
-	// So does the read of the agent files of the repositories.
-	s.startRepoKnowledgeSweep(ctx)
-	// The poll of the GitHub issues of the intake sources, also during a pause.
-	s.startIntakePoll(ctx)
+	// The upkeep belongs to the timer. A pass that a wake started only hands work on.
+	if !s.woken {
+		// A dead device frees its slot also during a pause.
+		s.expireRuns(ctx)
+		s.cleanup(ctx)
+		// The check of the configuration repository runs in the background, also during a pause.
+		s.startConfigSync(ctx)
+		// So does the read of the agent files of the repositories.
+		s.startRepoKnowledgeSweep(ctx)
+		// The poll of the GitHub issues of the intake sources, also during a pause.
+		s.startIntakePoll(ctx)
+	}
 
 	pauses, err := s.store.Pauses(ctx)
 	if err != nil {
@@ -160,9 +172,14 @@ func (s *wsCtx) tick(ctx context.Context) {
 		if item.Paused || pauses.Repositories[item.RepositoryID] {
 			continue
 		}
+		if s.woken && (item.Phase == core.PhaseWaitingOwner || item.Phase == core.PhaseWaitingCI && !s.takePoke(item.ID)) {
+			// A wake looks at a waiting item only when something poked it. The polling stays
+			// with the timer.
+			continue
+		}
 		if item.Phase == core.PhaseWaitingCI {
 			// A repository with a working webhook is polled slowly, an event pokes the item.
-			if s.pollSkipped(item, live[item.RepositoryID]) {
+			if !s.woken && s.pollSkipped(item, live[item.RepositoryID]) {
 				continue
 			}
 			s.lastObserved[item.ID] = s.now()
@@ -179,6 +196,11 @@ func (s *wsCtx) tick(ctx context.Context) {
 	for id := range s.greenSeen {
 		if !waiting[id] {
 			delete(s.greenSeen, id)
+		}
+	}
+	for id := range s.greenAt {
+		if !waiting[id] {
+			delete(s.greenAt, id)
 		}
 	}
 	for id := range s.failingSince {
@@ -352,11 +374,20 @@ func (s *wsCtx) waitCI(ctx context.Context, item store.WorkItemInfo, repo store.
 	switch {
 	case !green:
 		delete(s.greenSeen, item.ID)
+		delete(s.greenAt, item.ID)
 	case s.greenSeen[item.ID] != item.HeadSHA:
 		s.greenSeen[item.ID] = item.HeadSHA
+		s.greenAt[item.ID] = time.Now()
+		// The second look comes after a short pause, not with the next pass of the timer.
+		s.recheckSoon(item.ID)
+		return nil
+	case s.woken && time.Since(s.greenAt[item.ID]) < greenRecheck:
+		// An event woke the pass too early for the second look. The timer of the first look
+		// comes back at the end of the pause. The pass of the timer is a tick apart anyway.
 		return nil
 	default:
 		delete(s.greenSeen, item.ID)
+		delete(s.greenAt, item.ID)
 	}
 	if e == nil {
 		return nil
