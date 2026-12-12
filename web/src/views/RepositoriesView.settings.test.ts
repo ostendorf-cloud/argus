@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import type { IdentityProfile, Profile, Repository, RepositoryPolicy } from '../api/types'
 import { setLocale } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { serverFeatures } from '../lib/config'
 import { clearErrors, errors } from '../state'
 import { stubFetch } from '../test/fetch'
@@ -223,7 +224,7 @@ describe('RepositoriesView settings dialog', () => {
 
   it('asks before it closes with an unsaved fork', async () => {
     server([repository('r1', 'acme/app')])
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = vi.spyOn(confirmation, 'ask').mockResolvedValue(false)
     const view = await mountAt(`${LIST}?settings=r1`)
     await view.get('[data-tab="advanced"]').trigger('click')
     await view.get('[data-test="fork"]').setValue('me/app')
@@ -232,7 +233,7 @@ describe('RepositoriesView settings dialog', () => {
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(router.currentRoute.value.query).toEqual({ settings: 'r1' })
 
-    confirm.mockReturnValue(true)
+    confirm.mockResolvedValue(true)
     await view.get('dialog[aria-label="Settings of acme/app"] button[aria-label="Close"]').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.query).toEqual({})

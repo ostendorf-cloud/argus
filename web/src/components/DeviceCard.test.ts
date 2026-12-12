@@ -2,6 +2,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Check, Device } from '../api/types'
 import { setLocale } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { clearErrors, errors } from '../state'
 import { stubFetch } from '../test/fetch'
 import DeviceCard from './DeviceCard.vue'
@@ -475,15 +476,16 @@ describe('DeviceCard of a revoked device', () => {
 
   it('removes only after a confirm and tells the list to reload', async () => {
     const { requests } = stubFetch(() => ({ status: 204 }))
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = vi.spyOn(confirmation, 'ask').mockResolvedValue(false)
     const card = mountCard(device({ revoked: true }, healthy))
 
     await card.find('[data-test="remove"]').trigger('click')
     await flushPromises()
     expect(confirm).toHaveBeenCalledTimes(1)
+    expect(confirm.mock.calls[0]?.[0].title).toBe('Remove "studio"?')
     expect(requests).toHaveLength(0)
 
-    confirm.mockReturnValue(true)
+    confirm.mockResolvedValue(true)
     await card.find('[data-test="remove"]').trigger('click')
     await flushPromises()
     expect(requests[0]?.url).toBe('/api/v1/devices/d1')
@@ -510,7 +512,7 @@ describe('DeviceCard slots and revoke', () => {
 
   it('revokes only after a confirm', async () => {
     const { requests } = stubFetch(() => ({ body: device({ revoked: true }, healthy) }))
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = vi.spyOn(confirmation, 'ask').mockResolvedValue(false)
     const card = mountCard(device({}, healthy))
 
     await card.find('[data-test="revoke"]').trigger('click')
@@ -518,7 +520,7 @@ describe('DeviceCard slots and revoke', () => {
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(requests).toHaveLength(0)
 
-    confirm.mockReturnValue(true)
+    confirm.mockResolvedValue(true)
     await card.find('[data-test="revoke"]').trigger('click')
     await flushPromises()
     expect(requests[0]?.url).toBe('/api/v1/devices/d1/revoke')

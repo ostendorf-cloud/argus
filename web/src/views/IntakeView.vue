@@ -12,6 +12,7 @@ import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import { lp, t, tn, type MessageKey } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { formatDateTime } from '../lib/format'
 import { usePolling } from '../lib/poll'
 import { intakeNewCount, reportError } from '../state'
@@ -153,12 +154,26 @@ async function setState(source: IntakeSource): Promise<boolean> {
 }
 
 async function remove(source: IntakeSource): Promise<void> {
-  if (!window.confirm(t('intake.removeConfirm', { name: source.name }))) return
+  const sure = await confirmation.ask({
+    title: t('confirm.intakeRemove.title', { name: source.name }),
+    message: t('confirm.intakeRemove.text'),
+    confirmLabel: t('confirm.intakeRemove.action'),
+    destructive: true,
+  })
+  if (!sure) return
   if (await run(() => api.removeIntakeSource(source.id))) await say(t('intake.notice.removed', { name: source.name }))
 }
 
 async function newKey(source: IntakeSource): Promise<void> {
-  if (source.has_key && !window.confirm(t('intake.key.rotateConfirm'))) return
+  if (source.has_key) {
+    const sure = await confirmation.ask({
+      title: t('confirm.keyRotate.title'),
+      message: t('confirm.keyRotate.text'),
+      confirmLabel: t('confirm.keyRotate.action'),
+      destructive: true,
+    })
+    if (!sure) return
+  }
   copied.value = false
   await run(async () => {
     shownKey.value = await api.rotateIntakeKey(source.id)
@@ -166,7 +181,13 @@ async function newKey(source: IntakeSource): Promise<void> {
 }
 
 async function revoke(source: IntakeSource): Promise<void> {
-  if (!window.confirm(t('intake.key.revokeConfirm'))) return
+  const sure = await confirmation.ask({
+    title: t('confirm.keyRevoke.title'),
+    message: t('confirm.keyRevoke.text'),
+    confirmLabel: t('confirm.keyRevoke.action'),
+    destructive: true,
+  })
+  if (!sure) return
   if (await run(() => api.revokeIntakeKey(source.id))) await say(t('intake.notice.revoked', { name: source.name }))
 }
 

@@ -153,6 +153,36 @@ describe('PipelineLine', () => {
     expect(secrets.findAll('[data-test="own-report"]').map((n) => n.text())).toEqual(['One token.', '- a token in the docs'])
   })
 
+  it('shows a failed check of the refinement pipeline as failed and says the plan gate opened anyway', () => {
+    const checks = [
+      { id: 'arch', kind: 'session', access: 'read', result: 'blocking' },
+      { id: 'sizes', kind: 'session', access: 'read', result: 'notes' },
+    ]
+    const item = { ...base, phase: 'waiting_owner', next_step: 'plan', card_reason: 'plan_gate', plan_rounds: 1, plan: { state: 'proposed' } }
+    const view = mount(PipelineLine, {
+      props: {
+        item,
+        checks,
+        runs: [
+          run('plan'),
+          { ...run('session_read'), step_id: 'refine:arch', result: { summary: 'Fine.', verdict: 'approve' } },
+          { ...run('session_read'), id: 'r-sizes', step_id: 'refine:sizes', status: 'failed' },
+        ],
+      },
+    })
+    const failed = view.get('[data-station="check:sizes"]')
+    expect(failed.attributes('data-state')).toBe('failed')
+    expect(failed.text()).toContain('Failed')
+    expect(failed.text()).not.toContain('Stopped')
+    expect(failed.text()).toContain('The plan gate opened anyway.')
+    // A check that passed has neither the word nor the hint.
+    const passed = view.get('[data-station="check:arch"]')
+    expect(passed.text()).not.toContain('plan gate opened')
+    // A real stop keeps its word.
+    const cancelled = mount(PipelineLine, { props: { item: { ...base, phase: 'cancelled' } } })
+    expect(cancelled.text()).toContain('Stopped')
+  })
+
   it('follows the language', () => {
     setLocale('de')
     const view = mount(PipelineLine, { props: { item: base } })

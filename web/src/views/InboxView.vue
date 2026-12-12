@@ -8,6 +8,7 @@ import LoadFailed from '../components/LoadFailed.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonList from '../components/SkeletonList.vue'
 import { lp, t, tn } from '../i18n'
+import { sentKey, type AnswerKind } from '../lib/answer'
 import { usePolling } from '../lib/poll'
 import { intakeNewCount, openCardCount, reportError } from '../state'
 
@@ -71,10 +72,11 @@ function retry(): void {
 }
 watch(showAnswered, () => void load())
 
-function onAnswered(updated: Card): void {
+function onAnswered(updated: Card, kind: AnswerKind): void {
   if (!cards.value) return
-  // A card that vanishes tells nothing: say what happened and move the focus to the message.
-  notice.value = t(updated.withdrawn_at !== null ? 'inbox.cancelled' : 'inbox.sent', { title: updated.work_item_title })
+  // A card that vanishes tells nothing: say what happened, as the answer the owner chose
+  // implies, and move the focus to the message.
+  notice.value = t(updated.withdrawn_at !== null ? 'inbox.cancelled' : sentKey(kind), { title: updated.work_item_title })
   void nextTick(() => noticeLine.value?.focus())
   cards.value = showAnswered.value
     ? cards.value.map((card) => (card.id === updated.id ? updated : card))

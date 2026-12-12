@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import type { IdentityProfile, Profile, Repository, Webhook } from '../api/types'
 import { setLocale } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { serverFeatures } from '../lib/config'
 import { clearErrors, errors } from '../state'
 import { stubFetch, type Reply } from '../test/fetch'
@@ -359,10 +360,40 @@ describe('RepositoriesView agent files', () => {
   })
 })
 
+describe('RepositoriesView layouts', () => {
+  // The wide table and the stacked cards are one markup: a container query in the style sheet
+  // turns the rows into cards. The test DOM cannot run it, so the test checks both halves.
+  it('holds every fact and every action in one row, so the table and the cards show the same', async () => {
+    stubFetch((request) => {
+      if (request.method === 'GET' && request.url === '/api/v1/repositories') {
+        return { body: [{ ...repository('r1', 'acme/app'), knowledge: readKnowledge({ has_concept: true }) }] }
+      }
+      if (request.method === 'GET' && request.url === '/api/v1/profile') return { body: profile }
+      return { status: 404, body: { error: 'not found' } }
+    })
+    const view = mountView()
+    await flushPromises()
+    const row = view.get('tbody tr')
+    // Each fact outside the name and the actions has the name of its column for the card.
+    const cells = row.findAll('td')
+    const named = cells.filter((cell) => cell.attributes('data-label'))
+    expect(named.length).toBe(cells.length - 1)
+    expect(named.every((cell) => (cell.attributes('data-label') ?? '').length > 0)).toBe(true)
+    // The column that steps aside for the wide table is in the markup, so the card has the line.
+    expect(row.find('td.extra[data-label="Concept"]').exists()).toBe(true)
+    // The actions sit in the last cell of the same row.
+    const actions = cells[cells.length - 1]!
+    expect(actions.find('[data-test="open-settings"]').exists()).toBe(true)
+    expect(actions.find('[data-test="concept-link"]').exists()).toBe(true)
+    expect(actions.find('[data-test="remove-repository"]').exists()).toBe(true)
+    expect(row.find('[data-test="knowledge-refresh"]').exists()).toBe(true)
+  })
+})
+
 describe('RepositoriesView remove', () => {
   it('removes only after a confirm and refreshes the list', async () => {
     const { requests } = server()
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = vi.spyOn(confirmation, 'ask').mockResolvedValue(false)
     const view = mountView()
     await flushPromises()
     expect(view.findAll('[data-test="remove-repository"]')).toHaveLength(2)
@@ -372,7 +403,7 @@ describe('RepositoriesView remove', () => {
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(requests.some((r) => r.method === 'DELETE')).toBe(false)
 
-    confirm.mockReturnValue(true)
+    confirm.mockResolvedValue(true)
     await view.findAll('[data-test="remove-repository"]')[0]?.trigger('click')
     await flushPromises()
     const deletes = requests.filter((r) => r.method === 'DELETE')
@@ -387,7 +418,7 @@ describe('RepositoriesView remove', () => {
   it('shows the error of the server and keeps the repository on a 409', async () => {
     const text = 'the repository has work items that are not finished, finish or cancel them first'
     server(() => ({ status: 409, body: { error: text } }))
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.spyOn(confirmation, 'ask').mockResolvedValue(true)
     const view = mountView()
     await flushPromises()
 
@@ -550,7 +581,7 @@ describe('RepositoriesView webhook', () => {
     }))
     const assign = vi.fn()
     vi.stubGlobal('location', { ...window.location, assign, search: '', pathname: '/en-US/repositories' })
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.spyOn(confirmation, 'ask').mockResolvedValue(true)
     const view = mountView()
     await flushPromises()
     await openSettings(view)

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IntakeItem, IntakeSource, Repository } from '../api/types'
 import { clearErrors, errors, intakeNewCount } from '../state'
 import { i18n } from '../i18n'
+import { confirmation } from '../lib/confirm'
 import { stubFetch, type Recorded } from '../test/fetch'
 import { defaultPolicy, noKnowledge } from '../test/knowledge'
 import IntakeView from './IntakeView.vue'
@@ -316,12 +317,13 @@ describe('IntakeView', () => {
     server([source({})], [])
     const view = mountView()
     await flushPromises()
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = vi.spyOn(confirmation, 'ask').mockResolvedValue(false)
     await view.find('[data-test="new-key"]').trigger('click')
     await flushPromises()
     expect(confirm).toHaveBeenCalled()
+    expect(confirm.mock.calls[0]?.[0].confirmLabel).toBe('Make new key')
     expect(requests.some((r) => r.method === 'POST')).toBe(false)
-    confirm.mockReturnValue(true)
+    confirm.mockResolvedValue(true)
     await view.find('[data-test="new-key"]').trigger('click')
     await flushPromises()
     expect(view.find('[data-test="shown-key"]').text()).toBe('argus_intake_rotated-placeholder')
