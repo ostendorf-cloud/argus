@@ -180,6 +180,65 @@ func TestTheEditorBaseGuardsAgainstAChangeOfTheActiveFile(t *testing.T) {
 	}
 }
 
+func TestTheEditorStartsFromTheDefaultBranchWhenItHoldsANewerFile(t *testing.T) {
+	e := newEnv(t)
+	e.agentRepo(agentFiles())
+	merged := strings.Replace(docsPipelineFile, "effort: low", "effort: medium", 1)
+	e.configRepo(1, nil, map[int]map[string]string{
+		1: validConfigFiles(map[string]string{"pipeline/docs.yaml": docsPipelineFile}),
+		2: validConfigFiles(map[string]string{"pipeline/docs.yaml": merged}),
+	})
+	e.nameConfigRepo()
+	e.activateState(1)
+	var active api.PipelineSource
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/pipelines/docs/source", nil, &active)
+	if active.NewerThanActive || active.Text != docsPipelineFile {
+		t.Fatalf("source before the merge = %+v", active)
+	}
+
+	// A change is merged into the default branch and not activated yet.
+	e.configRepo(2, nil, nil)
+	var src api.PipelineSource
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/pipelines/docs/source", nil, &src)
+	if !src.NewerThanActive || src.Text != merged || src.Base == "" || src.Base == active.Base || src.Pipeline.Steps[0].Effort != "medium" {
+		t.Fatalf("source = %+v", src)
+	}
+	edit := api.PipelineEdit{Name: "docs", Kind: src.Pipeline.Kind, Description: src.Pipeline.Description,
+		Steps: append([]api.PipelineStep(nil), src.Pipeline.Steps...), Base: active.Base}
+	edit.Steps[0].Effort = "high"
+	// An editor that started from the active file would undo the merged change.
+	status, out := e.post("/api/v1/pipelines/edit", edit)
+	if status != http.StatusConflict || errKey(out) != "err.pipelineBaseChanged" {
+		t.Fatalf("base of the active file: status = %d, out = %v", status, out)
+	}
+	status, out = e.post("/api/v1/pipelines/docs/remove", api.PipelineRemove{Base: active.Base})
+	if status != http.StatusConflict || errKey(out) != "err.pipelineBaseChanged" {
+		t.Fatalf("remove with the base of the active file: status = %d, out = %v", status, out)
+	}
+	// The file on the default branch changes once more after the editor loaded it.
+	moved := strings.Replace(docsPipelineFile, "effort: low", "effort: max", 1)
+	e.configRepo(3, nil, map[int]map[string]string{3: validConfigFiles(map[string]string{"pipeline/docs.yaml": moved})})
+	edit.Base = src.Base
+	status, out = e.post("/api/v1/pipelines/edit", edit)
+	if status != http.StatusConflict || errKey(out) != "err.pipelineBaseChanged" {
+		t.Fatalf("base of a moved branch: status = %d, out = %v", status, out)
+	}
+	// The editor loads again and saves on top of the newest file.
+	e.must(http.StatusOK, http.MethodGet, "/api/v1/pipelines/docs/source", nil, &src)
+	edit.Base = src.Base
+	edit.Steps = append([]api.PipelineStep(nil), src.Pipeline.Steps...)
+	edit.Steps[0].Effort = "high"
+	var created api.PipelineChangeCreated
+	e.must(http.StatusCreated, http.MethodPost, "/api/v1/pipelines/edit", edit, &created)
+	// A definition that renders to the text of the branch changes nothing.
+	same := edit
+	same.Steps = append([]api.PipelineStep(nil), src.Pipeline.Steps...)
+	status, out = e.post("/api/v1/pipelines/edit", same)
+	if status != http.StatusConflict {
+		t.Fatalf("unchanged: status = %d, out = %v", status, out)
+	}
+}
+
 func TestABuiltInPipelineIsAStartingPointForAFileOfTheSameName(t *testing.T) {
 	e := editEnv(t)
 	var src api.PipelineSource

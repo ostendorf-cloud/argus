@@ -1454,7 +1454,7 @@ export default {
   'srv.err.pipelineChangeOpen': 'A work item that changes the pipelines is open already.',
   'srv.err.pipelineFileOpen': 'A work item that changes this pipeline file is open already.',
   'srv.err.pipelineBaseChanged':
-    'The pipeline file changed in the active version since you opened the editor. Load it again.',
+    'The pipeline file changed since you opened the editor. Load it again.',
   'srv.err.pipelineUnchanged': 'The file of the active version holds this text already. There is nothing to change.',
   'srv.err.pipelineTooMany': 'The active version and the open new pipelines make {max} pipelines already, which is the most it may hold.',
   'srv.err.planReferencesNoPlan': 'This item never has a plan step, so it cannot take reference repositories for the plan.',
@@ -1540,6 +1540,8 @@ export default {
   'pipelines.editor.backToPipeline': 'Back to the pipeline',
   'pipelines.editor.builtIn':
     'This is a built-in pipeline. Saving creates the file {path} with the same name. Once the new version is active, the file replaces the built-in behaviour.',
+  'pipelines.editor.newerVersion':
+    'The form shows a newer version of this file from the default branch. It is not active yet.',
   'pipelines.editor.noRepository': 'Name a configuration repository in your profile to save a pipeline.',
   'pipelines.editor.conflict': 'The file changed in the active version since the editor loaded it.',
   'pipelines.editor.reload': 'Load it again',

@@ -469,34 +469,59 @@ func (r *Runner) cleanStart(ctx context.Context) error {
 	return nil
 }
 
-// push sends head to the branch of the job under a lease and reports whether the push
-// created the branch.
+// remoteTip returns the commit that the branch ref has at the remote, empty when it has none.
+func (r *Runner) remoteTip(ctx context.Context, cache, remote, token, ref string) (string, error) {
+	out, err := r.git(ctx, gitCall{dir: cache, token: token}, "ls-remote", "--", remote, ref)
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		sha, name, ok := strings.Cut(strings.TrimSpace(line), "\t")
+		if ok && name == ref && fullSHARE.MatchString(sha) {
+			return sha, nil
+		}
+	}
+	return "", nil
+}
+
+// push sends head to the branch of the job and reports whether the push created the branch.
+// The push is a plain push without a force option, so it can never rewrite the history of the
+// branch: git refuses it unless head descends from the commit the remote has. The runner
+// reads the tip of the branch just before and refuses a branch that is not as the server
+// expects.
 //
-//   - With CreateBranch the lease expects no ref. The push is refused when the branch exists
-//     at any commit, an ancestor of head included. A branch at head itself is no refusal
-//     for git, the push is then a no-op, so the porcelain output must show a new ref.
-//   - Otherwise the lease expects the head the server stored, when there is one, so a push of
-//     someone else onto the branch in between fails the push as well.
+//   - With CreateBranch the branch must not exist. The push is refused when it exists at any
+//     commit, an ancestor of head included. A branch at head itself is no refusal for git,
+//     the push is then a no-op, so the porcelain output must show a new ref.
+//   - Otherwise the branch must be at the head the server stored, when there is one, so a push
+//     of someone else onto the branch in between fails the push as well.
 func (r *Runner) push(ctx context.Context, job api.Job, cache, remote, token, head string) (created bool, err error) {
 	ref := "refs/heads/" + job.Branch
-	lease := ""
-	switch {
-	case job.CreateBranch:
-		lease = "--force-with-lease=" + ref + ":"
-	case fullSHARE.MatchString(job.HeadSHA):
-		lease = "--force-with-lease=" + ref + ":" + job.HeadSHA
+	if job.CreateBranch || fullSHARE.MatchString(job.HeadSHA) {
+		tip, err := r.remoteTip(ctx, cache, remote, token, ref)
+		if err != nil {
+			if job.CreateBranch {
+				return false, fmt.Errorf("push failed, the branch %q %s: %w", job.Branch, api.BranchExistsMarker, err)
+			}
+			return false, fmt.Errorf("push failed: %w", err)
+		}
+		switch {
+		case job.CreateBranch && tip != "":
+			return false, fmt.Errorf("push failed, the branch %q %s", job.Branch, api.BranchExistsMarker)
+		case !job.CreateBranch && tip != job.HeadSHA:
+			have := "no such branch"
+			if tip != "" {
+				have = short(tip)
+			}
+			return false, fmt.Errorf("push failed: the branch moved, the remote has %s, the server expected %s", have, short(job.HeadSHA))
+		}
 	}
-	args := []string{"push", "--porcelain"}
-	if lease != "" {
-		args = append(args, lease)
-	}
-	args = append(args, "--", remote, head+":"+ref)
-	out, err := r.git(ctx, gitCall{dir: cache, token: token}, args...)
+	out, err := r.git(ctx, gitCall{dir: cache, token: token}, "push", "--porcelain", "--", remote, head+":"+ref)
 	if err != nil {
 		if job.CreateBranch {
 			return false, fmt.Errorf("push failed, the branch %q %s: %w", job.Branch, api.BranchExistsMarker, err)
 		}
-		return false, fmt.Errorf("push failed: %w", err)
+		return false, fmt.Errorf("push failed: the branch moved or the remote refused the push: %w", err)
 	}
 	if !job.CreateBranch {
 		return false, nil

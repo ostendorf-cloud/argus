@@ -1293,10 +1293,12 @@ export interface PipelineChangeCreated {
 export interface PipelineSource {
   /** The definition as the active file holds it, or the built-in pipeline. */
   pipeline: Pipeline
-  /** The file of the active version. Empty for a built-in pipeline. */
+  /** The file of the active version, or the newer one on the default branch. Empty for a built-in pipeline. */
   text: string
   /** The version of the file the editor started from. A save sends it back. Empty without a file. */
   base: string
+  /** True when the text is a version on the default branch that is not active yet. */
+  newer_than_active: boolean
   commit: string
   config_repository: string
   /** The open work item that changes this file. Empty when there is none. */

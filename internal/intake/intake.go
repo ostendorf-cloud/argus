@@ -136,15 +136,60 @@ func validText(s string, multiline bool) bool {
 	if !utf8.ValidString(s) {
 		return false
 	}
-	for _, r := range s {
+	rs := []rune(s)
+	for i, r := range rs {
 		if multiline && (r == '\n' || r == '\t') {
 			continue
 		}
-		if unicode.IsControl(r) || frontmatter.HiddenRune(r) {
+		if unicode.IsControl(r) {
 			return false
 		}
+		if !frontmatter.HiddenRune(r) {
+			continue
+		}
+		if emojiPart(rs, i) {
+			continue
+		}
+		return false
 	}
 	return true
+}
+
+// emojiPart reports whether the rune at i is a variation selector 16 or a zero width joiner
+// that belongs to an emoji sequence. The selector must follow a character that can take it.
+// The joiner must sit between two pictographic characters, with an optional selector before it.
+func emojiPart(rs []rune, i int) bool {
+	switch rs[i] {
+	case 0xFE0F:
+		return i > 0 && (pictographic(rs[i-1]) || keycapBase(rs[i-1]))
+	case 0x200D:
+		j := i - 1
+		if j >= 0 && rs[j] == 0xFE0F {
+			j--
+		}
+		if j < 0 || !pictographic(rs[j]) || i+1 >= len(rs) {
+			return false
+		}
+		return pictographic(rs[i+1])
+	}
+	return false
+}
+
+func keycapBase(r rune) bool { return r == '#' || r == '*' || (r >= '0' && r <= '9') }
+
+// pictographic reports whether r is in a block of symbols and pictographs that emoji use.
+func pictographic(r rune) bool {
+	switch {
+	case r == 0x00A9, r == 0x00AE, r == 0x24C2, r == 0x203C, r == 0x2049, r == 0x2122, r == 0x2139,
+		r == 0x3030, r == 0x303D, r == 0x3297, r == 0x3299:
+		return true
+	case r >= 0x2190 && r <= 0x21FF, r >= 0x2300 && r <= 0x23FF,
+		r >= 0x25A0 && r <= 0x27BF, r >= 0x2900 && r <= 0x297F, r >= 0x2B00 && r <= 0x2BFF:
+		return true
+	case r >= 0x1F000 && r <= 0x1FAFF:
+		return true
+	}
+	return false
 }
 
 // Outcome says what an incoming item did to the store.

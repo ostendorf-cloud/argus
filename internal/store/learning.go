@@ -340,15 +340,14 @@ func (s *Store) FailPendingLearning(ctx context.Context, workItemID, reason stri
 	return nil
 }
 
-// skillTakenTx reports whether the active configuration state holds a skill of that name for
-// the repository of the work item.
-func (s *Store) skillTakenTx(ctx context.Context, tx pgx.Tx, repositoryID, name string) (bool, error) {
+// skillTakenTx reports whether the active configuration state holds a skill of that name in
+// any scope. Names are unique across the global skills and the skills of every repository.
+func (s *Store) skillTakenTx(ctx context.Context, tx pgx.Tx, name string) (bool, error) {
 	var taken bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM config_repo r
 			JOIN config_skill k ON k.workspace_id = r.workspace_id AND k.state_id = r.active_state_id
-			JOIN repository p ON p.id = $2 AND p.workspace_id = r.workspace_id
-			WHERE r.workspace_id = $1 AND k.name = $3 AND (k.repository = '' OR k.repository = lower(p.name)))`,
-		s.workspaceID, repositoryID, name).Scan(&taken)
+			WHERE r.workspace_id = $1 AND k.name = $2)`,
+		s.workspaceID, name).Scan(&taken)
 	return taken, err
 }
 
@@ -412,7 +411,7 @@ func (s *Store) DecideLearning(ctx context.Context, workItemID string, records [
 				}
 				p, state = c.Proposal, "accepted"
 				key, event = "audit.skillAccepted", "skill_accepted"
-				taken, err := s.skillTakenTx(ctx, tx, repositoryID, p.Name)
+				taken, err := s.skillTakenTx(ctx, tx, p.Name)
 				if err != nil {
 					return err
 				}

@@ -168,6 +168,41 @@ func TestPushLease(t *testing.T) {
 	}
 }
 
+// A normal push never rewrites the history of a branch, whatever the checks before it decided.
+// The remote holds the head the server expects, and the commit to push does not descend from it.
+func TestPushNeverRewritesTheHistoryOfABranch(t *testing.T) {
+	e := newEnv(t, "commit")
+	first := e.job(stepImplement)
+	first.Branch, first.CreateBranch = "feat/history", true
+	fin := e.runJob(first)
+	if fin.Outcome != api.OutcomeSucceeded {
+		t.Fatalf("finish = %+v", fin)
+	}
+	head := fin.HeadSHA
+	cache := e.runner.cachePath("acme/widget")
+	remote, err := e.runner.remote(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelated := gitCmd(t, cache, "commit-tree", "-m", "feat: other", gitCmd(t, cache, "hash-object", "-t", "tree", "/dev/null"))
+	job := first
+	job.CreateBranch, job.HeadSHA = false, head
+	if _, err := e.runner.push(context.Background(), job, cache, remote, "token", unrelated); err == nil || !strings.Contains(err.Error(), "push failed") {
+		t.Fatalf("a push that rewrites the branch: err = %v", err)
+	}
+	if got := e.remoteHead("feat/history"); got != head {
+		t.Fatalf("the branch was rewritten to %s", got)
+	}
+	// Without a stored head the push is plain as well.
+	job.HeadSHA = ""
+	if _, err := e.runner.push(context.Background(), job, cache, remote, "token", unrelated); err == nil {
+		t.Fatal("a push without a stored head rewrote the branch")
+	}
+	if got := e.remoteHead("feat/history"); got != head {
+		t.Fatalf("the branch was rewritten to %s", got)
+	}
+}
+
 // A branch that exists at the remote is never adopted when the server expects to create it.
 func TestExistingBranchIsNeverAdopted(t *testing.T) {
 	e := newEnv(t, "commit")
