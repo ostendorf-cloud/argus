@@ -135,6 +135,21 @@ func (s *Store) StartLearning(ctx context.Context, workItemID, runID string) err
 	return nil
 }
 
+// ReleaseLearning takes a running step back to pending when its run was released before the
+// session started. The step keeps no trace of the run, so the next poll starts it again. A step
+// that does not run with this run gets ErrLearningStale.
+func (s *Store) ReleaseLearning(ctx context.Context, workItemID, runID string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE learning SET state = 'pending', run_id = NULL, updated_at = now()
+		WHERE work_item_id = $1 AND workspace_id = $2 AND state = 'running' AND run_id = $3`, workItemID, s.workspaceID, runID)
+	if err != nil {
+		return fmt.Errorf("release the learnings of %s: %w", workItemID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("release the learnings of %s: %w", workItemID, ErrLearningStale)
+	}
+	return nil
+}
+
 // LearningOutcome is what a finished learnings run gives. A failure has Error set and no
 // proposals. Without proposals and without an error the step found nothing.
 type LearningOutcome struct {

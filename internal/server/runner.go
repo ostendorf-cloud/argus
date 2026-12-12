@@ -233,9 +233,8 @@ func (s *wsCtx) deliver(w http.ResponseWriter, resp api.PollResponse) bool {
 }
 
 // releaseHandout takes a job back that the answer could not carry. The run ends as cancelled
-// and the work item goes back to ready without a counted attempt. The session of a learnings
-// step has no work item state, so the run is cancelled here and the orphan sweep of the loop
-// fails the step, because it has no running run any more.
+// and the work item goes back to ready without a counted attempt. A learnings step has no work
+// item state, so the step itself goes back to pending and the next poll starts it again.
 func (s *wsCtx) releaseHandout(job *api.Job) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -245,6 +244,9 @@ func (s *wsCtx) releaseHandout(job *api.Job) {
 		return
 	}
 	if job.Step == string(core.StepLearnings) {
+		if err := s.store.ReleaseLearning(ctx, job.WorkItemID, job.RunID); err != nil && !errors.Is(err, store.ErrLearningStale) {
+			s.logger().Error("release the learnings of a job that was not delivered", "work_item", job.WorkItemID, "error", err)
+		}
 		return
 	}
 	s.stepLost(ctx, job.WorkItemID, scheduler.Event{Kind: scheduler.EventStepReleased, Reason: reason})
