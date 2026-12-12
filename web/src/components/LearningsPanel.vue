@@ -68,7 +68,8 @@ const skillDrafts = ref<string[]>([])
 
 // The choices start empty whenever the proposals change, so an old choice never meets a new text.
 watch(
-  () => [learning.value?.state, adrs.value.length, skills.value.length] as const,
+  // A string, not a list: a list is new on every poll and would wipe the choices of the owner.
+  () => `${learning.value?.state}:${adrs.value.length}:${skills.value.length}`,
   () => {
     adrPicks.value = adrs.value.map(() => '')
     adrDrafts.value = draftsOf(adrs.value)

@@ -128,6 +128,14 @@ describe('KnowledgeView', () => {
     expect(rows[2]!.get('[data-test="knowledge-version"]').text()).toBe('9a8b7c6')
   })
 
+  it('explains the CI job column and the owner rules', async () => {
+    const view = await mountView('/en-US/knowledge')
+    const note = view.get('[data-test="knowledge-terms"]').text()
+    expect(note).toContain('CI job')
+    expect(note).toContain('Owner rules')
+    expect(view.findAll('th').find((cell) => cell.text() === 'CI job')?.attributes('title')).toContain('enforces')
+  })
+
   it('links to the source file at the indexed commit and marks a problem', async () => {
     const view = await mountView('/en-US/knowledge')
     const link = view.get('[data-test="knowledge-source"]')

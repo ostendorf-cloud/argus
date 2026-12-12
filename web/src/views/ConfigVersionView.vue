@@ -2,7 +2,7 @@
 // The versions of the configuration repository: the one that is active, the ones Argus
 // found, the diff of each and the history. Activating and rolling back are decisions of the
 // signed-in user. Nothing here changes how a session runs yet.
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api/client'
 import type { ConfigOverview } from '../api/types'
 import ConfigChange from '../components/ConfigChange.vue'
@@ -50,8 +50,15 @@ async function check(): Promise<void> {
   }
 }
 
+// After an activation or a rollback the list reshuffles and the button is gone. This line says what
+// happened and where the pages that use the version are.
+const notice = ref('')
+const noticeLine = ref<HTMLParagraphElement | null>(null)
+
 function changed(next: ConfigOverview): void {
   overview.value = next
+  notice.value = t('config.changedNotice', { commit: shortCommit(next.active?.commit_sha ?? '') })
+  void nextTick(() => noticeLine.value?.focus())
 }
 
 const hasRepository = computed(() => overview.value !== null && overview.value.repository !== '')
@@ -95,6 +102,11 @@ const errorText = computed(() => {
     </EmptyState>
 
     <template v-else>
+      <p v-if="notice !== ''" ref="noticeLine" class="card" role="status" tabindex="-1" data-test="config-changed">
+        {{ notice }}
+        <RouterLink :to="lp('/pipelines')">{{ t('nav.pipelines') }}</RouterLink>
+        <RouterLink :to="lp('/knowledge')">{{ t('nav.knowledge') }}</RouterLink>
+      </p>
       <p class="muted" data-test="config-not-used">{{ t('config.notUsedYet') }}</p>
 
       <section class="card stack" aria-labelledby="config-repo">

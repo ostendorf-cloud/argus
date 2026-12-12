@@ -28,6 +28,25 @@ const closedCards = computed(() =>
     ),
 )
 
+// A new installation has no device and no repository yet. An empty inbox then names the next
+// step in the order of the docs: a device, a repository, then work. A failed read only keeps
+// the default hint.
+const hasDevice = ref(true)
+const hasRepository = ref(true)
+const nextStep = computed<'device' | 'repository' | 'work'>(() =>
+  !hasDevice.value ? 'device' : !hasRepository.value ? 'repository' : 'work',
+)
+
+async function loadSetup(): Promise<void> {
+  try {
+    const [devices, repositories] = await Promise.all([api.devices(), api.repositories()])
+    hasDevice.value = devices.some((device) => !device.revoked)
+    hasRepository.value = repositories.length > 0
+  } catch {
+    // The inbox itself works without it.
+  }
+}
+
 async function load(): Promise<void> {
   const state = showAnswered.value ? 'all' : 'open'
   try {
@@ -37,6 +56,7 @@ async function load(): Promise<void> {
     cards.value = result
     failed.value = false
     openCardCount.value = result.filter(isOpen).length
+    if (result.every((card) => !isOpen(card))) await loadSetup()
   } catch (cause) {
     failed.value = true
     reportError(cause)
@@ -90,10 +110,16 @@ function onAnswered(updated: Card): void {
         v-if="openCards.length === 0"
         icon="inbox"
         :title="t('inbox.emptyTitle')"
-        :hint="t('inbox.emptyHint')"
+        :hint="nextStep === 'work' ? t('inbox.emptyHint') : t(`inbox.nextHint.${nextStep}`)"
         data-test="empty"
       >
-        <RouterLink class="btn" :to="lp('/work')">{{ t('inbox.emptyAction') }}</RouterLink>
+        <RouterLink v-if="nextStep === 'device'" class="btn primary" :to="lp('/devices')" data-test="next-device">
+          {{ t('device.add') }}
+        </RouterLink>
+        <RouterLink v-else-if="nextStep === 'repository'" class="btn primary" :to="lp('/repositories')" data-test="next-repository">
+          {{ t('repo.add') }}
+        </RouterLink>
+        <RouterLink v-else class="btn" :to="lp('/work')">{{ t('inbox.emptyAction') }}</RouterLink>
       </EmptyState>
       <InboxCard v-for="card in openCards" :key="card.id" :card="card" @answered="onAnswered" />
 

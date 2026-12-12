@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import type { AuthConfig } from '../api/types'
 import LanguageChoice from '../components/LanguageChoice.vue'
 import LogoMark from '../components/LogoMark.vue'
 import { lp, t } from '../i18n'
-import { navigate } from '../lib/navigate'
+import { navigate, returnPath } from '../lib/navigate'
 import { clearErrors, errorMessage } from '../state'
 
 const router = useRouter()
+const route = useRoute()
+
 const config = ref<AuthConfig | null>(null)
 const configError = ref('')
 const token = ref('')
@@ -45,7 +47,7 @@ async function submitToken(): Promise<void> {
     await api.tokenLogin({ token: token.value })
     token.value = ''
     clearErrors()
-    await router.replace(lp('/inbox'))
+    await router.replace(returnPath(route.query.next) ?? lp('/inbox'))
   } catch (cause) {
     tokenError.value = errorMessage(cause)
   } finally {

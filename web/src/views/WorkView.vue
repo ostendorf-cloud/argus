@@ -214,9 +214,12 @@ function onCreated(): void {
       v-else-if="items.length === 0"
       icon="work"
       :title="state === 'open' ? t('work.emptyOpenTitle') : t('work.emptyAllTitle')"
-      :hint="t('work.emptyHint')"
+      :hint="repositories.length === 0 ? t('work.emptyNoRepository') : t('work.emptyHint')"
     >
-      <button type="button" class="btn primary" @click="formOpen = true">{{ t('work.add') }}</button>
+      <RouterLink v-if="repositories.length === 0" class="btn primary" :to="lp('/repositories')" data-test="empty-connect">
+        {{ t('repo.add') }}
+      </RouterLink>
+      <button v-else type="button" class="btn primary" @click="formOpen = true">{{ t('work.add') }}</button>
     </EmptyState>
 
     <EmptyState

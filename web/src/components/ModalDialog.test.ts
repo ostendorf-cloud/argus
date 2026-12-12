@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { scrollLockHolders } from '../lib/scrollLock'
+import { clearErrors, reportError } from '../state'
 import ModalDialog from './ModalDialog.vue'
 
 function dialog(open: boolean) {
@@ -54,6 +55,16 @@ describe('ModalDialog', () => {
     vi.runAllTimers()
     await el.trigger('keydown', { key: 'Escape' })
     expect(w.emitted('close')).toHaveLength(2)
+    w.unmount()
+  })
+
+  it('shows an error inside the open dialog, because the banner of the page is behind it', async () => {
+    const w = dialog(true)
+    expect(w.find('[data-test="modal-errors"]').exists()).toBe(false)
+    reportError(new Error('a source with this name exists'))
+    await w.vm.$nextTick()
+    expect(w.get('[data-test="modal-errors"]').text()).toContain('a source with this name exists')
+    clearErrors()
     w.unmount()
   })
 

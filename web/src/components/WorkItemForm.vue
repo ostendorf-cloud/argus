@@ -81,6 +81,8 @@ watch(
   },
   { immediate: true },
 )
+// With one repository there is nothing to choose, so the form starts with it.
+if (form.repository_id === '' && props.repositories.length === 1) form.repository_id = props.repositories[0]!.id
 const busy = ref(false)
 const problem = ref('')
 

@@ -165,7 +165,9 @@ function rowKey(item: KnowledgeItem): string {
           @change="update({ scope: ($event.target as HTMLSelectElement).value as KnowledgeFilters['scope'] })"
         >
           <option value="">{{ t('knowledge.anyScope') }}</option>
-          <option v-for="scope in knowledgeScopes" :key="scope" :value="scope">{{ t(`knowledge.scope.${scope}`) }}</option>
+          <option v-for="scope in knowledgeScopes" :key="scope" :value="scope" :title="t(`knowledge.scopeHelp.${scope}`)">
+            {{ t(`knowledge.scope.${scope}`) }}
+          </option>
         </select>
       </div>
       <div class="field">
@@ -219,6 +221,7 @@ function rowKey(item: KnowledgeItem): string {
       <p class="muted small num" data-test="knowledge-count" aria-live="polite">
         {{ tn('count.knowledge', list.items.length) }}
       </p>
+      <p class="muted small" data-test="knowledge-terms">{{ t('knowledge.termsHelp') }}</p>
       <div class="table-card">
         <table class="data">
           <thead>
@@ -226,7 +229,7 @@ function rowKey(item: KnowledgeItem): string {
               <th scope="col">{{ t('knowledge.colSkill') }}</th>
               <th scope="col" class="fit">{{ t('knowledge.colScope') }}</th>
               <th scope="col">{{ t('knowledge.colApplies') }}</th>
-              <th scope="col" class="fit">{{ t('knowledge.colCiJob') }}</th>
+              <th scope="col" class="fit" :title="t('knowledge.ciJobHelp')">{{ t('knowledge.colCiJob') }}</th>
               <th scope="col" class="fit">{{ t('knowledge.colVersion') }}</th>
             </tr>
           </thead>

@@ -75,10 +75,11 @@ const defaultPipeline = computed(() => pipelines.value.find((choice) => choice.d
 const choices = reactive<Record<string, string>>({})
 
 watch(
-  plan,
-  (info) => {
+  // A string, not the plan: every poll brings a new plan object and would reset the pipeline the owner chose.
+  () => `${plan.value?.round}:${(plan.value?.slices ?? []).map((slice) => `${slice.key}=${slice.pipeline ?? ''}`).join(',')}:${defaultPipeline.value}`,
+  () => {
     for (const key of Object.keys(choices)) delete choices[key]
-    for (const slice of info?.slices ?? []) choices[slice.key] = slice.pipeline || defaultPipeline.value
+    for (const slice of plan.value?.slices ?? []) choices[slice.key] = slice.pipeline || defaultPipeline.value
   },
   { immediate: true },
 )
@@ -275,7 +276,8 @@ function defaultSlice(proposal: ADRProposal): string {
 }
 
 watch(
-  () => [plan.value?.round, adrProposals.value.length] as const,
+  // A string, not a list: a list is new on every poll and would wipe the choices of the owner.
+  () => `${plan.value?.round}:${adrProposals.value.length}`,
   () => {
     adrPicks.value = adrProposals.value.map(() => '')
     adrDrafts.value = draftsOf(adrProposals.value)
@@ -324,7 +326,7 @@ const skillPicks = ref<Choice[]>([])
 const skillDrafts = ref<string[]>([])
 
 watch(
-  () => [plan.value?.round, skillProposals.value.length] as const,
+  () => `${plan.value?.round}:${skillProposals.value.length}`,
   () => {
     skillPicks.value = skillProposals.value.map(() => '')
     skillDrafts.value = skillTextsOf(skillProposals.value)

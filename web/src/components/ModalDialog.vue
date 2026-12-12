@@ -6,6 +6,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../i18n'
 import { lockScroll, unlockScroll } from '../lib/scrollLock'
 import AppIcon from './AppIcon.vue'
+import ErrorBanner from './ErrorBanner.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -100,6 +101,8 @@ function onNativeClose(): void {
           <AppIcon name="close" />
         </button>
       </header>
+      <!-- The banner of the page sits behind the backdrop. A failed action of the form says why here. -->
+      <ErrorBanner v-if="open && placement === 'center'" data-test="modal-errors" />
       <div class="modal-body" :class="{ padded: titled }">
         <slot />
       </div>

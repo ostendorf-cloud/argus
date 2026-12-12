@@ -119,6 +119,15 @@ async function focusDecision(): Promise<void> {
   decisionLine.value?.focus()
 }
 
+// A change of a source happens below the waiting items. This line says what happened.
+const sourceNotice = ref('')
+const sourceLine = ref<HTMLParagraphElement | null>(null)
+async function say(text: string): Promise<void> {
+  sourceNotice.value = text
+  await nextTick()
+  sourceLine.value?.focus()
+}
+
 async function save(body: NewIntakeSource): Promise<void> {
   const target = editing.value
   const done = await run(async () => {
@@ -130,15 +139,22 @@ async function save(body: NewIntakeSource): Promise<void> {
       await api.patchIntakeSource(target.id, patch)
     }
   })
-  if (done) editing.value = null
+  if (done) {
+    editing.value = null
+    await say(t(target === 'new' ? 'intake.notice.added' : 'intake.notice.changed', { name: body.name }))
+  }
 }
 
-const setState = (source: IntakeSource): Promise<boolean> =>
-  run(() => api.patchIntakeSource(source.id, { state: source.state === 'active' ? 'paused' : 'active' }))
+async function setState(source: IntakeSource): Promise<boolean> {
+  const pause = source.state === 'active'
+  const done = await run(() => api.patchIntakeSource(source.id, { state: pause ? 'paused' : 'active' }))
+  if (done) await say(t(pause ? 'intake.notice.paused' : 'intake.notice.resumed', { name: source.name }))
+  return done
+}
 
 async function remove(source: IntakeSource): Promise<void> {
   if (!window.confirm(t('intake.removeConfirm', { name: source.name }))) return
-  await run(() => api.removeIntakeSource(source.id))
+  if (await run(() => api.removeIntakeSource(source.id))) await say(t('intake.notice.removed', { name: source.name }))
 }
 
 async function newKey(source: IntakeSource): Promise<void> {
@@ -151,7 +167,7 @@ async function newKey(source: IntakeSource): Promise<void> {
 
 async function revoke(source: IntakeSource): Promise<void> {
   if (!window.confirm(t('intake.key.revokeConfirm'))) return
-  await run(() => api.revokeIntakeKey(source.id))
+  if (await run(() => api.revokeIntakeKey(source.id))) await say(t('intake.notice.revoked', { name: source.name }))
 }
 
 /** The curl call with a placeholder, never with a real key. */
@@ -206,6 +222,9 @@ const scopeText = (source: IntakeSource): string => {
     <SkeletonList v-if="items === null || sources === null" :rows="3" tall :label="t('intake.loading')" />
 
     <template v-else>
+      <p v-if="sourceNotice !== ''" ref="sourceLine" class="card" role="status" tabindex="-1" data-test="source-notice">
+        {{ sourceNotice }}
+      </p>
       <section class="stack section" aria-labelledby="items-heading">
         <h2 id="items-heading" class="section-title">{{ t('intake.itemsHeading') }}</h2>
         <p v-if="decision" ref="decisionLine" class="card" role="status" tabindex="-1" data-test="decision-notice">
