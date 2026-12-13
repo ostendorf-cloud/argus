@@ -1238,7 +1238,8 @@ export interface GateChange {
   /** review, own-steps or pipelines. */
   group: string
   /** review-instructions-added, review-instructions-changed, review-instructions-removed,
-   * review-model-changed, review-effort-changed, own-step-removed, own-step-notes-only,
+   * review-model-changed, review-effort-changed, rework-instructions-added,
+   * rework-instructions-changed, rework-instructions-removed, own-step-removed, own-step-notes-only,
    * own-step-brief-changed, own-step-writes, pipeline-added, pipeline-removed or
    * default-pipeline-changed. */
   kind: string

@@ -58,12 +58,29 @@ func TestGateChangesReviewFields(t *testing.T) {
 	wantKinds(t, GateChanges(mk("a", "opus", "high"), mk("a", "haiku", "low")), GateReviewEffortChanged, GateReviewModelChanged)
 }
 
-func TestGateChangesOnlyReviewInstructionsGate(t *testing.T) {
+func TestGateChangesReworkInstructionsGateButImplementDoesNot(t *testing.T) {
 	mk := func(instr string) []Pipeline {
 		return []Pipeline{devPipeline("default", PipelineStep{ID: "review", Kind: KindReview}, PipelineStep{ID: "rework", Kind: KindRework, Instructions: instr},
 			PipelineStep{ID: "merge", Kind: KindMerge})}
 	}
-	wantKinds(t, GateChanges(mk("a"), mk("b")))
+	wantKinds(t, GateChanges(mk("a"), mk("a")))
+	wantKinds(t, GateChanges(mk(""), mk("Fix only the first finding.")), GateReworkInstructionsAdded)
+	wantKinds(t, GateChanges(mk("a"), mk("b")), GateReworkInstructionsChanged)
+	wantKinds(t, GateChanges(mk("a"), mk("")), GateReworkInstructionsRemoved)
+	got := GateChanges(mk("a"), mk("b"))
+	if got[0].Group != GateGroupReview || got[0].Old != "a" || got[0].New != "b" || got[0].Step != "rework" {
+		t.Fatalf("change = %+v", got[0])
+	}
+	// A pipeline without a rework step has none.
+	noRework := []Pipeline{devPipeline("default", tail()...)}
+	wantKinds(t, GateChanges(mk("a"), noRework), GateReworkInstructionsRemoved)
+
+	impl := func(instr string) []Pipeline {
+		p := devPipeline("default", tail()...)
+		p.Steps[0].Instructions = instr
+		return []Pipeline{p}
+	}
+	wantKinds(t, GateChanges(impl("a"), impl("b")))
 }
 
 func TestGateChangesOwnSteps(t *testing.T) {

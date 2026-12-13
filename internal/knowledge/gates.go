@@ -29,6 +29,9 @@ const (
 	GateReviewInstructionsRemoved = "review-instructions-removed"
 	GateReviewModelChanged        = "review-model-changed"
 	GateReviewEffortChanged       = "review-effort-changed"
+	GateReworkInstructionsAdded   = "rework-instructions-added"
+	GateReworkInstructionsChanged = "rework-instructions-changed"
+	GateReworkInstructionsRemoved = "rework-instructions-removed"
 	GateOwnStepRemoved            = "own-step-removed"
 	GateOwnStepNotesOnly          = "own-step-notes-only"
 	GateOwnStepBriefChanged       = "own-step-brief-changed"
@@ -102,6 +105,16 @@ func defaultDevelopment(dev []Pipeline) Pipeline {
 	return dev[0]
 }
 
+// stepOf returns the first step of a fixed kind, or the zero step.
+func stepOf(p Pipeline, kind string) PipelineStep {
+	for _, st := range p.Steps {
+		if st.Kind == kind {
+			return st
+		}
+	}
+	return PipelineStep{}
+}
+
 func reviewOf(p Pipeline) (PipelineStep, bool) {
 	for _, st := range p.Steps {
 		if st.Kind == KindReview {
@@ -131,6 +144,9 @@ func ownSteps(p Pipeline) map[string]PipelineStep {
 //
 //   - instructions of a review step go into the brief of the review session after the fixed
 //     rules, so they can steer the verdict that the merge needs;
+//   - instructions of a rework step go into the brief of the rework session. A rework that is
+//     told to do less weakens the same gate, so they are listed in the review group. The
+//     instructions of an implement step are not: the pre-checks and the review judge its result;
 //   - model and effort of a review step decide how well the review reads the change;
 //   - an own step with the result blocking holds the pipeline until it has no finding. Removing
 //     it, setting it to notes, or changing its brief changes what it holds back;
@@ -219,6 +235,23 @@ func comparePipeline(old, next Pipeline) []GateChange {
 		}
 		if or.Effort != nr.Effort {
 			add(GateReviewEffortChanged, nr.ID, or.Effort, nr.Effort)
+		}
+	}
+	// A rework that is told to do less weakens the same gate as a lenient review. A pipeline
+	// without a rework step has no instructions for it.
+	ow, nw := stepOf(old, KindRework), stepOf(next, KindRework)
+	if oi, ni := strings.TrimSpace(ow.Instructions), strings.TrimSpace(nw.Instructions); oi != ni {
+		id := nw.ID
+		if id == "" {
+			id = ow.ID
+		}
+		switch {
+		case oi == "":
+			add(GateReworkInstructionsAdded, id, "", ni)
+		case ni == "":
+			add(GateReworkInstructionsRemoved, id, oi, "")
+		default:
+			add(GateReworkInstructionsChanged, id, oi, ni)
 		}
 	}
 	oldOwn, nextOwn := ownSteps(old), ownSteps(next)
