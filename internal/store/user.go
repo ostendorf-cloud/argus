@@ -152,7 +152,8 @@ func (d *DB) GetUser(ctx context.Context, id string) (User, error) {
 // RemoveUser marks the user removed, ends every session of the user at once, deletes the
 // sealed GitHub token and suspends the workspace, all in one transaction. The profile (name and
 // email) and the work of the workspace stay: they hold no credential. An unknown user gets
-// ErrNotFound.
+// ErrNotFound. This is the removal of the allowlist check: a later sign in of an account that is
+// on the list brings the user back. The removal by the operator is CloseUser and EraseUser.
 func (d *DB) RemoveUser(ctx context.Context, id string, now time.Time) error {
 	err := newStore(d.pool, "login").inTx(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE app_user SET removed_at = $2 WHERE id = $1 AND removed_at IS NULL`, id, now)

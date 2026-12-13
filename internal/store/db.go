@@ -103,6 +103,21 @@ func Open(ctx context.Context, url string) (*DB, error) {
 	return d, nil
 }
 
+// OpenReadOnlySchema connects to PostgreSQL and never migrates. It is for operator commands:
+// they run next to a server that may be of another version, so they must not change the
+// schema. Call CheckSchema before the first query.
+func OpenReadOnlySchema(ctx context.Context, url string) (*DB, error) {
+	cfg, err := poolConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("connect: %w", err)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("connect: %w", err)
+	}
+	return NewDB(pool), nil
+}
+
 // NewDB wraps an existing pool. It does not migrate.
 func NewDB(pool *pgxpool.Pool) *DB { return &DB{pool: pool} }
 

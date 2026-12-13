@@ -64,6 +64,63 @@ func (s *DB) Migrate(ctx context.Context) error {
 	return s.applyMigrations(ctx, migs)
 }
 
+// ErrSchemaMismatch means the migrations recorded in the database differ from the ones of this
+// binary, in either direction.
+var ErrSchemaMismatch = errors.New("the schema of the database does not match this binary")
+
+// CheckSchema compares the versions in schema_migrations with the embedded migrations and
+// changes nothing. A difference in either direction gives an error that wraps
+// ErrSchemaMismatch and names the latest version of both sides.
+func (s *DB) CheckSchema(ctx context.Context) error {
+	migs, err := loadMigrations(db.Migrations, "migrations")
+	if err != nil {
+		return err
+	}
+	return s.checkSchema(ctx, migs)
+}
+
+func (s *DB) checkSchema(ctx context.Context, migs []migration) error {
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT to_regclass('schema_migrations') IS NOT NULL`).Scan(&exists); err != nil {
+		return fmt.Errorf("check the schema: %w", err)
+	}
+	applied := map[string]bool{}
+	latestDB := "none"
+	if exists {
+		rows, err := s.pool.Query(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
+		if err != nil {
+			return fmt.Errorf("read schema_migrations: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var v string
+			if err := rows.Scan(&v); err != nil {
+				return err
+			}
+			applied[v] = true
+			latestDB = v
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	embedded := map[string]bool{}
+	latestBin := "none"
+	for _, m := range migs {
+		embedded[m.Version] = true
+		latestBin = m.Version
+	}
+	same := len(applied) == len(embedded)
+	for v := range embedded {
+		same = same && applied[v]
+	}
+	if same {
+		return nil
+	}
+	return fmt.Errorf("%w: the database has migrations up to %s, this binary has migrations up to %s, use the argus-api binary of the running server",
+		ErrSchemaMismatch, latestDB, latestBin)
+}
+
 func (s *DB) applyMigrations(ctx context.Context, migs []migration) error {
 	// The advisory lock is bound to one connection, so hold one for the whole run.
 	conn, err := s.pool.Acquire(ctx)
