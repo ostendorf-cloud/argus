@@ -14,7 +14,7 @@ export default {
     'nav.inbox': 'Posteingang',
     'nav.work': 'Aufgaben',
     'nav.workItem': 'Aufgabe',
-    'nav.repositories': 'Repositorys',
+    'nav.repositories': 'Repositories',
     'nav.concept': 'Konzept',
     'nav.devices': 'Geräte',
     'nav.usage': 'Verbrauch',
@@ -57,7 +57,7 @@ export default {
     'confirm.workDelete.text': 'Das lässt sich nicht rückgängig machen.',
     'confirm.workDelete.action': 'Aufgabe löschen',
     'confirm.profileDelete.title': 'Das Profil „{label}“ löschen?',
-    'confirm.profileDelete.text': 'Seine Repositorys nutzen danach das Standardprofil. Das lässt sich nicht rückgängig machen.',
+    'confirm.profileDelete.text': 'Seine Repositories nutzen danach das Standardprofil. Das lässt sich nicht rückgängig machen.',
     'confirm.profileDelete.action': 'Profil löschen',
     'confirm.tokenRemove.title': 'Den Token entfernen?',
     'confirm.tokenRemove.text':
@@ -146,7 +146,7 @@ export default {
     'settings.pauseText':
       'Solange die Pause an ist, startet in keinem Repository ein neuer Schritt. Karten kannst du weiter beantworten und Aufgaben weiter anlegen. Ein Hinweis oben auf jeder Seite zeigt, dass die Pause an ist.',
     'settings.pauseNarrower':
-      'Wenn du weniger anhalten willst: Pausiere ein einzelnes Repository unter Repositorys oder eine einzelne Aufgabe auf ihrer Seite.',
+      'Wenn du weniger anhalten willst: Pausiere ein einzelnes Repository unter Repositories oder eine einzelne Aufgabe auf ihrer Seite.',
     'settings.learningsTitle': 'Erkenntnisse nach einem Merge vorschlagen',
     'settings.learningsText':
       'Nach dem Merge einer Aufgabe prüft eine kurze, lesende Sitzung, ob etwas Wiederverwendbares entstanden ist, und schlägt einen globalen Skill oder einen globalen Entscheidungseintrag vor. Du nimmst jeden Vorschlag an, bearbeitest oder verwirfst ihn auf der fertigen Aufgabe. Meistens schlägt die Sitzung nichts vor. Dafür brauchst du ein Konfigurations-Repository. Für Aufgaben des Konfigurations-Repositorys selbst läuft der Schritt nicht.',
@@ -610,10 +610,10 @@ export default {
     'plan.concept.stateAccepted': 'Die Konzeptänderung wurde angenommen.',
     'plan.concept.stateRejected': 'Die Konzeptänderung wurde abgelehnt.',
 
-    // Repositorys und das Konzept
-    'repo.description': 'Die Repositorys, in denen Argus arbeitet, jedes mit seinem Konzept.',
+    // Repositories und das Konzept
+    'repo.description': 'Die Repositories, in denen Argus arbeitet, jedes mit seinem Konzept.',
     'repo.add': 'Repository hinzufügen',
-    'repo.loading': 'Repositorys werden geladen',
+    'repo.loading': 'Repositories werden geladen',
     'repo.emptyTitle': 'Kein Repository verbunden',
     'repo.emptyHint': 'Verbinde ein Repository und lege dann Aufgaben dafür an.',
     'repo.colRepository': 'Repository',
@@ -662,15 +662,15 @@ export default {
     'repo.nameHint': 'Das Repository auf GitHub, in der Form owner/repo. Wähle oben eines aus oder tippe es ein.',
     'repo.nameInvalid': 'Der Name hat die Form owner/repo.',
     'repo.branchHint': 'Leer heißt main.',
-    'repo.pickerLabel': 'Repositorys, die GitHub anbietet',
+    'repo.pickerLabel': 'Repositories, die GitHub anbietet',
     'repo.pickerPlaceholder': 'Nach Namen suchen',
-    'repo.pickerLoading': 'Die Repositorys werden von GitHub geladen',
+    'repo.pickerLoading': 'Die Repositories werden von GitHub geladen',
     'repo.pickerFailed': 'GitHub hat nicht geantwortet.',
     'repo.pickerFailedHint': 'Die Liste ist nicht verfügbar: {reason} Gib den Namen stattdessen unten ein.',
     'repo.pickerEmpty': 'GitHub bietet kein Repository an. Gib den Namen unten ein.',
     'repo.pickerNoMatch': 'Kein Repository passt. Du kannst den Namen unten eingeben.',
     'repo.pickerMore': '{shown} von {total} Treffern werden gezeigt. Tippe mehr, um die Liste einzugrenzen.',
-    'repo.pickerTruncated': 'Die Liste endet bei 1000 Repositorys. Gib den Namen unten ein, um andere zu wählen.',
+    'repo.pickerTruncated': 'Die Liste endet bei 1000 Repositories. Gib den Namen unten ein, um andere zu wählen.',
     'repo.pickerReload': 'Liste neu laden',
     'repo.pickerPrivate': 'Privat',
     'repo.pickerArchived': 'Archiviert',
@@ -678,7 +678,7 @@ export default {
     'concept.loading': 'Konzept wird geladen',
     'concept.missingTitle': 'Dieses Repository gibt es nicht',
     'concept.missingHint': 'Prüfe den Link oder wähle das Repository aus der Liste.',
-    'concept.backToRepositories': 'Zurück zu den Repositorys',
+    'concept.backToRepositories': 'Zurück zu den Repositories',
     'concept.missing': 'Noch keine Konzeptdatei',
     'concept.generateHelp':
       'Das Konzept sagt, wofür dieses Repository da ist: sein Ziel, seine Grundsätze und die Entscheidungen, die es prägen. Es ist die Datei docs/concept.md im Repository. Argus kann aus dem Code und der Dokumentation eine erste Fassung schreiben. Du liest sie im Pull Request wie jede andere Änderung.',
@@ -813,7 +813,7 @@ export default {
     'nav.decisionRecord': 'Entscheidungseintrag',
     'decisions.description.decisions': 'Was du beim Antworten geschrieben oder geändert hast, die neuesten zuerst.',
     'decisions.description.approvals': 'Feste Antworten wie Weiter oder Freigegeben. Nichts davon muss nachverfolgt werden.',
-    'decisions.description.adrs': 'Entscheidungseinträge sind Dateien in den Repositorys. Hier legst du einen neuen an.',
+    'decisions.description.adrs': 'Entscheidungseinträge sind Dateien in den Repositories. Hier legst du einen neuen an.',
     'decisions.tabsLabel': 'Arten von Entscheidungen',
     'decisions.tab.adrs': 'Einträge',
     'decisions.tab.decisions': 'Entscheidungen',
@@ -1631,7 +1631,7 @@ export default {
     'knowledge.emptyTitle': 'Noch keine Skills',
     'knowledge.emptyHint':
       'Skills kommen aus der aktiven Version deines Konfigurations-Repositorys und aus dem Ordner .agents/skills jedes Repositorys.',
-    'knowledge.toRepositories': 'Repositorys öffnen',
+    'knowledge.toRepositories': 'Repositories öffnen',
     'knowledge.noMatchTitle': 'Kein Skill passt',
     'knowledge.noMatchHint': 'Ändere die Suche oder setze die Filter zurück.',
     'knowledge.colSkill': 'Name',
