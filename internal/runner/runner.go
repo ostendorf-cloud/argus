@@ -49,6 +49,13 @@ func (r *Runner) sessionSettings(l *loadedBundle, workDir, cacheDir string) (str
 // sessionSettingsWith is sessionSettings for a job with reference checkouts. refDirs are the
 // directories of the checkouts. The session may read exactly these and write none (F11).
 func (r *Runner) sessionSettingsWith(l *loadedBundle, workDir, cacheDir string, refDirs []string) (string, error) {
+	return r.sessionSettingsFor(l, workDir, cacheDir, refDirs, "")
+}
+
+// sessionSettingsFor is sessionSettingsWith for a job with a skills directory of its own.
+// skillsDir is that directory. The session may read it and write nothing below the skills
+// root (F12). Empty means the run has no skills.
+func (r *Runner) sessionSettingsFor(l *loadedBundle, workDir, cacheDir string, refDirs []string, skillsDir string) (string, error) {
 	home, err := floorHome()
 	if err != nil {
 		return "", err
@@ -67,6 +74,9 @@ func (r *Runner) sessionSettingsWith(l *loadedBundle, workDir, cacheDir string, 
 	}
 	base := r.baseSettings(home)
 	r.restrictState(&base, workDir)
+	// The skills directories of other runs, one by one. The root is never denied: it is the
+	// parent of the directory of this run (F12).
+	r.restrictRunSkills(&base, skillsDir)
 	// The one write path outside the work tree. It comes from the runner, never from the
 	// bundle, and it names the directory of this repository only (F10). The sandbox may match
 	// the resolved path, so both forms are named. The narrower allowRead beats the denyRead of
@@ -80,6 +90,13 @@ func (r *Runner) sessionSettingsWith(l *loadedBundle, workDir, cacheDir string, 
 	// everything (baseSettings), and a Read rule of the file tools names each directory.
 	for _, dir := range refDirs {
 		for _, p := range resolved(dir) {
+			base.AllowRead = append(base.AllowRead, p)
+			base.Allow = append(base.Allow, "Read(/"+filepath.ToSlash(p)+"/**)")
+		}
+	}
+	// The skills of this run, readable by an allow entry. No deny entry lies above it.
+	if skillsDir != "" {
+		for _, p := range resolved(skillsDir) {
 			base.AllowRead = append(base.AllowRead, p)
 			base.Allow = append(base.Allow, "Read(/"+filepath.ToSlash(p)+"/**)")
 		}
@@ -140,10 +157,13 @@ func (r *Runner) baseSettings(home string) runnerSettings {
 			denyWrite = append(denyWrite, p)
 		}
 	}
-	// The installed knowledge and its cache. Hook files run outside the sandbox, so no
-	// session may change them.
+	// The knowledge cache. Hook files run outside the sandbox, so no session may change them.
+	// The cache holds the skills and rules of every repository, so no session may read it
+	// either: the skills of the run lie in a directory of their own (F12). The hooks run
+	// from there, and the CLI is no tool of the session, so the read rule does not touch them.
 	for _, p := range resolved(r.knowledgeRoot()) {
-		deny = append(deny, edit(p+"/**"))
+		deny = append(deny, edit(p+"/**"), rule(p+"/**"))
+		denyRead = append(denyRead, p)
 		denyWrite = append(denyWrite, p)
 	}
 	// A provided signing key file lies anywhere. It is denied by its own path and by the target
@@ -180,6 +200,14 @@ func (r *Runner) baseSettings(home string) runnerSettings {
 			path := filepath.Join(dir, name)
 			deny = append(deny, edit(path))
 			denyWrite = append(denyWrite, path)
+		}
+		// The transcripts of all sessions on the device lie here, and they hold the code and
+		// the instructions of every repository a session of this device worked on. The CLI
+		// reads and writes them itself, so the tools of a session lose nothing.
+		for _, name := range []string{"projects", "sessions"} {
+			path := filepath.Join(dir, name)
+			deny = append(deny, rule(path), rule(path+"/**"))
+			denyRead = append(denyRead, path)
 		}
 		for _, name := range []string{"skills", "rules", "agents", "commands", "plugins"} {
 			path := filepath.Join(dir, name)
@@ -341,8 +369,14 @@ func (r *Runner) setup(ctx context.Context) error {
 	if err := os.MkdirAll(r.binDir, 0o755); err != nil {
 		return err
 	}
-	if _, err := EnsureClaudeConfigDir(r.opts.Dir); err != nil {
+	dir, err := EnsureClaudeConfigDir(r.opts.Dir)
+	if err != nil {
 		return err
+	}
+	// An older runner installed the skills of the bundle here for all sessions. Once removed
+	// they do not come back, because each run now gets its own directory.
+	if err := removeLegacySkills(dir); err != nil {
+		r.log.Warn("the skills of an older version could not be removed from the configuration directory", "error", err)
 	}
 	link := filepath.Join(r.binDir, "argus")
 	if err := os.Remove(link); err != nil && !os.IsNotExist(err) {

@@ -396,15 +396,18 @@ func touchAt(t *testing.T, path string, at time.Time) {
 	}
 }
 
-func TestInstallWritesSkillsAndInstructionsAndAMarker(t *testing.T) {
+func TestInstallWritesTheInstructionsAndAMarkerAndNoSkills(t *testing.T) {
 	e := newEnv(t, "")
 	raw, ref := buildKnowledge(t, commitN(1), twoSkills, "skills/alpha/ref/a.md")
 	e.install(raw, ref)
 	cfg := e.runner.configDir
 	got := tree(t, cfg)
-	for _, want := range []string{
-		"skills/alpha/SKILL.md 644 ", "skills/alpha/ref/a.md 755 ", "skills/shared/SKILL.md 644 ", "CLAUDE.md 644 ", ".argus-knowledge.json 600 ",
-	} {
+	for _, g := range got {
+		if strings.HasPrefix(g, "skills") {
+			t.Fatalf("a skill went into the shared configuration directory: %v", got)
+		}
+	}
+	for _, want := range []string{"CLAUDE.md 644 ", ".argus-knowledge.json 600 "} {
 		found := false
 		for _, g := range got {
 			found = found || strings.HasPrefix(g, want)
@@ -419,7 +422,7 @@ func TestInstallWritesSkillsAndInstructionsAndAMarker(t *testing.T) {
 		}
 	}
 	m, err := readMarker(cfg)
-	if err != nil || !m.Complete || m.Hash != ref.Hash || len(m.Skills) != 2 || len(m.ClaudeMD) != 1 {
+	if err != nil || !m.Complete || m.Hash != ref.Hash || len(m.Skills) != 0 || len(m.ClaudeMD) != 1 {
 		t.Fatalf("marker = %+v, %v", m, err)
 	}
 	if hash, foreign, err := knowledgeStatus(cfg); err != nil || hash != ref.Hash || len(foreign) != 0 {
@@ -432,32 +435,33 @@ func TestSwitchingVersionsRemovesExactlyWhatTheOldOneWrote(t *testing.T) {
 	cfg := e.runner.configDir
 	a, refA := buildKnowledge(t, commitN(1), twoSkills)
 	b, refB := buildKnowledge(t, commitN(2), map[string]string{
-		"skills/beta/SKILL.md":   skillText("beta"),
-		"skills/shared/SKILL.md": skillText("shared") + "changed\n",
+		"AGENTS.md":            "# B\n",
+		"skills/beta/SKILL.md": skillText("beta"),
 	})
-	e.install(a, refA)
+	// Version A comes from an older runner: its skills lie in the configuration directory.
+	e.legacyInstall(a, refA)
 	// A file of the owner next to the skills is not the runner's.
 	writeFile(t, filepath.Join(cfg, "notes.txt"), "mine")
 	e.install(b, refB)
 
-	for _, gone := range []string{"skills/alpha", "CLAUDE.md"} {
+	for _, gone := range []string{"skills", "skills/alpha"} {
 		if _, err := os.Lstat(filepath.Join(cfg, gone)); err == nil {
 			t.Fatalf("%s of version A is still there", gone)
 		}
 	}
-	if s, _ := os.ReadFile(filepath.Join(cfg, "skills", "shared", "SKILL.md")); !strings.HasSuffix(string(s), "changed\n") {
-		t.Fatalf("the shared skill was not replaced: %q", s)
-	}
-	if _, err := os.Stat(filepath.Join(cfg, "skills", "beta", "SKILL.md")); err != nil {
-		t.Fatal(err)
+	if s, _ := os.ReadFile(filepath.Join(cfg, "CLAUDE.md")); !strings.HasSuffix(string(s), "# B\n") {
+		t.Fatalf("the instructions were not replaced: %q", s)
 	}
 	if b, _ := os.ReadFile(filepath.Join(cfg, "notes.txt")); string(b) != "mine" {
 		t.Fatal("a file of the owner changed")
 	}
 	// The result is the same as a clean install of B.
+	if err := os.Remove(filepath.Join(cfg, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
 	clean := newEnv(t, "")
 	clean.install(b, refB)
-	if g, w := tree(t, filepath.Join(cfg, "skills")), tree(t, filepath.Join(clean.runner.configDir, "skills")); strings.Join(g, "\n") != strings.Join(w, "\n") {
+	if g, w := tree(t, cfg), tree(t, clean.runner.configDir); strings.Join(g, "\n") != strings.Join(w, "\n") {
 		t.Fatalf("switch result:\n%v\nclean install:\n%v", g, w)
 	}
 }
@@ -557,7 +561,7 @@ func TestAForeignEntryRefusesTheInstallAndDeletesNothing(t *testing.T) {
 func TestAFileInsideAnInstalledSkillThatTheRunnerDidNotWriteIsForeign(t *testing.T) {
 	e := newEnv(t, "")
 	raw, ref := buildKnowledge(t, commitN(1), twoSkills)
-	e.install(raw, ref)
+	e.legacyInstall(raw, ref)
 	extra := filepath.Join(e.runner.configDir, "skills", "alpha", "extra.md")
 	writeFile(t, extra, "planted")
 	err := e.runner.installKnowledge(nil)

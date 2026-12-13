@@ -59,6 +59,15 @@ for a in "$@"; do
   prev="$a"
 done
 env > "$FAKE_DIR/env"
+# The skills directory of the run, as the CLI would load it with --plugin-dir.
+prev=
+for a in "$@"; do
+  if [ "$prev" = "--plugin-dir" ]; then
+    echo "$a" > "$FAKE_DIR/plugindir"
+    (cd "$a" && find . -type f | sort) > "$FAKE_DIR/pluginfiles"
+  fi
+  prev="$a"
+done
 # The files of the job, with their permissions.
 if [ -d "$ARGUS_OUT/files" ]; then
   (cd "$ARGUS_OUT/files" && for f in *; do echo "== $f $(ls -l "$f" | cut -c1-10)"; cat "$f"; done) > "$FAKE_DIR/jobfiles"

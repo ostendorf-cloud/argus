@@ -42,8 +42,12 @@ func TestAJobRunsWithTheKnowledgeItNamesAndTheHooksFromTheCache(t *testing.T) {
 		t.Fatalf("outcome = %s: %s", fin.Outcome, fin.Error)
 	}
 	got := strings.Join(e.installedByTheSession(), " ")
-	if got != ".argus-knowledge.json CLAUDE.md skills skills/alpha skills/alpha/SKILL.md" {
+	// The skills are not in the shared configuration directory. They lie in the directory of the run.
+	if got != ".argus-knowledge.json CLAUDE.md" {
 		t.Fatalf("the session found %q in its configuration directory", got)
+	}
+	if got := e.read(filepath.Join(e.fakeDir, "pluginfiles")); !strings.Contains(got, "./skills/alpha/SKILL.md\n") {
+		t.Fatalf("the session found %q in its skills directory", got)
 	}
 	md := e.read(filepath.Join(e.fakeDir, "claude_md"))
 	if !strings.HasPrefix(md, "These are the global instructions of the owner, from the configuration repository at `"+commitN(1)[:12]+"`.\n\n# Owner rules") {
@@ -81,7 +85,7 @@ func TestAJobWithoutKnowledgeInstallsTheEmptySet(t *testing.T) {
 	if fin := e.runJob(e.knowledgeJob(hookFiles, 1)); fin.Outcome != api.OutcomeSucceeded {
 		t.Fatalf("%s: %s", fin.Outcome, fin.Error)
 	}
-	if _, err := os.Stat(filepath.Join(cfg, "skills", "alpha", "SKILL.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(cfg, "CLAUDE.md")); err != nil {
 		t.Fatal(err)
 	}
 	if fin := e.runJob(e.job(stepReview)); fin.Outcome != api.OutcomeSucceeded {
@@ -90,7 +94,7 @@ func TestAJobWithoutKnowledgeInstallsTheEmptySet(t *testing.T) {
 	if got := e.installedByTheSession(); len(got) != 0 {
 		t.Fatalf("the session found %v after the empty set", got)
 	}
-	for _, gone := range []string{"CLAUDE.md", markerFile, "skills/alpha"} {
+	for _, gone := range []string{"CLAUDE.md", markerFile, "skills"} {
 		if _, err := os.Lstat(filepath.Join(cfg, gone)); err == nil {
 			t.Fatalf("%s is still there", gone)
 		}
@@ -196,7 +200,12 @@ func TestTheVersionOfAJobReplacesTheInstalledOne(t *testing.T) {
 		t.Fatalf("%s: %s", fin.Outcome, fin.Error)
 	}
 	got := strings.Join(e.installedByTheSession(), " ")
-	if got != ".argus-knowledge.json skills skills/beta skills/beta/SKILL.md" {
+	if got != ".argus-knowledge.json" {
 		t.Fatalf("the session found %q", got)
+	}
+	// The skills of the new version are in the skills directory of the run, and only those.
+	files := e.read(filepath.Join(e.fakeDir, "pluginfiles"))
+	if !strings.Contains(files, "./skills/beta/SKILL.md\n") || strings.Contains(files, "alpha") {
+		t.Fatalf("the session found %q in its skills directory", files)
 	}
 }

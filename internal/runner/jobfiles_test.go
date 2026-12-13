@@ -31,7 +31,7 @@ func TestTheFilesOfAJobAreWrittenBelowTheOutDirectoryBeforeTheSession(t *testing
 	e.checkClean()
 }
 
-func TestTheGeneratedSkillOfTheGlobalRecordsInstallsLikeAnyOtherSkill(t *testing.T) {
+func TestTheGeneratedSkillOfTheGlobalRecordsReachesTheSessionInItsSkillsDirectory(t *testing.T) {
 	e := newEnv(t, "approve")
 	record := knowledge.RenderRecord(knowledge.Record{Number: 2, Slug: "owner-language", Title: "Owner language", Status: knowledge.StatusAccepted,
 		Date: "2026-12-08", Context: "Why.", Decision: "What.", Consequences: "Cost."})
@@ -39,13 +39,13 @@ func TestTheGeneratedSkillOfTheGlobalRecordsInstallsLikeAnyOtherSkill(t *testing
 	if fin.Outcome != api.OutcomeSucceeded {
 		t.Fatalf("outcome = %s: %s", fin.Outcome, fin.Error)
 	}
-	got := strings.Join(e.installedByTheSession(), " ")
-	if !strings.Contains(got, "skills/argus-decisions/SKILL.md") || !strings.Contains(got, "skills/argus-decisions/records/0002-owner-language.md") {
+	got := e.read(filepath.Join(e.fakeDir, "pluginfiles"))
+	if !strings.Contains(got, "./skills/argus-decisions/SKILL.md\n") || !strings.Contains(got, "./skills/argus-decisions/records/0002-owner-language.md\n") {
 		t.Fatalf("the session found %q", got)
 	}
-	b, err := os.ReadFile(filepath.Join(e.runner.configDir, "skills", "argus-decisions", "records", "0002-owner-language.md"))
-	if err != nil || string(b) != record {
-		t.Fatalf("record text = %q, %v", b, err)
+	// It is not in the shared configuration directory.
+	if _, err := os.Lstat(filepath.Join(e.runner.configDir, "skills")); err == nil {
+		t.Fatal("a skill was installed in the shared configuration directory")
 	}
 }
 

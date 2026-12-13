@@ -139,6 +139,13 @@ func TestRunNormal(t *testing.T) {
 	if want := "--permission-prompts none --append-system-prompt-file /state/tmp/run.instructions.md --settings "; !strings.Contains(args, want) {
 		t.Fatalf("args = %q\nlack   %q", args, want)
 	}
+	// The skills directory of the run is a plugin directory, one flag for each.
+	s.PluginDirs = []string{"/state/runskills/run-1"}
+	run(t, context.Background(), s)
+	args = strings.Join(readArgs(t, s), " ")
+	if want := "--settings " + s.SettingsJSON + " --plugin-dir /state/runskills/run-1"; !strings.Contains(args, want) {
+		t.Fatalf("args = %q\nlack   %q", args, want)
+	}
 	if got := readPrompt(t, s); got != "do the thing" {
 		t.Fatalf("prompt on stdin = %q", got)
 	}
