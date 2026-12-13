@@ -61,7 +61,8 @@ func TestSessionTakesNoSettingsFromTheClone(t *testing.T) {
 		t.Fatalf("finish = %+v", fin)
 	}
 	args := e.sessionArgs()
-	if !strings.Contains(args, "--setting-sources\nuser\n") || strings.Contains(args, "project") || strings.Contains(args, "local\n") {
+	// The value is exactly user: the next flag follows at once, so no project or local source is named.
+	if !strings.Contains(args, "--setting-sources\nuser\n--permission-mode\n") {
 		t.Fatalf("setting sources: %s", args)
 	}
 	got, ok := e.instructionsPassed()

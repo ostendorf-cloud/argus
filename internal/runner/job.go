@@ -427,12 +427,27 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	defer r.removeReferences(job.RunID)
 	references := r.prepareReferences(ctx, job)
 
+	// The skills of the repository of the job lie in a directory of this run. The skills of
+	// another repository never reach it, and the directory is gone when the job ends.
+	defer r.removeRunSkills(job.RunID)
+	skills, err := r.buildRunSkills(job.RunID, bundle, job.Repository)
+	if err != nil {
+		return fail("prepare the skills of the run: %v", err)
+	}
+
 	// The session loads no file of the clone itself, so the repository instructions come
 	// from the start commit in the cache and reach it as system prompt text.
 	// The rules of the owner for this repository come first. They lie in the bundle, which the
 	// runner has verified, and the repository name only picks an entry of it. The references
 	// come last.
-	instructions, err := r.writeInstructions(ctx, job.RunID, cache, start, ownerRules(bundle, job.Repository), referenceInstructions(references))
+	owner := ownerRules(bundle, job.Repository)
+	if text := skillInstructions(skills, job.Prompt); text != "" {
+		if owner != "" {
+			owner += "\n"
+		}
+		owner += text
+	}
+	instructions, err := r.writeInstructions(ctx, job.RunID, cache, start, owner, referenceInstructions(references))
 	if err != nil {
 		return fail("read the instructions of the repository: %v", err)
 	}
@@ -458,7 +473,7 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 	} else {
 		log.Warn("this system has no file locks, so the session runs without a build cache of its own")
 	}
-	settings, err := r.sessionSettingsWith(bundle, wt, cacheDir, referenceDirs(references))
+	settings, err := r.sessionSettingsFor(bundle, wt, cacheDir, referenceDirs(references), skills.Dir)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -494,6 +509,7 @@ func (r *Runner) execute(ctx context.Context, job api.Job, p *progress, log *slo
 		Model:                  job.Model,
 		Effort:                 job.Effort,
 		AppendSystemPromptFile: instructions,
+		PluginDirs:             skills.pluginDirs(),
 		SettingsJSON:           settings,
 		BaseEnv:                r.sessionBaseEnv(),
 		MaxContextTokens:       job.MaxContextTokens,

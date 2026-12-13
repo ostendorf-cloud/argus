@@ -11,7 +11,7 @@ import (
 )
 
 // rulesFiles is a state with global rules, rules for acme/widget written with capitals, and
-// rules for another repository. The skills of every directory are installed.
+// rules for another repository. A session gets the skills of its own repository only.
 var rulesFiles = map[string]string{
 	"AGENTS.md":                                       "# Global rules\n",
 	"skills/alpha/SKILL.md":                           skillText("alpha"),
@@ -45,9 +45,13 @@ func TestAJobGetsTheRulesOfItsRepositoryBeforeTheInstructionsOfTheRepository(t *
 	if strings.Contains(got, "Secret rules of another repository") {
 		t.Fatalf("the rules of another repository reached the session:\n%s", got)
 	}
-	// Every skill is installed, whatever repository it belongs to.
-	if inst := strings.Join(e.installedByTheSession(), " "); !strings.Contains(inst, "skills/alpha") || !strings.Contains(inst, "skills/widget") || !strings.Contains(inst, "skills/thing") {
-		t.Fatalf("installed: %s", inst)
+	// The session gets the global skills and those of its repository, not those of another one.
+	files := e.read(filepath.Join(e.fakeDir, "pluginfiles"))
+	if !strings.Contains(files, "skills/alpha/") || !strings.Contains(files, "skills/widget/") || strings.Contains(files, "thing") {
+		t.Fatalf("skills of the run: %s", files)
+	}
+	if strings.Contains(got, "thing") {
+		t.Fatalf("the instructions name a skill of another repository:\n%s", got)
 	}
 	// The global instructions still go to CLAUDE.md, without the rules of any repository.
 	md := e.read(filepath.Join(e.fakeDir, "claude_md"))

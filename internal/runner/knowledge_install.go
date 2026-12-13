@@ -20,14 +20,17 @@ import (
 )
 
 // The runner installs the knowledge of a job into the configuration directory of the
-// sessions, which is CLAUDE_CONFIG_DIR. The CLI loads user skills and the user CLAUDE.md from
-// there, and a session runs with the setting source user only.
+// sessions, which is CLAUDE_CONFIG_DIR. The CLI loads the user CLAUDE.md from there, and a
+// session runs with the setting source user only.
 //
 // What the runner writes there:
 //
-//	skills/<name>/...           the skills of the bundle
 //	CLAUDE.md                   the instructions, with one line that names their origin
 //	.argus-knowledge.json       the marker: exactly what the runner wrote
+//
+// The skills are not here. Every run gets a directory of its own that holds the skills of its
+// repository (runskills.go). An older runner installed them in skills/, and the marker still
+// lists them until removeLegacySkills has removed them.
 //
 // The runner touches nothing else: not the login, not .claude.json, not settings.json, not
 // projects/. A switch of versions removes exactly what the marker lists. Entries the marker
@@ -297,18 +300,12 @@ func (r *Runner) installKnowledge(l *loadedBundle) error {
 		return &foreignError{dir: dir, entries: foreign}
 	}
 
+	// The skills are not installed here: each run gets a directory of its own (runskills.go).
+	// The marker still lists the skills of an older runner, so the first install removes them.
 	next := installMarker{Version: markerVersion, Complete: true}
 	var md []byte
 	if l != nil {
 		next.Hash, next.Commit = l.ref.Hash, l.ref.Commit
-		for _, sk := range l.b.Skills {
-			ms := markerSkill{Name: sk.Name}
-			for _, f := range sk.Files {
-				ms.Files = append(ms.Files, f.Path)
-			}
-			sort.Strings(ms.Files)
-			next.Skills = append(next.Skills, ms)
-		}
 		if md = claudeMD(l.b); md != nil {
 			sum := sha256.Sum256(md)
 			next.ClaudeMD = []string{hex.EncodeToString(sum[:])}
@@ -328,23 +325,6 @@ func (r *Runner) installKnowledge(l *loadedBundle) error {
 	}
 
 	if l != nil {
-		if len(next.Skills) > 0 {
-			if err := mkdirStrict(dir, "skills"); err != nil {
-				return err
-			}
-		}
-		files := expectedFiles(l)
-		for _, sk := range l.b.Skills {
-			for _, f := range sk.Files {
-				rel := "skills/" + sk.Name + "/" + f.Path
-				if err := mkdirStrict(dir, filepath.ToSlash(filepath.Dir(rel))); err != nil {
-					return err
-				}
-				if err := writeAtomic(filepath.Join(dir, filepath.FromSlash(rel)), files[rel].Content, fs.FileMode(f.Mode)); err != nil {
-					return err
-				}
-			}
-		}
 		if err := r.crashAt("copy"); err != nil {
 			return err
 		}
@@ -389,19 +369,6 @@ func verifyInstalled(dir string, l *loadedBundle) error {
 	differs := func(rel string) error {
 		return fmt.Errorf("the installed file %s in %s differs from the bundle. Something wrote there after the install, so the run is stopped and nothing is repaired in place. The next job installs the version again. Find out what changes this file", rel, dir)
 	}
-	for _, sk := range l.b.Skills {
-		for _, f := range sk.Files {
-			rel := "skills/" + sk.Name + "/" + f.Path
-			fi, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(rel)))
-			if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != fs.FileMode(f.Mode) {
-				return differs(rel)
-			}
-			got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
-			if err != nil || !bytes.Equal(got, f.Content) {
-				return differs(rel)
-			}
-		}
-	}
 	if md := claudeMD(l.b); md != nil {
 		path := filepath.Join(dir, "CLAUDE.md")
 		fi, err := os.Lstat(path)
@@ -413,6 +380,39 @@ func verifyInstalled(dir string, l *loadedBundle) error {
 		}
 	}
 	return nil
+}
+
+// removeLegacySkills removes the skills that an older runner installed in skills/ of the
+// configuration directory, once at the start. It removes exactly the files the marker lists and
+// nothing else, and it follows no link. A directory that holds foreign entries is left as it
+// is and the error names them, as at every other install. The marker is rewritten without the
+// skills, so the next start finds nothing to do.
+func removeLegacySkills(dir string) error {
+	m, err := readMarker(dir)
+	if err != nil {
+		return err
+	}
+	if len(m.Skills) == 0 {
+		return nil
+	}
+	if foreign, err := foreignEntries(dir, m); err != nil {
+		return err
+	} else if len(foreign) > 0 {
+		return &foreignError{dir: dir, entries: foreign}
+	}
+	// A marker that is not complete lists everything an interrupted install may have written,
+	// and so does this one. Nothing is added to it.
+	if err := removeListed(dir, installMarker{Skills: m.Skills}); err != nil {
+		return err
+	}
+	m.Skills = nil
+	if m.Hash == "" && len(m.ClaudeMD) == 0 {
+		if err := os.Remove(filepath.Join(dir, markerFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return writeMarker(dir, m)
 }
 
 // crashAt lets a test stop the install between two steps.

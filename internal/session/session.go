@@ -60,6 +60,9 @@ type Spec struct {
 	// out. It carries the instructions of the repository, which the CLI does not load from
 	// WorkDir with the setting source user.
 	AppendSystemPromptFile string
+	// PluginDirs are passed to --plugin-dir, one flag each. A plugin directory carries the
+	// skills of the run, which the CLI loads as <plugin>:<skill>.
+	PluginDirs []string
 	// ResumeID continues an earlier session when set.
 	ResumeID string
 	// MaxContextTokens stops the session when the context grows beyond it. Zero means no limit.
@@ -385,6 +388,9 @@ func buildArgs(s Spec) []string {
 	}
 	if s.SettingsJSON != "" {
 		args = append(args, "--settings", s.SettingsJSON)
+	}
+	for _, dir := range s.PluginDirs {
+		args = append(args, "--plugin-dir", dir)
 	}
 	if s.ResumeID != "" {
 		args = append(args, "--resume", s.ResumeID)

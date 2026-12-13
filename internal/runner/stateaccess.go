@@ -9,9 +9,10 @@ import (
 // stateKept are the children of the state directory that are never denied as a whole,
 // because the session needs a path through them. work holds the own work tree, bin holds the
 // `argus` link, and cache and reference are denied by baseSettings below their own roots
-// and given back for one directory, as F10 and F11 describe. knowledge is data of the
-// configuration repository.
-var stateKept = []string{"work", "bin", "cache", "reference", "knowledge"}
+// and given back for one directory, as F10 and F11 describe. runskills is the same for the
+// skills directory of the run (F12). knowledge is no longer kept: the bundle store holds the
+// skills of every repository, so restrictState denies it with the other children.
+var stateKept = []string{"work", "bin", "cache", "reference", "runskills"}
 
 // restrictState adds the read rules for the state directory of the runner to base. A session
 // reads nothing of it except its own work tree, its cache, its reference checkouts and the

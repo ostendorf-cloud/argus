@@ -55,6 +55,13 @@ import (
 //	    Nothing below the root is ever writable, and a configuration entry never reaches it:
 //	    the state directory stays refused in F4. The checkout has no .git directory, holds
 //	    no link, and its instruction and settings files carry the suffix .reference.
+//	F12 The skills of a run lie in <state>/runskills/<run id> (runskills.go) and hold the
+//	    global skills and those of the repository of the job, nothing of another repository.
+//	    The root is denied for reading and writing in the sandbox and for Edit and Write in
+//	    the file tools, and the runner adds the directory of the run as an allowRead entry
+//	    and a Read allow rule. The bundle store <state>/knowledge is denied for reading
+//	    too, and so are projects/ and sessions/ of the configuration directory, which hold
+//	    the transcripts of other sessions. The CLI loads the directory with --plugin-dir.
 //
 // The merge order: decode the settings of the bundle strictly (F2, F6), check F4 and F7,
 // build every list as the entries of the runner followed by the entries of the repository,
