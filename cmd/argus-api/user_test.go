@@ -250,9 +250,63 @@ func TestUserRemoveAsksForTheIDAndRefusesAMismatch(t *testing.T) {
 
 func TestUserRemoveOfAnUnknownID(t *testing.T) {
 	e := newUserEnv(t, "")
-	err := e.run(t, "remove", "no-such-id", "--yes")
-	if err == nil || !strings.Contains(err.Error(), "no user with the id no-such-id") {
+	const id = "0b9e1c52-8f3a-4d6e-9a41-2c7d5e8f1a30"
+	err := e.run(t, "remove", id, "--yes")
+	if err == nil || !strings.Contains(err.Error(), "no user with the id "+id) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestUserRemoveRefusesAnIDOfTheWrongForm(t *testing.T) {
+	e := newUserEnv(t, "")
+	for _, id := range []string{"no-such-id", "0B9E1C52-8F3A-4D6E-9A41-2C7D5E8F1A30", "x' OR '1'='1", " "} {
+		err := e.run(t, "remove", id, "--yes")
+		if err == nil || !strings.Contains(err.Error(), "is not a user id") {
+			t.Fatalf("id %q: %v", id, err)
+		}
+	}
+}
+
+func TestUserCommandsNeverMigrateAndRefuseADifferentSchema(t *testing.T) {
+	e := newUserEnv(t, "")
+	url := os.Getenv("ARGUS_TEST_DATABASE_URL")
+	pool, err := pgxpool.New(context.Background(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	deps := realUserDeps(env(map[string]string{"ARGUS_DATABASE_URL": url}), strings.NewReader(""), e.out)
+	ctx := context.Background()
+
+	if _, closeDB, err := deps.open(ctx); err != nil {
+		t.Fatalf("a matching schema: %v", err)
+	} else {
+		closeDB()
+	}
+	// Newer: the database has a version this binary does not know.
+	if _, err := pool.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ('9999_future')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := deps.open(ctx); !errors.Is(err, store.ErrSchemaMismatch) || !strings.Contains(err.Error(), "9999_future") {
+		t.Fatalf("newer schema: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM schema_migrations WHERE version = '9999_future'`); err != nil {
+		t.Fatal(err)
+	}
+	// Older: the newest migration of this binary is missing. The command must not apply it.
+	var last string
+	if err := pool.QueryRow(ctx, `SELECT max(version) FROM schema_migrations`).Scan(&last); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM schema_migrations WHERE version = $1`, last); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := deps.open(ctx); !errors.Is(err, store.ErrSchemaMismatch) {
+		t.Fatalf("older schema: %v", err)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version = $1`, last).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the command migrated: %d, %v", n, err)
 	}
 }
 

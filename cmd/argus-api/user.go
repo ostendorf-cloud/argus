@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -167,6 +168,9 @@ The command prints what it will do and asks for the id again. --yes skips the qu
 // GitHub are deleted with the stored token. Last the credentials are deleted, or with purge
 // the workspace and the user.
 func removeUser(ctx context.Context, deps userDeps, id string, purge, yes, skipGitHub bool) error {
+	if !idForm.MatchString(id) {
+		return fmt.Errorf("%q is not a user id: an id looks like 0b9e1c52-8f3a-4d6e-9a41-2c7d5e8f1a30, copy it from argus-api user list", id)
+	}
 	st, closeDB, err := deps.open(ctx)
 	if err != nil {
 		return err
@@ -292,8 +296,11 @@ func reasonOf(err error) string {
 	return "the token cannot be read"
 }
 
-// realUserDeps connects to the database of the environment. The migration lock is taken by
-// store.Open, so the command waits while a server migrates.
+// idForm is the form of a user id: the text of a UUID, as the database makes it.
+var idForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// realUserDeps connects to the database of the environment without migrating it. A schema
+// that differs from this binary stops the command.
 func realUserDeps(getenv func(string) string, in io.Reader, out io.Writer) userDeps {
 	return userDeps{
 		open: func(ctx context.Context) (userStore, func(), error) {
@@ -301,9 +308,14 @@ func realUserDeps(getenv func(string) string, in io.Reader, out io.Writer) userD
 			if url == "" {
 				return nil, nil, errors.New("ARGUS_DATABASE_URL is not set")
 			}
-			db, err := store.Open(ctx, url)
+			// The command never migrates: the server of another version owns the schema.
+			db, err := store.OpenReadOnlySchema(ctx, url)
 			if err != nil {
 				return nil, nil, fmt.Errorf("open the database: %w", err)
+			}
+			if err := db.CheckSchema(ctx); err != nil {
+				db.Close()
+				return nil, nil, err
 			}
 			// The key is only needed to open tokens. Without it the removal still works with --skip-github.
 			var errs []error

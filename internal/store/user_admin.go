@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // This file holds what the operator does to users with the command argus-api user. It works
@@ -211,6 +212,10 @@ func (d *DB) EraseUser(ctx context.Context, id string, purge bool) (Erased, erro
 		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = 0`); err != nil {
 			return err
 		}
+		// A lock that a busy server holds ends the purge at once instead of queueing behind it.
+		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '10s'`); err != nil {
+			return err
+		}
 		var ws string
 		err := tx.QueryRow(ctx, `SELECT w.workspace_id FROM app_user u JOIN user_workspace w ON w.user_id = u.id
 			WHERE u.id = $1 FOR UPDATE OF u`, id).Scan(&ws)
@@ -245,6 +250,10 @@ func (d *DB) EraseUser(ctx context.Context, id string, purge bool) (Erased, erro
 			WHERE user_id = $1`, id)
 		return err
 	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return Erased{}, fmt.Errorf("erase user %s: a table was busy for 10 seconds, nothing was changed, run the command in a quiet moment: %w", id, err)
+	}
 	if err != nil {
 		return Erased{}, fmt.Errorf("erase user %s: %w", id, err)
 	}
