@@ -1232,6 +1232,22 @@ export interface LooseItem {
   value: string
 }
 
+/** One change of a pipeline that can weaken a gate. old and new are plain text. An empty model or
+ * effort means the setting of the workspace. */
+export interface GateChange {
+  /** review, own-steps or pipelines. */
+  group: string
+  /** review-instructions-added, review-instructions-changed, review-instructions-removed,
+   * review-model-changed, review-effort-changed, own-step-removed, own-step-notes-only,
+   * own-step-brief-changed, own-step-writes, pipeline-added, pipeline-removed or
+   * default-pipeline-changed. */
+  kind: string
+  pipeline: string
+  step?: string
+  old: string
+  new: string
+}
+
 export interface ConfigDiff {
   /** The commit of the active state the diff is against, empty on a first activation. */
   against: string
@@ -1239,6 +1255,10 @@ export interface ConfigDiff {
   loosening: LooseItem[]
   /** What the owner sends back to confirm exactly this list. Empty when the list is. */
   loosening_token: string
+  /** The pipeline changes that can weaken a gate, apart from the file diff. */
+  gates: GateChange[]
+  /** One token per group in gates. The owner sends back the token of every group. */
+  gate_tokens: Record<string, string>
 }
 
 /** One step of a pipeline. Model and effort are the values that apply. All text is plain text. */

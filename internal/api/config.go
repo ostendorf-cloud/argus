@@ -161,10 +161,30 @@ type ConfigDiff struct {
 	// LooseningToken is what the owner sends back to confirm exactly this list. It is empty
 	// when the list is.
 	LooseningToken string `json:"loosening_token"`
+	// Gates lists the changes of the pipelines that can weaken a gate, apart from the file
+	// diff. It is empty for an invalid state.
+	Gates []GateChange `json:"gates"`
+	// GateTokens maps each group of Gates that has entries to the token that confirms it.
+	GateTokens map[string]string `json:"gate_tokens"`
+}
+
+// GateChange is one change of a pipeline that can weaken a gate. Group is review, own-steps or
+// pipelines. Old and New are plain text. An empty model or effort means the setting of the
+// workspace.
+type GateChange struct {
+	Group    string `json:"group"`
+	Kind     string `json:"kind"`
+	Pipeline string `json:"pipeline"`
+	Step     string `json:"step,omitempty"`
+	Old      string `json:"old"`
+	New      string `json:"new"`
 }
 
 // ConfigConfirm is the body of the activation and of the rollback. ConfirmLoosening is the
 // LooseningToken of the diff the owner saw. It is needed only when the diff has loosening items.
+// ConfirmGates maps a group to its token from GateTokens. Every group that the state changes
+// needs its token.
 type ConfigConfirm struct {
-	ConfirmLoosening string `json:"confirm_loosening"`
+	ConfirmLoosening string            `json:"confirm_loosening"`
+	ConfirmGates     map[string]string `json:"confirm_gates,omitempty"`
 }

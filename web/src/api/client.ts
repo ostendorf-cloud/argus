@@ -310,12 +310,17 @@ export const api = {
   configDiff: (stateId: string) =>
     request<ConfigDiff>('GET', `${v1}/knowledge/config/states/${id(stateId)}/diff`),
   /** confirm is the loosening token of the diff the owner saw. It is empty when the diff has no loosening. */
-  activateConfig: (stateId: string, confirm: string) =>
+  /** gates maps each group of review changes to the token of the diff the owner saw. */
+  activateConfig: (stateId: string, confirm: string, gates: Record<string, string> = {}) =>
     request<ConfigOverview>('POST', `${v1}/knowledge/config/states/${id(stateId)}/activate`, {
       confirm_loosening: confirm,
+      confirm_gates: gates,
     }),
-  rollbackConfig: (confirm: string) =>
-    request<ConfigOverview>('POST', `${v1}/knowledge/config/rollback`, { confirm_loosening: confirm }),
+  rollbackConfig: (confirm: string, gates: Record<string, string> = {}) =>
+    request<ConfigOverview>('POST', `${v1}/knowledge/config/rollback`, {
+      confirm_loosening: confirm,
+      confirm_gates: gates,
+    }),
 
   /** The pipelines of the active configuration state, or the built-in ones. */
   pipelines: () => request<PipelineList>('GET', `${v1}/pipelines`),

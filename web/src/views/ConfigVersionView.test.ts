@@ -58,6 +58,8 @@ const loose: ConfigDiff = {
     { kind: 'network-allow-added', value: 'proxy.golang.org' },
   ],
   loosening_token: 'the-token',
+  gates: [],
+  gate_tokens: {},
 }
 
 const calm: ConfigDiff = {
@@ -65,6 +67,19 @@ const calm: ConfigDiff = {
   files: [textFile('AGENTS.md', 'old line\n', 'new line\n')],
   loosening: [],
   loosening_token: '',
+  gates: [],
+  gate_tokens: {},
+}
+
+const hostileText = '<img src=x onerror="document.title=1">'
+const gated: ConfigDiff = {
+  ...calm,
+  gates: [
+    { group: 'review', kind: 'review-instructions-changed', pipeline: 'default', step: 'review', old: 'Be strict.', new: hostileText },
+    { group: 'review', kind: 'review-model-changed', pipeline: 'default', step: 'review', old: '', new: 'haiku' },
+    { group: 'pipelines', kind: 'pipeline-added', pipeline: 'fast', old: '', new: 'A fast one' },
+  ],
+  gate_tokens: { review: 'tok-review', pipelines: 'tok-pipelines' },
 }
 
 let wrapper: VueWrapper | null = null
@@ -188,7 +203,7 @@ describe('ConfigVersionView', () => {
 
     const post = seen.find((r) => r.method === 'POST')
     expect(post?.url).toBe('/api/v1/knowledge/config/states/bbbbbbb/activate')
-    expect(post?.body).toEqual({ confirm_loosening: 'the-token' })
+    expect(post?.body).toEqual({ confirm_loosening: 'the-token', confirm_gates: {} })
     expect(post?.headers['X-Argus-CSRF']).toBe('1')
     // The answer replaces the page: the new version is active and the old one is the previous one.
     expect(view.get('[data-test="config-active"] [data-test="config-commit"]').text()).toBe('bbbbbbb')
@@ -207,7 +222,38 @@ describe('ConfigVersionView', () => {
     expect((button.element as HTMLButtonElement).disabled).toBe(false)
     await button.trigger('click')
     await flushPromises()
-    expect(seen.find((r) => r.method === 'POST')?.body).toEqual({ confirm_loosening: '' })
+    expect(seen.find((r) => r.method === 'POST')?.body).toEqual({ confirm_loosening: '', confirm_gates: {} })
+  })
+
+  it('shows the review changes apart as plain text and needs one box per group', async () => {
+    const view = await mountView({
+      overview: overview({ candidates: [state('bbbbbbb')] }),
+      diffs: { bbbbbbb: gated },
+      after: overview({ active: state('bbbbbbb') }),
+    })
+    await openChanges(view, 'bbbbbbb')
+    const review = view.get('[data-test="config-gate-review"]')
+    const items = review.findAll('[data-test="config-gate-item"]')
+    expect(items).toHaveLength(2)
+    expect(items[0]!.get('[data-test="config-gate-old"]').text()).toBe('Be strict.')
+    // Text of the repository is text, never markup.
+    expect(items[0]!.get('[data-test="config-gate-new"]').text()).toBe(hostileText)
+    expect(items[0]!.find('img').exists()).toBe(false)
+    expect(items[1]!.get('[data-test="config-gate-old"]').text()).toBe('(setting of the workspace)')
+    expect(view.find('[data-test="config-gate-own-steps"]').exists()).toBe(false)
+
+    const button = view.get('[data-test="config-act"]')
+    expect((button.element as HTMLButtonElement).disabled).toBe(true)
+    await view.get('[data-test="config-gate-confirm-review"]').setValue(true)
+    expect((button.element as HTMLButtonElement).disabled).toBe(true)
+    await view.get('[data-test="config-gate-confirm-pipelines"]').setValue(true)
+    expect((button.element as HTMLButtonElement).disabled).toBe(false)
+    await button.trigger('click')
+    await flushPromises()
+    expect(seen.find((r) => r.method === 'POST')?.body).toEqual({
+      confirm_loosening: '',
+      confirm_gates: { review: 'tok-review', pipelines: 'tok-pipelines' },
+    })
   })
 
   it('needs the same confirmation for a rollback', async () => {
@@ -225,7 +271,7 @@ describe('ConfigVersionView', () => {
     await flushPromises()
     const post = seen.find((r) => r.method === 'POST')
     expect(post?.url).toBe('/api/v1/knowledge/config/rollback')
-    expect(post?.body).toEqual({ confirm_loosening: 'the-token' })
+    expect(post?.body).toEqual({ confirm_loosening: 'the-token', confirm_gates: {} })
   })
 
   it('shows text from the repository as text and a hidden file as changed without lines', async () => {
