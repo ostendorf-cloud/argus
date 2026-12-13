@@ -57,9 +57,11 @@ import (
 //	    no link, and its instruction and settings files carry the suffix .reference.
 //	F12 The skills of a run lie in <state>/runskills/<run id> (runskills.go) and hold the
 //	    global skills and those of the repository of the job, nothing of another repository.
-//	    The root is denied for reading and writing in the sandbox and for Edit and Write in
-//	    the file tools, and the runner adds the directory of the run as an allowRead entry
-//	    and a Read allow rule. The bundle store <state>/knowledge is denied for reading
+//	    The root is never denied: it is the parent of the directory of the run. The runner
+//	    denies every other run's directory that exists at the start, one by one, in the
+//	    sandbox and for the file tools (restrictRunSkills), and it adds the directory of the
+//	    run as an allowRead entry and a Read allow rule. No deny entry is that directory or
+//	    lies above it. The bundle store <state>/knowledge is denied for reading
 //	    too, and so are projects/ and sessions/ of the configuration directory, which hold
 //	    the transcripts of other sessions. The CLI loads the directory with --plugin-dir.
 //

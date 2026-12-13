@@ -59,6 +59,42 @@ func (r *Runner) restrictState(base *runnerSettings, workDir string) {
 	}
 }
 
+// restrictRunSkills denies the skills directory of every other run that exists now, one by one,
+// for the sandbox and the file tools. It never denies the root of the directories: the root is
+// an ancestor of the directory the session needs, so a deny entry there would depend on how
+// the sandbox orders a narrow allow entry against a wide deny entry. The own directory gets
+// no entry at all. A session cannot write it anyway: the sandbox allows writes in the work
+// tree only, and the file tools ask for a permission that no one gives. own may be empty.
+// Known gap: the directory of a run that starts later is not covered.
+func (r *Runner) restrictRunSkills(base *runnerSettings, own string) {
+	rule := func(path string) string { return "Read(/" + filepath.ToSlash(path) + ")" }
+	writeDeny := func(path string) {
+		for _, p := range resolved(path) {
+			base.DenyWrite = appendNew(base.DenyWrite, p)
+			base.Deny = appendNew(base.Deny, "Edit(/"+filepath.ToSlash(p)+"/**)")
+			base.Deny = appendNew(base.Deny, "Write(/"+filepath.ToSlash(p)+"/**)")
+		}
+	}
+	root := RunSkillsRoot(r.opts.Dir)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	ownForms := resolved(own)
+	for _, e := range entries {
+		dir := filepath.Join(root, e.Name())
+		if own != "" && slices.ContainsFunc(ownForms, func(o string) bool { return within(o, dir) || within(dir, o) }) {
+			continue
+		}
+		writeDeny(dir)
+		for _, p := range resolved(dir) {
+			base.DenyRead = appendNew(base.DenyRead, p)
+			base.Deny = appendNew(base.Deny, rule(p))
+			base.Deny = appendNew(base.Deny, rule(p+"/**"))
+		}
+	}
+}
+
 // onPathTo reports whether child is, contains or lies inside one of the targets.
 func onPathTo(child string, targets []string) bool {
 	for _, t := range targets {

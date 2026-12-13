@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -316,13 +318,17 @@ func TestTheSettingsOpenOnlyTheSkillsOfTheRun(t *testing.T) {
 			t.Errorf("the run may read %s", p)
 		}
 	}
-	// The root of all runs and the store of the bundles are unreadable, the root is unwritable.
-	for _, p := range resolved(RunSkillsRoot(e.state)) {
-		if !slices.Contains(fs.DenyRead, p) || !slices.Contains(fs.DenyWrite, p) {
-			t.Errorf("the root %s is not denied", p)
+	// The directory of the other run is denied, for the sandbox and the tools. The root is not.
+	for _, p := range resolved(other.Dir) {
+		if !slices.Contains(fs.DenyRead, p) || !slices.Contains(fs.DenyWrite, p) ||
+			!slices.Contains(s.Permissions.Deny, "Read(/"+filepath.ToSlash(p)+"/**)") ||
+			!slices.Contains(s.Permissions.Deny, "Edit(/"+filepath.ToSlash(p)+"/**)") {
+			t.Errorf("the skills of the other run %s are not denied", p)
 		}
-		if !slices.Contains(s.Permissions.Deny, "Edit(/"+filepath.ToSlash(p)+"/**)") {
-			t.Errorf("the Edit tool may write below %s", p)
+	}
+	for _, p := range resolved(RunSkillsRoot(e.state)) {
+		if slices.Contains(fs.DenyRead, p) || slices.Contains(fs.DenyWrite, p) {
+			t.Errorf("the root %s is denied", p)
 		}
 	}
 	for _, p := range resolved(e.runner.knowledgeRoot()) {
@@ -336,9 +342,76 @@ func TestTheSettingsOpenOnlyTheSkillsOfTheRun(t *testing.T) {
 			t.Errorf("%s is readable", p)
 		}
 	}
-	// The other run is unreadable even without a rule of its own: it lies below the root.
-	if !within(other.Dir, RunSkillsRoot(e.state)) {
-		t.Fatal("the directory of a run lies outside the root")
+}
+
+// denyPath returns the path a deny entry names, or "" for an entry that names none.
+func denyPath(rule string) string {
+	for _, prefix := range []string{"Read(/", "Edit(/", "Write(/"} {
+		if rest, ok := strings.CutPrefix(rule, prefix); ok {
+			p := strings.TrimSuffix(strings.TrimSuffix(rest, ")"), "/**")
+			return strings.TrimSuffix(p, "/")
+		}
+	}
+	return ""
+}
+
+// No deny entry of any kind is the skills directory of the run or one of its ancestors, with a
+// state directory that holds a space, a character outside ASCII and a symbolic link. A narrow
+// allow entry then never depends on how the sandbox orders it against a wide deny entry.
+func TestNoDenyEntryLiesAboveTheSkillsOfTheRun(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(base, "my state ü")
+	if err := os.Symlink(target, state); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{opts: Options{Dir: state}, configDir: filepath.Join(state, "claude"),
+		log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	b := api.KnowledgeBundle{Version: api.KnowledgeBundleVersion, Skills: []api.BundleSkill{
+		{Name: "alpha", Files: []api.BundleFile{fileOf(skillText("alpha"), 0o644, "SKILL.md")}},
+		{Name: "rules", Repository: "acme/widget", Files: []api.BundleFile{fileOf(skillText("rules"), 0o644, "SKILL.md")}},
+	}}
+	l := &loadedBundle{b: b, dir: filepath.Join(state, "knowledge", strings.Repeat("a", 64))}
+	for _, id := range []string{"run-a", "run-b", "run-c"} {
+		if _, err := r.buildRunSkills(id, l, "acme/widget"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	own := r.runSkillsJobDir("run-a")
+	raw, err := r.sessionSettingsFor(l, filepath.Join(state, "work", "run-a"), "", nil, own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s settingsOut
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		t.Fatal(err)
+	}
+	entries := slices.Concat(s.Sandbox.Filesystem.DenyRead, s.Sandbox.Filesystem.DenyWrite)
+	for _, rule := range s.Permissions.Deny {
+		if p := denyPath(rule); p != "" {
+			entries = append(entries, p)
+		}
+	}
+	// The files of the run are named too, in both spellings of the state directory.
+	targets := resolved(own)
+	targets = append(targets, resolved(filepath.Join(own, "skills", "alpha", "SKILL.md"))...)
+	for _, e := range entries {
+		for _, tg := range targets {
+			if within(tg, e) {
+				t.Errorf("the deny entry %s lies above or is %s", e, tg)
+			}
+		}
+	}
+	// The other runs are denied one by one, in both spellings.
+	for _, id := range []string{"run-b", "run-c"} {
+		for _, p := range resolved(r.runSkillsJobDir(id)) {
+			if !slices.Contains(s.Sandbox.Filesystem.DenyRead, p) {
+				t.Errorf("the skills of %s are readable at %s", id, p)
+			}
+		}
 	}
 }
 
@@ -372,7 +445,7 @@ func TestASessionLoadsTheSkillsOfItsRepositoryAndTheDirectoryIsGoneAfterTheJob(t
 	}
 	// The instructions name what is installed and what the brief names without it.
 	text := e.read(filepath.Join(e.fakeDir, "instructions"))
-	for _, want := range []string{"`argus:widget-rules`", "`argus:alpha`", "`ghost` is missing", "`tool-rules` is missing", "Widget rules."} {
+	for _, want := range []string{"| `widget-rules` | `argus:widget-rules` |", "| `alpha` | `argus:alpha` |", "| `ghost` | not installed", "| `tool-rules` | not installed", "always means the name from this table", "Widget rules."} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the instructions lack %q:\n%s", want, text)
 		}
@@ -419,7 +492,7 @@ func TestAJobWithoutKnowledgeHasNoSkillsDirectory(t *testing.T) {
 	if strings.Contains(e.read(filepath.Join(e.fakeDir, "args")), "--plugin-dir") {
 		t.Fatal("a session without skills got a plugin directory")
 	}
-	if text := e.read(filepath.Join(e.fakeDir, "instructions")); !strings.Contains(text, "`ghost` is missing") || strings.Contains(text, "argus:") {
+	if text := e.read(filepath.Join(e.fakeDir, "instructions")); !strings.Contains(text, "| `ghost` | not installed") || strings.Contains(text, "argus:") {
 		t.Fatalf("instructions:\n%s", text)
 	}
 }
@@ -509,15 +582,51 @@ func TestTheFirstInstallRemovesSkillsOfAnOlderVersionToo(t *testing.T) {
 	}
 }
 
+// Every place where the server tells a session to load a skill, as the format string of the
+// server and as a line that it produces.
+var loadWordings = []struct {
+	name, file, format, line, skill string
+}{
+	{"step brief", "skillbrief.go", "- Load the skill `%s` before you start.\\n", "- Load the skill `widget-rules` before you start.\n", "widget-rules"},
+	{"record of a repository", "recordbrief.go", "- Load the skill `%s` and read record %04d (%s: %s).\\n", "- Load the skill `argus-decisions-0123456789` and read record 0001 (owner ADR-0001: Use tabs).\n", "argus-decisions-0123456789"},
+	{"global records", "recordbrief.go", "- Load the skill `%s` and read record %04d (%s: %s).\\n", "- Load the skill `argus-decisions` and read record 0002 (ADR-0002: Language).\n", "argus-decisions"},
+}
+
+func TestEveryWordingOfTheServerThatLoadsASkillIsParsed(t *testing.T) {
+	for _, w := range loadWordings {
+		t.Run(w.name, func(t *testing.T) {
+			// The wording is still what the server writes. A change there fails this test.
+			src, err := os.ReadFile(filepath.Join("..", "server", w.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(src), w.format) {
+				t.Fatalf("%s no longer holds %q: update namedSkills and this table", w.file, w.format)
+			}
+			if got := namedSkills("The brief.\n\n" + w.line); len(got) != 1 || got[0] != w.skill {
+				t.Fatalf("names = %v, want %s", got, w.skill)
+			}
+			// Not installed, so the table says so. Installed, so the table maps the name.
+			if got := skillInstructions(runSkills{}, w.line); !strings.Contains(got, "| `"+w.skill+"` | not installed") {
+				t.Fatalf("instructions:\n%s", got)
+			}
+			if got := skillInstructions(runSkills{Names: []string{w.skill}}, w.line); !strings.Contains(got, "| `"+w.skill+"` | `argus:"+w.skill+"` |") || strings.Contains(got, "not installed") {
+				t.Fatalf("instructions:\n%s", got)
+			}
+		})
+	}
+}
+
 func TestTheInstructionsNameWhatIsInstalledAndWhatIsMissing(t *testing.T) {
 	s := runSkills{Names: []string{"alpha", "beta"}}
 	prompt := "x\n- Load the skill `beta` before you start.\n- Load the skill `gamma` before you start.\n- Load the skill `gamma` before you start.\n"
 	got := skillInstructions(s, prompt)
 	want := "# Skills of this run\n\n" +
-		"These skills are installed for this repository and no others. Each one is loaded under the name `argus:<name>`.\n\n" +
-		"- `argus:alpha`\n- `argus:beta`\n\n" +
-		"The brief names skills that are not installed for this repository. Work without them and say so in your report.\n\n" +
-		"- `gamma` is missing\n"
+		"These skills are installed for this repository and no others. The brief and the skills name a skill by its plain name. " +
+		"The session loads it under the name in the second column. A skill name in the brief or in a skill always means the name from this table.\n\n" +
+		"| Name in the brief | Name to load |\n|---|---|\n" +
+		"| `alpha` | `argus:alpha` |\n| `beta` | `argus:beta` |\n| `gamma` | not installed for this repository, it is missing |\n\n" +
+		"The brief names skills that are not installed for this repository. Work without them and say so in your report.\n"
 	if got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}

@@ -226,8 +226,11 @@ func (r *Runner) removeRunSkills(runID string) {
 	}
 }
 
-// skillNamedRE finds the skill names that a brief tells the session to load.
-var skillNamedRE = regexp.MustCompile("Load the skill `([a-z0-9]+(?:-[a-z0-9]+)*)` before you start")
+// skillNamedRE finds the skill names that a brief tells the session to load. The server writes
+// two wordings, "Load the skill `x` before you start." (skillbrief.go) and "Load the skill
+// `x` and read record 0001 (...)." (recordbrief.go). Both start the same way, and a test
+// reads the source of the server so that a change of wording fails it.
+var skillNamedRE = regexp.MustCompile("Load the skill `([a-z0-9]+(?:-[a-z0-9]+)*)`")
 
 // namedSkills returns the skill names the brief names, each once, in order.
 func namedSkills(prompt string) []string {
@@ -254,21 +257,19 @@ func skillInstructions(s runSkills, prompt string) string {
 	}
 	var b strings.Builder
 	b.WriteString("# Skills of this run\n\n")
-	if len(s.Names) > 0 {
-		b.WriteString("These skills are installed for this repository and no others. ")
-		b.WriteString("Each one is loaded under the name `" + runPluginName + ":<name>`.\n\n")
-		for _, n := range s.Names {
-			fmt.Fprintf(&b, "- `%s:%s`\n", runPluginName, n)
-		}
+	b.WriteString("These skills are installed for this repository and no others. ")
+	b.WriteString("The brief and the skills name a skill by its plain name. ")
+	b.WriteString("The session loads it under the name in the second column. ")
+	b.WriteString("A skill name in the brief or in a skill always means the name from this table.\n\n")
+	b.WriteString("| Name in the brief | Name to load |\n|---|---|\n")
+	for _, n := range s.Names {
+		fmt.Fprintf(&b, "| `%s` | `%s:%s` |\n", n, runPluginName, n)
+	}
+	for _, n := range missing {
+		fmt.Fprintf(&b, "| `%s` | not installed for this repository, it is missing |\n", n)
 	}
 	if len(missing) > 0 {
-		if len(s.Names) > 0 {
-			b.WriteString("\n")
-		}
-		b.WriteString("The brief names skills that are not installed for this repository. Work without them and say so in your report.\n\n")
-		for _, n := range missing {
-			fmt.Fprintf(&b, "- `%s` is missing\n", n)
-		}
+		b.WriteString("\nThe brief names skills that are not installed for this repository. Work without them and say so in your report.\n")
 	}
 	return b.String()
 }

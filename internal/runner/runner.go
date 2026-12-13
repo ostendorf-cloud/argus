@@ -74,6 +74,9 @@ func (r *Runner) sessionSettingsFor(l *loadedBundle, workDir, cacheDir string, r
 	}
 	base := r.baseSettings(home)
 	r.restrictState(&base, workDir)
+	// The skills directories of other runs, one by one. The root is never denied: it is the
+	// parent of the directory of this run (F12).
+	r.restrictRunSkills(&base, skillsDir)
 	// The one write path outside the work tree. It comes from the runner, never from the
 	// bundle, and it names the directory of this repository only (F10). The sandbox may match
 	// the resolved path, so both forms are named. The narrower allowRead beats the denyRead of
@@ -91,7 +94,7 @@ func (r *Runner) sessionSettingsFor(l *loadedBundle, workDir, cacheDir string, r
 			base.Allow = append(base.Allow, "Read(/"+filepath.ToSlash(p)+"/**)")
 		}
 	}
-	// The skills of this run, and only these. The root of all runs stays unreadable.
+	// The skills of this run, readable by an allow entry. No deny entry lies above it.
 	if skillsDir != "" {
 		for _, p := range resolved(skillsDir) {
 			base.AllowRead = append(base.AllowRead, p)
@@ -162,13 +165,6 @@ func (r *Runner) baseSettings(home string) runnerSettings {
 		deny = append(deny, edit(p+"/**"), rule(p+"/**"))
 		denyRead = append(denyRead, p)
 		denyWrite = append(denyWrite, p)
-	}
-	// The skills directories of all runs are unreadable and unwritable, and sessionSettingsFor
-	// allows the directory of this run for reading again (F12).
-	for _, p := range resolved(RunSkillsRoot(r.opts.Dir)) {
-		denyRead = append(denyRead, p)
-		denyWrite = append(denyWrite, p)
-		deny = append(deny, edit(p+"/**"), "Write(/"+filepath.ToSlash(p)+"/**)")
 	}
 	// A provided signing key file lies anywhere. It is denied by its own path and by the target
 	// of a symlink, because a sandbox rule may match the resolved path.
