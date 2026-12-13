@@ -399,7 +399,7 @@ describe('language in the path', () => {
       'Posteingang',
       'Eingang',
       'Aufgaben',
-      'Repositorys',
+      'Repositories',
       'Geräte',
       'Verbrauch',
       'Entscheidungen',
