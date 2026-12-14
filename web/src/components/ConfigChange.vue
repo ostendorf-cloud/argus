@@ -23,9 +23,26 @@ const failure = ref('')
 
 const loosening = computed(() => diff.value?.loosening ?? [])
 const needsConfirm = computed(() => loosening.value.length > 0)
+
+// The pipeline changes that can weaken a gate come in groups. Each group has its own box and
+// its own checkbox, and the server checks every one of them again.
+const GROUPS = ['review', 'own-steps', 'pipelines'] as const
+const gateGroups = computed(() =>
+  GROUPS.map((group) => ({ group, items: (diff.value?.gates ?? []).filter((g) => g.group === group) })).filter(
+    (g) => g.items.length > 0,
+  ),
+)
+const gateConfirmed = ref<Record<string, boolean>>({})
+const gatesDone = computed(() => gateGroups.value.every((g) => gateConfirmed.value[g.group] === true))
+
 // A version with errors cannot be activated, and the server refuses it as well.
 const canAct = computed(
-  () => props.state.valid && diff.value !== null && !busy.value && (!needsConfirm.value || confirmed.value),
+  () =>
+    props.state.valid &&
+    diff.value !== null &&
+    !busy.value &&
+    (!needsConfirm.value || confirmed.value) &&
+    gatesDone.value,
 )
 
 async function toggle(): Promise<void> {
@@ -48,9 +65,13 @@ async function act(): Promise<void> {
   failure.value = ''
   // The token belongs to the list on screen. Without a loosening item it is empty.
   const token = needsConfirm.value ? diff.value.loosening_token : ''
+  const gates: Record<string, string> = {}
+  for (const g of gateGroups.value) gates[g.group] = diff.value.gate_tokens[g.group] ?? ''
   try {
     const overview =
-      props.mode === 'rollback' ? await api.rollbackConfig(token) : await api.activateConfig(props.state.id, token)
+      props.mode === 'rollback'
+        ? await api.rollbackConfig(token, gates)
+        : await api.activateConfig(props.state.id, token, gates)
     emit('changed', overview)
   } catch (cause) {
     failure.value = cause instanceof Error ? cause.message : String(cause)
@@ -62,6 +83,23 @@ async function act(): Promise<void> {
 
 function kindLabel(kind: string): string {
   return t(`config.loosen.kind.${kind}` as MessageKey)
+}
+
+function gateKindLabel(kind: string): string {
+  return t(`config.gate.kind.${kind}` as MessageKey)
+}
+
+// An empty side says what empty means for its kind: no text, or the setting of the workspace.
+function gateSide(kind: string, text: string): string {
+  if (text !== '') return text
+  return kind === 'review-model-changed' || kind === 'review-effort-changed'
+    ? t('config.gate.workspaceSetting')
+    : t('config.gate.none')
+}
+
+function gateWhere(pipeline: string, step: string | undefined): string {
+  if (pipeline === '') return ''
+  return step ? `${pipeline} / ${step}` : pipeline
 }
 </script>
 
@@ -105,6 +143,41 @@ function kindLabel(kind: string): string {
           <label class="check-label">
             <input v-model="confirmed" type="checkbox" data-test="config-loosen-confirm" />
             {{ t('config.loosen.confirm') }}
+          </label>
+        </section>
+
+        <section
+          v-for="g in gateGroups"
+          :key="g.group"
+          class="loosen stack tight"
+          :aria-labelledby="`gate-title-${g.group}`"
+          :data-test="`config-gate-${g.group}`"
+        >
+          <h3 :id="`gate-title-${g.group}`">{{ t(`config.gate.group.${g.group}.title` as MessageKey) }}</h3>
+          <p class="small">{{ t(`config.gate.group.${g.group}.help` as MessageKey) }}</p>
+          <ul class="items gates">
+            <li v-for="(item, index) in g.items" :key="index" class="stack tight" data-test="config-gate-item">
+              <strong>{{ gateKindLabel(item.kind) }}</strong>
+              <span v-if="gateWhere(item.pipeline, item.step) !== ''" class="mono small">{{ gateWhere(item.pipeline, item.step) }}</span>
+              <div class="sides">
+                <div>
+                  <span class="small">{{ t('config.gate.old') }}</span>
+                  <pre class="side" data-test="config-gate-old">{{ gateSide(item.kind, item.old) }}</pre>
+                </div>
+                <div>
+                  <span class="small">{{ t('config.gate.new') }}</span>
+                  <pre class="side" data-test="config-gate-new">{{ gateSide(item.kind, item.new) }}</pre>
+                </div>
+              </div>
+            </li>
+          </ul>
+          <label class="check-label">
+            <input
+              v-model="gateConfirmed[g.group]"
+              type="checkbox"
+              :data-test="`config-gate-confirm-${g.group}`"
+            />
+            {{ t('config.gate.confirm') }}
           </label>
         </section>
 
@@ -157,5 +230,27 @@ function kindLabel(kind: string): string {
 .value {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.gates li {
+  display: grid;
+}
+
+.sides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: var(--s3);
+}
+
+.side {
+  margin: 0;
+  padding: var(--s2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
 }
 </style>

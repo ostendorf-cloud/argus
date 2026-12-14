@@ -10,6 +10,7 @@ import type {
   ConfigState,
   ConfigStateDetail,
   FileDiff,
+  GateChange,
   LooseItem,
 } from '../src/api/types'
 
@@ -46,6 +47,8 @@ interface MockVersion {
   domains: string[]
   hooks: string[]
   files: Record<string, MockFile>
+  /** The extra instructions and the model of the review step of the default pipeline. Empty when left out. */
+  review?: { instructions: string; model: string }
 }
 
 const settingsFile = (allow: string[], domains: string[], hooks: string[]): string =>
@@ -93,6 +96,7 @@ let versions: MockVersion[] = [
     valid: true, problems: [{ path: 'AGENTS.md', message: 'the file has 212 lines, every session reads it, keep it under 200', warning: true }],
     description: 'Conventions of the mock owner', skills: 1,
     allow: ['Bash(go test:*)'], domains: ['proxy.golang.org'], hooks: [],
+    review: { instructions: 'Approve when the tests pass.', model: 'haiku' },
     files: { ...baseFiles, 'AGENTS.md': '# Rules for every repository\n\nWrite a test for every change.\nKeep commits small.\nAsk before you add a dependency.\n' },
   },
   {
@@ -208,6 +212,28 @@ function looseningBetween(from: MockVersion | undefined, next: MockVersion): Loo
 
 const tokenOf = (items: LooseItem[], next: MockVersion): string => (items.length === 0 ? '' : `mock-token-${next.id}-${items.length}`)
 
+/** The changes to the review of the default pipeline, as the API lists them. */
+function gatesBetween(from: MockVersion | undefined, next: MockVersion): GateChange[] {
+  const was = from?.review ?? { instructions: '', model: '' }
+  const now = next.review ?? { instructions: '', model: '' }
+  const out: GateChange[] = []
+  const base = { group: 'review', pipeline: 'default', step: 'review' }
+  if (was.instructions !== now.instructions) {
+    const kind = was.instructions === '' ? 'added' : now.instructions === '' ? 'removed' : 'changed'
+    out.push({ ...base, kind: `review-instructions-${kind}`, old: was.instructions, new: now.instructions })
+  }
+  if (was.model !== now.model) out.push({ ...base, kind: 'review-model-changed', old: was.model, new: now.model })
+  return out
+}
+
+function gateTokensOf(items: GateChange[], next: MockVersion): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const g of new Set(items.map((i) => i.group))) {
+    out[g] = `mock-gate-${next.id}-${g}-${items.filter((i) => i.group === g).length}`
+  }
+  return out
+}
+
 function diffOf(next: MockVersion): ConfigDiff {
   const from = versions.find((v) => v.id === activeId)
   const paths = [...new Set([...Object.keys(from?.files ?? {}), ...Object.keys(next.files)])].sort()
@@ -229,15 +255,25 @@ function diffOf(next: MockVersion): ConfigDiff {
     })
   }
   const items = next.valid ? looseningBetween(from, next) : []
-  return { against: from?.commit ?? '', files, loosening: items, loosening_token: tokenOf(items, next) }
+  const gates = next.valid ? gatesBetween(from, next) : []
+  return {
+    against: from?.commit ?? '', files, loosening: items, loosening_token: tokenOf(items, next),
+    gates, gate_tokens: gateTokensOf(gates, next),
+  }
 }
 
-function move(kind: 'activate' | 'rollback', target: MockVersion, confirm: string, user: string): MockResponse {
+function move(kind: 'activate' | 'rollback', target: MockVersion, confirm: string, user: string, gateConfirm: Record<string, unknown>): MockResponse {
   if (!target.valid) return fail(422, 'the state has errors and cannot be activated', 'err.configStateInvalid')
   const from = versions.find((v) => v.id === activeId)
   const items = looseningBetween(from, target)
   if (items.length > 0 && confirm !== tokenOf(items, target)) {
     return fail(409, 'the changes that loosen the sandbox, the permissions or the hooks need their own confirmation', 'err.configLooseningUnconfirmed')
+  }
+  const gateTokens = gateTokensOf(gatesBetween(from, target), target)
+  for (const [group, token] of Object.entries(gateTokens)) {
+    if (gateConfirm[group] !== token) {
+      return fail(409, 'the changes to the review of a pipeline need their own confirmation', 'err.configGatesUnconfirmed')
+    }
   }
   previousId = activeId
   activeId = target.id
@@ -305,13 +341,18 @@ export function configHandle(method: string, parts: string[], body: Record<strin
     if (c === 'diff' && method === 'GET') return ok(diffOf(version))
     if (c === 'activate' && method === 'POST') {
       if (version.id === activeId) return fail(409, 'the state is active already', 'err.configAlreadyActive')
-      return move('activate', version, String(body.confirm_loosening ?? ''), 'mock|owner')
+      return move('activate', version, String(body.confirm_loosening ?? ''), 'mock|owner', gateBody(body))
     }
   }
   if (a === 'rollback' && method === 'POST') {
     const previous = versions.find((v) => v.id === previousId)
     if (!previous) return fail(409, 'there is no previous state to go back to', 'err.configNoPrevious')
-    return move('rollback', previous, String(body.confirm_loosening ?? ''), 'mock|owner')
+    return move('rollback', previous, String(body.confirm_loosening ?? ''), 'mock|owner', gateBody(body))
   }
   return fail(404, 'not found')
+}
+
+function gateBody(body: Record<string, unknown>): Record<string, unknown> {
+  const g = body.confirm_gates
+  return typeof g === 'object' && g !== null ? (g as Record<string, unknown>) : {}
 }

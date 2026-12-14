@@ -79,7 +79,7 @@ func TestGlobalSkillOfAPlan(t *testing.T) {
 	if ov.Active == nil || ov.Active.CommitSHA == head {
 		t.Fatalf("the new state is active before the owner decided: %+v", ov.Active)
 	}
-	s.must(http.StatusOK, http.MethodPost, cfgBase+"/states/"+state.ID+"/activate", api.ConfigConfirm{}, nil)
+	s.activateConfirmed(state.ID)
 
 	// A plan of another repository now lists the skill.
 	var lib api.Repository

@@ -709,7 +709,21 @@ func (s *stack) activateState(commit string) {
 	if !state.Valid {
 		s.t.Fatalf("the configuration state of %s is invalid: %+v", commit, state.Problems)
 	}
-	s.must(http.StatusOK, http.MethodPost, cfgBase+"/states/"+state.ID+"/activate", api.ConfigConfirm{}, nil)
+	s.activateConfirmed(state.ID)
+}
+
+// activateConfirmed activates a state as an owner does after he read the diff and ticked every
+// box: it sends the tokens of the diff. A state that changes a review step or the pipelines is
+// refused first when no token comes with the request.
+func (s *stack) activateConfirmed(stateID string) {
+	s.t.Helper()
+	var d api.ConfigDiff
+	s.must(http.StatusOK, http.MethodGet, cfgBase+"/states/"+stateID+"/diff", nil, &d)
+	if len(d.Gates) > 0 {
+		s.must(http.StatusConflict, http.MethodPost, cfgBase+"/states/"+stateID+"/activate", api.ConfigConfirm{ConfirmLoosening: d.LooseningToken}, nil)
+	}
+	s.must(http.StatusOK, http.MethodPost, cfgBase+"/states/"+stateID+"/activate",
+		api.ConfigConfirm{ConfirmLoosening: d.LooseningToken, ConfirmGates: d.GateTokens}, nil)
 }
 
 // useConfigRepository makes acme/config a real repository of the fake with these files,

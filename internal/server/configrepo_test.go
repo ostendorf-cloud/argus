@@ -128,14 +128,30 @@ func (e *env) post(path string, body any) (int, map[string]any) {
 	return resp.StatusCode, out
 }
 
+// activate confirms the pipeline changes of the state as a careful owner does, with the tokens
+// of its diff. activateWith sends exactly what it is given.
 func (e *env) activate(id string, token string) (int, map[string]any) {
 	e.t.Helper()
-	return e.post(cfgBase+"/states/"+id+"/activate", api.ConfigConfirm{ConfirmLoosening: token})
+	return e.activateWith(id, api.ConfigConfirm{ConfirmLoosening: token, ConfirmGates: e.diff(id).GateTokens})
+}
+
+func (e *env) activateWith(id string, c api.ConfigConfirm) (int, map[string]any) {
+	e.t.Helper()
+	return e.post(cfgBase+"/states/"+id+"/activate", c)
 }
 
 func (e *env) rollback(token string) (int, map[string]any) {
 	e.t.Helper()
-	return e.post(cfgBase+"/rollback", api.ConfigConfirm{ConfirmLoosening: token})
+	c := api.ConfigConfirm{ConfirmLoosening: token}
+	if prev := e.overview().Previous; prev != nil {
+		c.ConfirmGates = e.diff(prev.ID).GateTokens
+	}
+	return e.rollbackWith(c)
+}
+
+func (e *env) rollbackWith(c api.ConfigConfirm) (int, map[string]any) {
+	e.t.Helper()
+	return e.post(cfgBase+"/rollback", c)
 }
 
 // errKey returns the key of the message of an error answer.

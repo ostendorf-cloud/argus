@@ -673,6 +673,49 @@ func (s *wsCtx) looseningBetween(ctx context.Context, fromID, nextID string) ([]
 	return items, knowledge.LooseningToken(items), nil
 }
 
+// pipelinesOfState reads the checked pipelines of a state. An empty id gives none.
+func (s *wsCtx) pipelinesOfState(ctx context.Context, stateID string) ([]knowledge.Pipeline, error) {
+	if stateID == "" {
+		return nil, nil
+	}
+	rows, err := s.store.ConfigPipelines(ctx, stateID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]knowledge.Pipeline, 0, len(rows))
+	for _, row := range rows {
+		var p knowledge.Pipeline
+		if err := json.Unmarshal(row.Definition, &p); err != nil {
+			return nil, fmt.Errorf("decode the pipeline %s of state %s: %w", row.Name, stateID, err)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// gatesBetween lists the pipeline changes of the state next that can weaken a gate, against the
+// state from. An empty from compares with the built-in pipelines.
+func (s *wsCtx) gatesBetween(ctx context.Context, fromID, nextID string) ([]knowledge.GateChange, map[string]string, error) {
+	was, err := s.pipelinesOfState(ctx, fromID)
+	if err != nil {
+		return nil, nil, err
+	}
+	now, err := s.pipelinesOfState(ctx, nextID)
+	if err != nil {
+		return nil, nil, err
+	}
+	items := knowledge.GateChanges(was, now)
+	return items, knowledge.GateTokens(items), nil
+}
+
+func toGateChanges(items []knowledge.GateChange) []api.GateChange {
+	out := make([]api.GateChange, 0, len(items))
+	for _, i := range items {
+		out = append(out, api.GateChange(i))
+	}
+	return out
+}
+
 func toLooseItems(items []knowledge.LooseItem) []api.LooseItem {
 	out := make([]api.LooseItem, 0, len(items))
 	for _, i := range items {
@@ -694,7 +737,7 @@ func (s *wsCtx) diffConfigState(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	out := api.ConfigDiff{Files: []api.FileDiff{}, Loosening: []api.LooseItem{}}
+	out := api.ConfigDiff{Files: []api.FileDiff{}, Loosening: []api.LooseItem{}, Gates: []api.GateChange{}, GateTokens: map[string]string{}}
 	var base map[string]store.ConfigFileRow
 	if repo.ActiveStateID != "" {
 		active, err := s.store.GetConfigState(ctx, repo.ActiveStateID)
@@ -723,6 +766,12 @@ func (s *wsCtx) diffConfigState(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out.Loosening, out.LooseningToken = toLooseItems(items), token
+		gates, gateTokens, err := s.gatesBetween(ctx, repo.ActiveStateID, st.ID)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		out.Gates, out.GateTokens = toGateChanges(gates), gateTokens
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -836,6 +885,20 @@ func (s *wsCtx) moveConfigPointer(w http.ResponseWriter, r *http.Request, kind s
 		writeErrorMsg(w, http.StatusConflict, "the changes that loosen the sandbox, the permissions or the hooks need their own confirmation",
 			core.NewMsg("err.configLooseningUnconfirmed"))
 		return
+	}
+	// The pipeline changes that can weaken a gate are computed here again as well. Every group
+	// that has changes needs the token of its own list. A rollback goes through the same check.
+	_, gateTokens, err := s.gatesBetween(ctx, repo.ActiveStateID, st.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	for group, token := range gateTokens {
+		if req.ConfirmGates[group] != token {
+			writeErrorMsg(w, http.StatusConflict, "the changes to the review of a pipeline need their own confirmation",
+				core.NewMsg("err.configGatesUnconfirmed"))
+			return
+		}
 	}
 	// The global records are the records of the state that becomes active. The store replaces
 	// them in the same transaction as the move of the pointer.
